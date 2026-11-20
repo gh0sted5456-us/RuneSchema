@@ -502,7 +502,7 @@ void CompatibilityNotice(const std::string& message) {
     else Log<RC::LogLevel::Verbose>(TEXT("Plugin compatibility: {}\n"),ToWideSafe(message.c_str()));
 }
 }
-struct PluginHost::State { std::vector<Loaded> LoadedPlugins;std::vector<std::string> Messages;std::unordered_set<std::string> SelectedIds;HelpyDesktop::Server Desktop;std::atomic<bool> UnrealReady=false;RC::Unreal::Hook::GlobalCallbackId OwnedInit=RC::Unreal::Hook::ERROR_ID; };
+struct PluginHost::State { std::vector<Loaded> LoadedPlugins;std::vector<std::string> Messages;std::unordered_set<std::string> SelectedIds;HelpyDesktop::Server Desktop,Automation;std::atomic<bool> UnrealReady=false;RC::Unreal::Hook::GlobalCallbackId OwnedInit=RC::Unreal::Hook::ERROR_ID; };
 PluginHost::PluginHost():m_state(std::make_unique<State>()){}
 PluginHost::~PluginHost(){Shutdown();}
 void PluginHost::Load(const std::filesystem::path& root) {
@@ -641,21 +641,32 @@ void PluginHost::OnLuaStart(const wchar_t* modName,void* rootLua,void* mainLua){
     catch(...){m_state->Messages.push_back(plugin.Manifest.Id+": Lua start threw an exception");
         HostLog(RS_LOG_WARNING,plugin.Manifest.Id.c_str(),"Lua start threw an exception");}
 }
+namespace {
+// One runeschema.tools call from Helpy's desktop window, or from the optional automation channel.
+// Helpy's own window may also reach plugin-owned services; the automation channel may not.
+nlohmann::json DesktopCall(const nlohmann::json& request,bool ownedServices){
+    if(request.value("Op",std::string{})=="Poll")return nlohmann::json{{"Code",RS_PLUGIN_OK}};
+    if(ownedServices&&request.value("Op",std::string{})=="Service")return OwnedServiceCall(request);
+    if(request.value("Op",std::string{})!="Call"||!request.contains("Request")||!request["Request"].is_object())return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
+    const auto capacity=request.value("Capacity",uint32_t{});if(capacity>RUNESCHEMA_PLUGIN_MAX_MESSAGE)return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
+    const auto input=request["Request"].dump();if(input.size()>RUNESCHEMA_PLUGIN_MAX_MESSAGE)return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
+    thread_local std::vector<char> output;if(output.size()<capacity)output.resize(capacity);uint32_t size=0;
+    const auto code=CoreTools(nullptr,input.c_str(),capacity?output.data():nullptr,capacity,&size);
+    nlohmann::json reply={{"Code",code},{"Size",size}};
+    if(code==RS_PLUGIN_OK&&size&&size<=output.size()){if(output[size-1]=='\0')--size;reply["Body"]=nlohmann::json::parse(output.data(),output.data()+size);}
+    return reply;
+}
+std::atomic<bool> AutomationReady=false;
+}
 void PluginHost::StartDesktop(){
     const auto root=HostServices::ModDirectory();
+    // Opt-in only (settings/automation.json): a same-user local pipe for the player's own automation.
+    if(!AutomationReady&&HelpyDesktop::AutomationEnabled(root)){
+        try{AutomationReady=m_state->Automation.StartNamed(HelpyDesktop::AutomationPipeName(GetCurrentProcessId()),[](const nlohmann::json& request){return DesktopCall(request,false);},{});}catch(...){m_state->Automation.Stop();AutomationReady=false;}
+        HostLog(AutomationReady?RS_LOG_INFO:RS_LOG_WARNING,"RuneSchema.Core",AutomationReady?"Automation channel ready (settings/automation.json); this PC and user only.":"Automation channel could not start.");
+    }
     if(HelpyDesktop::Enabled(root)&&std::any_of(m_state->LoadedPlugins.begin(),m_state->LoadedPlugins.end(),[](const auto& plugin){return plugin.Manifest.Id=="RuneSchema.Helpy";})){
-        try{if(!DesktopBridgeReady)DesktopBridgeReady=m_state->Desktop.Start(root,[](const nlohmann::json& request){
-            if(request.value("Op",std::string{})=="Poll")return nlohmann::json{{"Code",RS_PLUGIN_OK}};
-            if(request.value("Op",std::string{})=="Service")return OwnedServiceCall(request);
-            if(request.value("Op",std::string{})!="Call"||!request.contains("Request")||!request["Request"].is_object())return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
-            const auto capacity=request.value("Capacity",uint32_t{});if(capacity>RUNESCHEMA_PLUGIN_MAX_MESSAGE)return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
-            const auto input=request["Request"].dump();if(input.size()>RUNESCHEMA_PLUGIN_MAX_MESSAGE)return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
-            thread_local std::vector<char> output;if(output.size()<capacity)output.resize(capacity);uint32_t size=0;
-            const auto code=CoreTools(nullptr,input.c_str(),capacity?output.data():nullptr,capacity,&size);
-            nlohmann::json reply={{"Code",code},{"Size",size}};
-            if(code==RS_PLUGIN_OK&&size&&size<=output.size()){if(output[size-1]=='\0')--size;reply["Body"]=nlohmann::json::parse(output.data(),output.data()+size);}
-            return reply;
-        },[]{HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;});}catch(...){m_state->Desktop.Stop();DesktopBridgeReady=false;}
+        try{if(!DesktopBridgeReady)DesktopBridgeReady=m_state->Desktop.Start(root,[](const nlohmann::json& request){return DesktopCall(request,true);},[]{HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;});}catch(...){m_state->Desktop.Stop();DesktopBridgeReady=false;}
         if(DesktopBridgeReady){std::scoped_lock lock(EventGate);EventDesktop=&m_state->Desktop;}
         if(!DesktopBridgeReady)HostLog(RS_LOG_WARNING,"RuneSchema.Helpy","[RS-UI-002] Helpy game bridge unavailable; the application can still browse its cache offline.");
         else try{(void)Call("RuneSchema.Core","helpy.desktop.launch","{}");}catch(...){} // Older bridges launch at their normal Unreal-init phase.
@@ -701,7 +712,7 @@ void PluginHost::Shutdown() noexcept {
     ModLocalServices::Stop();
     {std::scoped_lock lock(EventGate);EventDesktop=nullptr;EventBuckets.clear();}
     {std::scoped_lock lock(Gate);HelpyGameHalves.clear();}
-    if(m_state)m_state->Desktop.Stop();DesktopBridgeReady=false;
+    if(m_state){m_state->Desktop.Stop();m_state->Automation.Stop();}DesktopBridgeReady=false;AutomationReady=false;
     HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;HelpyActivity::HudCaptureInput=false;HelpySourceCache::Requested=false;HelpySourceCache::Shutdown();
     AssetSearch::ShutdownItemCatalog();
     HelpyQueryService::Clear();

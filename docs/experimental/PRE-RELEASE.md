@@ -11,6 +11,8 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
 
 ## 0.9.0.9 (not published)
 
+- Optional [local automation channel](AUTOMATION-CHANNEL.md) for your own tools on the same PC, such as an MCP server for your dedicated server. It is off unless `settings/automation.json` turns it on, accepts only same-user local connections and carries the same tool requests as Helpy's desktop window, without plugin services.
+
 Built against UE4SS v4.0.0. Not yet tested in game.
 
 **For players**
