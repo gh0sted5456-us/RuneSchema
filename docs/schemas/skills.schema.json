@@ -1,0 +1,111 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "Skills": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "InternalName": {
+            "description": "Optional check against the cooked asset.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "MaxLevel": {
+            "description": "Optional override applied before enrollment.",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "PersistenceID": {
+            "description": "Optional check against the cooked asset.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "XPSources": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "CooldownSeconds": {
+                  "maximum": 3600,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "Function": {
+                  "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                  "maxLength": 512,
+                  "pattern": "^/[^\\s:]+\\.[^\\s:]+:[A-Za-z0-9_-]{1,128}$",
+                  "type": "string"
+                },
+                "Id": {
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$",
+                  "type": "string"
+                },
+                "Subject": {
+                  "default": "Self",
+                  "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                  "type": "string"
+                },
+                "Where": {
+                  "additionalProperties": {
+                    "type": [
+                      "boolean",
+                      "integer",
+                      "string"
+                    ]
+                  },
+                  "description": "Required parameter values: bool, integer (including enums) or name/string.",
+                  "maxProperties": 8,
+                  "type": "object"
+                },
+                "XP": {
+                  "maximum": 1000000,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "Id",
+                "Function",
+                "XP"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 256,
+      "propertyNames": {
+        "pattern": "^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "Skills"
+  ],
+  "title": "RuneSchema /skills",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": false,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

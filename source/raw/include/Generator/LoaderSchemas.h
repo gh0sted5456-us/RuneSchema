@@ -928,6 +928,26 @@ inline nlohmann::json LoaderSchemas() {
             {"Unlock",{{"type","boolean"},{"default",false}}},
             {"AddTo",{{"anyOf",{cookedBuildingPlacement,{{"type","array"},{"minItems",1},{"maxItems",64},{"items",cookedBuildingPlacement}}}}}}
         }}}}};
+    {
+        json source={{"type","object"},{"additionalProperties",false},{"required",{"Id","Function","XP"}},{"properties",{
+            {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,96}$"}}},
+            {"Function",{{"type","string"},{"pattern","^/[^\\s:]+\\.[^\\s:]+:[A-Za-z0-9_-]{1,128}$"},{"maxLength",512},
+                {"description","Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions)."}}},
+            {"XP",{{"type","integer"},{"minimum",1},{"maximum",1000000}}},
+            {"Subject",{{"type","string"},{"default","Self"},{"description","\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller."}}},
+            {"Where",{{"type","object"},{"maxProperties",8},{"additionalProperties",{{"type",{"boolean","integer","string"}}}},
+                {"description","Required parameter values: bool, integer (including enums) or name/string."}}},
+            {"CooldownSeconds",{{"type","number"},{"minimum",0},{"maximum",3600}}},{"$Comment",text}}}};
+        json skill={{"type","object"},{"additionalProperties",false},{"properties",{
+            {"PersistenceID",{{"type","string"},{"minLength",1},{"maxLength",128},{"description","Optional check against the cooked asset."}}},
+            {"InternalName",{{"type","string"},{"minLength",1},{"maxLength",128},{"description","Optional check against the cooked asset."}}},
+            {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"description","Optional override applied before enrollment."}}},
+            {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},{"$Comment",text}}}};
+        result["skills"]={{"type","object"},{"additionalProperties",false},{"required",{"Skills"}},{"properties",{
+            {"Skills",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",skill}}},
+            {"$Comment",text}}},
+            {"description","Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply."}};
+    }
     for(auto& [name,schema]:result.items()) {
         if(name=="registry") {
             schema["$schema"]="http://json-schema.org/draft-07/schema#";

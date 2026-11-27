@@ -1,0 +1,172 @@
+---
+channel: experimental
+promote_to: reference/loaders/skills.md
+---
+
+!!! info "Experimental · 0.9.0.9"
+    This guide describes the experimental branch. For the current public package, see
+    [stable downloads](../../../CURRENT-RELEASE.md). [Experimental overview](../../index.md).
+    Tested on Game Pass with UE4SS v4.0.0. XP sources are new and need in-game testing per source.
+
+# Skills loader
+
+The `skills` loader adds skills to Dragonwilds from a mod's own cooked PAK and
+awards them XP from game events. A skill enrolled this way behaves like the
+game's own add-on skills (Fishing, Agility):
+
+- every character gets a record for it when the character is built, new and existing;
+- it appears in the Skills panel with its icon and level;
+- it counts toward total level;
+- its XP is saved under its `PersistenceID`.
+
+The game does not award XP to a new skill by itself. Each skill names the game
+functions that should award XP (its XP sources).
+
+## Step-by-step workflow
+
+1. Cook one `SkillData` asset per skill into the mod's PAK, at a path inside the
+   mod's own mount (see [Cooked SkillData](#cooked-skilldata)).
+2. Put the PAK in `RuneSchema/mods/<Mod>/paks/` and enable the mod.
+3. Add `RuneSchema/mods/<Mod>/skills/10-skills.jsonc` that lists each skill and
+   its XP sources (see [Skills file](#skills-file)).
+4. Start the game and check the log (see [Check it in the log](#check-it-in-the-log)).
+5. Find the game function for each XP source with the
+   [skill probe](#find-the-function-for-an-xp-source), then add it and test it.
+
+The loader is on by default. `loaders.skills = false` in `settings.ini` turns it
+off; declared skills are then not enrolled. Changes apply after a restart.
+
+## Cooked SkillData
+
+Cook a `/Script/Dominion.SkillData` asset for each skill.
+
+| Field | Value |
+| --- | --- |
+| Object path | Inside the mod's mount: `/<Mod>/...` or `/Game/Mods/<Mod>/...`. The mod folder name must match. Paths under the game's own content are refused. |
+| `PersistenceID` | Unique and permanent. Saves store XP under it. |
+| `InternalName` | Unique, for example `skill_defence`. |
+| `SkillType` | An existing `ESkill` value. The enum ends at 16 and the game's compiled code reads it; a new skill should reuse a value no registered skill uses. |
+| `MaxLevel` | The level cap, for example 99. The skills file can override it. |
+| `Icon`, `BackgroundIcon`, `TagIcon`, `Symbol` | Soft references. They may point at the game's existing textures. |
+| `Name`, `FlavourText`, text fields | Shown in the Skills panel. |
+| `bSoftDeleted` | False, and no `MigrationDataAsset`. Retired or migrating assets are refused. |
+
+Values the game uses only for its own skills, such as `DamageXPEvent`,
+`MinorPerkConfigs` and `TrimmedCapeRecipe`, are optional. Perks are not part
+of this loader yet.
+
+## Skills file
+
+```jsonc title="RuneSchema/mods/RetiredSkills/skills/10-retired-skills.jsonc"
+{
+  "Skills": {
+    "/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence": {
+      "PersistenceID": "JOeGVO8aVUaGeZK7DwsDMA",
+      "InternalName": "skill_defence",
+      "MaxLevel": 99,
+      "XPSources": [
+        {
+          "Id": "block",
+          "Function": "/Script/Dominion.SomeCombatComponent:OnSuccessfulBlock",
+          "XP": 12,
+          "Subject": "Self",
+          "Where": { "bWasBlocked": true },
+          "CooldownSeconds": 0.5
+        }
+      ]
+    }
+  }
+}
+```
+
+The `Function` above is a placeholder. Use the function the probe finds.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `Skills` | Yes | Map of full cooked `SkillData` object paths (`/Mount/Path/Asset.Asset`), up to 256 per file. |
+| `PersistenceID`, `InternalName` | No | Checks against the cooked asset. A mismatch refuses that skill. |
+| `MaxLevel` | No | 1–200. Overrides the cooked `MaxLevel` before enrollment. |
+| `XPSources` | No | Up to 32 sources per skill. |
+
+Each XP source:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `Id` | Yes | Short name, unique within the skill. |
+| `Function` | Yes | Full function path: `/Script/Pkg.Class:Function` or `/Game/.../Class_C:Function`. |
+| `XP` | Yes | 1–1,000,000 per award. |
+| `Subject` | No | `Self` (default): the object the function ran on. Or the name of an object parameter, such as `Instigator`. It must lead to a player. |
+| `Where` | No | Up to 8 parameter values that must match: `true`/`false`, an integer (also enum values), or a name/string. |
+| `CooldownSeconds` | No | 0–3600. Minimum time between awards from this source for one player. |
+
+A skill path, `PersistenceID` or `InternalName` can be declared only once
+across all enabled mods. A second declaration refuses that whole file.
+
+### How an award works
+
+When the function runs, the loader checks `Where`, then finds the player:
+
+- a component leads to its actor;
+- a pawn leads to its controller;
+- another actor leads to its owner.
+
+If that ends at a player controller, the award is applied on the host or
+single-player game:
+
+1. XP is added to the player's record for the skill.
+2. XP is capped at the skill's max level, using the game's XP curve.
+3. The game is notified the same way the character sheet does it, so the panel updates.
+
+The game saves progression as usual. NPCs and non-player objects never earn XP.
+
+The loader sees functions that run through Unreal's ProcessEvent: Blueprint
+events, RPCs and functions called from Blueprint. A native function that only
+C++ calls is not visible. If a source never fires, choose a Blueprint or RPC
+function from the probe's list.
+
+## Find the function for an XP source
+
+The read-only [skill probe](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/tools/skill-probe)
+logs, a few seconds after the main menu:
+
+- every game function named for blocking, parrying, guarding, deflecting or XP;
+- every function of a Blueprint class named that way;
+- each call of those functions while you play.
+
+1. Install the probe on a test copy.
+2. Enter a world and do the action, for example block a few hits.
+3. Find `[SkillProbe] Called <function> on <object>` lines from that moment.
+4. Use that function as `Function`. If it also fires for failed actions, add a
+   `Where` parameter that tells them apart.
+
+## Check it in the log
+
+| Line | Meaning |
+| --- | --- |
+| `[SKILLS][DECLARED] owner='<Mod>' file='…' skills=N xp_sources=M` | The file was read. |
+| `[SKILLS][REJECTED] owner='<Mod>' file='…': <reason>` | The file was refused as a whole. |
+| `[SKILLS][REJECTED] owner='<Mod>' skill='…': <reason>` | One skill was refused at enrollment, for example an unresolved path or an identity mismatch. |
+| `[SKILLS][ENROLLED] owner='<Mod>' skills=N of M declared` | Skills are in the game's skill registry. |
+| `[SKILLS][XP] Watching N game functions for M XP sources.` | XP sources are active. |
+| `[SKILLS][XP] <Mod>:<skill>:<source>: first award applied (+XP, now X)` | The first award from that source worked. Later awards are not logged. |
+| `[SKILLS][XP] <Mod>:<skill>:<source>: award failed: <reason>` | Logged once per reason. |
+
+## Multiplayer and removal
+
+Hosts and clients need the same mods so each skill has the same network ID.
+Awards happen on the host; clients receive the updated records.
+
+If the mod is removed, saves still hold XP under its `PersistenceID`, and the
+game no longer has that skill. Clean or keep that save data with your save
+tool of choice.
+
+## Limits
+
+- Perks (`SkillPerkData`) and the Skills menu order list are not part of the loader yet.
+- XP is added directly to the record, not through the game's XP events, so the
+  game's own XP pop-ups or level-up effects may not play. Test this per skill.
+- `NativeRegistries.Skills` in a [cooked declaration](../../COOKED-PAK-REGISTRY-MANIFEST.md)
+  also enrolls skills while this loader is enabled; it has no XP sources.
+
+See the [example mod](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/docs/examples/RetiredSkills)
+and the [probe results](../../SKILL-REGISTRY.md) that this loader is built on.

@@ -35,11 +35,12 @@ Read from the current Game Pass mappings (5.6.1-261625) and a character save:
 So the closed enum mainly affects menu placement. Compiled consumers of
 `SkillType` are still unknown and must be probed.
 
-**Test setting.** `enableExperimentalSkillRegistry` (off by default) enrolls
-cooked SkillData listed under `NativeRegistries.Skills` into SkillSubsystem.
-It uses the native-family path, and the log shows `[SKILL-REGISTRY][EXPERIMENTAL]`.
-It does not create skill records, menu entries or XP events. SkillPerks stay
-refused. Use it only on a test copy, following the probes in `tools/skill-probe`.
+**Skills loader.** Mods now add skills through the
+[`skills` loader](reference/loaders/skills.md): cooked SkillData in the mod's own
+PAK, enrolled at startup, with XP awarded from declared game functions. It
+replaces the earlier `enableExperimentalSkillRegistry` test setting.
+`NativeRegistries.Skills` still enrolls skills while the loader is enabled.
+SkillPerks stay refused.
 
 <a id="probe-results-november-27"></a>
 
@@ -67,24 +68,22 @@ menu, on a new character and on an existing character.
 
 <a id="restore-retired-skills"></a>
 
-### Restore the retired skills (test setting)
+### Restoring the retired skills (completed test)
 
-`restoreRetiredSkills` (off by default) enrolls those three game-owned SkillData
-into SkillSubsystem at startup, through the same verified path as cooked native
-families. The log shows `[SKILL-REGISTRY][RETIRED-RESTORED] skills=3`. Mod
-manifests still cannot list game assets; only this setting enrolls them.
+A temporary `restoreRetiredSkills` setting enrolled the game's own Defence,
+Herblore and Thieving SkillData on Game Pass. Results:
 
-Use it only on a test copy with a backed-up save folder. Hosts and clients need
-the same value. Check, on a new and an existing character:
+- the registry went from 12 to 15 skills, with network IDs 13–15;
+- every character, new and existing, had 15 records;
+- the three skills appeared in the Skills panel with their icons, and counted
+  toward total level;
+- combat raised Attack but not Defence: nothing in the game awards XP to a
+  retired skill.
 
-1. each character has 15 records;
-2. the three skills appear in the Skills menu;
-3. combat awards Defence XP;
-4. the XP survives save and reload;
-5. what the game does with the saved entries after you turn the setting off.
-
-The aim is to confirm the restore path, then move these skills into a
-mod-owned folder and use the same path for new skills.
+The setting has been removed. These skills now come back as a mod: mod-owned
+cooked copies with the original identities, declared through the
+[`skills` loader](reference/loaders/skills.md) with their own XP sources. See
+the RetiredSkills example in `docs/examples/RetiredSkills`.
 
 ## What the running game exposes
 

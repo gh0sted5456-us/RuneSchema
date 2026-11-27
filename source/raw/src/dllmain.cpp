@@ -105,6 +105,7 @@ constexpr ImVec4 loaderColors[]{
     {0.24f,0.44f,0.32f,1},
     {0.36f,0.39f,0.57f,1},
     {0.52f,0.30f,0.23f,1},
+    {0.29f,0.47f,0.37f,1},
     {0.48f,0.32f,0.43f,1},
     {0.30f,0.43f,0.43f,1}};
 constexpr ImVec4 niagaraColor{0.57f,0.32f,0.18f,1};
@@ -643,6 +644,7 @@ public:
                 &settings.loaders.raw,
                 &settings.loaders.recipes,
                 &settings.loaders.registry,
+                &settings.loaders.skills,
                 &settings.loaders.spawns,
                 &settings.loaders.strings,
                 &settings.loaders.vendors};

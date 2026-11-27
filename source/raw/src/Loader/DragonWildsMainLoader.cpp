@@ -92,6 +92,7 @@
 #include "Loader/DragonWildsEquipmentLoader.h"
 #include "Loader/DragonWildsGameplayEffectLoader.h"
 #include "Loader/DragonWildsNiagaraLoader.h"
+#include "Loader/DragonWildsSkillLoader.h"
 #include "Loader/DragonWildsRegistryLoader.h"
 #include "Loader/DragonWildsMainLoader.h"
 #include "Loader/ModLoadOrder.h"
@@ -1527,6 +1528,8 @@ namespace DragonWilds {
         RegisterLoader(std::make_unique<DragonWildsEquipmentLoader>());
         RegisterLoader(std::make_unique<DragonWildsGameplayEffectLoader>());
         RegisterLoader(std::make_unique<DragonWildsNiagaraLoader>());
+        // Skill declarations are read at GameInstance startup, before the data registrar enrolls them.
+        RegisterLoader(std::make_unique<DragonWildsSkillLoader>());
         RegisterLoader(std::make_unique<DragonWildsEnumLoader>());
 
         RegisterLoader(std::make_unique<DragonWildsRawTableLoader>());

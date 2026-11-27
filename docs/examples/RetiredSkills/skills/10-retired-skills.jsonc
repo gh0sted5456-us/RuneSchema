@@ -1,0 +1,24 @@
+// Example skills file for a mod folder named RetiredSkills. Its PAK mounts at /RetiredSkills/
+// and contains mod-owned copies of Defence, Herblore and Thieving.
+// Guide: docs/experimental/reference/loaders/skills.md
+{
+  "Skills": {
+    "/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence": {
+      "PersistenceID": "JOeGVO8aVUaGeZK7DwsDMA",
+      "InternalName": "skill_defence",
+      "MaxLevel": 99
+      // Add XP sources once the skill probe shows the function that fires on a successful block:
+      // , "XPSources": [ { "Id": "block", "Function": "/Script/Dominion.<Class>:<Function>", "XP": 12, "CooldownSeconds": 0.5 } ]
+    },
+    "/RetiredSkills/Skills/SKILL_Herblore.SKILL_Herblore": {
+      "PersistenceID": "Z_h4bom-ME2cScgMMCAJRA",
+      "InternalName": "skill_herblore",
+      "MaxLevel": 99
+    },
+    "/RetiredSkills/Skills/SKILL_Thieving.SKILL_Thieving": {
+      "PersistenceID": "bEYEBHGxEEyt4E_CgLoAVQ",
+      "InternalName": "skill_thieving",
+      "MaxLevel": 99
+    }
+  }
+}

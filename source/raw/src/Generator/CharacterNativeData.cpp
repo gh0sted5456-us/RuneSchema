@@ -67,6 +67,19 @@ std::vector<std::string> Rows(const CharacterWorkbench::Field& field){
     const auto order=[](const std::string& value){const auto at=value.find_first_of("0123456789");int number=2147483647;if(at!=value.npos){const auto parsed=std::from_chars(value.data()+at,value.data()+value.size(),number);if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size())number=2147483647;}return std::tuple{value.substr(0,at),number,value};};
     std::sort(result.begin(),result.end(),[&](const auto& a,const auto& b){return order(a)<order(b);});return result;
 }
+// Cumulative XP needed for levels 1..highest, read from the game's skill XP curve.
+Json Thresholds(int highest){
+    Json thresholds=Json::array();
+    auto* settings=Load(L"/Script/Dominion.Default__SkillSettings");auto* handle=CastField<FStructProperty>(Member(settings,L"XPCurveRowHandle"));
+    if(!handle||!handle->GetStruct()||handle->GetStruct()->GetPathName()!=L"/Script/Engine.CurveTableRowHandle")throw std::runtime_error("Native skill XP curve handle changed");
+    auto* tableField=CastField<FObjectProperty>(handle->GetStruct()->FindProperty(FName(L"CurveTable",FNAME_Find)));auto* rowField=CastField<FNameProperty>(handle->GetStruct()->FindProperty(FName(L"RowName",FNAME_Find)));
+    if(!tableField||!rowField)throw std::runtime_error("Native skill XP curve fields unavailable");auto* memory=handle->ContainerPtrToValuePtr<void>(settings);auto* table=tableField->GetObjectPropertyValue(tableField->ContainerPtrToValuePtr<void>(memory));const auto rowName=rowField->ContainerPtrToValuePtr<FName>(memory)->ToString();
+    if(!table||rowName==L"None")throw std::runtime_error("Native skill XP curve is not configured");
+    int previous=-1;for(int level=1;level<=highest;++level){Call xp(Find(L"/Script/Engine.Default__DataTableFunctionLibrary"),L"/Script/Engine.DataTableFunctionLibrary:EvaluateCurveTableRow");xp.Obj(L"CurveTable",table).Text(L"RowName",rowName).Text(L"InXY",std::to_wstring(level)).Invoke();
+        auto* valueField=CastField<FFloatProperty>(xp.Prop(L"OutXY"));auto* resultField=CastField<FByteProperty>(xp.Prop(L"OutResult"));if(!valueField||!resultField||resultField->GetUnsignedIntPropertyValue(xp.Value(L"OutResult"))!=0)throw std::runtime_error("Native skill XP curve evaluation failed");const auto reading=*static_cast<float*>(xp.Value(L"OutXY"));
+        if(!std::isfinite(reading)||reading<0||reading>2147483000.f||std::abs(double(reading)-std::round(double(reading)))>.0001)throw std::runtime_error("Native XP curve returned unsupported threshold");const int value=int(reading);if(level>1&&value<=previous)throw std::runtime_error("Native XP thresholds unavailable at level "+std::to_string(level)+": "+std::to_string(previous)+" -> "+std::to_string(value));thresholds.push_back(value);previous=value;}
+    return thresholds;
+}
 } // namespace
 Json Choices(){
     Json choices=Json::array();for(const auto& field:CharacterWorkbench::Fields)choices.push_back({{"Key",field.Key},{"Label",field.Label},{"Table",CharacterWorkbench::Table(field)},{"Rows",Rows(field)}});
@@ -94,15 +107,8 @@ Json Skills(const Json& draft){
     TArray<UObject*> objects;auto* type=Load(L"/Script/Dominion.SkillData");if(!type->IsA<UClass>())throw std::runtime_error("Native skill class unavailable");UECustom::UObjectGlobals::GetObjectsOfClass(static_cast<UClass*>(type),objects,true);if(objects.Num()<0||objects.Num()>512)throw std::runtime_error("Native skill registry exceeds bound");
     std::map<std::string,UObject*> identities;std::set<std::string> ambiguous;
     for(auto* object:objects)if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed))){auto* id=CastField<FStrProperty>(Member(object,L"PersistenceID"));if(!id)continue;const auto& chars=id->ContainerPtrToValuePtr<FString>(object)->GetCharArray();if(chars.Num()<2||chars.Num()>129||!chars.GetData())continue;const auto key=to_string(StringType(chars.GetData(),chars.Num()-1));if(!identities.emplace(key,object).second)ambiguous.insert(key);}
-    Json thresholds=Json::array();int highest=1;for(const auto& [id,object]:identities)if(!ambiguous.contains(id)){Call maximum(object,L"/Script/Dominion.SkillData:GetMaxLevel");maximum.Invoke();const int value=maximum.Integer();if(value<1||value>200)throw std::runtime_error("Native skill maximum exceeds supported bound");highest=std::max(highest,value);}
-    auto* settings=Load(L"/Script/Dominion.Default__SkillSettings");auto* handle=CastField<FStructProperty>(Member(settings,L"XPCurveRowHandle"));
-    if(!handle||!handle->GetStruct()||handle->GetStruct()->GetPathName()!=L"/Script/Engine.CurveTableRowHandle")throw std::runtime_error("Native skill XP curve handle changed");
-    auto* tableField=CastField<FObjectProperty>(handle->GetStruct()->FindProperty(FName(L"CurveTable",FNAME_Find)));auto* rowField=CastField<FNameProperty>(handle->GetStruct()->FindProperty(FName(L"RowName",FNAME_Find)));
-    if(!tableField||!rowField)throw std::runtime_error("Native skill XP curve fields unavailable");auto* memory=handle->ContainerPtrToValuePtr<void>(settings);auto* table=tableField->GetObjectPropertyValue(tableField->ContainerPtrToValuePtr<void>(memory));const auto rowName=rowField->ContainerPtrToValuePtr<FName>(memory)->ToString();
-    if(!table||rowName==L"None")throw std::runtime_error("Native skill XP curve is not configured");
-    int previous=-1;for(int level=1;level<=highest;++level){Call xp(Find(L"/Script/Engine.Default__DataTableFunctionLibrary"),L"/Script/Engine.DataTableFunctionLibrary:EvaluateCurveTableRow");xp.Obj(L"CurveTable",table).Text(L"RowName",rowName).Text(L"InXY",std::to_wstring(level)).Invoke();
-        auto* valueField=CastField<FFloatProperty>(xp.Prop(L"OutXY"));auto* resultField=CastField<FByteProperty>(xp.Prop(L"OutResult"));if(!valueField||!resultField||resultField->GetUnsignedIntPropertyValue(xp.Value(L"OutResult"))!=0)throw std::runtime_error("Native skill XP curve evaluation failed");const auto reading=*static_cast<float*>(xp.Value(L"OutXY"));
-        if(!std::isfinite(reading)||reading<0||reading>2147483000.f||std::abs(double(reading)-std::round(double(reading)))>.0001)throw std::runtime_error("Native XP curve returned unsupported threshold");const int value=int(reading);if(level>1&&value<=previous)throw std::runtime_error("Native XP thresholds unavailable at level "+std::to_string(level)+": "+std::to_string(previous)+" -> "+std::to_string(value));thresholds.push_back(value);previous=value;}
+    int highest=1;for(const auto& [id,object]:identities)if(!ambiguous.contains(id)){Call maximum(object,L"/Script/Dominion.SkillData:GetMaxLevel");maximum.Invoke();const int value=maximum.Integer();if(value<1||value>200)throw std::runtime_error("Native skill maximum exceeds supported bound");highest=std::max(highest,value);}
+    const Json thresholds=Thresholds(highest);
     Json rows=Json::array();for(size_t index=0;index<saved.size();++index){const auto& record=saved[index];const auto id=record.at("Id").get<std::string>();const auto xp=record.at("Xp").get<int64_t>();if(xp<0||xp>2147483647)throw std::runtime_error("Saved XP exceeds native int bound");Json row={{"Index",index},{"Id",id},{"XP",xp},{"Resolved",false},{"Name","Unresolved skill"}};
         if(identities.contains(id)&&!ambiguous.contains(id)){auto* skill=identities.at(id);Call maximum(skill,L"/Script/Dominion.SkillData:GetMaxLevel");maximum.Invoke();const int max=maximum.Integer();int level=1;for(int n=1;n<=max;++n)if(xp>=thresholds[n-1].get<int64_t>())level=n;
             auto* name=CastField<FTextProperty>(Member(skill,L"Name"));const auto title=name?to_string(DragonWilds::PropertyHelper::GetTextAsString(*name->ContainerPtrToValuePtr<FText>(skill))):to_string(skill->GetName());row.update({{"Resolved",true},{"Name",title},{"Path",to_string(skill->GetPathName())},{"Icon",PS::AssetSearch::PresentationIcon(skill)},{"Level",level},{"MaxLevel",max}});
@@ -154,6 +160,35 @@ Json SaveSkillLevel(UObject* controller,const Json& request){
     try{if(!stillOwned())throw std::runtime_error("Character changed before its native save request");save.Invoke();result["SaveRequested"]=true;result["Status"]="Skill applied; native character save requested on its owning platform.";}
     catch(const std::exception& error){result["Status"]=std::string("Skill applied, but the native save request failed: ")+error.what();}
     return result;
+}
+Json AwardSkillXP(UObject* controller,UObject* data,int amount){
+    namespace C=DragonWilds::ReflectedContract;
+    if(!controller||!data||amount<1)throw std::runtime_error("Skill XP award needs a player controller, a skill and a positive amount");
+    // Only the authority changes progression; clients receive the replicated array.
+    EquipmentDelivery::Call authority(controller,L"/Script/Engine.Actor:HasAuthority",1);authority.Invoke();
+    if(!authority.Bool())return {{"Applied",false},{"Reason","Not the authority"}};
+    auto* component=EquipmentDelivery::Owned(controller,L"SkillComponent",L"/Script/Dominion.SkillComponent");
+    auto* field=CastField<FArrayProperty>(Member(component,L"Skills"));auto* inner=field?CastField<FStructProperty>(field->GetInner()):nullptr;
+    auto* type=inner?inner->GetStruct().Get():nullptr;
+    if(!field||field->GetSize()!=sizeof(FScriptArray)||!type||type->GetPropertiesSize()<1||type->GetPropertiesSize()>512||type->GetPathName()!=L"/Script/Dominion.Skill"||inner->GetElementSize()!=type->GetPropertiesSize())throw std::runtime_error("Native skills array contract changed");
+    auto* xp=CastField<FIntProperty>(type->FindProperty(FName(L"CurrentXP",FNAME_Find)));auto* skill=CastField<FObjectProperty>(type->FindProperty(FName(L"SkillData",FNAME_Find)));
+    if(!C::Fits(xp,type->GetPropertiesSize())||xp->GetSize()!=sizeof(int32_t)||!C::Fits(skill,type->GetPropertiesSize())||skill->GetSize()!=sizeof(UObject*)||!skill->GetPropertyClass()||!data->IsA(skill->GetPropertyClass().Get()))throw std::runtime_error("Native skill XP fields changed");
+    auto* array=field->ContainerPtrToValuePtr<FScriptArray>(component);if(!array||array->Num()<1||array->Num()>128||!array->GetData())throw std::runtime_error("Native skills are not loaded");
+    int32_t* target=nullptr;for(int i=0;i<array->Num();++i){auto* record=static_cast<uint8_t*>(array->GetData())+size_t(i)*inner->GetElementSize();if(skill->GetObjectPropertyValue(skill->ContainerPtrToValuePtr<void>(record))==data){if(target)throw std::runtime_error("Native skill identity is ambiguous");target=xp->ContainerPtrToValuePtr<int32_t>(record);}}
+    if(!target)return {{"Applied",false},{"Reason","The character has no record for this skill"}};
+    if(*target<0)throw std::runtime_error("Character skill XP is invalid");
+    Call maximum(data,L"/Script/Dominion.SkillData:GetMaxLevel");maximum.Invoke();const int levels=maximum.Integer();
+    if(levels<1||levels>200)throw std::runtime_error("Native skill maximum exceeds supported bound");
+    const int cap=Thresholds(levels).back().get<int>();
+    const int before=*target;const int after=int(std::min<int64_t>(int64_t(before)+amount,cap));
+    if(after<=before)return {{"Applied",false},{"Reason","Skill is at its maximum XP"},{"XP",before}};
+    Call notify(component,L"/Script/Dominion.SkillComponent:OnRep_Skills");
+    auto* previous=CastField<FArrayProperty>(notify.Prop(L"PreviousSkills"));auto* previousInner=previous?CastField<FStructProperty>(previous->GetInner()):nullptr;
+    if(C::Count(notify.Fn)!=1||!C::Input(previous,notify.Fn)||!previousInner||previousInner->GetStruct().Get()!=type)throw std::runtime_error("Native skill notification contract changed");
+    // Notify with an owned copy of the previous array, as the character sheet does.
+    previous->CopyCompleteValue(notify.Value(L"PreviousSkills"),array);
+    *target=after;notify.Invoke();
+    return {{"Applied",true},{"Before",before},{"XP",after},{"Capped",after==cap}};
 }
 Json InventoryLayout(){
     Json result=Json::array();auto* type=Load(L"/Script/Dominion.PagedInventoryWithLogComponent");if(!type->IsA<UClass>())throw std::runtime_error("Native paged inventory class unavailable");TArray<UObject*> components;UECustom::UObjectGlobals::GetObjectsOfClass(static_cast<UClass*>(type),components,true);

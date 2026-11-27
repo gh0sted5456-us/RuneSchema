@@ -15,6 +15,9 @@ foreach ($name in 'players','spawns') {
     Check-Schema $name '{}' $false
 }
 Check-Schema vendors '[]' $true
+Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"MaxLevel":99,"XPSources":[{"Id":"block","Function":"/Script/Dominion.A:B","XP":12}]}}}' $true
+Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"MaxLevel":0}}}' $false
+Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"XPSources":[{"Id":"block","Function":"OnBlock","XP":12}]}}}' $false
 Check-Schema vendors '{}' $false
 Check-Schema vendors '42' $false
 Check-Schema equipment '{"SurgeEvadeLegs":{}}' $true

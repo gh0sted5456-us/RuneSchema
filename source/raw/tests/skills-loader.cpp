@@ -1,0 +1,101 @@
+#include "Core/SkillDefinitions.h"
+#include <cassert>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+using nlohmann::json;
+using namespace PS::SkillDefinitions;
+template<class F> void Rejects(F f, const char* label) {
+    bool caught = false;
+    try { f(); } catch (const std::exception&) { caught = true; }
+    if (!caught) { std::cerr << "Accepted: " << label << "\n"; }
+    assert(caught);
+}
+int main(int argc, char** argv) {
+    // With a path argument, parse a documented example skills file instead.
+    if (argc == 2) {
+        std::ifstream file(argv[1]);
+        const std::string text{std::istreambuf_iterator<char>(file), {}};
+        assert(!text.empty());
+        const auto example = Parse(json::parse(text, nullptr, true, true), "RetiredSkills", "example");
+        assert(example.size() == 3);
+        for (const auto& skill : example) assert(skill.PersistenceID && skill.InternalName && skill.MaxLevel == 99);
+        std::cout << "Documented RetiredSkills example parsed\n";
+        return 0;
+    }
+    const auto defence = "/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence";
+    const json document = {
+        {"$Comment", "Defence, restored as a mod-owned skill"},
+        {"Skills", {
+            {defence, {
+                {"PersistenceID", "JOeGVO8aVUaGeZK7DwsDMA"}, {"InternalName", "skill_defence"}, {"MaxLevel", 99},
+                {"XPSources", json::array({
+                    {{"Id", "block"}, {"Function", "/Script/Dominion.CombatComponent:OnBlockSuccess"}, {"XP", 12},
+                     {"Where", {{"bWasSuccessful", true}, {"BlockType", 2}, {"Source", "Melee"}}}, {"CooldownSeconds", 0.5}},
+                    {{"Id", "parry"}, {"Function", "/Game/Abilities/GA_Parry.GA_Parry_C:OnParried"}, {"XP", 30}, {"Subject", "Instigator"}}
+                })}
+            }},
+            {"/RetiredSkills/Skills/SKILL_Thieving.SKILL_Thieving", json::object()}
+        }}
+    };
+    const auto skills = Parse(document, "RetiredSkills", "skills/10-retired.jsonc");
+    assert(skills.size() == 2);
+    const auto& d = skills[0].Path == defence ? skills[0] : skills[1];
+    assert(d.Owner == "RetiredSkills" && d.Source == "skills/10-retired.jsonc");
+    assert(d.PersistenceID == "JOeGVO8aVUaGeZK7DwsDMA" && d.InternalName == "skill_defence" && d.MaxLevel == 99);
+    assert(d.XPSources.size() == 2 && d.XPSources[0].XP == 12 && d.XPSources[0].Subject == "Self" && d.XPSources[0].CooldownSeconds == 0.5);
+    assert(d.XPSources[0].FunctionName() == "OnBlockSuccess" && d.XPSources[1].FunctionName() == "OnParried" && d.XPSources[1].Subject == "Instigator");
+
+    // Where matching is strict about type and value.
+    assert(Matches(true, true) && !Matches(true, false) && !Matches(true, 1));
+    assert(Matches(2, 2) && !Matches(2, 3) && !Matches(2, "2"));
+    assert(Matches("Melee", "Melee") && !Matches("Melee", "Ranged") && !Matches("Melee", nullptr));
+
+    // Only the mod's own cooked paths; never the game's retired assets or another mod's.
+    const auto one = [&](const std::string& path, json body = json::object()) { return json{{"Skills", {{path, body}}}}; };
+    Rejects([&] { Parse(one("/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Defence.SKILL_Defence"), "RetiredSkills", "x"); }, "game path");
+    Rejects([&] { Parse(one("/OtherMod/Skills/SKILL_Defence.SKILL_Defence"), "RetiredSkills", "x"); }, "other mod");
+    Rejects([&] { Parse(one("/RetiredSkills/Skills/SKILL_Defence"), "RetiredSkills", "x"); }, "no object name");
+    assert(Parse(one("/Game/Mods/RetiredSkills/SKILL_Defence.SKILL_Defence"), "RetiredSkills", "x").size() == 1);
+
+    // Field validation.
+    Rejects([&] { Parse(json::array(), "RetiredSkills", "x"); }, "array document");
+    Rejects([&] { Parse(json{{"Skill", json::object()}}, "RetiredSkills", "x"); }, "unknown top-level field");
+    Rejects([&] { Parse(one(defence, {{"MaxLevel", 0}}), "RetiredSkills", "x"); }, "level 0");
+    Rejects([&] { Parse(one(defence, {{"MaxLevel", 201}}), "RetiredSkills", "x"); }, "level 201");
+    Rejects([&] { Parse(one(defence, {{"Icon", "x"}}), "RetiredSkills", "x"); }, "unknown skill field");
+    Rejects([&] { Parse(one(defence, {{"PersistenceID", "has space"}}), "RetiredSkills", "x"); }, "identity with space");
+    const auto withSource = [&](json source) { return one(defence, {{"XPSources", json::array({source})}}); };
+    const json good = {{"Id", "hit"}, {"Function", "/Script/Dominion.A:B"}, {"XP", 5}};
+    assert(Parse(withSource(good), "RetiredSkills", "x")[0].XPSources.size() == 1);
+    for (const auto& [field, value] : std::vector<std::pair<std::string, json>>{
+             {"Id", "has space"}, {"Function", "OnBlock"}, {"Function", "/Script/Dominion.A:B C"}, {"Function", "/Script/Dominion.A::B"},
+             {"XP", 0}, {"XP", 1000001}, {"XP", 1.5}, {"Subject", "a b"}, {"Where", json::array()}, {"Where", {{"Bad Name", true}}},
+             {"Where", {{"Value", 1.5}}}, {"CooldownSeconds", -1}, {"CooldownSeconds", 3601}, {"Unknown", 1}}) {
+        auto source = good; source[field] = value;
+        Rejects([&] { Parse(withSource(source), "RetiredSkills", "x"); }, (field + " invalid").c_str());
+    }
+    auto missing = good; missing.erase("XP");
+    Rejects([&] { Parse(withSource(missing), "RetiredSkills", "x"); }, "missing XP");
+    Rejects([&] { Parse(one(defence, {{"XPSources", json::array({good, good})}}), "RetiredSkills", "x"); }, "duplicate source Id");
+
+    // The process-wide list refuses a second declaration of the same skill or identity.
+    auto& registry = Registry::Get();
+    registry.Clear();
+    registry.Add(skills);
+    assert(registry.Snapshot().size() == 2);
+    Rejects([&] { registry.Add(Parse(one(defence), "RetiredSkills", "y")); }, "same path twice");
+    Rejects([&] { registry.Add(Parse(one("/Other/SKILL_X.SKILL_X", {{"PersistenceID", "JOeGVO8aVUaGeZK7DwsDMA"}}), "Other", "z")); }, "same PersistenceID");
+    Rejects([&] { registry.Add(Parse(one("/Other/SKILL_X.SKILL_X", {{"InternalName", "skill_defence"}}), "Other", "z")); }, "same InternalName");
+    assert(registry.Snapshot().size() == 2);
+    registry.Add(Parse(one("/Other/SKILL_X.SKILL_X"), "Other", "z"));
+    assert(registry.Snapshot().size() == 3);
+    registry.Clear();
+
+    // Cooldowns are per key and only allow another award after the interval.
+    Cooldowns cooldowns;
+    assert(cooldowns.Allow("p1|block", 10.0, 0.5) && !cooldowns.Allow("p1|block", 10.2, 0.5) && cooldowns.Allow("p1|block", 10.6, 0.5));
+    assert(cooldowns.Allow("p2|block", 10.2, 0.5));
+    assert(cooldowns.Allow("p1|hit", 10.0, 0) && cooldowns.Allow("p1|hit", 10.0, 0));
+    std::cout << "Skills loader declarations, ownership, validation, registry and cooldowns passed\n";
+}

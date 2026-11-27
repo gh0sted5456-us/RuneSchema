@@ -126,6 +126,9 @@
         "Cooked declarations": "experimental/COOKED-PAK-REGISTRY-MANIFEST.md"
       },
       {
+        "Skills loader": "experimental/reference/loaders/skills.md"
+      },
+      {
         "Native data families": "experimental/COOKED-NATIVE-DATA-FAMILIES.md"
       },
       {

@@ -32,28 +32,21 @@ It logs, with the prefix `[SkillProbe]`:
 - Whether the record order follows `SkillOrderData` or the network IDs.
 - Whether a skill with no `SkillOrderData` entry still gets a record.
 
-## Probe 2: one test skill end to end
+## Probe 2: find the function for an XP source
 
-Run this only after probe 1's log has been read.
+A few seconds after the main menu, the probe lists every game function named
+for blocking, parrying, guarding, deflecting or XP, and every function of a
+Blueprint class named that way (`[SkillProbe] Watching ...`). It hooks them
+read-only and logs the first 20 calls of each (`[SkillProbe] Called ...`).
 
-1. In the test copy's RuneSchema `settings.ini`, set
-   `enableExperimentalSkillRegistry = true`.
-2. Cook a test mod with one SkillData:
-   - a new PersistenceID and InternalName;
-   - `SkillType` = Invalid;
-   - an icon;
-   - `MaxLevel` 99.
+1. Enter a world and do the action, for example block a few hits.
+2. Find the `Called` lines from that moment.
+3. Use that function as an XP source's `Function` in the mod's skills file.
 
-   List it in the mod's registry manifest under `NativeRegistries.Skills`.
-3. Start the game. The log should show
-   `[NATIVE-REGISTRY][ENROLLED] … lane='Skills'` and
-   `[SKILL-REGISTRY][EXPERIMENTAL]`, and probe 1 should list the skill in the
-   subsystem.
-4. On a new and on an existing character, check:
-   - the skill has a record;
-   - an XP event row for it awards XP;
-   - its level reads back;
-   - the save writes its `Id`, and reloading restores it.
+## Adding a skill
 
-The setting only enrolls the SkillData. If probe 1 shows the game does not make
-records for registered skills by itself, record creation is the next piece of code.
+Mods add skills through the `skills` loader: see
+`docs/experimental/reference/loaders/skills.md` and the RetiredSkills example
+in `docs/examples/RetiredSkills`. Probe 1 confirmed that every character gets a
+record for each registered skill, so the loader only enrolls the skill and
+awards XP from its sources.

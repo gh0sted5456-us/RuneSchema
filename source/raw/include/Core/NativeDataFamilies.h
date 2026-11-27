@@ -23,19 +23,10 @@ inline constexpr std::array Families{
 };
 inline const Family* Find(std::string_view lane){for(const auto& family:Families)if(lane==family.Lane)return &family;return nullptr;}
 // SkillSubsystem also exposes only the inherited containers, and skills are referenced by SkillData object and saved
-// by PersistenceID. It stays outside Families: Find("Skills") is null, and it enrolls only behind the experimental
-// setting. Skill records, the Skills menu order (an ESkill list) and XP events are separate steps.
+// by PersistenceID. It stays outside Families: Find("Skills") is null, and it enrolls only while the `skills`
+// loader is enabled. The game builds a record per registered skill; XP comes from the loader's XP sources.
 inline constexpr Family Skills{"Skills","/Script/Dominion.SkillData","/Script/Dominion.SkillSubsystem"};
 inline const Family* Gated(std::string_view lane,bool skills){if(const auto* family=Find(lane))return family;return skills&&lane==Skills.Lane?&Skills:nullptr;}
-// Game-owned SkillData the game loads but leaves out of SkillSubsystem. They keep their own ESkill values
-// (Defence=6, Herblore=7, Thieving=12), are not soft-deleted and have no migration target, so restoring them
-// does not reuse another skill's identity. Enrolled only behind restoreRetiredSkills.
-inline constexpr std::array RetiredSkills{
-    "/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Defence.SKILL_Defence",
-    "/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Herblore.SKILL_Herblore",
-    "/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Thieving.SKILL_Thieving"
-};
-inline constexpr const char* RetiredSkillsOwner="RuneSchema.RetiredSkills";
 struct Identity {std::string Persistence,Internal,Asset,Path;std::size_t SourceIndex;};
 inline std::vector<Identity> Order(std::vector<Identity> entries){
     if(entries.size()>4096)throw std::runtime_error("Cooked native family exceeds its 4096-asset limit");

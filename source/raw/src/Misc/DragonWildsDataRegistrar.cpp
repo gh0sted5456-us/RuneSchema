@@ -66,6 +66,7 @@
 #include "Runtime/NativePersistenceRecovery.h"
 #include "Core/CharacterLoadAudit.h"
 #include "Misc/DragonWildsDataRegistrar.h"
+#include "Core/SkillDefinitions.h"
 #include "Loader/EquipmentWearableBridge.h"
 #include "Unreal/UAssetRegistryHelpers.hpp"
 #include "Unreal/UAssetRegistry.hpp"
@@ -831,10 +832,10 @@ namespace DragonWilds {
                 // BuildingPieceData uses its catalogue/world registrar, never ItemSubsystem.
                 if(lane.Name=="Buildings")continue;
                 // Dedicated cooked-only enrollment runs at the existing startup boundary.
-                if(PS::NativeDataFamilies::Gated(lane.Name,PS::PSConfig::Get()->GetSettings().enableExperimentalSkillRegistry))continue;
+                if(PS::NativeDataFamilies::Gated(lane.Name,PS::PSConfig::Get()->IsLoaderEnabled("skills")))continue;
                 // Reflected base maps alone do not verify a subsystem's startup caches or consumers.
                 if(lane.Name=="Skills"||lane.Name=="SkillPerks"){
-                    const std::string reason=lane.Name=="Skills"?"SkillSubsystem enrollment is blocked until native ESkill consumers, UI order and save/network lifecycle are verified"
+                    const std::string reason=lane.Name=="Skills"?"the skills loader is disabled (loaders.skills = false)"
                         :"SkillPerkSubsystem enrollment is blocked until native startup/cache and unlock lifecycle are verified";
                     PS::RegistryEnrollment::RecordDeclaration(manifest.Owner,manifest.Source,reason);
                     PS::Log<LogLevel::Warning>(STR("[NATIVE-REGISTRY][UNVERIFIED] owner='{}' lane='{}' declared={}: {}; no skill/perk registry or progress was modified.\n"),
@@ -1410,17 +1411,49 @@ namespace DragonWilds {
 
     void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
     {
-        const auto& settings=PS::PSConfig::Get()->GetSettings();
+        const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
-            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,settings.enableExperimentalSkillRegistry);if(!family)continue;
+            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,lane.Paths);
-            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::Log<LogLevel::Warning>(STR("[SKILL-REGISTRY][EXPERIMENTAL] owner='{}' skills={} enrolled in SkillSubsystem on a test setting. Character skill records, the Skills menu and XP events are not added by this step; see tools/skill-probe.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
+            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::Log<LogLevel::Normal>(STR("[SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
-        if(!settings.restoreRetiredSkills)return;
-        // The game loads these assets but leaves them out of SkillSubsystem; enroll them through the same verified path.
-        const std::vector<std::string> retired(PS::NativeDataFamilies::RetiredSkills.begin(),PS::NativeDataFamilies::RetiredSkills.end());
-        const auto restored=EnrollNativeFamily(PS::NativeDataFamilies::RetiredSkillsOwner,"settings:restoreRetiredSkills","Skills",PS::NativeDataFamilies::Skills,retired);
-        if(restored&&m_registryStatusReported.insert("retired-skills:restored").second)PS::Log<LogLevel::Warning>(STR("[SKILL-REGISTRY][RETIRED-RESTORED] skills={} (Defence, Herblore, Thieving) enrolled in SkillSubsystem on a test setting. Saves store their XP under the original PersistenceIDs; hosts and clients need the same setting.\n"),restored);
+        if(!skills)return;
+        // Skills declared by the `skills` loader. Each enrolls on its own, so one bad asset does not hold back the rest.
+        std::map<std::string,std::pair<std::size_t,std::size_t>> owners;
+        for(const auto& skill:PS::SkillDefinitions::Registry::Get().Snapshot()){
+            auto& counts=owners[skill.Owner];++counts.second;
+            const auto reportKey="skills-loader:"+skill.Owner+":"+skill.Path;
+            try{
+                PrepareDeclaredSkill(skill);
+            }catch(const std::exception& error){
+                PS::RegistryEnrollment::RecordDeclaration(skill.Owner,skill.Source,"Skills: "+std::string(error.what()));
+                if(m_registryStatusReported.insert(reportKey+":rejected").second)PS::Log<LogLevel::Warning>(STR("[SKILLS][REJECTED] owner='{}' skill='{}': {}; other skills continue.\n"),PS::ToWideSafe(skill.Owner),PS::ToWideSafe(skill.Path),PS::ToWideSafe(error.what()));
+                continue;
+            }
+            counts.first+=EnrollNativeFamily(skill.Owner,skill.Source,"Skills",PS::NativeDataFamilies::Skills,{skill.Path});
+        }
+        for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second)
+            PS::Log<LogLevel::Normal>(STR("[SKILLS][ENROLLED] owner='{}' skills={} of {} declared; characters get records for them when they are built.\n"),PS::ToWideSafe(owner),counts.first,counts.second);
+    }
+
+    void DragonWildsDataRegistrar::PrepareDeclaredSkill(const PS::SkillDefinitions::Skill& skill)
+    {
+        auto* type=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.DataClass));
+        auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(skill.Path));
+        if(!type||!object||!object->IsA(type))throw std::runtime_error("the path does not resolve to a cooked SkillData");
+        const auto text=[&](const TCHAR* field){
+            auto* property=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),field));
+            if(!property||property->GetArrayDim()!=1)throw std::runtime_error("SkillData identity field changed");
+            const auto& chars=property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object)).GetCharArray();
+            return chars.Num()>1&&chars.GetData()?RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1)):std::string{};
+        };
+        if(skill.PersistenceID&&text(TEXT("PersistenceID"))!=*skill.PersistenceID)throw std::runtime_error("cooked PersistenceID '"+text(TEXT("PersistenceID"))+"' does not match the declared '"+*skill.PersistenceID+"'");
+        if(skill.InternalName&&text(TEXT("InternalName"))!=*skill.InternalName)throw std::runtime_error("cooked InternalName '"+text(TEXT("InternalName"))+"' does not match the declared '"+*skill.InternalName+"'");
+        if(skill.MaxLevel){
+            auto* maximum=CastField<FIntProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("MaxLevel")));
+            if(!maximum||maximum->GetArrayDim()!=1||!ReflectedContract::Fits(maximum,object->GetClassPrivate()->GetPropertiesSize()))throw std::runtime_error("SkillData.MaxLevel changed");
+            maximum->SetPropertyValue(maximum->ContainerPtrToValuePtr<void>(object),*skill.MaxLevel);
+        }
     }
 
     void DragonWildsDataRegistrar::RegisterAll()

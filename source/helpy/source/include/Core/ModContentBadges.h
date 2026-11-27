@@ -17,11 +17,12 @@ struct Badge { std::string_view Key, Label, Description; Category Kind = Categor
 namespace Detail {
 struct Entry { std::string_view Folder, Label, Description; Category Kind; };
 // Order inside this table is display order. Unknown folders are ignored rather than shown raw.
-inline constexpr std::array<Entry, 26> Known{{
+inline constexpr std::array<Entry, 27> Known{{
     {"assets", "Items", "Adds or patches items and assets (assets folder).", Category::Content},
     {"equipment", "Equipment", "Defines wearable equipment rules (equipment folder).", Category::Content},
     {"recipes", "Recipes", "Adds or changes crafting recipes (recipes folder).", Category::Content},
     {"vendors", "Vendors", "Adds or changes vendor offers (vendors folder).", Category::Content},
+    {"skills", "Skills", "Adds skills and the game events that award their XP (skills folder).", Category::Content},
     {"buildings", "Buildings", "Adds or changes buildable pieces (buildings folder).", Category::World},
     {"spawns", "Spawns", "Places creatures, NPCs or resources in the world (spawns folder).", Category::World},
     {"npc", "NPCs", "Adds or changes NPCs (npc folder).", Category::World},

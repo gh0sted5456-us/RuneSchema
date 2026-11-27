@@ -8,7 +8,7 @@
 #define assert(expression) do { if(!(expression)) throw std::runtime_error("Assertion failed: " #expression); } while(false)
 int RunLoaderSchemas(int argc,char** argv) {
     const auto schemas=PS::JsonSchemaGenerator::LoaderSchemas();
-    assert(schemas.size()==22);
+    assert(schemas.size()==23);
     const auto& ownerEntry=schemas.at("registry").at("properties").at("Entries").at("items");
     assert(ownerEntry.at("properties").at("Authority").at("properties").contains("OwnerPresentation"));
     assert(ownerEntry.at("properties").at("Consumer").at("properties").at("Audience").at("enum")==nlohmann::json::array({"World","Owner"}));
@@ -48,7 +48,7 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(schemas["lore"]["patternProperties"]["^[^$]"]["properties"].contains("PageDescriptions"));
     assert(schemas.contains("events"));
     assert(schemas.contains("quests"));
-    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","nameplates","niagara","players","raw","recipes","spawns","strings","vendors"}) {
+    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","nameplates","niagara","players","raw","recipes","skills","spawns","strings","vendors"}) {
         assert(schemas.contains(name));
         assert(schemas[name]["x-runeschema-coverage"]=="structural");
         assert(schemas[name]["$schema"]=="http://json-schema.org/draft-07/schema#");

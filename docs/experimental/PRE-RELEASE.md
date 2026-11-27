@@ -25,8 +25,17 @@ Built against UE4SS v4.0.0. Not yet tested in game.
 
 **For mod authors**
 
+- New [`skills` loader](reference/loaders/skills.md): a mod's cooked SkillData
+  is enrolled at startup, every character gets a record for it, and it appears
+  in the Skills panel. XP comes from game functions the mod declares. The
+  [skill probe](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/tools/skill-probe)
+  finds those functions.
 - Soft object paths with a sub path (`Package.Asset:SubObject`) are read and
   written in the engine's UTF-8 form, which Dragonwilds uses.
+- Cooked native families (trees, farm plants and others) declared in a PAK now
+  enroll at startup. Before, they were refused because UE4SS had not yet
+  recorded the game thread.
+- Writing `settings.jsonc` no longer overruns a buffer in the JSON writer.
 
 ## 0.9.0.8 pre-release
 

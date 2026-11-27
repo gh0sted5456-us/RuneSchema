@@ -243,16 +243,13 @@ int main()
         failed=Refused([&]{return Parse(duplicate,"DifferentFolderOwner","duplicate.json");});assert(failed);
     }
     assert(!PS::NativeDataFamilies::Find("Skills")&&!PS::NativeDataFamilies::Find("Difficulty")&&!PS::NativeDataFamilies::Find("Entitlements"));
-    // Skills enroll only behind the experimental setting; other families are unchanged by it.
+    // Skills enroll only while the skills loader is enabled; other families are unchanged by it.
     assert(!PS::NativeDataFamilies::Gated("Skills",false)&&PS::NativeDataFamilies::Gated("Skills",true)==&PS::NativeDataFamilies::Skills);
     assert(!PS::NativeDataFamilies::Gated("SkillPerks",true)&&PS::NativeDataFamilies::Gated("Trees",false)==PS::NativeDataFamilies::Find("Trees"));
     assert(std::string_view(PS::NativeDataFamilies::Skills.Subsystem)=="/Script/Dominion.SkillSubsystem"&&std::string_view(PS::NativeDataFamilies::Skills.DataClass)=="/Script/Dominion.SkillData");
-    // restoreRetiredSkills enrolls exactly the game's three retired skills; a mod manifest still cannot list game assets.
-    static_assert(PS::NativeDataFamilies::RetiredSkills.size()==3);
-    for(const std::string_view retired:PS::NativeDataFamilies::RetiredSkills){
-        assert(retired.starts_with("/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_"));
-        assert(!Detail::OwnedObjectPath(std::string(retired),"RetiredSkills")&&!Detail::OwnedObjectPath(std::string(retired),PS::NativeDataFamilies::RetiredSkillsOwner));
-    }
+    // Skills come only from mod-owned cooked paths; the game's own (retired) SkillData can never be declared by a mod.
+    assert(!Detail::OwnedObjectPath("/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Defence.SKILL_Defence","RetiredSkills"));
+    assert(Detail::OwnedObjectPath("/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence","RetiredSkills"));
     using Identity=PS::NativeDataFamilies::Identity;
     const std::vector<Identity> rows{{"b","second","AssetB","/Plugin/B.B",1},{"a","first","AssetA","/Plugin/A.A",0}};
     const auto ordered=PS::NativeDataFamilies::Order(rows);assert(ordered.size()==2&&ordered[0].SourceIndex==0&&ordered[1].SourceIndex==1);

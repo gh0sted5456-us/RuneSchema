@@ -42,6 +42,7 @@ namespace PS {
         bool registry = true;
         bool raw = true;
         bool recipes = true;
+        bool skills = true;
         bool spawns = true;
         bool strings = true;
         bool vendors = true;
@@ -198,12 +199,6 @@ namespace PS {
         bool advancedRuntime = false;
         bool colorCodeLoaderAnnotations = true;
         bool enableExperimentalDropScaling = false;
-        // Test copies only: enroll cooked SkillData declared in NativeRegistries.Skills into SkillSubsystem.
-        // Off keeps the long-standing refusal. Enrollment does not create skill records or menu entries by itself.
-        bool enableExperimentalSkillRegistry = false;
-        // Test copies only: enroll the game's own Defence, Herblore and Thieving SkillData into SkillSubsystem.
-        // Their saves keep the original PersistenceIDs. Use the same value on a host and its clients.
-        bool restoreRetiredSkills = false;
         LoadOrderSettings loadOrder{};
         LoaderActivationSettings loaders{};
         CombatFallbackSettings combatFallback{};

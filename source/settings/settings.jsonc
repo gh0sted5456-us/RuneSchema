@@ -28,10 +28,6 @@
   },
   "colorCodeLoaderAnnotations": true,
   "enableExperimentalDropScaling": false,
-  // Test copies only: enroll mod SkillData from NativeRegistries.Skills.
-  "enableExperimentalSkillRegistry": false,
-  // Test copies only: register the game's retired Defence, Herblore and Thieving skills.
-  "restoreRetiredSkills": false,
   "plugins": {
     "compatibilityNotices": "quiet"
   },
@@ -100,6 +96,7 @@
     "registry": true,
     "raw": true,
     "recipes": true,
+    "skills": true,
     "spawns": true,
     "strings": true,
     "vendors": true

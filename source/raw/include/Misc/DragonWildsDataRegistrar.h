@@ -14,6 +14,7 @@
 #include "Core/PersistencePruner.h"
 #include "Core/NetworkIdentitySync.h"
 #include "Core/NativeDataFamilies.h"
+#include "Core/SkillDefinitions.h"
 #include "SDK/WeakObjectHandle.h"
 
 namespace RC::Unreal {
@@ -110,6 +111,8 @@ namespace DragonWilds {
         // Enrolls one family's assets; returns how many identities were enrolled, or 0 after a logged rejection.
         std::size_t EnrollNativeFamily(const std::string& owner,const std::string& source,const std::string& laneName,
             const PS::NativeDataFamilies::Family& family,const std::vector<std::string>& paths);
+        // Checks a skills-loader declaration against its cooked asset and applies its MaxLevel override.
+        void PrepareDeclaredSkill(const PS::SkillDefinitions::Skill& skill);
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();
