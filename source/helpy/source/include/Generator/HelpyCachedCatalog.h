@@ -1,12 +1,15 @@
 #pragma once
 #include "Runtime/PluginRuntimeServices.h"
 #include "Generator/LazyCatalog.h"
+#include "Generator/HelpyRuntimePreferences.h"
+#include "Core/ItemVariants.h"
 #include "Core/CacheBundleItems.h"
 #include "Runtime/HostServices.h"
 #include "Core/BoundedLru.h"
 #include <optional>
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
 
 // UI requests wait only for this file worker. The native catalogue refreshes
 // independently and cannot hold up cached presentation or page navigation.
@@ -95,11 +98,14 @@ inline bool ReceiveCheck(const nlohmann::json& window){
         // row cost about 48 ms per 64-row slice at 4,000 visible rows on the UI thread. Order and dedup are unchanged.
         std::unordered_map<std::string,size_t> visible;
         if(job.Interactive){visible.reserve(state.Rows.size()+window["Rows"].size());for(size_t i=0;i<state.Rows.size();++i)visible.emplace(HelpyCacheSources::Lower(state.Rows[i].value("Path",std::string{})),i);}
+        // A folded search keeps one card per base item: a live variant of a group already shown is not added again.
+        const bool collapse=HelpyRuntimePreferences::CollapseVariants.load();std::unordered_set<std::string> groups;if(job.Interactive&&collapse)for(const auto& row:state.Rows)groups.insert(ItemVariants::Key(row));
         for(const auto& row:window["Rows"]){if(!row.is_object())continue;++job.Found;if(!match(row))continue;const auto path=row.value("Path",std::string{});if(path.empty())continue;
             if(!job.Interactive)continue;
             const auto key=HelpyCacheSources::Lower(path);
             const auto found=visible.find(key);
-            if(found==visible.end()){if(state.Rows.size()<4096){visible.emplace(key,state.Rows.size());state.Rows.push_back(row);changed=true;}}
+            if(found==visible.end()){if(collapse&&!groups.insert(ItemVariants::Key(row)).second)continue;
+                if(state.Rows.size()<4096){visible.emplace(key,state.Rows.size());state.Rows.push_back(row);changed=true;}}
             else if(row.value("Loaded",true)){auto& current=state.Rows[found->second];auto merged=ItemName::Merge(current,row);if(merged!=current){current=std::move(merged);changed=true;}}
         }
     }
@@ -131,7 +137,7 @@ inline void Pump(){
     if(Pending){
         const auto request=*Pending;
         if(!state.Pending||state.ActiveRequestId!=request.value("RequestId",uint64_t{})){Pending.reset();return;}
-        auto page=Files.Lookup(HelpySourceCache::Directory(false),HostServices::ModDirectory(),HelpySourceCache::Current,CacheBundleStore::Locale(),request.value("Query",std::string{}),request.value("Cursor",std::string{}),request.value("Limit",size_t(28)));
+        auto page=Files.Lookup(HelpySourceCache::Directory(false),HostServices::ModDirectory(),HelpySourceCache::Current,CacheBundleStore::Locale(),request.value("Query",std::string{}),request.value("Cursor",std::string{}),request.value("Limit",size_t(28)),false,HelpyRuntimePreferences::CollapseVariants.load());
         // Exhausting a saved catalogue with no matches is a live-search miss,
         // including when filtering required several local continuation pages.
         if(page&&page->at("Rows").empty()&&!page->value("HasMore",true)&&!request.value("Query",std::string{}).empty()

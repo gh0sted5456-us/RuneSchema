@@ -66,4 +66,22 @@ int main(){
         const CacheBundleItems::Index index(records);const auto rows=[&](const std::string& query){return index.Page(query,"",40)["Rows"].size();};
         assert(rows("sword")==2&&rows("sword -rusty")==1&&rows("sword OR bread")==3&&rows("-sword")==2&&rows("iron (sword OR axe) -tools")==1);
         assert(rows("\"iron sword\"")==1&&rows("\"sword axe\"")==0&&rows("__helpycat:Weapons -rusty")==1);}
+    // Dye and trim variants fold under their base item on a collapsed page; plain pages are unchanged.
+    {assert(ItemVariants::Base("Abyssal Whip (Dyed Black, Gold Trim)")=="Abyssal Whip"&&ItemVariants::Base("Bronze Sword (Silver Trim)")=="Bronze Sword");
+        assert(ItemVariants::Base("Letter (unsent)").empty()&&ItemVariants::Base("Abyssal Whip").empty()&&ItemVariants::Base("Sword (Gold Trim, Dyed Red, Silver Trim)").empty());
+        Json records=Json::array();const auto add=[&](const std::string& name,const std::string& path){records.push_back({{"Kind","items"},{"Path",path},{"Data",{{"Name",name},{"Path",path},{"Category","Weapons"}}}});};
+        add("Abyssal Whip","/Game/W/Whip.Whip");
+        for(const auto* colour:{"Black","Red","Blue"}){add(std::string("Abyssal Whip (Dyed ")+colour+")",std::string("/Dye/W/Whip_")+colour+".Whip_"+colour);
+            add(std::string("Abyssal Whip (Dyed ")+colour+", Gold Trim)",std::string("/Dye/W/WhipG_")+colour+".WhipG_"+colour);}
+        add("Abyssal Whip Blade","/Game/W/Blade.Blade");add("Bronze Sword (Silver Trim)","/Dye/S/Sword.Sword");
+        const CacheBundleItems::Index index(records);
+        assert(index.Page("whip","",40)["Rows"].size()==8&&index.Page("whip","",40,true)["Rows"].size()==2);
+        const auto folded=index.Page("whip","",40,true)["Rows"];
+        assert(folded[0]["Name"]=="Abyssal Whip"&&folded[0]["HelpyVariantCount"]==7&&folded[1]["Name"]=="Abyssal Whip Blade"&&!folded[1].contains("HelpyVariantCount"));
+        // A colour search still finds the group, shown by its first matching variant.
+        const auto red=index.Page("red","",40,true)["Rows"];assert(red.size()==1&&red[0]["Name"]=="Abyssal Whip (Dyed Red)"&&red[0]["HelpyVariantCount"]==7);
+        // A variant without its base still appears once; one-row pages never repeat a group.
+        std::vector<std::string> seen;std::string cursor;for(int guard=0;guard<10;++guard){auto page=index.Page("__helpycat:weapons",cursor,1,true);
+            for(const auto& row:page["Rows"])seen.push_back(row["Name"]);if(!page["HasMore"].get<bool>())break;cursor=page["NextCursor"];}
+        assert((seen==std::vector<std::string>{"Abyssal Whip","Abyssal Whip Blade","Bronze Sword (Silver Trim)"}));}
 }
