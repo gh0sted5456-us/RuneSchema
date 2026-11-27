@@ -69,7 +69,7 @@ namespace {
             const auto& path=static_cast<UECustom::FSoftObjectPtr*>(address)->ObjectID;
             const auto package=RC::to_string(path.GetLongPackageFName().ToString());
             const auto asset=RC::to_string(path.GetAssetFName().ToString());
-            if(path.SubPathString.GetCharArray().Num()>1)return false;
+            if(!path.SubPathString.IsEmpty())return false;
             if(package.empty()||package=="None"){value=nullptr;return true;}
             if(!package.starts_with('/')||asset.empty()||asset=="None")return false;
             value=package+"."+asset;return true;

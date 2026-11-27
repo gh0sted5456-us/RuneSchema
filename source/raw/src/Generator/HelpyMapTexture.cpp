@@ -333,7 +333,7 @@ namespace {
         }
         if((CastField<FSoftObjectProperty>(property)||CastField<FSoftClassProperty>(property))&&size==sizeof(UECustom::FSoftObjectPtr)) {
             const auto& soft=*static_cast<UECustom::FSoftObjectPtr*>(address);const auto package=to_string(soft.ObjectID.GetLongPackageFName().ToString()),asset=to_string(soft.ObjectID.GetAssetFName().ToString());
-            if(package.starts_with('/')&&!asset.empty()&&asset!="None"&&soft.ObjectID.SubPathString.GetCharArray().Num()<=1) {
+            if(package.starts_with('/')&&!asset.empty()&&asset!="None"&&soft.ObjectID.SubPathString.IsEmpty()) {
                 const auto path=package+"."+asset;const auto normalized=PS::AssetAliases::Resolve(ActorHelper::NormalizeObjectPath(RC::to_generic_string(path)));
                 auto* linked=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false);if(!linked)linked=ActorHelper::ResolveObject(normalized);
                 if(linked)return ResolveDrawableObject(linked,depth+1,visited,next+"=>"+path);

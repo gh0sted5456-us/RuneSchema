@@ -183,7 +183,7 @@ namespace {
             bounded(items,128);
             for(int j=0;j<items->Num();++j) {
                 const auto& path=reinterpret_cast<UECustom::FSoftObjectPtr*>(items->GetData())[j].ObjectID;
-                if(path.SubPathString.GetCharArray().Num()>1)
+                if(!path.SubPathString.IsEmpty())
                     throw std::runtime_error("Native shop refresh: recipe subobject path unsupported");
                 auto* recipe=ActorHelper::ResolveObject(path.GetLongPackageFName().ToString()+TEXT(".")+path.GetAssetFName().ToString());
                 if(!recipe || !recipe->IsA(recipeClass))throw std::runtime_error("Native shop refresh: recipe unavailable");

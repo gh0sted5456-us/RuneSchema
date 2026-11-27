@@ -48,7 +48,7 @@ namespace {
             if(soft->GetElementSize()!=sizeof(UECustom::FSoftObjectPtr))return false;
             const auto& path=soft->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(actor)->ObjectID;
             const UECustom::FSoftObjectPath expected(RC::to_generic_string(record.Building));
-            return path.SubPathString.GetCharArray().Num()<=1&&path.AssetPath.GetPackageName()==expected.AssetPath.GetPackageName()
+            return path.SubPathString.IsEmpty()&&path.AssetPath.GetPackageName()==expected.AssetPath.GetPackageName()
                 &&path.AssetPath.GetAssetName()==expected.AssetPath.GetAssetName();
         }
         return false;

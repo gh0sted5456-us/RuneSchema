@@ -1966,12 +1966,8 @@ namespace DragonWilds {
                 const auto asset = RC::to_string(objectId.GetAssetFName().ToString());
                 if (package.empty() || package == "None" || asset.empty() || asset == "None") return;
                 std::string target = package + "." + asset;
-                const auto& chars = objectId.SubPathString.GetCharArray();
-                if (chars.Num() > 1 && chars.GetData())
-                {
-                    const auto sub = RC::to_string(RC::StringType(chars.GetData(), chars.Num() - 1));
-                    if (!sub.empty()) target += ":" + sub;
-                }
+                // UE 5.6 stores the sub path as UTF-8; decode it by engine encoding.
+                if (const auto sub = objectId.SubPathString.ToUtf8(); !sub.empty()) target += ":" + sub;
                 const bool isClass = CastField<FSoftClassProperty>(property) != nullptr;
                 const auto kind = isStructuralPath(path) ? ExternalReferenceKind::Structural
                                                           : ExternalReferenceKind::SoftReference;

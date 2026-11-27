@@ -3,7 +3,7 @@ bool SameJournalPath(const UECustom::FSoftObjectPath& path,UObject* entry) {
     const UECustom::FSoftObjectPath expected(entry->GetPathName());
     return path.GetLongPackageFName()==expected.GetLongPackageFName()
         && path.GetAssetFName()==expected.GetAssetFName()
-        && RC::StringType(*path.SubPathString)==RC::StringType(*expected.SubPathString);
+        && path.SubPathString.ToString()==expected.SubPathString.ToString();
 }
 struct JournalFieldCopy {
     FProperty* property;

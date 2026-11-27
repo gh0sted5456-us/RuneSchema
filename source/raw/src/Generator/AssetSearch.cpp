@@ -108,7 +108,7 @@ json Value(FProperty* p,void* container,int size,bool references=true) {
         const auto& path=static_cast<UECustom::FSoftObjectPtr*>(address)->ObjectID;
         const auto package=to_string(path.GetLongPackageFName().ToString());
         const auto asset=to_string(path.GetAssetFName().ToString());
-        if(package.starts_with('/') && path.SubPathString.GetCharArray().Num()<=1)
+        if(package.starts_with('/') && path.SubPathString.IsEmpty())
             return {{"AssetPathName",package+"."+asset},{"SubPathString",""}};
     }
     if(references && p->GetElementSize()==sizeof(UObject*)) {
@@ -163,7 +163,7 @@ std::string IconReferenceValue(FProperty* p,void* container,int containerSize,in
     if((CastField<FSoftObjectProperty>(p)||CastField<FSoftClassProperty>(p))&&size==sizeof(UECustom::FSoftObjectPtr)) {
         const auto& path=static_cast<UECustom::FSoftObjectPtr*>(address)->ObjectID;
         const auto package=to_string(path.GetLongPackageFName().ToString()),asset=to_string(path.GetAssetFName().ToString());
-        if(package.starts_with('/')&&!asset.empty()&&asset!="None"&&path.SubPathString.GetCharArray().Num()<=1)return package+"."+asset;
+        if(package.starts_with('/')&&!asset.empty()&&asset!="None"&&path.SubPathString.IsEmpty())return package+"."+asset;
     }
     if(auto* objectProperty=CastField<FObjectPropertyBase>(p)) {
         if(auto* linked=objectProperty->GetObjectPropertyValue(address))return to_string(linked->GetPathName());
