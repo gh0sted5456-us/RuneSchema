@@ -25,6 +25,23 @@ has("SkillData objects: 3");has("Retired SkillData /Game/Skills/DeprecatedSkills
 has("NetId 2 -> SkillData /Fishing/DA_Fishing.DA_Fishing id=fish");has("SkillOrderData /Game/UI/DA_SkillOrder: [3,16]");has("SkillPerkSubsystem: not found yet")
 has("(test): 2 records, XPBatches=0, modifiers=1");has("[1] XP=1014415 SkillData /Game/Skills/DA_Attack");has("SkillArray_RemoveAfterCert: 1")
 local _,repeats=all:gsub("SkillComponent BP_Components_Skill_C",""); assert(repeats==1,"an unchanged component is logged once")
+-- Combat-event finder: matching native functions and every function of a matching Blueprint class are hooked.
+local hooks={}
+RegisterHook=function(path,fn) hooks[path]=fn end
+local function fname(n) return {GetFName=function() return {ToString=function() return n end} end} end
+local function class(path,functions) return object(path,{ForEachFunction=function(_,cb) for _,n in ipairs(functions) do cb(fname(n)) end end}) end
+local combat=class("Class /Script/Dominion.CombatComponent",{"OnBlockSuccess","Tick","Server_ParryAttack"})
+local other=class("Class /Script/Engine.Actor",{"BlockInput"})
+local ability=class("BlueprintGeneratedClass /Game/Abilities/GA_Block.GA_Block_C",{"K2_ActivateAbility"})
+local previousFind=FindAllOf
+FindAllOf=function(name) if name=="Class" then return {combat,other} elseif name=="BlueprintGeneratedClass" then return {ability} end return previousFind(name) end
+Probe.WatchCombatFunctions()
+assert(hooks["/Script/Dominion.CombatComponent:OnBlockSuccess"] and hooks["/Script/Dominion.CombatComponent:Server_ParryAttack"],"matching native functions are watched")
+assert(not hooks["/Script/Dominion.CombatComponent:Tick"] and not hooks["/Script/Engine.Actor:BlockInput"],"other functions and engine classes are not watched")
+assert(hooks["/Game/Abilities/GA_Block.GA_Block_C:K2_ActivateAbility"],"every function of a block ability is watched")
+hooks["/Script/Dominion.CombatComponent:OnBlockSuccess"]({get=function() return combat end})
+all=table.concat(printed)
+has("Called /Script/Dominion.CombatComponent:OnBlockSuccess on Class /Script/Dominion.CombatComponent (#1)");has("Combat-event finder: watching 3 functions")
 assert(writes==0,"the probe must not write to game objects")
 print("SkillProbe: registry, menu order, records and read-only behaviour passed")
 io.stdout:write(printed[#printed])

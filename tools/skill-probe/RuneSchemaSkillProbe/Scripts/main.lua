@@ -113,6 +113,51 @@ function Probe.Components(reason)
     for _, component in ipairs(safe(function() return FindAllOf("SkillComponent") end, nil) or {}) do Probe.Component(component, reason) end
 end
 
+-- Combat-event finder: list game functions about blocking, parrying or XP, hook them read-only and log each call.
+-- The Skills loader needs the one that fires on a successful block to award Defence XP.
+local Watched = {}
+local WatchPattern = { "Block", "Parry", "Guard", "Deflect", "Xp", "XP" }
+local WatchLimit = 150
+local function watchedName(name)
+    for _, word in ipairs(WatchPattern) do if name:find(word, 1, true) then return true end end
+    return false
+end
+function Probe.WatchCombatFunctions()
+    local listed = 0
+    local classes = {}
+    -- Native game classes: watch matching function names. Blueprint classes (abilities such as a block ability):
+    -- watch every function of a class whose own name matches.
+    for _, class in ipairs(safe(function() return FindAllOf("Class") end, nil) or {}) do
+        local path = full(class):match("^Class (.+)$")
+        if path and path:find("^/Script/Dominion%.") then classes[#classes + 1] = { class, path, false } end
+    end
+    for _, class in ipairs(safe(function() return FindAllOf("BlueprintGeneratedClass") end, nil) or {}) do
+        local path = full(class):match("^BlueprintGeneratedClass (.+)$")
+        if path and watchedName(path:match("[^/.]+$") or "") then classes[#classes + 1] = { class, path, true } end
+    end
+    for _, entry in ipairs(classes) do
+        local class, classPath, wholeClass = entry[1], entry[2], entry[3]
+        do
+            pcall(function() class:ForEachFunction(function(fn)
+                local name = safe(function() return fn:GetFName():ToString() end, "")
+                local path = classPath .. ":" .. name
+                if listed < WatchLimit and not Watched[path] and (wholeClass or watchedName(name)) then
+                    Watched[path] = 0
+                    listed = listed + 1
+                    local ok = pcall(RegisterHook, path, function(self)
+                        Watched[path] = Watched[path] + 1
+                        if Watched[path] <= 20 then
+                            log(string.format("Called %s on %s (#%d)", path, full(safe(function() return self:get() end)), Watched[path]))
+                        end
+                    end)
+                    log(string.format("Watching %s%s", path, ok and "" or " (hook refused)"))
+                end
+            end) end)
+        end
+    end
+    log(string.format("Combat-event finder: watching %d functions (limit %d)", listed, WatchLimit))
+end
+
 function Probe.Install()
     log("read-only probe loaded; logs SkillData, subsystems, menu order and every character's skill records")
     pcall(NotifyOnNewObject, "/Script/Dominion.SkillComponent", function(component)
@@ -128,6 +173,8 @@ function Probe.Install()
         passes = passes + 1
         pcall(ExecuteInGameThread, function()
             if passes == 1 or passes % 6 == 0 then Probe.Registry(); Probe.Retired() end
+            -- Game classes are all loaded by the main menu; install the finder once.
+            if passes == 3 then Probe.WatchCombatFunctions() end
             Probe.Components("periodic")
         end)
         return passes >= 360 -- stop after an hour
