@@ -228,7 +228,10 @@ private:
         const auto plan=NetworkPlan(reinterpret_cast<uintptr_t>(quest),slots,oldId);
         Stage idStage(ids,subsystem),nameStage(names,subsystem),assetStage(assets,subsystem),reverseStage(reverse,subsystem),arrayStage(array,subsystem);
         StringEntry(ids,idStage.Data,persistence,quest);
-        StringEntry(names,nameStage.Data,persistence,quest);StringEntry(names,nameStage.Data,internal,quest);
+        // SkillSubsystem keys InternalNameToDataMap by internal name only (12 native skills, 12 entries); match it.
+        // Quests and other families keep their persistence-ID alias.
+        if(family!=&PS::NativeDataFamilies::Skills)StringEntry(names,nameStage.Data,persistence,quest);
+        StringEntry(names,nameStage.Data,internal,quest);
         StringEntry(assets,assetStage.Data,asset,quest);
         if(plan.Append) {
             UECustom::FScriptArrayHelper stagedArray(static_cast<FScriptArray*>(arrayStage.Data),array);
