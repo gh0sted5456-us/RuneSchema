@@ -776,11 +776,14 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
         Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal
         & (Join-Path $BuildRoot 'build/package-runtime.ps1') -SourceArchive $zip -DestinationArchive $zip -RepositoryRoot $BuildRoot
-        foreach ($platform in @('Steam','GamePass')) {
-            $vortexArchive=Join-Path $DistRoot "$Name-Vortex-$platform.zip"
-            if(Test-Path -LiteralPath $vortexArchive){Remove-Item -LiteralPath $vortexArchive}
-            & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Platform $platform
+        # One Vortex archive covers Steam and Game Pass through its FOMOD step.
+        foreach ($retired in @("$Name-Vortex-Steam.zip","$Name-Vortex-GamePass.zip")) {
+            $retiredPath=Join-Path $DistRoot $retired
+            if(Test-Path -LiteralPath $retiredPath){Remove-Item -LiteralPath $retiredPath}
         }
+        $vortexArchive=Join-Path $DistRoot "$Name-Vortex.zip"
+        if(Test-Path -LiteralPath $vortexArchive){Remove-Item -LiteralPath $vortexArchive}
+        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version
         Write-Host "Created $zip" -ForegroundColor Green
     }
 

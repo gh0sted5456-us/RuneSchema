@@ -9,17 +9,22 @@ promote_to: VORTEX-INSTALLATION.md
 
 # RuneSchema and Vortex
 
-Development builds produce separate Vortex layouts for Steam/Win64 and Game
-Pass/WinGDK. They contain the same framework and do not replace UE4SS.
+Development builds produce one Vortex archive for Steam and Game Pass. It
+contains the framework and does not replace UE4SS.
 
 1. Close Dragonwilds and stop its server before deployment.
 2. Install the appropriate UE4SS build separately.
-3. Choose the RuneSchema Vortex archive for that installation.
-4. Install and deploy with Vortex 1.14 or newer. Explicit copy instructions use
-   the game-root Engine Injector mod type.
-5. Verify `main.dll` is under
+3. Install `RuneSchema-<version>-Vortex.zip` with Vortex 1.14 or newer.
+4. When the installer asks, choose the store your game came from: **Steam**
+   installs to `Binaries/Win64`, **Game Pass** to `Binaries/WinGDK`. The
+   archive's override file sets the game-root Engine Injector mod type, so the
+   chosen path is relative to the game folder.
+5. Deploy, then verify `main.dll` is under
    `RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/dlls`, or the corresponding
    `WinGDK` path on Game Pass. Enable `RuneSchema : 1` in UE4SS's `Mods/mods.txt`.
+
+The installer does not detect the store. If you picked the wrong one, reinstall
+the mod in Vortex and choose again.
 
 The only ordinary PAK-folder addition is
 `RSDragonwilds/Content/Paks/~mods/RuneSchema-README.txt`. It explains where the
@@ -65,14 +70,16 @@ complete plugin. Do not delete a random member of its triplet.
 
 ## Build the archives
 
-The normal build adds `RuneSchema-<version>-Vortex-Steam.zip` and
-`RuneSchema-<version>-Vortex-GamePass.zip`. For an existing clean payload:
+The normal build adds `RuneSchema-<version>-Vortex.zip`. It replaces the
+earlier separate Steam and Game Pass archives. For an existing clean payload:
 
 ```powershell
 ./build/package-vortex.ps1 -RuneSchemaRoot ./dist/clean/RuneSchema `
-  -OutputPath ./dist/RuneSchema-Vortex-Steam.zip -Platform Steam
+  -OutputPath ./dist/RuneSchema-Vortex.zip -Version 0.9.0.8
 ```
 
-Use `GamePass` for WinGDK. The packager rejects runtime/user data, nonempty mod
+The archive holds a FOMOD (`fomod/ModuleConfig.xml`) with a Steam/Game Pass
+choice, and an override file that only sets the mod type. Vortex merges the two
+and applies the mod type after the FOMOD runs. The packager rejects runtime/user data, nonempty mod
 folders, reparse entries and incomplete containers. It leaves the input intact.
 The standalone Helpy executable remains an optional separate artifact.
