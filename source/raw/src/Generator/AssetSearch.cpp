@@ -556,7 +556,6 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     // Same boolean syntax as Helpy (OR, NOT/-, parentheses, "phrases"); terms fold exactly like the candidate text.
     queryTokens=ItemSearchExpression::Expression::Parse(searchQuery,[](std::string word){return AssetTemplate::Fold(std::move(word));});
     const auto matchesFolded=[&](std::string_view text){return queryTokens.Matches(text);};
-    const auto matchesTokens=[&](std::string candidate){return queryTokens.Empty()||matchesFolded(AssetTemplate::Fold(std::move(candidate)));};
     auto* itemType=Class("assets");if(!itemType)throw std::runtime_error("ItemData class is not ready.");
     const auto objectCount=FUObjectArray::GetNumElements();
     if(objectCount<0||objectCount>4'000'000)throw std::runtime_error("Global object roster exceeds the safe catalog bound.");
@@ -613,6 +612,10 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     const auto& priorityPaths=mountedFirst?noPriority:PriorityItemPaths();
     const std::unordered_set<std::string> prioritySet(priorityPaths.begin(),priorityPaths.end());
     static std::string indexedScope;static std::vector<WeakObjectHandle> indexedItems;
+    // Each indexed item's search row, worked out on first use and kept for the scope. The scope already covers the
+    // content generation, catalogue key and provenance revision, so path, names, tags, category and source hold.
+    struct LoadedHint {std::string Path,Internal,Name,Tags,Category,FoldedCategory,Search;ItemSource::Info Source;};
+    static std::vector<std::optional<LoadedHint>> indexedHints;
     static std::unordered_map<std::string,WeakObjectHandle> indexedPaths;
     static std::chrono::steady_clock::time_point nextLoadedRefresh{};
     const bool useClassIndex=classIndex&&FUObjectHashTables::IsAvailable();
@@ -637,7 +640,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
             }
             if(!unchanged){
                 indexedRaw.clear();indexedRaw.reserve(static_cast<std::size_t>(items.Num()));for(auto* item:items)indexedRaw.push_back(item);
-                indexedItems.clear();indexedItems.reserve(items.Num());indexedPaths.clear();
+                indexedItems.clear();indexedItems.reserve(items.Num());indexedPaths.clear();indexedHints.clear();
                 for(auto* item:items)if(Usable(item)){indexedItems.emplace_back(item);indexedPaths.emplace(to_string(item->GetPathName()),indexedItems.back());}
             }
             indexedScope=scope;
@@ -694,15 +697,28 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         if(!Usable(object)||!object->IsA(itemType))continue;
         const auto path=to_string(object->GetPathName());if(path.empty())continue;
         if(segment==1&&prioritySet.contains(path))continue;
-        const auto internal=CheapText(object,"InternalName");const auto name=CachedItemName(object);const auto tags=ItemTags(object);const auto broadCategory=HelpyBroadItemCategory(object,path,name,internal,tags);
-        if(!categoryFilter.empty()&&AssetTemplate::Fold(broadCategory)!=categoryFilter)continue;
-        if(!queryTokens.Empty()&&!matchesTokens(path+" "+internal+" "+name+" "+tags+" "+broadCategory+" "+to_string(object->GetClassPrivate()->GetName())))continue;
-        const auto provenance=AssetProvenance::Lookup(object);const auto declared=AssetMetadata::Lookup(object);
-        const bool runtimeClone=provenance.is_object()&&provenance.value("Confirmed",false);
-        auto source=ItemSource::Describe(path,sourcePlan,nativePlugins,
-            runtimeClone?provenance.value("CreatingMod",std::string{}):std::string{},
-            declared.modded.value_or(false)||runtimeClone,!runtimeClone&&AssetMetadata::IsManaged(object),AssetMetadata::Owner(object));
-        if((source.Group==ItemSource::Kind::Vanilla||source.Group==ItemSource::Kind::Expansion)&&!object->HasAnyFlags(RF_WasLoaded))source.Group=ItemSource::Kind::Unknown;
+        const auto describe=[&](LoadedHint& hint){
+            hint.Path=path;hint.Internal=CheapText(object,"InternalName");hint.Name=CachedItemName(object);hint.Tags=ItemTags(object);
+            hint.Category=HelpyBroadItemCategory(object,path,hint.Name,hint.Internal,hint.Tags);hint.FoldedCategory=AssetTemplate::Fold(hint.Category);
+            hint.Search=AssetTemplate::Fold(path+" "+hint.Internal+" "+hint.Name+" "+hint.Tags+" "+hint.Category+" "+to_string(object->GetClassPrivate()->GetName()));
+            const auto provenance=AssetProvenance::Lookup(object);const auto declared=AssetMetadata::Lookup(object);
+            const bool runtimeClone=provenance.is_object()&&provenance.value("Confirmed",false);
+            hint.Source=ItemSource::Describe(path,sourcePlan,nativePlugins,
+                runtimeClone?provenance.value("CreatingMod",std::string{}):std::string{},
+                declared.modded.value_or(false)||runtimeClone,!runtimeClone&&AssetMetadata::IsManaged(object),AssetMetadata::Owner(object));
+            if((hint.Source.Group==ItemSource::Kind::Vanilla||hint.Source.Group==ItemSource::Kind::Expansion)&&!object->HasAnyFlags(RF_WasLoaded))hint.Source.Group=ItemSource::Kind::Unknown;
+        };
+        LoadedHint computed;const LoadedHint* hint=&computed;
+        if(segment==1&&useClassIndex){
+            if(indexedHints.size()!=indexedItems.size())indexedHints.assign(indexedItems.size(),std::nullopt);
+            auto& slot=indexedHints[localIndex];
+            if(!slot||slot->Path!=path){slot.emplace();describe(*slot);}
+            hint=&*slot;
+        }else describe(computed);
+        const auto& internal=hint->Internal;const auto& name=hint->Name;const auto& tags=hint->Tags;const auto& broadCategory=hint->Category;
+        if(!categoryFilter.empty()&&hint->FoldedCategory!=categoryFilter)continue;
+        if(!queryTokens.Empty()&&!matchesFolded(hint->Search))continue;
+        const auto& source=hint->Source;
         if(!ItemSource::Matches(sourceFilter,source,providerFilter)||!ItemFamily::Matches(familyFilter,name))continue;
         // Reuse this slice's source decision: copying the full mount/owner
         // census again for every schema clone made large mod lists expensive.
