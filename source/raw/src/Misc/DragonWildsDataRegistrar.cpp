@@ -1351,6 +1351,8 @@ namespace DragonWilds {
     {
             const auto reportKey="cooked-family:"+source+":"+laneName;
             try{
+                // Before UE4SS records the game thread, only the startup thread that ran Initialize() may enroll.
+                if(!RC::Unreal::IsGameThreadInitialized()&&GetCurrentThreadId()!=m_registrationThread)throw std::runtime_error("Native family enrollment must run on the registrar startup thread");
                 auto* dataType=ActorHelper::ResolveClass(PS::ToWideSafe(family.DataClass));
                 auto* subsystemType=ActorHelper::ResolveClass(PS::ToWideSafe(family.Subsystem));
                 if(!dataType||!subsystemType)throw std::runtime_error("Native data family classes are unavailable");
