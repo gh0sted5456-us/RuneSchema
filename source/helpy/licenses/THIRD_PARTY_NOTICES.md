@@ -20,7 +20,7 @@ RuneSchema-specific historical additions were licensed by Okaetsu.
 
 - Upstream: https://github.com/UE4SS-RE/RE-UE4SS
 - Role: runtime host and C++ build dependency.
-- Current CMake default pin: `f6d5f9425a31f3e3a4fd185b40148f5aa4d81a44`.
+- Current CMake default pin: `30afe5fff94a94c2313e220b2002059a080da9a0` (v4.0.0).
 - Notice at that pin: Copyright (c) 2022 Narknon.
 - Root license: MIT; complete text in `licenses/UE4SS-MIT.txt`.
 - Verified license blob: `eee4c931619e9ae3ccf4cd4514732653939dffbc`.

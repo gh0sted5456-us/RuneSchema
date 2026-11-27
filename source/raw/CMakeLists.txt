@@ -33,7 +33,7 @@ endif()
 
 include(FetchContent)
 
-set(RUNESCHEMA_UE4SS_TAG "f6d5f9425a31f3e3a4fd185b40148f5aa4d81a44"
+set(RUNESCHEMA_UE4SS_TAG "30afe5fff94a94c2313e220b2002059a080da9a0"
     CACHE STRING "Reproducible RE-UE4SS compile SDK; not a runtime build-number restriction")
 FetchContent_Declare(
     UE4SS
@@ -46,6 +46,9 @@ FetchContent_Declare(
         "url.https://github.com/.insteadOf=ssh://git@github.com/"
     GIT_SUBMODULES_RECURSE TRUE
     # Pin the compile dependency for reproducibility, not the installed host.
+    # The pin is also the minimum host: a v4.0.0 build imports exports that
+    # UE4SS 3.0.1 lacks (FString move construction/assignment and
+    # GetObjectHashTablePointerHashAlgorithm), so 3.0.1 hosts cannot load it.
     # Newer hosts may run this binary while retaining its required native ABI.
     # Future breaking C++ ABI changes require a compatible build; no timestamp,
     # version equality check, or maximum host build gates runtime startup.

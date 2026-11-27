@@ -42,11 +42,7 @@ inline Relation Compare(const Identity& installed,std::string_view pin,std::stri
     if(pin.starts_with(installed.Commit)&&installed.Commit.size()>=7)return Relation::Pinned;
     const auto version=VersionSeries(installed.Version),expected=VersionSeries(pinnedVersion);
     if(version&&expected&&*version!=*expected)return *version<*expected?Relation::Older:Relation::Newer;
-    // GitHub compare verified these upstream revisions relative to this pin.
-    if(pin.starts_with("f6d5f942")) {
-        if(installed.Commit.starts_with("d935b5b"))return Relation::Older;
-        if(installed.Commit.starts_with("1ba38db"))return Relation::Newer;
-    }
+    // Same version series, different commit: upstream order is not known offline.
     return Relation::Unknown;
 }
 }

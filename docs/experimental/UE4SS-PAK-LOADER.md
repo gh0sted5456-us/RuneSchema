@@ -6,7 +6,7 @@ promote_to: modders/UE4SS-PAK-LOADER.md
 # RuneSchema Pak Loader
 
 !!! info "Experimental · Dragonwilds Steam"
-    Built against UE4SS `f6d5f9425a31f3e3a4fd185b40148f5aa4d81a44`.
+    Built against UE4SS v4.0.0 `30afe5fff94a94c2313e220b2002059a080da9a0`.
     Game Pass and dedicated server support are unverified.
 
 [Download the Steam author kit](https://github.com/gh0sted5456-us/RuneSchema/releases/download/0.8.1.0-pre.20261114.3/RuneSchema-PakLoader-Steam-CL260223.zip)

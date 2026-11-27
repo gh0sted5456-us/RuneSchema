@@ -91,7 +91,7 @@ The character editor follows junctions and symlinks on its save-copy,
 import, and export folders. RuneSchema checks nested profile paths against
 the resolved folder and still exports a separate verified copy.
 
-A startup log showing UE4SS `f6d5f942` already matches the pinned compile SDK.
+A startup log showing UE4SS v4.0.0 `30afe5f` already matches the pinned compile SDK.
 `DID-NOT-START` followed by a redirected-path error concerns data-path setup;
 changing the UE4SS version does not address that failure.
 

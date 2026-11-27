@@ -163,6 +163,12 @@ symbols and ABI. A future breaking ABI change can require a rebuilt RuneSchema,
 so compatibility with every future UE4SS binary cannot be guaranteed. RuneSchema
 updates do not replace or modify `UE4SS.dll`.
 
+Experimental builds made after the UE4SS v4.0.0 SDK update need UE4SS v4.0.0 or
+newer. They import native exports that UE4SS 3.0.1 does not provide, so a 3.0.1
+host cannot load `main.dll` and RuneSchema cannot log a startup summary. Earlier
+RuneSchema packages built against 3.0.1 find every UE4SS export they import in
+v4.0.0; in-game testing of that combination is still pending.
+
 ## Update an existing installation
 
 1. Close Dragonwilds.
