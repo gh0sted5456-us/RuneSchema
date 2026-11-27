@@ -9,6 +9,25 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
 
 <span id="pending-changelog"></span>
 
+## 0.9.0.9-alpha.1 test build (not published)
+
+Built against UE4SS v4.0.0. Not yet tested in game.
+
+**For players**
+
+- Needs UE4SS v4.0.0 or newer. UE4SS 3.0.1 cannot load this build. See
+  [UE4SS build identity and compatibility](INSTALLATION.md#ue4ss-build-identity-and-compatibility).
+- One Vortex archive replaces the separate Steam and Game Pass downloads. Its
+  installer asks for your store, then Windows or Linux/Proton. See
+  [RuneSchema and Vortex](VORTEX-INSTALLATION.md).
+- The Linux/Proton choice installs uncompressed DLLs, now including Helpy's
+  DLLs, which the Wine variant previously left compressed.
+
+**For mod authors**
+
+- Soft object paths with a sub path (`Package.Asset:SubObject`) are read and
+  written in the engine's UTF-8 form, which Dragonwilds uses.
+
 ## 0.9.0.8 pre-release
 
 [Downloads and verification limits](../RELEASE-0.9.0.8.md). This includes the
