@@ -64,6 +64,26 @@ function Probe.Registry()
     end
 end
 
+-- Why a skill is retired: soft-delete flag, migration target, perks and XP hooks it still carries.
+local function describeRetirement(skill)
+    local migration = safe(function() return skill.MigrationDataAsset end)
+    local damage = safe(function() return skill.DamageXPEvent end)
+    return string.format("bSoftDeleted=%s MigrationDataAsset=%s MinorPerkConfigs=%d DamageXPEvent=%s TrimmedCapeRecipe=%s",
+        tostring(safe(function() return skill.bSoftDeleted end, "?")),
+        valid(migration) and full(migration) or "<none>",
+        count(safe(function() return skill.MinorPerkConfigs end)),
+        damage ~= nil and text(safe(function() return damage.RowName end, damage)) or "<none>",
+        valid(safe(function() return skill.TrimmedCapeRecipe end)) and full(skill.TrimmedCapeRecipe) or "<none>")
+end
+
+function Probe.Retired()
+    for _, skill in ipairs(safe(function() return FindAllOf("SkillData") end, nil) or {}) do
+        local isRetired = safe(function() return skill.bSoftDeleted end, false) or valid(safe(function() return skill.MigrationDataAsset end))
+            or full(skill):find("/DeprecatedSkills/", 1, true) ~= nil
+        if isRetired then log("Retired " .. describeSkill(skill) .. " " .. describeRetirement(skill)) end
+    end
+end
+
 -- The character's records: order, XP and which SkillData each points at.
 function Probe.Component(component, reason)
     if not valid(component) then return end
@@ -107,7 +127,7 @@ function Probe.Install()
     pcall(LoopAsync, 10000, function()
         passes = passes + 1
         pcall(ExecuteInGameThread, function()
-            if passes == 1 or passes % 6 == 0 then Probe.Registry() end
+            if passes == 1 or passes % 6 == 0 then Probe.Registry(); Probe.Retired() end
             Probe.Components("periodic")
         end)
         return passes >= 360 -- stop after an hour
