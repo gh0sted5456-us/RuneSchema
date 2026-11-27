@@ -116,7 +116,7 @@ inline void RebuildRandomSeen(State& state) {
     for(const auto& row:state.Rows){const auto identity=RandomIdentity(row);if(!identity.empty())state.RandomSeen.insert(identity);}
 }
 inline const char* BrowseMode(int category){return category==0?"Alphabetical":"Search";}
-inline std::string CacheKey(const State& state,int category){return std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+":"+(category==0&&state.Query.empty()?"@alphabetical":state.Query);}
+inline std::string CacheKey(const State& state,int category){return std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&state.Query.empty()?"@alphabetical":state.Query);}
 inline void SaveCache(int category) {
     auto& state=For(category);if(state.Refreshing||!state.Started||!state.RuntimeGeneration||!state.LastError.empty()
         ||(state.Rows.empty()&&(state.HasMore||state.Pending))||state.Rows.size()>MaxRowsPerQuery)return;
@@ -130,7 +130,7 @@ inline void SaveCache(int category) {
     state.Cache[key]={state.Rows,state.NextCursor,state.HasMore,state.RuntimeGeneration,++state.CacheClock,state.Coverage,state.CachePreview,state.CheckingChanges};
 }
 inline bool RestoreCache(int category,const std::string& query,uint64_t generation) {
-    auto& state=For(category);const auto key=std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+":"+(category==0&&query.empty()?std::string("@alphabetical"):query);
+    auto& state=For(category);const auto key=std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&query.empty()?std::string("@alphabetical"):query);
     const auto found=state.Cache.find(key);if(found==state.Cache.end()||found->second.Generation!=generation)return false;
     found->second.LastUsed=++state.CacheClock;
     state.Query=query;state.Rows=found->second.Rows;state.RowsRevision=++RowsClock;state.NextCursor=found->second.NextCursor;state.HasMore=found->second.HasMore;

@@ -243,6 +243,10 @@ int main()
         failed=Refused([&]{return Parse(duplicate,"DifferentFolderOwner","duplicate.json");});assert(failed);
     }
     assert(!PS::NativeDataFamilies::Find("Skills")&&!PS::NativeDataFamilies::Find("Difficulty")&&!PS::NativeDataFamilies::Find("Entitlements"));
+    // Skills enroll only behind the experimental setting; other families are unchanged by it.
+    assert(!PS::NativeDataFamilies::Gated("Skills",false)&&PS::NativeDataFamilies::Gated("Skills",true)==&PS::NativeDataFamilies::Skills);
+    assert(!PS::NativeDataFamilies::Gated("SkillPerks",true)&&PS::NativeDataFamilies::Gated("Trees",false)==PS::NativeDataFamilies::Find("Trees"));
+    assert(std::string_view(PS::NativeDataFamilies::Skills.Subsystem)=="/Script/Dominion.SkillSubsystem"&&std::string_view(PS::NativeDataFamilies::Skills.DataClass)=="/Script/Dominion.SkillData");
     using Identity=PS::NativeDataFamilies::Identity;
     const std::vector<Identity> rows{{"b","second","AssetB","/Plugin/B.B",1},{"a","first","AssetA","/Plugin/A.A",0}};
     const auto ordered=PS::NativeDataFamilies::Order(rows);assert(ordered.size()==2&&ordered[0].SourceIndex==0&&ordered[1].SourceIndex==1);

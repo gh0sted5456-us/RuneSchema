@@ -72,7 +72,7 @@ struct Theme {
     float navigationItemHeight{36.0f},navigationIconSize{17.0f},loadingSpinnerRadius{13.0f},loadingSpinnerThickness{2.4f},tooltipDelay{0.35f};
     int overscanRows{4};
     int itemGridColumns{ItemBayLayout::DefaultColumns},itemGridRows{ItemBayLayout::DefaultRows};
-    bool itemGridFitRows{true},itemShowPlaceholders{false};
+    bool itemGridFitRows{true},itemShowPlaceholders{false},itemShowVariants{false};
     int itemPageSize{ItemPaging::DefaultSize};
     int runtimeTimeUnit{0}; // Automatic, ms, seconds, minutes.
     int helpyFpsLimit{60},fpsRefreshMs{1000};
@@ -349,7 +349,7 @@ inline nlohmann::json DocumentFrom(const Theme& t,int iconCacheMB) {
         {"version",21},{"autoReload",t.autoReload},{"windowOpacity",t.windowOpacity},
         {"workspaces",{{"authoring",t.workspaces.Authoring},{"tools",t.workspaces.Tools},{"liveLog",t.workspaces.LiveLog},{"saveEditor",t.workspaces.SaveEditor},{"serverTools",t.workspaces.ServerTools},{"journal",t.workspaces.Journal},{"clone",t.workspaces.Clone},{"recipes",t.workspaces.Recipes}}},
         {"display",{{"dpiAware",t.dpiAware},{"userScale",t.userScale},{"fontScale",t.fontScale},{"density",t.density},{"fontFamily",t.fontFamily},{"textBold",t.textBold},{"verboseTooltips",t.verboseTooltips},{"tooltipDelay",t.tooltipDelay}}},
-        {"views",{{"quickSendPlayerGuid",t.quickSendPlayerGuid},{"advancedMode",t.advancedMode},{"itemGrid",t.itemGridView},{"itemInternalNames",t.itemInternalNames},{"itemPageSize",t.itemPageSize},{"itemGridColumns",t.itemGridColumns},{"itemGridRows",t.itemGridRows},{"itemGridFitRows",t.itemGridFitRows},{"itemShowPlaceholders",t.itemShowPlaceholders},{"aiGrid",t.aiGridView},{"itemResultHeight",t.itemResultHeight},{"aiResultHeight",t.aiResultHeight},{"itemCategory",t.itemCategory},{"itemSource",t.itemSource},{"itemBayBrowseRatio",t.itemBayBrowseRatio},{"dockedBayHeight",t.dockedBayHeight},{"itemCartWidth",t.itemCartWidth}}},
+        {"views",{{"quickSendPlayerGuid",t.quickSendPlayerGuid},{"advancedMode",t.advancedMode},{"itemGrid",t.itemGridView},{"itemInternalNames",t.itemInternalNames},{"itemPageSize",t.itemPageSize},{"itemGridColumns",t.itemGridColumns},{"itemGridRows",t.itemGridRows},{"itemGridFitRows",t.itemGridFitRows},{"itemShowPlaceholders",t.itemShowPlaceholders},{"itemShowVariants",t.itemShowVariants},{"aiGrid",t.aiGridView},{"itemResultHeight",t.itemResultHeight},{"aiResultHeight",t.aiResultHeight},{"itemCategory",t.itemCategory},{"itemSource",t.itemSource},{"itemBayBrowseRatio",t.itemBayBrowseRatio},{"dockedBayHeight",t.dockedBayHeight},{"itemCartWidth",t.itemCartWidth}}},
         {"cache",{{"iconCacheMB",std::clamp(iconCacheMB,0,16384)},{"loadOrder",HelpyRuntimePreferences::CacheFirst.load()?"cacheFirst":"gameFirst"},{"passiveRefresh",HelpyRuntimePreferences::PassiveRefresh.load()}}},
         {"monitoring",{{"resources",t.resourceDiagnostics},{"gpu",t.gpuResourceDiagnostics},{"ue4ss",t.ue4ssDiagnostics},{"playTimeReminders",t.playTimeReminders},{"startupResourceAlerts",t.startupResourceAlerts},{"cpuThreshold",t.resourceCpuThreshold},{"memoryThreshold",t.resourceMemoryThreshold},{"gpuThreshold",t.resourceGpuThreshold},{"luaMessages",t.ue4ssLogBudget},{"overlapSeconds",t.ue4ssOverlapSeconds}}},
         {"input",{{"mode",t.inputMode},{"glyphs",t.controllerGlyphs},{"shortcut",t.controllerShortcut},{"binding",t.controllerBinding},{"keyboardBinding",t.helpyKeyboardBinding},{"hudBindings",t.hudBindings},{"reserveGuide",t.reserveControllerGuide},{"touchpad",t.controllerTouchpad},{"cursor",t.controllerCursor},{"cursorSpeed",t.controllerCursorSpeed},{"deadZone",t.controllerDeadZone},{"cursorAssist",t.controllerCursorAssist},{"controllerBindings",t.controllerBindings}}},
@@ -405,7 +405,7 @@ inline void SaveCurrent() {
         std::error_code ec;const auto stamp=std::filesystem::last_write_time(file,ec);if(!ec){Stamp=stamp;HaveStamp=true;}Loaded=true;Status="Saved "+file.string();
     } catch(const std::exception& e) {Status=std::string("[RS-CFG-003] Theme save failed: ")+e.what();}
 }
-inline void ResetDefaults() {Current=Theme{};HelpyRuntimePreferences::CacheFirst=true;HelpyRuntimePreferences::PassiveRefresh=true;HelpyRuntimePreferences::IconCacheLimitMB.store(200);SaveCurrent();}
+inline void ResetDefaults() {Current=Theme{};HelpyRuntimePreferences::CacheFirst=true;HelpyRuntimePreferences::PassiveRefresh=true;HelpyRuntimePreferences::CollapseVariants=true;HelpyRuntimePreferences::IconCacheLimitMB.store(200);SaveCurrent();}
 inline void WriteDefault(const std::filesystem::path& file) {
     ConfigFiles::Write(file,"// RSMK ImGui skin. Edit while Dragonwilds is running.\n// Searches execute on Enter; style saves auto-reload. Quick settings can reload the theme.\n"+DefaultDocument().dump(2)+"\n");
 }
@@ -461,6 +461,7 @@ inline void Reload(bool createIfMissing=true) {
         next.itemGridRows=ReadInt(views,"itemGridRows",ItemBayLayout::DefaultRows,1,ItemBayLayout::MaxRows);
         next.itemGridFitRows=views.value("itemGridFitRows",true);
         next.itemShowPlaceholders=views.value("itemShowPlaceholders",false);
+        next.itemShowVariants=views.value("itemShowVariants",false);HelpyRuntimePreferences::CollapseVariants=!next.itemShowVariants;
         next.runtimeTimeUnit=ReadInt(doc.value("runtime",nlohmann::json::object()),"timeUnit",0,0,3);
         const auto runtime=doc.value("runtime",nlohmann::json::object());
         next.helpyFpsLimit=ReadInt(runtime,"helpyFpsLimit",60,15,144);

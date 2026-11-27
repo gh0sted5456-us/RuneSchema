@@ -4,6 +4,7 @@
 #include "Generator/SourceBanners.h"
 #include "Generator/PersonalizationPanel.h"
 #include "Core/ItemNameOrder.h"
+#include "Core/ItemVariants.h"
 #include "Core/ItemCatalogFilter.h"
 #include "Generator/HelpyImGuiTheme.h"
 #include "Generator/HelpyMenu.h"
@@ -429,6 +430,9 @@ inline void LayoutControls() {
         if(ImGui::SliderInt("Rows",&theme.itemGridRows,1,ItemBayLayout::MaxRows)){theme.itemGridFitRows=true;dirty=true;}
         if(HelpyImGuiTheme::Toggle("Size grid by rows",&theme.itemGridFitRows))dirty=true;
         if(HelpyImGuiTheme::Toggle("Show [PH] placeholder items",&theme.itemShowPlaceholders))dirty=true;
+        if(HelpyImGuiTheme::Toggle("Show dye and trim variants",&theme.itemShowVariants)){
+            dirty=true;HelpyRuntimePreferences::CollapseVariants=!theme.itemShowVariants;auto& list=LazyCatalog::For(0);list.Cache.clear();if(list.Started)LazyCatalog::Retry(0);}
+        if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Off: one card per item, with its colour and trim variants counted on it. On: a card for every variant.");
         if(HelpyImGuiTheme::SoftButton("Reset to 5 x 4")){theme.itemGridColumns=ItemBayLayout::DefaultColumns;theme.itemGridRows=ItemBayLayout::DefaultRows;theme.itemGridFitRows=true;dirty=true;}}
         if(HelpyImGuiTheme::SoftButton("Reload items / groupings")){HelpyCachedCatalog::Files.Invalidate();LazyCatalog::For(0).Cache.clear();ItemIconCache::RetryFailed();LazyCatalog::Retry(0);}
         if(HelpyImGuiTheme::SoftButton("Grouping reference...")){try{const auto active=ItemGroupings::UserFile(HostServices::ModDirectory());auto file=active;
@@ -550,6 +554,7 @@ inline void RenderDetailsPopup() {
         for(const auto& container:itemSource.Containers)HelpyImGuiTheme::DetailsText("PAK: %s",std::filesystem::path(container).filename().string().c_str());
         if(itemSource.Containers.size()>1)HelpyImGuiTheme::DetailsTextDisabled("Multiple suppliers; mount precedence unverified.");
         if(!category.empty())HelpyImGuiTheme::DetailsTextDisabled("%s",category.c_str());
+        if(const auto variants=row.value("HelpyVariantCount",0);variants>1)HelpyImGuiTheme::DetailsTextDisabled("%d colour and trim variants. Turn on Show dye and trim variants in Item Bay settings to list each one.",variants);
         if(power){const auto pos=ImGui::GetCursorScreenPos();const float size=theme.Y(28);auto badge=row;badge["PowerLevel"]=*power;badge["Masterwork"]=false;DrawItemBadges(badge,pos,{pos.x+size,pos.y+size},theme);ImGui::Dummy({size,size});ImGui::SameLine();ImGui::Text("Power level %.0f",*power);}
         if(ItemBadges::Masterwork(row))HelpyImGuiTheme::DetailsTextColored(theme.accentHover,"Masterwork");
         if(!description.empty()){ImGui::Separator();HelpyImGuiTheme::DetailsTextUnformatted(description.c_str());}

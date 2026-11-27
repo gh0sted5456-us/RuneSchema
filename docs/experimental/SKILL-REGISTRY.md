@@ -14,6 +14,33 @@ October 29, 2026. No skill identities, enum members, saves or production
 installations were changed. This establishes reflected structure, not proof of
 every compiled consumer. New native Skills/SkillPerks enrollment remains blocked.
 
+## November 27 update: skills are keyed by their SkillData
+
+Read from the current Game Pass mappings (5.6.1-261625) and a character save:
+
+- **Records, XP and levels use the SkillData object.** These all refer to
+  SkillData, not to the `ESkill` value: `SkillComponent.Skills`,
+  `XPEvent.SkillXPList[].Skill`, `SkillXPGain.SkillData`, `XPBatches` and `GetSkillLevel`.
+- **Gameplay references use the SkillData object too.** That covers recipes,
+  equipment, items, perks, unlock rules, world requirements and notifications.
+- **Saves store skills by PersistenceID**, as they store items:
+  `GameProgress.Skills.Skills[] = {Id, Xp}`.
+- **`ESkill` appears in only a few places.** These are `SkillData.SkillType`,
+  the Skills menu order (`SkillOrderData.SkillOrder`), menu list rows
+  (`SkillListItemData`) and `SkillSettings.SkillEquipmentUnlockConfig`.
+- **SkillSubsystem adds no reflected fields** to the inherited registry
+  containers. It has the same shape as the cooked native families RuneSchema
+  already enrolls.
+
+So the closed enum mainly affects menu placement. Compiled consumers of
+`SkillType` are still unknown and must be probed.
+
+**Test setting.** `enableExperimentalSkillRegistry` (off by default) enrolls
+cooked SkillData listed under `NativeRegistries.Skills` into SkillSubsystem.
+It uses the native-family path, and the log shows `[SKILL-REGISTRY][EXPERIMENTAL]`.
+It does not create skill records, menu entries or XP events. SkillPerks stay
+refused. Use it only on a test copy, following the probes in `tools/skill-probe`.
+
 ## What the running game exposes
 
 | Contract | Observed behavior or structure |

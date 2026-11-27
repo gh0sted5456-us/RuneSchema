@@ -831,7 +831,7 @@ namespace DragonWilds {
                 // BuildingPieceData uses its catalogue/world registrar, never ItemSubsystem.
                 if(lane.Name=="Buildings")continue;
                 // Dedicated cooked-only enrollment runs at the existing startup boundary.
-                if(PS::NativeDataFamilies::Find(lane.Name))continue;
+                if(PS::NativeDataFamilies::Gated(lane.Name,PS::PSConfig::Get()->GetSettings().enableExperimentalSkillRegistry))continue;
                 // Reflected base maps alone do not verify a subsystem's startup caches or consumers.
                 if(lane.Name=="Skills"||lane.Name=="SkillPerks"){
                     const std::string reason=lane.Name=="Skills"?"SkillSubsystem enrollment is blocked until native ESkill consumers, UI order and save/network lifecycle are verified"
@@ -1349,7 +1349,7 @@ namespace DragonWilds {
     void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
     {
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
-            const auto* family=PS::NativeDataFamilies::Find(lane.Name);if(!family)continue;
+            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,PS::PSConfig::Get()->GetSettings().enableExperimentalSkillRegistry);if(!family)continue;
             const auto reportKey="cooked-family:"+manifest.Source+":"+lane.Name;
             try{
                 auto* dataType=ActorHelper::ResolveClass(PS::ToWideSafe(family->DataClass));
@@ -1399,6 +1399,7 @@ namespace DragonWilds {
                 }
                 if(!enrolled)throw std::runtime_error("No ready owning GameInstance subsystem at startup; no late-world mutation attempted");
                 if(m_registryStatusReported.insert(reportKey+":ready").second)PS::Log<LogLevel::Normal>(STR("[NATIVE-REGISTRY][ENROLLED] owner='{}' lane='{}' identities={}; cooked behavior retained; consumer lifecycle still requires mod testing.\n"),PS::ToWideSafe(manifest.Owner),PS::ToWideSafe(lane.Name),enrolled);
+                if(family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert(reportKey+":skills").second)PS::Log<LogLevel::Warning>(STR("[SKILL-REGISTRY][EXPERIMENTAL] owner='{}' skills={} enrolled in SkillSubsystem on a test setting. Character skill records, the Skills menu and XP events are not added by this step; see tools/skill-probe.\n"),PS::ToWideSafe(manifest.Owner),ordered.size());
             }catch(const std::exception& error){
                 PS::RegistryEnrollment::RecordDeclaration(manifest.Owner,manifest.Source,lane.Name+": "+error.what());
                 if(m_registryStatusReported.insert(reportKey+":rejected").second)PS::Log<LogLevel::Warning>(STR("[NATIVE-REGISTRY][REJECTED] owner='{}' lane='{}': {}; other families and save cleanup continue independently.\n"),PS::ToWideSafe(manifest.Owner),PS::ToWideSafe(lane.Name),PS::ToWideSafe(error.what()));

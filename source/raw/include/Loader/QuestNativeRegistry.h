@@ -152,7 +152,7 @@ public:
         return RegisterAsset(subsystem,gameInstance,entry,true);
     }
     static uint16_t RegisterFamily(UObject* subsystem,UObject* gameInstance,UObject* asset,const PS::NativeDataFamilies::Family& family,bool publish=true) {
-        if(!RC::Unreal::IsInGameThread()||PS::NativeDataFamilies::Find(family.Lane)!=&family)throw std::runtime_error("Native family registration requires a known startup game-thread contract");
+        if(!RC::Unreal::IsInGameThread()||(PS::NativeDataFamilies::Find(family.Lane)!=&family&&&family!=&PS::NativeDataFamilies::Skills))throw std::runtime_error("Native family registration requires a known startup game-thread contract");
         return RegisterAsset(subsystem,gameInstance,asset,false,&family,publish);
     }
 private:
