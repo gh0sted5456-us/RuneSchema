@@ -30,9 +30,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "RuneSchema Community Team"
    VALUE "FileDescription", "RuneSchema Helpy"
-   VALUE "FileVersion", "0.9.0.9-alpha.1"
+   VALUE "FileVersion", "0.9.0.9"
    VALUE "ProductName", "RuneSchema Helpy"
-   VALUE "ProductVersion", "0.9.0.9-alpha.1"
+   VALUE "ProductVersion", "0.9.0.9"
    VALUE "LegalCopyright", "Copyright (c) 2026 RSDW Modding Community"
   END
  END

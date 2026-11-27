@@ -9,7 +9,7 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
 
 <span id="pending-changelog"></span>
 
-## 0.9.0.9-alpha.1 test build (not published)
+## 0.9.0.9 (not published)
 
 Built against UE4SS v4.0.0. Not yet tested in game.
 

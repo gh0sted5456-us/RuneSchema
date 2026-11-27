@@ -80,7 +80,7 @@ earlier separate Steam and Game Pass archives. For an existing clean payload:
 
 ```powershell
 ./build/package-vortex.ps1 -RuneSchemaRoot ./dist/clean/RuneSchema `
-  -OutputPath ./dist/RuneSchema-Vortex.zip -Version 0.9.0.9-alpha.1
+  -OutputPath ./dist/RuneSchema-Vortex.zip -Version 0.9.0.9
 ```
 
 Add `-ProtonArchive` with the output of `package-wine-compat.ps1` for the same
