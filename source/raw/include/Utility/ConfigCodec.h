@@ -51,9 +51,13 @@ namespace PS {
         return candidate;
     }
     inline std::string EncodeSettings(const PSConfigSettings& settings) {
-        std::string text;
-        const auto error = glz::write<glz::opts{.prettify = true}>(settings, text);
+        // Write compact JSON, then prettify the finished text. The pinned glaze
+        // prettify writer under-sizes its buffer for objects with many fields and
+        // overruns the heap (seen on LoaderActivationSettings).
+        std::string compact;
+        const auto error = glz::write<glz::opts{}>(settings, compact);
         if (error) throw std::runtime_error("Cannot serialize configuration");
+        const auto text = glz::prettify_json(compact);
         return std::string{
             "// RuneSchema settings. Edit with the game closed, then restart.\n"
             "// Advanced logging controls detail; advanced runtime unlocks authoring and diagnostics.\n"
