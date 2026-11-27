@@ -225,6 +225,21 @@ int main(){try{
         auto off=snapshot;off.SourceKeys.erase("examplemount");std::optional<Json> hidden;
         for(int tries=0;tries<2000;++tries){hidden=reader.Lookup(saved,root,off,locale,"Health","",28);if(hidden||!reader.Awaiting())break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
         assert((!hidden||hidden->at("Rows").empty())&&!reader.Awaiting());
+        // A learned write shows up while the converted native rows are reused; a catalogue rewrite is picked up too.
+        const auto lookupUntil=[&](const std::string& query,size_t rows){const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+            for(;;){if(auto page=reader.Lookup(saved,root,snapshot,locale,query,"",28);page&&page->at("Rows").size()==rows)return *page;
+                assert(std::chrono::steady_clock::now()<end);std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        };
+        auto learned=original;learned["Path"]="/ExampleMount/Items/DA_Learned.DA_Learned";learned["PersistenceID"]="Learned:ID";learned["Data"]["Name"]="Learned needle5";
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(CacheBundleStore::Commit(saved,root,snapshot,locale,{CacheBundle::Parse(learned)})==1);
+        const auto seen=lookupUntil("needle5",1);assert(seen.at("Rows")[0].at("Path")==learned["Path"]);
+        assert(lookupUntil("needle4",1).at("Rows")[0].at("Path")=="/Game/Items/Stone4999.Stone");
+        rows[4999]["InternalName"]="needle0 needle1 needle2 needle3 haystack";
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CacheBundleIO::Publish(manifest,Json{{"Version",1},{"Scope",scope},{"Rows",rows}}.dump());PagedItemCatalog::Save(manifest,scope,ordered);
+        assert(lookupUntil("haystack",1).at("Rows")[0].at("Path")=="/Game/Items/Stone4999.Stone");
+        assert(lookupUntil("needle5",1).at("Rows")[0].at("Path")==learned["Path"]);
         reader.Shutdown();
     }
     imported=HelpyIconPack::Import(bundle,root,fixture/"denied"/"item-icons",snapshot,1024*1024,progress,HelpyIconPack::ImportPolicy::VerifiedContent,{},{},"mods/other");assert(imported.RecordsImported==0);

@@ -32,9 +32,17 @@ struct Index {
     };
     std::vector<Entry> Rows;std::vector<SearchMask> SearchMasks;std::string Ticket;
     std::vector<size_t> All;std::map<std::string,std::vector<size_t>> Categories,Families;
-    explicit Index(const Json& records,const ItemGroupings::Plan& groups={}){
-        for(const auto& record:records)if(record.value("Kind",std::string{})=="items"){
-            auto row=record.at("Data");if(!row.contains("Path"))row["Path"]=record.at("Path");ItemGroupings::Apply(row,groups,record.value("Owner",std::string{}));ItemCategory::Repair(row);
+    explicit Index(const Json& records,const ItemGroupings::Plan& groups={}){Json copy=records;Build(copy,groups);}
+    // Takes the rows over instead of copying each one; records is left with moved-from Data.
+    explicit Index(Json&& records,const ItemGroupings::Plan& groups={}){Build(records,groups);}
+    // ticket: a caller-supplied identity for exactly these inputs (the store's file stamp), skipping the content fingerprint.
+    Index(Json&& records,const ItemGroupings::Plan& groups,const std::string& ticket){Build(records,groups,&ticket);}
+private:
+    void Build(Json& records,const ItemGroupings::Plan& groups,const std::string* ticket=nullptr){
+        // Fingerprint the parsed rows directly: serializing the whole catalogue only to hash it cost as much as parsing it.
+        auto hash=ticket?HelpySourceCache::Hash("stamp|"+*ticket):CacheBundle::ContentHash(records);hash=HelpySourceCache::Hash(ItemGroupings::Document(groups).dump(),hash);Ticket=HelpySourceCache::Hex(hash);
+        for(auto& record:records)if(record.value("Kind",std::string{})=="items"){
+            auto row=std::move(record.at("Data"));if(!row.contains("Path"))row["Path"]=record.at("Path");ItemGroupings::Apply(row,groups,record.value("Owner",std::string{}));ItemCategory::Repair(row);
             auto name=HelpyCacheSources::Lower(row.value("Name",std::string{})),search=ItemCatalogFilter::Searchable(row,row.at("Category"));
             const auto category=HelpyCacheSources::Lower(row.at("Category").get<std::string>()),family=ItemFamily::RowKey(row);
             Rows.push_back({std::move(row),std::move(name),std::move(search),category,family});
@@ -46,8 +54,8 @@ struct Index {
             All.push_back(i);Categories[row.Category].push_back(i);if(!row.Family.empty())Families[row.Family].push_back(i);
             SearchMasks.emplace_back().Add(row.Search);
         }
-        auto hash=HelpySourceCache::Hash(records.dump());hash=HelpySourceCache::Hash(ItemGroupings::Document(groups).dump(),hash);Ticket=HelpySourceCache::Hex(hash);
     }
+public:
     Json Page(const std::string& query,const std::string& cursor,size_t limit)const{
     if(!limit||limit>128)throw std::runtime_error("[RS-CACHE-002] Invalid bundle page size.");
     const auto& rows=Rows;const auto ticket=Ticket+"-"+HelpySourceCache::Hex(HelpySourceCache::Hash(query));size_t offset=0;bool reset=false;
@@ -76,7 +84,8 @@ inline Json Page(const Json& records,const std::string& query,const std::string&
 class Store {
     struct Result{std::string Key;Json Page;std::shared_ptr<const Index> Items;std::string Scope,GroupingStatus;bool Fast=false;};
     PS::ProcessExitFuture<Result> Work;std::string Key,Wanted;Json Window;Clock::time_point Next{};uint64_t Epoch=0;
-    struct FileState{std::string Stamp,PageKey,GroupingStatus;std::shared_ptr<const Index> Items;ItemGroupings::Plan Groups;Json Window;bool NativeIndexed=false;};std::shared_ptr<FileState> Files=std::make_shared<FileState>();
+    struct NativeRows{std::string Key;std::vector<Json> References;bool Valid=false,Current=false;};
+    struct FileState{std::string Stamp,PageKey,GroupingStatus;std::shared_ptr<const Index> Items;ItemGroupings::Plan Groups;Json Window;bool NativeIndexed=false;std::shared_ptr<const NativeRows> Native;};std::shared_ptr<FileState> Files=std::make_shared<FileState>();
     std::shared_ptr<const Index> Published;std::string PublishedScope;bool Fast=false;
 public:
     std::string GroupingStatus;
@@ -131,20 +140,33 @@ public:
                     auto records=CacheBundleStore::Read(cache,root,snapshot,locale,"items");
                     if(!nativeChecked)try{
                         const auto nativeStamp=std::filesystem::last_write_time(local);
-                        const auto doc=CacheBundleStore::Parse(CacheBundleIO::Read(local,64*1024*1024));const auto scope=CacheBundleStore::Parse(doc.value("Scope",std::string("{}")));
-                        if(doc.value("Version",0)==1&&scope.is_array()&&scope.size()==4&&scope[0]=="item-browse-v2"&&scope[3]==locale&&doc.at("Rows").is_array()&&doc["Rows"].size()<=CacheBundle::MaxRecords){
-                            if(!currentPages)try{
-                                AlphabeticalItemCatalog::Cache rebuilt;rebuilt.Restore(doc["Rows"]);
-                                if(std::filesystem::last_write_time(local)==nativeStamp&&!PagedItemCatalog::Current(PagedItemCatalog::File(local))){
-                                    CacheBundleIO::Safe(PagedItemCatalog::File(local));PagedItemCatalog::Save(local,doc.at("Scope"),rebuilt.Snapshot());
-                                    // A concurrent native refresh must leave this older sidecar stale.
-                                    std::filesystem::last_write_time(PagedItemCatalog::File(local),nativeStamp);
-                                }
-                            }catch(...){} // Readable references remain available if the index cannot be repaired.
+                        // Converted catalogue rows depend only on this file and the enabled sources (scope). A learned-bundle
+                        // write keeps them, so it no longer re-parses and re-converts the whole native catalogue.
+                        const auto nativeKey=scope+"|"+locale+"|"+std::to_string(nativeStamp.time_since_epoch().count())+"|"+std::to_string(std::filesystem::file_size(local));
+                        if(!files->Native||files->Native->Key!=nativeKey||!currentPages){
+                            auto prepared=std::make_shared<NativeRows>();prepared->Key=nativeKey;
+                            const auto doc=CacheBundleStore::Parse(CacheBundleIO::Read(local,64*1024*1024));const auto scope=CacheBundleStore::Parse(doc.value("Scope",std::string("{}")));
+                            if(doc.value("Version",0)==1&&scope.is_array()&&scope.size()==4&&scope[0]=="item-browse-v2"&&scope[3]==locale&&doc.at("Rows").is_array()&&doc["Rows"].size()<=CacheBundle::MaxRecords){
+                                if(!currentPages)try{
+                                    AlphabeticalItemCatalog::Cache rebuilt;rebuilt.Restore(doc["Rows"]);
+                                    if(std::filesystem::last_write_time(local)==nativeStamp&&!PagedItemCatalog::Current(PagedItemCatalog::File(local))){
+                                        CacheBundleIO::Safe(PagedItemCatalog::File(local));PagedItemCatalog::Save(local,doc.at("Scope"),rebuilt.Snapshot());
+                                        // A concurrent native refresh must leave this older sidecar stale.
+                                        std::filesystem::last_write_time(PagedItemCatalog::File(local),nativeStamp);
+                                    }
+                                }catch(...){} // Readable references remain available if the index cannot be repaired.
+                                prepared->Valid=true;prepared->Current=scope[1]==snapshot.CatalogKey;prepared->References.reserve(doc["Rows"].size());
+                                for(const auto& row:doc["Rows"]){auto reference=CacheBundle::FromRow("items",row);if(!reference.is_null()&&CacheBundleStore::Browsable(reference,snapshot)){
+                                    reference["Data"]["CacheSourceVerified"]=false;reference["Data"]["ObservedCurrent"]=false;
+                                    prepared->References.push_back(std::move(reference));
+                                }}
+                            }
+                            files->Native=std::move(prepared);
+                        }
+                        if(files->Native->Valid){
                             // Prepare native observations once alongside imported references, rather than reparsing disk pages for every search.
                             std::map<std::string,Json> merged;for(const auto& reference:records)merged[reference.at("Path").get<std::string>()]=reference;
-                            for(const auto& row:doc["Rows"]){auto reference=CacheBundle::FromRow("items",row);if(!reference.is_null()&&CacheBundleStore::Browsable(reference,snapshot)){
-                                reference["Data"]["CacheSourceVerified"]=false;reference["Data"]["ObservedCurrent"]=false;
+                            for(const auto& cached:files->Native->References){auto reference=cached;
                                 const auto path=reference.at("Path").get<std::string>();const auto existing=merged.find(path);
                                 if(existing!=merged.end()&&existing->second.at("Data").value("LiveLearned",false)&&existing->second.at("Owner")==reference.at("Owner")){
                                     auto& saved=existing->second;auto& data=saved.at("Data");
@@ -153,21 +175,21 @@ public:
                                         data["PersistenceID"]=saved.at("PersistenceID");data["PersistenceIDKnown"]=true;
                                     }
                                     data=ItemName::Merge(reference.at("Data"),data);
-                                }else if(scope[1]==snapshot.CatalogKey||existing==merged.end()){
+                                }else if(files->Native->Current||existing==merged.end()){
                                     if(existing!=merged.end())reference["Data"]=ItemName::Merge(existing->second.at("Data"),reference.at("Data"));
                                     merged[path]=std::move(reference);
                                 }
                                 else if(!ItemName::Resolved(merged.at(path).at("Data"))&&ItemName::Resolved(reference.at("Data"))){
                                     auto& data=merged.at(path).at("Data");data["Name"]=reference.at("Data").at("Name");data["DisplayName"]=data.at("Name");
                                 }
-                            }}
-                            auto combined=Json::array();for(const auto& [path,reference]:merged)combined.push_back(reference);
+                            }
+                            auto combined=Json::array();for(auto& [path,reference]:merged)combined.push_back(std::move(reference));
                             // Each input was validated above; the path-keyed merge already guarantees unique identities.
-                            if(combined.size()>CacheBundle::MaxRecords||combined.dump().size()>CacheBundle::MaxMetadata)throw std::runtime_error("[RS-CACHE-002] Combined item cache exceeds metadata bounds.");
+                            if(combined.size()>CacheBundle::MaxRecords||CacheBundle::SerializedSize(combined,CacheBundle::MaxMetadata)>CacheBundle::MaxMetadata)throw std::runtime_error("[RS-CACHE-002] Combined item cache exceeds metadata bounds.");
                             records=std::move(combined);files->NativeIndexed=true;
                         }
                     }catch(...){} // Imported references still work if the local catalogue is unavailable.
-                    files->Items=std::make_shared<const Index>(records,files->Groups);files->Stamp=stamp;files->PageKey.clear();
+                    files->Items=std::make_shared<const Index>(std::move(records),files->Groups,stamp);files->Stamp=stamp;files->PageKey.clear();
                 }
                 if(files->PageKey!=key){
                     files->Window=files->Items->Page(query,cursor,limit);files->PageKey=key;
