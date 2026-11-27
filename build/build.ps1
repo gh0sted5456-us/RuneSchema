@@ -783,7 +783,15 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         }
         $vortexArchive=Join-Path $DistRoot "$Name-Vortex.zip"
         if(Test-Path -LiteralPath $vortexArchive){Remove-Item -LiteralPath $vortexArchive}
-        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version
+        # The FOMOD's Linux/Proton choice installs the Wine variant (no UPX).
+        $protonArchive=Join-Path $BuildCache "$Name-Wine.zip"
+        if(Test-Path -LiteralPath $protonArchive){Remove-Item -LiteralPath $protonArchive}
+        & (Join-Path $BuildRoot 'build/package-wine-compat.ps1') -SourceArchive $zip -DestinationArchive $protonArchive -UpxPath $Upx -RepositoryRoot $BuildRoot
+        try {
+            & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version -ProtonArchive $protonArchive
+        } finally {
+            Remove-Item -LiteralPath $protonArchive -ErrorAction SilentlyContinue
+        }
         Write-Host "Created $zip" -ForegroundColor Green
     }
 

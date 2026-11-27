@@ -73,7 +73,8 @@ try{
     $records=@();$index=0
     foreach($entry in $source.Entries){
         $name=Canonical-Entry $entry.FullName
-        if($name -match '(^|/)RuneSchema/(dlls|plugins)/.*\.dll$'){
+        # Helpy ships its own UPX-packed DLLs under RuneSchema/Helpy.
+        if($name -match '(^|/)RuneSchema/(dlls|plugins|Helpy)/.*\.dll$'){
             if($entry.Length -gt 256MB){throw 'Native DLL exceeds the bounded inspection size'}
             $file=Join-Path $scratch ((++$index).ToString()+'.dll')
             $read=$entry.Open();try{$write=[IO.File]::Open($file,'CreateNew','Write','None');try{$read.CopyTo($write)}finally{$write.Dispose()}}finally{$read.Dispose()}

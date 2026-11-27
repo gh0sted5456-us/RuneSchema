@@ -17,6 +17,7 @@ try{
     try{
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$CoreDll,'Binaries/Win64/ue4ss/mods/runeschema/DLLS/MAIN.DLL')|Out-Null
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$PackedDll,'Binaries/Win64/ue4ss/mods/runeschema/plugins/Probe/dll/Probe.dll')|Out-Null
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$PackedDll,'Binaries/Win64/ue4ss/mods/runeschema/Helpy/plugins/Probe/dll/HelpyProbe.dll')|Out-Null
         Add-Text $zip 'Binaries/Win64/ue4ss/mods/runeschema/settings/licenses/RuneSchema-Licenses.txt' 'Synthetic package fixture; not distributable'
         foreach($extension in @('pak','utoc','ucas')){Add-Text $zip ('Binaries/Win64/ue4ss/mods/runeschema/plugins/Probe/paks/Probe.'+$extension) ('Original-content-'+$extension)}
         Add-Text $zip 'Content/Paks/~mods/runeschema.txt' 'Keep the original content entry'
@@ -30,7 +31,7 @@ try{
         if(-not $core -or $core.Length -ne (Get-Item -LiteralPath $CoreDll).Length){throw 'Canonical core path or bytes differ'}
         $metaEntry=$result.GetEntry('Binaries/Win64/ue4ss/Mods/RuneSchema/settings/WINE-COMPATIBILITY.json')
         $metadata=[Text.Encoding]::UTF8.GetString((Bytes $metaEntry))|ConvertFrom-Json
-        if(@($metadata.NativeDLLs).Count -ne 2 -or @($metadata.NativeDLLs|Where-Object {$_.WasPacked}).Count -ne 1){throw 'Native DLL accounting differs'}
+        if(@($metadata.NativeDLLs).Count -ne 3 -or @($metadata.NativeDLLs|Where-Object {$_.WasPacked}).Count -ne 2){throw 'Native DLL accounting differs; Helpy DLLs must be unpacked too'}
         foreach($old in $original.Entries|Where-Object {$_.Name -notlike '*.dll'}){
             $name=$old.FullName.Replace('/ue4ss/mods/runeschema/','/ue4ss/Mods/RuneSchema/')
             $fresh=$result.GetEntry($name)

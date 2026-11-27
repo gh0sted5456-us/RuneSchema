@@ -67,7 +67,12 @@ The source includes a packaging-only Wine path. Normal Windows packages
 retain UPX compression. The Wine variant keeps ZIP compression and removes UPX
 from the native DLLs, so the platform loader resolves their imports directly.
 Every source component and license notice is retained. Standard framework paths
-are normalized to `ue4ss/Mods/RuneSchema/dlls/main.dll` casing.
+are normalized to `ue4ss/Mods/RuneSchema/dlls/main.dll` casing. Helpy's DLLs
+under `RuneSchema/Helpy` are unpacked too; earlier Wine variants left them
+UPX-packed.
+
+The Vortex archive includes this variant. Choose **Linux / Proton** in its
+installer; see [RuneSchema and Vortex](VORTEX-INSTALLATION.md).
 
 After assembling and licensing the **complete matching runtime ZIP**, maintainers
 can create its separate Wine variant on the Windows build machine:

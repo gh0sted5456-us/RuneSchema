@@ -9,8 +9,8 @@ promote_to: VORTEX-INSTALLATION.md
 
 # RuneSchema and Vortex
 
-Development builds produce one Vortex archive for Steam and Game Pass. It
-contains the framework and does not replace UE4SS.
+Development builds produce one Vortex archive for Steam and Game Pass, on
+Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
 
 1. Close Dragonwilds and stop its server before deployment.
 2. Install the appropriate UE4SS build separately.
@@ -19,12 +19,17 @@ contains the framework and does not replace UE4SS.
    installs to `Binaries/Win64`, **Game Pass** to `Binaries/WinGDK`. The
    archive's override file sets the game-root Engine Injector mod type, so the
    chosen path is relative to the game folder.
-5. Deploy, then verify `main.dll` is under
+5. Next, choose how you run the game. **Windows** installs the standard package.
+   **Linux / Proton** installs the
+   [Wine compatibility variant](COMPATIBILITY.md#0810-wine-compatibility-packaging):
+   the same framework with uncompressed DLLs, plus
+   `tools/proton/check-ue4ss-abi.py`.
+6. Deploy, then verify `main.dll` is under
    `RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/dlls`, or the corresponding
    `WinGDK` path on Game Pass. Enable `RuneSchema : 1` in UE4SS's `Mods/mods.txt`.
 
-The installer does not detect the store. If you picked the wrong one, reinstall
-the mod in Vortex and choose again.
+The installer does not detect the store or the system. If you picked the wrong
+one, reinstall the mod in Vortex and choose again.
 
 The only ordinary PAK-folder addition is
 `RSDragonwilds/Content/Paks/~mods/RuneSchema-README.txt`. It explains where the
@@ -78,8 +83,10 @@ earlier separate Steam and Game Pass archives. For an existing clean payload:
   -OutputPath ./dist/RuneSchema-Vortex.zip -Version 0.9.0.8
 ```
 
-The archive holds a FOMOD (`fomod/ModuleConfig.xml`) with a Steam/Game Pass
-choice, and an override file that only sets the mod type. Vortex merges the two
+Add `-ProtonArchive` with the output of `package-wine-compat.ps1` for the same
+payload to include the Linux/Proton choice; the normal build does this. The
+archive holds a FOMOD (`fomod/ModuleConfig.xml`) with the store and system
+choices, and an override file that only sets the mod type. Vortex merges the two
 and applies the mod type after the FOMOD runs. The packager rejects runtime/user data, nonempty mod
 folders, reparse entries and incomplete containers. It leaves the input intact.
 The standalone Helpy executable remains an optional separate artifact.

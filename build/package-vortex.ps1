@@ -2,10 +2,14 @@
 param(
     [Parameter(Mandatory=$true)][string]$RuneSchemaRoot,
     [Parameter(Mandatory=$true)][string]$OutputPath,
-    [string]$Version=''
+    [string]$Version='',
+    # Output of package-wine-compat.ps1 for the same payload. When given, the
+    # FOMOD also asks Windows or Linux/Proton and installs uncompressed DLLs for Proton.
+    [string]$ProtonArchive=''
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root=[IO.Path]::GetFullPath((Resolve-Path -LiteralPath $RuneSchemaRoot).Path).TrimEnd('\','/')
 $output=[IO.Path]::GetFullPath($OutputPath)
 if($output.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Output must be outside the framework input'}
@@ -63,19 +67,69 @@ try{
         $write=$entry.Open();$read=[IO.File]::OpenRead($file.Path)
         try{$read.CopyTo($write)}finally{$read.Dispose();$write.Dispose()}
     }
+    # Each framework tree is a complete copy, so no FOMOD install relies on
+    # one folder overwriting another.
+    $variants=[ordered]@{'Windows'='RuneSchema'}
+    if($ProtonArchive){
+        $wine=[IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($ProtonArchive))
+        try{
+            $copied=0
+            foreach($item in $wine.Entries){
+                $name=$item.FullName.Replace('\','/')
+                if($name.StartsWith('/') -or $name.Contains(':') -or @($name.Split('/')|Where-Object {$_ -eq '..'}).Count){throw "Unsafe Proton archive entry: $name"}
+                if(!$name.StartsWith('RuneSchema/') -or $name.EndsWith('/')){continue}
+                $entry=$archive.CreateEntry('RuneSchema-Proton/'+$name.Substring('RuneSchema/'.Length),[IO.Compression.CompressionLevel]::Optimal)
+                $write=$entry.Open();$read=$item.Open()
+                try{$read.CopyTo($write)}finally{$read.Dispose();$write.Dispose()}
+                $copied++
+            }
+            foreach($needed in @('RuneSchema/dlls/main.dll','RuneSchema/settings/WINE-COMPATIBILITY.json')){if(!$wine.GetEntry($needed)){throw "Proton archive is not a Wine compatibility package: $needed missing"}}
+        }finally{$wine.Dispose()}
+        $variants['Linux / Proton']='RuneSchema-Proton'
+    }
+    $storeFlag=@{};foreach($store in $storefronts.Keys){$storeFlag[$store]=$storefronts[$store]}
+    $systemFlag=@{'Windows'='Windows';'Linux / Proton'='Proton'}
     $locations=($storefronts.Keys|ForEach-Object {"  ${_}: RSDragonwilds/Binaries/$($storefronts[$_])/ue4ss/Mods/RuneSchema"}) -join "`r`n"
-    $plugins=foreach($store in $storefronts.Keys){
-        $target=ConvertTo-FomodPath "RSDragonwilds/Binaries/$($storefronts[$store])/ue4ss/Mods/RuneSchema"
+    function New-Choice([string]$name,[string]$description,[string]$flag,[string]$value){
 @"
-          <plugin name="$(ConvertTo-XmlText $store)">
-            <description>Install RuneSchema into $(ConvertTo-XmlText $target). Choose the store your copy of Dragonwilds came from. UE4SS must already be installed there.</description>
-            <files>
-              <folder source="RuneSchema" destination="$(ConvertTo-XmlText $target)" priority="0" />
-            </files>
+          <plugin name="$(ConvertTo-XmlText $name)">
+            <description>$(ConvertTo-XmlText $description)</description>
+            <conditionFlags><flag name="$flag">$(ConvertTo-XmlText $value)</flag></conditionFlags>
             <typeDescriptor><type name="Optional" /></typeDescriptor>
           </plugin>
 "@
     }
+    $storeChoices=foreach($store in $storefronts.Keys){New-Choice $store "Installs into RSDragonwilds\Binaries\$($storefronts[$store])\ue4ss\Mods\RuneSchema. Choose the store your copy of Dragonwilds came from. UE4SS must already be installed there." 'store' $storeFlag[$store]}
+    $systemChoices=@(
+        New-Choice 'Windows' 'Standard package with compressed DLLs, for Windows.' 'system' 'Windows'
+        New-Choice 'Linux / Proton' 'Uncompressed DLLs for Wine and Proton, plus tools/proton/check-ue4ss-abi.py to check UE4SS exports. Use this when Dragonwilds runs through Proton (Steam Deck, Linux).' 'system' 'Proton'
+    )
+    $patterns=foreach($store in $storefronts.Keys){foreach($variant in $variants.Keys){
+        $target=ConvertTo-FomodPath "RSDragonwilds/Binaries/$($storefronts[$store])/ue4ss/Mods/RuneSchema"
+        $systemCheck=if($variants.Count -gt 1){"`r`n          <flagDependency flag=`"system`" value=`"$($systemFlag[$variant])`" />"}else{''}
+@"
+      <pattern>
+        <dependencies operator="And">
+          <flagDependency flag="store" value="$($storeFlag[$store])" />$systemCheck
+        </dependencies>
+        <files>
+          <folder source="$($variants[$variant])" destination="$(ConvertTo-XmlText $target)" priority="0" />
+        </files>
+      </pattern>
+"@
+    }}
+    $systemStep=if($variants.Count -gt 1){@"
+
+    <installStep name="System">
+      <optionalFileGroups order="Explicit">
+        <group name="How do you run Dragonwilds?" type="SelectExactlyOne">
+          <plugins order="Explicit">
+$($systemChoices -join "`r`n")
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+"@}else{''}
     $label=if($Version){"RuneSchema $Version"}else{'RuneSchema'}
     $texts=@{
         'RuneSchema/mods/.keep'='';
@@ -95,20 +149,29 @@ try{
       <optionalFileGroups order="Explicit">
         <group name="Which store is Dragonwilds installed from?" type="SelectExactlyOne">
           <plugins order="Explicit">
-$($plugins -join "`r`n")
+$($storeChoices -join "`r`n")
           </plugins>
         </group>
       </optionalFileGroups>
-    </installStep>
+    </installStep>$systemStep
   </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+$($patterns -join "`r`n")
+    </patterns>
+  </conditionalFileInstalls>
 </config>
 "@
+    }
+    if($variants.Count -gt 1){
+        $texts['RuneSchema-Proton/mods/.keep']=''
+        $texts['INSTALL.txt']=$texts['INSTALL.txt'].Replace("copy the RuneSchema folder to","copy the RuneSchema folder (or RuneSchema-Proton, renamed to RuneSchema, for Linux/Proton) to")
     }
     $texts['vortex_override_instructions.json']=ConvertTo-Json -InputObject @($instructions.ToArray()) -Depth 4
     foreach($name in $texts.Keys){$entry=$archive.CreateEntry($name);$write=$entry.Open();try{$bytes=$utf8.GetBytes($texts[$name]);$write.Write($bytes,0,$bytes.Length)}finally{$write.Dispose()}}
     $archive.Dispose();$archive=$null;$stream.Dispose();$stream=$null
     Move-Item -LiteralPath $temporary -Destination $output
-    [pscustomobject]@{Archive=$output;FrameworkFiles=$files.Count;Destinations=$destinations}
+    [pscustomobject]@{Archive=$output;FrameworkFiles=$files.Count;Destinations=$destinations;Systems=@($variants.Keys)}
 }finally{
     if($archive){$archive.Dispose()};if($stream){$stream.Dispose()}
     if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary}
