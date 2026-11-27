@@ -28,6 +28,8 @@
   },
   "colorCodeLoaderAnnotations": true,
   "enableExperimentalDropScaling": false,
+  // Test copies only: enroll mod SkillData from NativeRegistries.Skills.
+  "enableExperimentalSkillRegistry": false,
   "plugins": {
     "compatibilityNotices": "quiet"
   },

@@ -22,6 +22,11 @@ inline constexpr std::array Families{
     Family{"WorldHooks","/Script/Dominion.WorldHook","/Script/Dominion.WorldHooksSubsystem"}
 };
 inline const Family* Find(std::string_view lane){for(const auto& family:Families)if(lane==family.Lane)return &family;return nullptr;}
+// SkillSubsystem also exposes only the inherited containers, and skills are referenced by SkillData object and saved
+// by PersistenceID. It stays outside Families: Find("Skills") is null, and it enrolls only behind the experimental
+// setting. Skill records, the Skills menu order (an ESkill list) and XP events are separate steps.
+inline constexpr Family Skills{"Skills","/Script/Dominion.SkillData","/Script/Dominion.SkillSubsystem"};
+inline const Family* Gated(std::string_view lane,bool skills){if(const auto* family=Find(lane))return family;return skills&&lane==Skills.Lane?&Skills:nullptr;}
 struct Identity {std::string Persistence,Internal,Asset,Path;std::size_t SourceIndex;};
 inline std::vector<Identity> Order(std::vector<Identity> entries){
     if(entries.size()>4096)throw std::runtime_error("Cooked native family exceeds its 4096-asset limit");

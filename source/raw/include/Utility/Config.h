@@ -198,6 +198,9 @@ namespace PS {
         bool advancedRuntime = false;
         bool colorCodeLoaderAnnotations = true;
         bool enableExperimentalDropScaling = false;
+        // Test copies only: enroll cooked SkillData declared in NativeRegistries.Skills into SkillSubsystem.
+        // Off keeps the long-standing refusal. Enrollment does not create skill records or menu entries by itself.
+        bool enableExperimentalSkillRegistry = false;
         LoadOrderSettings loadOrder{};
         LoaderActivationSettings loaders{};
         CombatFallbackSettings combatFallback{};
