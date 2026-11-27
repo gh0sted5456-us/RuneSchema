@@ -13,6 +13,7 @@
 #include "Runtime/ProcessEventDispatch.h"
 #include "Core/PersistencePruner.h"
 #include "Core/NetworkIdentitySync.h"
+#include "Core/NativeDataFamilies.h"
 #include "SDK/WeakObjectHandle.h"
 
 namespace RC::Unreal {
@@ -106,6 +107,9 @@ namespace DragonWilds {
         bool ResolveBindings();
         void PreloadMountedPersistenceAssets();
         void RegisterDeclaredNativeFamilies();
+        // Enrolls one family's assets; returns how many identities were enrolled, or 0 after a logged rejection.
+        std::size_t EnrollNativeFamily(const std::string& owner,const std::string& source,const std::string& laneName,
+            const PS::NativeDataFamilies::Family& family,const std::vector<std::string>& paths);
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();

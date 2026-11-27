@@ -41,6 +41,51 @@ It uses the native-family path, and the log shows `[SKILL-REGISTRY][EXPERIMENTAL
 It does not create skill records, menu entries or XP events. SkillPerks stay
 refused. Use it only on a test copy, following the probes in `tools/skill-probe`.
 
+<a id="probe-results-november-27"></a>
+
+## Probe results: records follow the registry
+
+Probe 1 ran on Game Pass with RuneSchema 0.9.0.9 on UE4SS v4.0.0, at the main
+menu, on a new character and on an existing character.
+
+- **15 SkillData load, 12 are registered.** SkillSubsystem holds the 12 live
+  skills, including Fishing (`/Fishing/`) and Agility (`/Agility/`) from the
+  game's own add-on mounts. NetIds do not follow menu or name order.
+- **Every character gets one record per registered skill.** A new character had
+  12 records with 0 XP within 250 ms of spawning; an existing character had the
+  same 12 with its saved XP. Both use the same order.
+- **The Skills menu does not need `SkillOrderData`.** Its order list holds only
+  base skills, yet Farming, Fishing and Agility appear in the menu.
+- **`SkillArray_RemoveAfterCert` is not the source.** It lists 11 skills and
+  leaves out Agility.
+- **Defence, Herblore and Thieving are unregistered, not retired.** They live in
+  `/Game/Gameplay/Character/Player/DeprecatedSkills/` with their own ESkill
+  values (6, 7, 12), `MaxLevel` 50, `bSoftDeleted=false`, no
+  `MigrationDataAsset`, no perks and a damage XP event each
+  (`SkillDamage_Defence`, `SkillDamage_Herblore`, `SkillDamage_Thieving`). They
+  get no records because they are not in SkillSubsystem.
+
+<a id="restore-retired-skills"></a>
+
+### Restore the retired skills (test setting)
+
+`restoreRetiredSkills` (off by default) enrolls those three game-owned SkillData
+into SkillSubsystem at startup, through the same verified path as cooked native
+families. The log shows `[SKILL-REGISTRY][RETIRED-RESTORED] skills=3`. Mod
+manifests still cannot list game assets; only this setting enrolls them.
+
+Use it only on a test copy with a backed-up save folder. Hosts and clients need
+the same value. Check, on a new and an existing character:
+
+1. each character has 15 records;
+2. the three skills appear in the Skills menu;
+3. combat awards Defence XP;
+4. the XP survives save and reload;
+5. what the game does with the saved entries after you turn the setting off.
+
+The aim is to confirm the restore path, then move these skills into a
+mod-owned folder and use the same path for new skills.
+
 ## What the running game exposes
 
 | Contract | Observed behavior or structure |

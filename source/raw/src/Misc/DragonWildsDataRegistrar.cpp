@@ -1346,20 +1346,19 @@ namespace DragonWilds {
         m_nativePolicyContext=context;m_nativePolicyFunction=function;m_nativePolicyParameters=parameters;
     }
 
-    void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
+    std::size_t DragonWildsDataRegistrar::EnrollNativeFamily(const std::string& owner,const std::string& source,const std::string& laneName,
+        const PS::NativeDataFamilies::Family& family,const std::vector<std::string>& paths)
     {
-        for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
-            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,PS::PSConfig::Get()->GetSettings().enableExperimentalSkillRegistry);if(!family)continue;
-            const auto reportKey="cooked-family:"+manifest.Source+":"+lane.Name;
+            const auto reportKey="cooked-family:"+source+":"+laneName;
             try{
-                auto* dataType=ActorHelper::ResolveClass(PS::ToWideSafe(family->DataClass));
-                auto* subsystemType=ActorHelper::ResolveClass(PS::ToWideSafe(family->Subsystem));
+                auto* dataType=ActorHelper::ResolveClass(PS::ToWideSafe(family.DataClass));
+                auto* subsystemType=ActorHelper::ResolveClass(PS::ToWideSafe(family.Subsystem));
                 if(!dataType||!subsystemType)throw std::runtime_error("Native data family classes are unavailable");
                 const std::set<RC::StringType> fields{TEXT("DataPaths"),TEXT("AssetNameToDataMap"),TEXT("PersistenceIDToDataMap"),TEXT("InternalNameToDataMap"),TEXT("NetIdToData"),TEXT("DataToNetIdMap")};
                 for(auto* field:TFieldRange<FProperty>(subsystemType,EFieldIterationFlags::Default))
                     if(!fields.contains(field->GetName()))throw std::runtime_error("Native family has additional reflected state; a dedicated lifecycle adapter is required");
                 std::vector<UObject*> objects;std::vector<PS::NativeDataFamilies::Identity> identities;
-                for(const auto& path:lane.Paths){
+                for(const auto& path:paths){
                     auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(path));
                     if(!object||!object->IsA(dataType)||!object->HasAnyFlags(RF_WasLoaded)||PS::AssetMetadata::IsIncomplete(object)
                         ||PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(object->GetPathName()))!=PS::CookedPakRegistryManifest::Detail::Fold(path))throw std::runtime_error("Unresolved, incomplete or wrong-class cooked asset: "+path);
@@ -1385,26 +1384,41 @@ namespace DragonWilds {
                     if(subsystem->GetClassPrivate()!=subsystemType)throw std::runtime_error("Derived native family subsystem needs its own verified lifecycle adapter");
                     auto* instance=subsystem->GetOuterPrivate();
                     // Validate all aliases against this instance before the first asset commits.
-                    for(const auto& record:ordered)QuestRegistry::NativeRegistry::RegisterFamily(subsystem,instance,objects[record.SourceIndex],*family,false);
+                    for(const auto& record:ordered)QuestRegistry::NativeRegistry::RegisterFamily(subsystem,instance,objects[record.SourceIndex],family,false);
                     const auto before=AuditNetworkRegistry(subsystem);if(!before.Valid)throw std::runtime_error("Existing native network identities do not round-trip: "+before.Detail);
-                    const auto key="network:"+lane.Name+":"+family->Subsystem;
+                    const auto key="network:"+laneName+":"+family.Subsystem;
                     auto& sync=m_networkSyncLanes[key];
                     if(sync.Subsystem.Get()!=subsystem){
                         sync={};sync.Subsystem.Assign(subsystem);sync.PrefixCount=before.Count;sync.PrefixFingerprint=before.Fingerprint;
                     }
-                    for(const auto& record:ordered)QuestRegistry::NativeRegistry::RegisterFamily(subsystem,instance,objects[record.SourceIndex],*family);
+                    for(const auto& record:ordered)QuestRegistry::NativeRegistry::RegisterFamily(subsystem,instance,objects[record.SourceIndex],family);
                     const auto after=AuditNetworkRegistry(subsystem);if(!after.Valid)throw std::runtime_error("Native family network verification failed: "+after.Detail);
-                    PS::NetworkIdentityState::Publish(key,after.Fingerprint);PS::NetworkIdentityState::PublishOwner(key,manifest.Owner,after.Fingerprint);
+                    PS::NetworkIdentityState::Publish(key,after.Fingerprint);PS::NetworkIdentityState::PublishOwner(key,owner,after.Fingerprint);
                     enrolled+=ordered.size();
                 }
                 if(!enrolled)throw std::runtime_error("No ready owning GameInstance subsystem at startup; no late-world mutation attempted");
-                if(m_registryStatusReported.insert(reportKey+":ready").second)PS::Log<LogLevel::Normal>(STR("[NATIVE-REGISTRY][ENROLLED] owner='{}' lane='{}' identities={}; cooked behavior retained; consumer lifecycle still requires mod testing.\n"),PS::ToWideSafe(manifest.Owner),PS::ToWideSafe(lane.Name),enrolled);
-                if(family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert(reportKey+":skills").second)PS::Log<LogLevel::Warning>(STR("[SKILL-REGISTRY][EXPERIMENTAL] owner='{}' skills={} enrolled in SkillSubsystem on a test setting. Character skill records, the Skills menu and XP events are not added by this step; see tools/skill-probe.\n"),PS::ToWideSafe(manifest.Owner),ordered.size());
+                if(m_registryStatusReported.insert(reportKey+":ready").second)PS::Log<LogLevel::Normal>(STR("[NATIVE-REGISTRY][ENROLLED] owner='{}' lane='{}' identities={}; cooked behavior retained; consumer lifecycle still requires mod testing.\n"),PS::ToWideSafe(owner),PS::ToWideSafe(laneName),enrolled);
+                return enrolled;
             }catch(const std::exception& error){
-                PS::RegistryEnrollment::RecordDeclaration(manifest.Owner,manifest.Source,lane.Name+": "+error.what());
-                if(m_registryStatusReported.insert(reportKey+":rejected").second)PS::Log<LogLevel::Warning>(STR("[NATIVE-REGISTRY][REJECTED] owner='{}' lane='{}': {}; other families and save cleanup continue independently.\n"),PS::ToWideSafe(manifest.Owner),PS::ToWideSafe(lane.Name),PS::ToWideSafe(error.what()));
+                PS::RegistryEnrollment::RecordDeclaration(owner,source,laneName+": "+error.what());
+                if(m_registryStatusReported.insert(reportKey+":rejected").second)PS::Log<LogLevel::Warning>(STR("[NATIVE-REGISTRY][REJECTED] owner='{}' lane='{}': {}; other families and save cleanup continue independently.\n"),PS::ToWideSafe(owner),PS::ToWideSafe(laneName),PS::ToWideSafe(error.what()));
             }
+            return 0;
+    }
+
+    void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
+    {
+        const auto& settings=PS::PSConfig::Get()->GetSettings();
+        for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
+            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,settings.enableExperimentalSkillRegistry);if(!family)continue;
+            const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,lane.Paths);
+            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::Log<LogLevel::Warning>(STR("[SKILL-REGISTRY][EXPERIMENTAL] owner='{}' skills={} enrolled in SkillSubsystem on a test setting. Character skill records, the Skills menu and XP events are not added by this step; see tools/skill-probe.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
+        if(!settings.restoreRetiredSkills)return;
+        // The game loads these assets but leaves them out of SkillSubsystem; enroll them through the same verified path.
+        const std::vector<std::string> retired(PS::NativeDataFamilies::RetiredSkills.begin(),PS::NativeDataFamilies::RetiredSkills.end());
+        const auto restored=EnrollNativeFamily(PS::NativeDataFamilies::RetiredSkillsOwner,"settings:restoreRetiredSkills","Skills",PS::NativeDataFamilies::Skills,retired);
+        if(restored&&m_registryStatusReported.insert("retired-skills:restored").second)PS::Log<LogLevel::Warning>(STR("[SKILL-REGISTRY][RETIRED-RESTORED] skills={} (Defence, Herblore, Thieving) enrolled in SkillSubsystem on a test setting. Saves store their XP under the original PersistenceIDs; hosts and clients need the same setting.\n"),restored);
     }
 
     void DragonWildsDataRegistrar::RegisterAll()
