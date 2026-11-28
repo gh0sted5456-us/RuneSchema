@@ -247,9 +247,14 @@ inline nlohmann::json ForClient(std::string_view known={}){Requested=true;std::l
     result["CheckingChanges"]=checking;result["Stamp"]=stamp;return result;}
 inline nlohmann::json Document(const Snapshot& value){return {{"Version",4},{"Ready",!value.Provisional&&value.Complete&&!value.Key.empty()&&(!value.Authoritative||!value.SourceKeys.empty())},{"Provisional",value.Provisional},
     {"Authoritative",value.Authoritative},{"PlanRevision",value.PlanRevision},{"ContentRevision",value.ContentRevision},{"Key",value.Key},{"CatalogKey",value.CatalogKey},{"Sources",value.SourceKeys},{"Owners",value.Owners},{"DeclaredOwners",value.DeclaredOwners},{"NativePlugins",value.NativePlugins},
-    {"Discovery","ContainerDirectoryIndex"},{"Containers",value.Containers},{"ModNames",value.DisplayNames},{"ModVersions",value.Versions},{"ModSeries",value.Series},{"UpdateAware",true}};}
+    {"Discovery","ContainerDirectoryIndex"},{"Containers",value.Containers},{"ModNames",value.DisplayNames},{"ModVersions",value.Versions},{"ModSeries",value.Series},{"UpdateAware",true},
+    {"SearchHide",true}};}
+// The core reads __helpyhide: tokens (mods hidden from a normal item search). An older core would search
+// for that text, so Helpy sends the token only when the core said so; otherwise it hides them locally.
+inline std::atomic<bool> CoreSearchHide{false};
 inline bool AcceptRemote(const nlohmann::json& value){
     if(!value.is_object()||!value.value("Ready",false))return false;
+    CoreSearchHide=value.contains("SearchHide")&&value["SearchHide"].is_boolean()&&value["SearchHide"].get<bool>();
     if(value.value("Version",0)!=4||!value.value("Authoritative",false))throw std::runtime_error("Icon source manifest requires a matching RuneSchema core");
     Snapshot next;next.PresentationOnly=value.value("PresentationOnly",false);next.Provisional=next.PresentationOnly;next.Key=value.at("Key").get<std::string>();next.Authoritative=!next.PresentationOnly;next.PlanRevision=value.at("PlanRevision").get<uint64_t>();next.ContentRevision=value.value("ContentRevision",uint64_t{});
     if(!HexKey(next.Key)||!value.at("Sources").is_object()||value.at("Sources").size()>512)throw std::runtime_error("Icon source manifest is invalid");

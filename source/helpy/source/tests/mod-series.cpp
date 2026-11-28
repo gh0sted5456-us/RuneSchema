@@ -45,6 +45,18 @@ int main(){
     std::string many;for(int i=0;i<33;++i){if(i)many+='|';many+="mods/m"+std::to_string(i);}
     bool tooMany=false;try{(void)ItemSource::ProviderToken(many);}catch(const std::runtime_error&){tooMany=true;}assert(tooMany);
     for(const auto* bad:{"__helpyowners: x","__helpyowners:a,,b x","__helpyowners:a x"}){std::string text=bad;bool threw=false;try{(void)ItemSource::TakeProvider(text);}catch(const std::runtime_error&){threw=true;}assert(threw);}
+    // Hidden from normal search: "!" lists the mods to leave out; everything else (and unknown sources) matches.
+    const std::string hidden="!mods/dye_goldtrim|mods/dye_silvertrim";
+    assert(!ItemSource::Matches(K::All,{K::Modded,"Dye_GoldTrim"},hidden)&&ItemSource::Matches(K::All,{K::Modded,"Capes"},hidden));
+    assert(ItemSource::Matches(K::All,{K::Vanilla,"Dragonwilds"},hidden)&&ItemSource::Matches(K::All,{K::Unknown,""},hidden));
+    assert(!ItemSource::Matches(K::Vanilla,{K::Modded,"Capes"},hidden));
+    auto hideQuery=ItemSource::Query(K::All,"All","axe",hidden);assert(hideQuery=="__helpyhide:dye_goldtrim,dye_silvertrim axe");
+    assert(ItemSource::TakeFilter(hideQuery)==K::All&&ItemSource::TakeProvider(hideQuery)==hidden&&hideQuery=="axe");
+    // Past the token bound, members are left out of the game query (Helpy still filters them locally).
+    std::string lots="!";for(int i=0;i<80;++i){if(i)lots+='|';lots+="mods/hidden_mod_number_"+std::to_string(i);}
+    auto lotsQuery=ItemSource::Query(K::All,"All","",lots);assert(lotsQuery.size()<=ItemSource::MaxHiddenToken+16&&lotsQuery.starts_with("__helpyhide:hidden_mod_number_0,"));
+    auto parsedLots=lotsQuery;const auto partial=ItemSource::TakeProvider(parsedLots);assert(partial.starts_with("!mods/hidden_mod_number_0|")&&parsedLots.empty());
+    for(const auto* bad:{"__helpyhide: x","__helpyhide:a,,b x","__helpyhide:A x","__helpyhide:a/../b x"}){std::string text=bad;bool threw=false;try{(void)ItemSource::TakeProvider(text);}catch(const std::runtime_error&){threw=true;}assert(threw);}
     // Built-in families keep their labels.
     assert(ItemSource::DisplayName({K::Modded,"Dye_GoldTrim"})=="Dyes"&&ItemSource::BuiltinSeries("RSDWSpears")=="Spears & Scythes");
     return 0;

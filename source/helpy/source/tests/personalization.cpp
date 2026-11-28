@@ -11,6 +11,11 @@ int main(int argc,char**argv){
     assert(P::Set(key,{{"Locked",false},{"Favorite",false}})&&P::BulkEligible(item,true));auto equipped=item;equipped["Equipped"]=true;assert(!P::BulkEligible(equipped,false));
     assert(P::Load(file)&&ItemPresentation::Name(item)=="My stones");assert(P::Set(P::ModKey("RSDWSpears"),{{"Nickname","Spears & Scythes"}}));
     assert(P::Nickname(P::ModKey("rsdwspears"))=="Spears & Scythes"&&P::ItemKey({{"Name","Stone"}}).empty());
+    // Hidden from normal item search: mods only, saved with the mod's nickname and series.
+    assert(P::Set(P::ModKey("Dye_GoldTrim"),{{"Series","Dyes"},{"HideInSearch",true}})&&P::HiddenInSearch(P::ModKey("dye_goldtrim")));
+    assert(P::Load(file)&&P::HiddenInSearch(P::ModKey("Dye_GoldTrim"))&&P::Series(P::ModKey("Dye_GoldTrim"))=="Dyes");
+    assert(P::Set(P::ModKey("Dye_GoldTrim"),{{"HideInSearch",false}})&&!P::HiddenInSearch(P::ModKey("Dye_GoldTrim")));
+    assert(!P::Set(key,{{"HideInSearch",true}})&&!P::HiddenInSearch(key));
     auto stack=item;stack["PlayerGuid"]="11111111-22222222-33333333-44444444";stack["Instance"]={1,2,3,4};auto other=stack;other["Instance"]={5,6,7,8};
     const auto stackKey=P::StackKey(stack);assert(P::StackKeyValid(stackKey)&&P::StackKey(item).empty());
     const auto type=P::TypeKey(stack);assert(P::TypeKeyValid(type)&&P::TypeKey(item)==key);

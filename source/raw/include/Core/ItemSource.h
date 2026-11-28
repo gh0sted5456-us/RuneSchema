@@ -131,7 +131,8 @@ inline std::string Provider(const Info& info){
     return ContentSource::Valid(value)?value:std::string{};
 }
 // A provider filter is one provider, or a mod series: several "mods/" providers joined by '|'.
-inline constexpr size_t MaxSeriesProviders=32;
+// A leading '!' turns the list into mods hidden from a normal search: everything except them matches.
+inline constexpr size_t MaxSeriesProviders=32,MaxHiddenProviders=64,MaxHiddenToken=360;
 inline std::vector<std::string> Providers(const std::string& provider){
     std::vector<std::string> out;size_t begin=0;
     while(begin<=provider.size()){const auto end=provider.find('|',begin);out.push_back(provider.substr(begin,end==provider.npos?provider.npos:end-begin));if(end==provider.npos)break;begin=end+1;}
@@ -139,11 +140,23 @@ inline std::vector<std::string> Providers(const std::string& provider){
 }
 inline bool Matches(Kind filter,const Info& info,const std::string& provider={}){
     if(filter!=Kind::All&&filter!=info.Group)return false;if(provider.empty())return true;
-    const auto own=Provider(info);if(provider.find('|')==provider.npos)return own==provider;
+    const auto own=Provider(info);
+    if(provider.front()=='!'){for(const auto& value:Providers(provider.substr(1)))if(own==value)return false;return true;}
+    if(provider.find('|')==provider.npos)return own==provider;
     for(const auto& value:Providers(provider))if(own==value)return true;return false;
 }
 inline std::string ProviderToken(const std::string& provider){
     if(provider.empty())return {};
+    if(provider.front()=='!'){
+        // Hidden mods: compact names like a series. Members past the bound are left for the caller to filter.
+        std::string out="__helpyhide:";size_t count=0;
+        for(const auto& value:Providers(provider.substr(1))){
+            if(!value.starts_with("mods/")||!ContentSource::Valid(value)||value!=HelpyCacheSources::Lower(value)||value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-./")!=value.npos)throw std::runtime_error("Invalid hidden mod");
+            if(count>=MaxHiddenProviders||out.size()+1+value.size()-5>MaxHiddenToken)break;
+            if(count++)out+=',';out+=value.substr(5);
+        }
+        return count?out+" ":std::string{};
+    }
     if(provider.find('|')!=provider.npos){
         // Series: compact, readable mod names; every member must be a plain lowercase mod provider.
         const auto values=Providers(provider);if(values.size()<2||values.size()>MaxSeriesProviders)throw std::runtime_error("A mod series filter needs 2-32 mods");
@@ -156,6 +169,17 @@ inline std::string ProviderToken(const std::string& provider){
     std::string out="__helpyowner:";for(unsigned char c:provider){out+="0123456789abcdef"[c>>4];out+="0123456789abcdef"[c&15];}return out+" ";
 }
 inline std::string TakeProvider(std::string& query){
+    constexpr std::string_view hidden="__helpyhide:";
+    if(query.starts_with(hidden)){
+        const auto end=query.find(' ');const auto list=query.substr(hidden.size(),end==query.npos?query.npos:end-hidden.size());
+        if(list.empty()||list.size()>MaxHiddenToken)throw std::runtime_error("Invalid hidden mods filter");
+        std::string provider="!";size_t begin=0,count=0;
+        while(true){const auto comma=list.find(',',begin);const auto name=list.substr(begin,comma==list.npos?list.npos:comma-begin);
+            const auto value="mods/"+name;
+            if(name.empty()||++count>MaxHiddenProviders||!ContentSource::Valid(value)||value!=HelpyCacheSources::Lower(value)||value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-./")!=value.npos)throw std::runtime_error("Invalid hidden mods filter");
+            if(provider.size()>1)provider+='|';provider+=value;if(comma==list.npos)break;begin=comma+1;}
+        query=end==query.npos?std::string{}:query.substr(end+1);return provider;
+    }
     constexpr std::string_view series="__helpyowners:";
     if(query.starts_with(series)){
         const auto end=query.find(' ');const auto list=query.substr(series.size(),end==query.npos?query.npos:end-series.size());

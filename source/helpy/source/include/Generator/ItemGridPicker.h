@@ -197,8 +197,34 @@ inline std::string ActiveProvider(const std::string& provider){
     if(!ModSeries::Find(provider,SeriesGroups))SeriesGroups=ModSeries::Build(KnownModProviders(),SeriesOf);
     return ModSeries::Expand(provider,SeriesGroups);
 }
+// Mods hidden from a normal search (personalization HideInSearch), as an exclusion filter: "!mods/a|mods/b".
+inline std::string HiddenProviders(){
+    std::string out;for(const auto& provider:KnownModProviders())if(HelpyPersonalization::HiddenInSearch(HelpyPersonalization::ModKey(provider.substr(5)))){out+=out.empty()?"!":"|";out+=provider;}
+    return out;
+}
+inline size_t HiddenCount(){const auto hidden=HiddenProviders();return hidden.empty()?0:size_t(std::count(hidden.begin(),hidden.end(),'|'))+1;}
+inline bool Hidden(const std::string& provider){
+    if(ModSeries::IsToken(provider)){const auto* group=ModSeries::Find(provider,SeriesGroups);if(!group||group->Providers.empty())return false;
+        for(const auto& member:group->Providers)if(!HelpyPersonalization::HiddenInSearch(HelpyPersonalization::ModKey(member.substr(5))))return false;return true;}
+    return provider.starts_with("mods/")&&HelpyPersonalization::HiddenInSearch(HelpyPersonalization::ModKey(provider.substr(5)));
+}
+inline bool SetHidden(const std::string& provider,bool hidden){
+    json patches=json::object();
+    const auto add=[&](const std::string& member){if(member.starts_with("mods/"))patches[HelpyPersonalization::ModKey(member.substr(5))]={{"HideInSearch",hidden}};};
+    if(ModSeries::IsToken(provider)){if(const auto* group=ModSeries::Find(provider,SeriesGroups))for(const auto& member:group->Providers)add(member);}else add(provider);
+    return !patches.empty()&&HelpyPersonalization::SetMany(patches);
+}
+// The filter applied to rows: a picked source as before; with no source picked, everything except hidden mods.
+inline std::string EffectiveProvider(const State& state){
+    if(!state.SourceProvider.empty())return ActiveProvider(state.SourceProvider);
+    return state.SourceFilter==ItemSource::Kind::All||state.SourceFilter==ItemSource::Kind::Modded?HiddenProviders():std::string{};
+}
+// The game skips hidden mods while it scans, so their items never fill a page; an older core only gets local filtering.
+inline std::string BackendProvider(const State& state){
+    const auto provider=EffectiveProvider(state);return provider.starts_with("!")&&!HelpySourceCache::CoreSearchHide.load()?std::string{}:provider;
+}
 inline std::string BackendQuery(const State& state){const auto query=HelpyPersonalization::QueryUsesLabels(state.Query)?std::string{}:state.Query;return ItemSource::Query(state.SourceFilter,state.ActiveCategory,
-    state.FamilyKey.empty()?query:"__helpyfamily:"+state.FamilyKey+(query.empty()?std::string{}:" "+query),ActiveProvider(state.SourceProvider));}
+    state.FamilyKey.empty()?query:"__helpyfamily:"+state.FamilyKey+(query.empty()?std::string{}:" "+query),BackendProvider(state));}
 inline std::string ProviderLabel(const std::string& provider){
     if(ModSeries::IsToken(provider)){const auto* group=ModSeries::Find(provider,SeriesGroups);return group?group->Label:provider.substr(ModSeries::Prefix.size());}
     const auto kind=ItemSource::Decode(provider);const auto name=provider.substr(provider.find('/')+1);
@@ -243,7 +269,9 @@ inline std::string ApplyTypedSource(State& state,const json& catalog,uint64_t re
     return parsed.Text;
 }
 inline bool SourceControl(State& state,const json& catalog,uint64_t revision,const std::function<void()>& refresh,bool sharedPreference=true,char* filter=nullptr,size_t filterCapacity=0){
-    const auto label=state.SourceProvider.empty()?std::string(ItemSource::Label(state.SourceFilter)):ProviderLabel(state.SourceProvider);
+    const auto hiddenCount=state.SourceProvider.empty()&&(state.SourceFilter==ItemSource::Kind::All||state.SourceFilter==ItemSource::Kind::Modded)?HiddenCount():0;
+    const auto label=(state.SourceProvider.empty()?std::string(ItemSource::Label(state.SourceFilter)):ProviderLabel(state.SourceProvider))
+        +(hiddenCount?"  ·  "+std::to_string(hiddenCount)+(hiddenCount==1?" mod hidden":" mods hidden"):std::string{});
     bool changed=false;const bool opened=ImGui::BeginCombo("##item-source",label.c_str(),ImGuiComboFlags_HeightLarge);
     if(!opened&&(ImGui::IsItemHovered()||ImGui::IsItemFocused()))HelpyImGuiTheme::Tooltip("%s",label.c_str());
 #if defined(HELPY_PREVIEW)
@@ -281,13 +309,21 @@ inline bool SourceControl(State& state,const json& catalog,uint64_t revision,con
                 if(!query.empty()&&Lower(name+" "+provider+memberText).find(query)==std::string::npos)continue;
                 if(!heading){ImGui::SeparatorText(mods?"Mods":"Other sources");heading=true;}
                 ++matches;ImGui::PushID(provider.c_str());const bool selected=state.SourceProvider==provider;
-                const auto text=group?name+"  ("+std::to_string(group->Providers.size())+" mods)":parent?"    "+name+"  - "+parent->Label:name;
+                const bool hidden=Hidden(provider);
+                const auto text=(group?name+"  ("+std::to_string(group->Providers.size())+" mods)":parent?"    "+name+"  - "+parent->Label:name)+(hidden?"  · hidden":"");
+                if(hidden)ImGui::PushStyleColor(ImGuiCol_Text,HelpyImGuiTheme::Current.textDisabled);
                 if(ImGui::Selectable(text.c_str(),selected))choose(ProviderKind(provider),provider);
+                if(hidden)ImGui::PopStyleColor();
+                if(mods&&ImGui::BeginPopupContextItem("##hide")){
+                    if(ImGui::MenuItem(hidden?"Show in normal search":"Hide from normal search")){if(SetHidden(provider,!hidden))changed=true;}
+                    ImGui::TextDisabled("%s",hidden?"Its items appear in every search again.":"Its items show only when you pick it here.");
+                    ImGui::EndPopup();
+                }
                 if(selected)ImGui::SetItemDefaultFocus();
                 if(ImGui::IsItemHovered()||ImGui::IsItemFocused()){
                     if(group){std::string members;for(const auto& member:group->Providers){if(!members.empty())members+="\n";members+=ProviderLabel(member)+"  ("+member+")";}
-                        HelpyImGuiTheme::Tooltip("Mod series: %s\n%s\nRight-click a mod in the Mods panel to change its series.",group->Label.c_str(),members.c_str());}
-                    else HelpyImGuiTheme::Tooltip("%s",provider.c_str());
+                        HelpyImGuiTheme::Tooltip("Mod series: %s\n%s\nRight-click to hide it from normal search. Right-click a mod in the Mods panel to change its series.",group->Label.c_str(),members.c_str());}
+                    else HelpyImGuiTheme::Tooltip("%s%s",provider.c_str(),mods?"\nRight-click to hide it from normal search.":"");
                 }
 #if defined(HELPY_PREVIEW)
                 HelpyPreviewHooks::SourceOptions[provider]=HelpyPreviewHooks::LastRect();
@@ -340,7 +376,7 @@ inline json BuildActionItems(const json& catalog,const State& state,const std::s
 inline void Rebuild(const json& catalog,State& state,uint64_t revision) {
     state.Matches.clear();state.CatalogRevision=revision;
     if(!catalog.contains("Items")||!catalog["Items"].is_array())return;
-    const ItemCatalogFilter::Query query(state.Query);const auto& items=catalog["Items"];state.Matches.reserve(items.size());const auto provider=ActiveProvider(state.SourceProvider);
+    const ItemCatalogFilter::Query query(state.Query);const auto& items=catalog["Items"];state.Matches.reserve(items.size());const auto provider=EffectiveProvider(state);
     for(size_t i=0;i<items.size();++i) {
         const auto& row=items[i];
         if(!row.is_object())continue;

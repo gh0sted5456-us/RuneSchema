@@ -57,6 +57,23 @@ Your choices are saved with your other Helpy labels and apply only on this compu
 Mods from before `Series=` existed keep their built-in families: Dyes, Spears & Scythes,
 Flintlock Pistols and Shadowmancer. A declared series or your own grouping replaces them.
 
+## Hide a series or mod from normal search
+
+Mods with hundreds of variants, like dye packs, can crowd every search. Right-click a series
+or a mod in the **Source** list and choose **Hide from normal search**.
+
+- While no source is picked, searches leave its items out, so pages fill with everything
+  else and fill faster. The Source box shows how many mods are hidden.
+- To search a hidden series or mod, pick it in the Source list. It's still marked
+  "hidden" there.
+- Right-click it again and choose **Show in normal search** to bring it back.
+- Hiding a series hides each of its mods. The choice is saved in Helpy's personalization
+  file, the same place as nicknames and series.
+
+The game itself skips hidden mods while it searches, so they cost no search time. With an
+older RuneSchema core, Helpy still hides them from the results, but the game spends time
+finding them first.
+
 ## Compatibility
 
 Filtering by a series needs a RuneSchema core with this change. Helpy sends the
