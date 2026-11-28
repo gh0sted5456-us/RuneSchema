@@ -166,79 +166,10 @@ inline void ChooseTaglines(bool importing){
         Progress.Stage=HelpyIconPack::Phase::Complete;return result;
     });Status=importing?"Importing grouping rules...":"Exporting combined grouping rules...";
 }
-inline void Render(bool catalogueBusy=false){
-    PollBuild();HelpyCacheSources::Plan plan;plan.Registered.clear();plan.Owners=HelpySourceCache::Current.Owners;
-    for(const auto& [source,key]:HelpySourceCache::Current.SourceKeys)plan.Registered.insert(source);
-    auto choices=ContentSource::Choices(plan);if(BuildState.contains("Sources")&&BuildState["Sources"].is_array())for(const auto& value:BuildState["Sources"])if(value.is_string()&&ContentSource::Valid(value.get<std::string>()))choices.insert(value.get<std::string>());
-    ImGui::BeginDisabled(Busy()||Building());
-    ImGui::TextDisabled("Source");ImGui::SetNextItemWidth(-1);
-    if(ImGui::BeginCombo("##Cache source",SelectedSource.empty()?"All sources":SelectedSource.c_str())){
-        if(ImGui::Selectable("All sources",SelectedSource.empty()))SelectedSource.clear();for(const auto& source:choices)if(ImGui::Selectable(source.c_str(),SelectedSource==source))SelectedSource=source;ImGui::EndCombo();}
-    ImGui::EndDisabled();
-    if(!HelpySourceCache::Ready())ImGui::TextDisabled("Cached content is available while the game checks mounted sources.");
-    ImGui::TextDisabled("Update-aware cache");
-    if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("Mod versions loaded from ID.txt queue one background source verification when changed. Existing cached content stays available. Version labels are hints; content fingerprints still determine whether data needs updating. No extra file polling is added.");
-    ImGui::SeparatorText("1. Add cached content");
-    ImGui::BeginDisabled(Busy()||Building()||HelpyDownloads::Busy()||HelpyRuntimePreferences::IconCacheLimitMB.load()<=0);
-    if(ImGui::Button("Download base-game cache"))HelpyDownloads::StartBaseCache(HelpySourceCache::Current.SourceKeys,HelpySourceCache::Current.NativePlugins,HelpyEnvironment::Label(),HelpyEnvironment::GameVersion);
-    ImGui::EndDisabled();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))PS::HelpyImGuiTheme::Tooltip("Downloads items and artwork into this platform's AppData cache. Cached content appears immediately; the game checks current availability separately and updates it passively.");
-    ImGui::BeginDisabled(Busy()||Building());
-    if(ImGui::Button("Import cache..."))Choose(true);
-#if defined(HELPY_PREVIEW)
-    HelpyPreviewHooks::CacheImport=HelpyPreviewHooks::LastRect();
-#endif
-    ImGui::EndDisabled();
-    ImGui::SeparatorText("2. Fill missing content (optional)");
-    ImGui::BeginDisabled(Busy()||Building()||catalogueBusy||!RemoteBuild||!BuildState.value("Available",false)||!HelpySourceCache::Ready()||HelpyEnvironment::Server());
-    if(ImGui::Button("Build / update")){
-        nlohmann::json result;if(RemoteBuild({{"Action","IconCacheBuildStart"},{"Source",SelectedSource}},result)&&result.value("Accepted",false)){BuildState={{"Active",true},{"Stage","Queued"}};NextBuildRead={};}
-        else Status="Cache builder is unavailable or already running.";
-    }
-#if defined(HELPY_PREVIEW)
-    HelpyPreviewHooks::CacheBuild=HelpyPreviewHooks::LastRect();
-#endif
-    ImGui::EndDisabled();
-    ImGui::TextWrapped("Build / update asks the game for missing items and pictures. Export can save the cache you already have.");
-    ImGui::SeparatorText("3. Save current cache");
-    ImGui::BeginDisabled(Busy()||Building()||SourceBanners::Busy());
-    if(ImGui::Button("Export current cache..."))Choose(false);
-#if defined(HELPY_PREVIEW)
-    HelpyPreviewHooks::CacheExport=HelpyPreviewHooks::LastRect();
-#endif
-    ImGui::EndDisabled();
-    ImGui::BeginDisabled(Busy()||Building()||SourceBanners::Busy()||!SelectedSource.starts_with("mods/"));
-    if(ImGui::Button("Share selected mod cache in core")){
-        try{Start(HelpyModIconPacks::SharedFile(RuneSchemaData::Directory()/"core"/"cache",SelectedSource),false);}
-        catch(const std::exception& error){Status=error.what();}
-    }
-    ImGui::EndDisabled();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))PS::HelpyImGuiTheme::Tooltip("Saves this mod's current bundle under core/cache/mods. Other runtimes import it at their next source scan only when live ownership and content hashes match. Sharing does not load mods or grant permissions.");
-    ImGui::TextWrapped("Exports contain cached paths, known IDs, pictures and the map when available. Coverage can be partial; live availability is checked separately when used.");
+// Live progress and the last result, shown at the top of the window while anything runs.
+inline void RenderActivity(){
     if(HelpyDownloads::Busy()){const auto total=HelpyDownloads::BytesTotal(),done=HelpyDownloads::BytesCompleted();ImGui::ProgressBar(total?std::min(1.0f,float(done)/float(total)):-float(ImGui::GetTime()),{-1,0},"Downloading cache / assets");}
     if(!Busy()&&!HelpyDownloads::Current().Status.empty())ImGui::TextWrapped("%s",HelpyDownloads::Current().Status.c_str());
-    if(ImGui::TextLink("Open Helpy cache folder")){
-        const auto folder=HostServices::CacheDirectory();std::error_code error;std::filesystem::create_directories(folder,error);
-        if(!error)ShellExecuteW(nullptr,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-    }
-    if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("%s",HostServices::CacheDirectory().string().c_str());
-    HelpyImGuiTheme::Toggle("Advanced",&Advanced);
-#if defined(HELPY_PREVIEW)
-    HelpyPreviewHooks::CacheAdvanced=HelpyPreviewHooks::LastRect();
-#endif
-    if(Advanced&&ImGui::CollapsingHeader("PAK / container discovery")){
-        ImGui::TextWrapped("Directory indexes associate packages with their supplying containers. Indexed does not certify a successful mount or live item availability.");
-        if(HelpyImGuiTheme::BeginPanel("##pak-discovery",ImVec2(0,180),ImGuiChildFlags_Borders)){
-            for(const auto& [file,entry]:HelpySourceCache::Current.Containers.items()){
-                const auto owner=entry.value("Owner",std::string{});
-                if(!SelectedSource.empty()&&SelectedSource!=owner)continue;
-                ImGui::TextWrapped("%s · %s · %zu packages",owner.c_str(),entry.value("Status",std::string{}).c_str(),entry.value("Packages",size_t{}));
-                ImGui::TextWrapped("%s",file.c_str());
-                const auto reason=entry.value("Reason",std::string{});if(!reason.empty())ImGui::TextWrapped("%s",reason.c_str());
-                ImGui::Separator();
-            }
-        }PS::HelpyImGuiTheme::EndPanel();
-    }
     if(Building()){
         const auto stage=BuildState.value("Stage",std::string("Queued"));const bool verifying=stage=="Verifying complete cache";const bool capture=verifying||stage=="Caching registered icons"||stage=="Checking cached icons";
         const auto done=BuildState.value(verifying?"VerifyDone":capture?"Done":"ScanDone",size_t{}),total=BuildState.value(capture?"Total":"ScanTotal",size_t{});
@@ -260,6 +191,99 @@ inline void Render(bool catalogueBusy=false){
     }else if(BuildState.contains("Total"))ImGui::TextWrapped("%s: %zu / %zu verified icons; %zu capture failures",BuildState.value("Stage",std::string{}).c_str(),BuildState.value("Verified",size_t{}),BuildState.value("Total",size_t{}),BuildState.value("Failed",size_t{}));
     if(!Building()&&BuildState.value("DiscoveryFailed",size_t{}))ImGui::Text("Icon-owner discovery failures: %zu",BuildState.value("DiscoveryFailed",size_t{}));
     if(!BuildState.value("Error",std::string{}).empty())ImGui::TextWrapped("Warning: %s",BuildState["Error"].get_ref<const std::string&>().c_str());
+    if(Busy()){
+        const auto phase=Progress.Stage.load();const auto total=Progress.Total.load(),done=Progress.Done.load();const auto bytes=Progress.BytesDone.load(),byteTotal=Progress.BytesTotal.load();
+        const char* label=phase==HelpyIconPack::Phase::Discover?"Finding cached icons":phase==HelpyIconPack::Phase::Verify?"Checking content sources":phase==HelpyIconPack::Phase::Validate?"Validating icons":phase==HelpyIconPack::Phase::Write?"Assigning relationships and saving cache":phase==HelpyIconPack::Phase::Commit?"Saving file":"Complete";
+        const bool measurable=phase!=HelpyIconPack::Phase::Commit&&(byteTotal||total);
+        const float fraction=measurable?std::min(1.0f,byteTotal?float(bytes)/float(byteTotal):float(done)/float(total)):-static_cast<float>(ImGui::GetTime());
+        ImGui::ProgressBar(fraction,{-1,0},Progress.Cancel?"Cancelling safely...":label);
+        HelpyLoadingIndicator::HoverDetails(label,"Source: "+SelectedSource+"\nCompleted: "+std::to_string(done)+" / "+std::to_string(total)+"\nBytes: "+std::to_string(bytes)+" / "+std::to_string(byteTotal)+"\n"+Status);
+        if(total)ImGui::Text("%zu / %zu %s",std::min(done,total),total,phase==HelpyIconPack::Phase::Verify?"source files":"icons");else ImGui::Text("%zu files inspected",done);
+        if(Advanced&&byteTotal)ImGui::Text("%.1f / %.1f MB",double(bytes)/(1024*1024),double(byteTotal)/(1024*1024));
+        ImGui::BeginDisabled(Progress.Cancel.load());if(ImGui::SmallButton("Cancel icon operation"))Progress.Cancel=true;ImGui::EndDisabled();
+    }
+}
+inline void Render(bool catalogueBusy=false){
+    PollBuild();HelpyCacheSources::Plan plan;plan.Registered.clear();plan.Owners=HelpySourceCache::Current.Owners;
+    for(const auto& [source,key]:HelpySourceCache::Current.SourceKeys)plan.Registered.insert(source);
+    auto choices=ContentSource::Choices(plan);if(BuildState.contains("Sources")&&BuildState["Sources"].is_array())for(const auto& value:BuildState["Sources"])if(value.is_string()&&ContentSource::Valid(value.get<std::string>()))choices.insert(value.get<std::string>());
+    ImGui::BeginDisabled(Busy()||Building());
+    ImGui::TextDisabled("Source");ImGui::SetNextItemWidth(-1);
+    if(ImGui::BeginCombo("##Cache source",SelectedSource.empty()?"All sources":SelectedSource.c_str())){
+        if(ImGui::Selectable("All sources",SelectedSource.empty()))SelectedSource.clear();for(const auto& source:choices)if(ImGui::Selectable(source.c_str(),SelectedSource==source))SelectedSource=source;ImGui::EndCombo();}
+    ImGui::EndDisabled();
+    RenderActivity();
+    if(!HelpySourceCache::Ready())ImGui::TextDisabled("Cached content is available while the game checks mounted sources.");
+    // Three glass cards that sit side by side when there is room and stack in a narrow window.
+    if(HelpyImGuiTheme::BeginCardRow("##cache-cards",230.f,3)){
+        HelpyImGuiTheme::NextCard();
+        if(HelpyImGuiTheme::BeginCard("##cache-get","Get a cache","Download the base-game cache or import a cache file. Cached items appear right away.")){
+        ImGui::BeginDisabled(Busy()||Building()||HelpyDownloads::Busy()||HelpyRuntimePreferences::IconCacheLimitMB.load()<=0);
+        if(ImGui::Button("Download base-game cache"))HelpyDownloads::StartBaseCache(HelpySourceCache::Current.SourceKeys,HelpySourceCache::Current.NativePlugins,HelpyEnvironment::Label(),HelpyEnvironment::GameVersion);
+        ImGui::EndDisabled();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))PS::HelpyImGuiTheme::Tooltip("Downloads items and artwork into this platform's AppData cache. Cached content appears immediately; the game checks current availability separately and updates it passively.");
+        ImGui::BeginDisabled(Busy()||Building());
+        if(ImGui::Button("Import cache..."))Choose(true);
+    #if defined(HELPY_PREVIEW)
+        HelpyPreviewHooks::CacheImport=HelpyPreviewHooks::LastRect();
+    #endif
+        ImGui::EndDisabled();
+        }HelpyImGuiTheme::EndCard();
+        HelpyImGuiTheme::NextCard();
+        if(HelpyImGuiTheme::BeginCard("##cache-fill","Fill the gaps","Optional. Asks the running game for missing items and pictures.")){
+        ImGui::BeginDisabled(Busy()||Building()||catalogueBusy||!RemoteBuild||!BuildState.value("Available",false)||!HelpySourceCache::Ready()||HelpyEnvironment::Server());
+        if(ImGui::Button("Build / update")){
+            nlohmann::json result;if(RemoteBuild({{"Action","IconCacheBuildStart"},{"Source",SelectedSource}},result)&&result.value("Accepted",false)){BuildState={{"Active",true},{"Stage","Queued"}};NextBuildRead={};}
+            else Status="Cache builder is unavailable or already running.";
+        }
+    #if defined(HELPY_PREVIEW)
+        HelpyPreviewHooks::CacheBuild=HelpyPreviewHooks::LastRect();
+    #endif
+        ImGui::EndDisabled();
+        }HelpyImGuiTheme::EndCard();
+        HelpyImGuiTheme::NextCard();
+        if(HelpyImGuiTheme::BeginCard("##cache-save","Save or share","Export the cache you have, or share the selected mod's cache with your other installs.")){
+        ImGui::BeginDisabled(Busy()||Building()||SourceBanners::Busy());
+        if(ImGui::Button("Export current cache..."))Choose(false);
+    #if defined(HELPY_PREVIEW)
+        HelpyPreviewHooks::CacheExport=HelpyPreviewHooks::LastRect();
+    #endif
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(Busy()||Building()||SourceBanners::Busy()||!SelectedSource.starts_with("mods/"));
+        if(ImGui::Button("Share selected mod cache in core")){
+            try{Start(HelpyModIconPacks::SharedFile(RuneSchemaData::Directory()/"core"/"cache",SelectedSource),false);}
+            catch(const std::exception& error){Status=error.what();}
+        }
+        ImGui::EndDisabled();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))PS::HelpyImGuiTheme::Tooltip("Saves this mod's current bundle under core/cache/mods. Other runtimes import it at their next source scan only when live ownership and content hashes match. Sharing does not load mods or grant permissions.");
+        }HelpyImGuiTheme::EndCard();
+        HelpyImGuiTheme::EndCardRow();
+    }
+    if(ImGui::TextLink("Open Helpy cache folder")){
+        const auto folder=HostServices::CacheDirectory();std::error_code error;std::filesystem::create_directories(folder,error);
+        if(!error)ShellExecuteW(nullptr,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+    }
+    if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("%s",HostServices::CacheDirectory().string().c_str());
+    ImGui::SameLine();ImGui::TextDisabled("·");ImGui::SameLine();
+    ImGui::TextDisabled("Update-aware cache");
+    if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("Mod versions loaded from ID.txt queue one background source verification when changed. Existing cached content stays available. Version labels are hints; content fingerprints still determine whether data needs updating. No extra file polling is added.");
+    HelpyImGuiTheme::Toggle("Advanced",&Advanced);
+#if defined(HELPY_PREVIEW)
+    HelpyPreviewHooks::CacheAdvanced=HelpyPreviewHooks::LastRect();
+#endif
+    if(Advanced&&ImGui::CollapsingHeader("PAK / container discovery")){
+        ImGui::TextWrapped("Directory indexes associate packages with their supplying containers. Indexed does not certify a successful mount or live item availability.");
+        if(HelpyImGuiTheme::BeginPanel("##pak-discovery",ImVec2(0,180),ImGuiChildFlags_Borders)){
+            for(const auto& [file,entry]:HelpySourceCache::Current.Containers.items()){
+                const auto owner=entry.value("Owner",std::string{});
+                if(!SelectedSource.empty()&&SelectedSource!=owner)continue;
+                ImGui::TextWrapped("%s · %s · %zu packages",owner.c_str(),entry.value("Status",std::string{}).c_str(),entry.value("Packages",size_t{}));
+                ImGui::TextWrapped("%s",file.c_str());
+                const auto reason=entry.value("Reason",std::string{});if(!reason.empty())ImGui::TextWrapped("%s",reason.c_str());
+                ImGui::Separator();
+            }
+        }PS::HelpyImGuiTheme::EndPanel();
+    }
     if(Advanced){
     SourceBanners::ExportArt(SelectedSource,Busy()||Building());
     ImGui::TextWrapped("Writable cache: %s",HostServices::CacheDirectory().string().c_str());
@@ -277,17 +301,6 @@ inline void Render(bool catalogueBusy=false){
         for(const auto& issue:BuildState["Issues"])ImGui::TextWrapped("%s: %s",issue.value("Path",std::string{}).c_str(),issue.value("Reason",std::string{}).c_str());
         ImGui::TextDisabled("Full diagnostic report: cache/icon-build-report.json");ImGui::TreePop();
     }
-    }
-    if(Busy()){
-        const auto phase=Progress.Stage.load();const auto total=Progress.Total.load(),done=Progress.Done.load();const auto bytes=Progress.BytesDone.load(),byteTotal=Progress.BytesTotal.load();
-        const char* label=phase==HelpyIconPack::Phase::Discover?"Finding cached icons":phase==HelpyIconPack::Phase::Verify?"Checking content sources":phase==HelpyIconPack::Phase::Validate?"Validating icons":phase==HelpyIconPack::Phase::Write?"Assigning relationships and saving cache":phase==HelpyIconPack::Phase::Commit?"Saving file":"Complete";
-        const bool measurable=phase!=HelpyIconPack::Phase::Commit&&(byteTotal||total);
-        const float fraction=measurable?std::min(1.0f,byteTotal?float(bytes)/float(byteTotal):float(done)/float(total)):-static_cast<float>(ImGui::GetTime());
-        ImGui::ProgressBar(fraction,{-1,0},Progress.Cancel?"Cancelling safely...":label);
-        HelpyLoadingIndicator::HoverDetails(label,"Source: "+SelectedSource+"\nCompleted: "+std::to_string(done)+" / "+std::to_string(total)+"\nBytes: "+std::to_string(bytes)+" / "+std::to_string(byteTotal)+"\n"+Status);
-        if(total)ImGui::Text("%zu / %zu %s",std::min(done,total),total,phase==HelpyIconPack::Phase::Verify?"source files":"icons");else ImGui::Text("%zu files inspected",done);
-        if(Advanced&&byteTotal)ImGui::Text("%.1f / %.1f MB",double(bytes)/(1024*1024),double(byteTotal)/(1024*1024));
-        ImGui::BeginDisabled(Progress.Cancel.load());if(ImGui::SmallButton("Cancel icon operation"))Progress.Cancel=true;ImGui::EndDisabled();
     }
     if(!Status.empty())ImGui::TextWrapped("%s",Status.c_str());
     if(!ActiveFile.empty())ImGui::TextWrapped("%s: %s",LastOperationOK?"File":"Destination",ActiveFile.string().c_str());

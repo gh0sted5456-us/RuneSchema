@@ -23,6 +23,7 @@ inline ImVec4 CoordinatesBounds{};
 inline ImVec4 MetadataEditorBounds{};
 inline ImVec4 StartupBounds{};
 inline ImVec4 StartupLogoBounds{},StartupWheelBounds{};
+inline std::string StartupLabel;
 inline ImVec4 ItemBaySettings{},ItemNamesSwitch{},ItemOptions{};
 inline ImVec4 SourceSearch{},ClearItemFilters{};
 inline ImGuiID BrowserWindow=0;

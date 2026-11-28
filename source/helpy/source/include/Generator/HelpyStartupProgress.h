@@ -23,7 +23,10 @@ inline void SetTips(const Json& rows){
 inline std::string Tip(double elapsed){return Tips.empty()?std::string{}:Tips[size_t(std::max(0.,elapsed)/8.)%Tips.size()];}
 inline bool Presentation(bool external,bool dedicated,bool gameOverlay,bool nativeOverlay,bool startup){return external&&!dedicated&&((gameOverlay&&nativeOverlay)||startup);}
 inline std::string Label(){const auto tip=Tip(std::chrono::duration<double>(Clock::now()-Started).count());return Stage+(tip.empty()?std::string{}:"\n"+tip);}
-inline bool Visible(){return Pid&&(!Finished||Clock::now()-FinishedAt<std::chrono::milliseconds(500));}
+// After loading finishes the indicator stays for ReadySeconds: the rune logo settles and the ready label shows.
+inline constexpr double ReadySeconds=2.0;
+inline double ReadyElapsed(){return Finished?std::chrono::duration<double>(Clock::now()-FinishedAt).count():-1.;}
+inline bool Visible(){return Pid&&(!Finished||ReadyElapsed()<ReadySeconds);}
 inline void Apply(const Json& doc){
     if(!doc.is_object())return;
     if(doc.value("Complete",false)&&doc.value("FrontendReady",true)){Finished=true;FinishedAt=Clock::now();Stage="Ready";return;}

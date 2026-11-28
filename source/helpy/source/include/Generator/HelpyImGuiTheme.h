@@ -62,6 +62,8 @@ struct Theme {
     ImVec4 info{0.36f,0.67f,0.95f,1.0f};
     ImVec4 scrollFade{0.02f,0.02f,0.02f,0.86f};
     float windowOpacity{0.94f};
+    // Glass: translucent, softly rounded panels and controls with no hard outlines. Off restores the bordered look.
+    bool glass{true};
 
     float userScale{1.0f},fontScale{1.15f},density{1.0f};
     float frameRounding{6.0f},childRounding{8.0f},scrollbarSize{11.0f};
@@ -348,7 +350,7 @@ inline nlohmann::json DocumentFrom(const Theme& t,int iconCacheMB) {
     return {
         {"version",21},{"autoReload",t.autoReload},{"windowOpacity",t.windowOpacity},
         {"workspaces",{{"authoring",t.workspaces.Authoring},{"tools",t.workspaces.Tools},{"liveLog",t.workspaces.LiveLog},{"saveEditor",t.workspaces.SaveEditor},{"serverTools",t.workspaces.ServerTools},{"journal",t.workspaces.Journal},{"clone",t.workspaces.Clone},{"recipes",t.workspaces.Recipes}}},
-        {"display",{{"dpiAware",t.dpiAware},{"userScale",t.userScale},{"fontScale",t.fontScale},{"density",t.density},{"fontFamily",t.fontFamily},{"textBold",t.textBold},{"verboseTooltips",t.verboseTooltips},{"tooltipDelay",t.tooltipDelay}}},
+        {"display",{{"glass",t.glass},{"dpiAware",t.dpiAware},{"userScale",t.userScale},{"fontScale",t.fontScale},{"density",t.density},{"fontFamily",t.fontFamily},{"textBold",t.textBold},{"verboseTooltips",t.verboseTooltips},{"tooltipDelay",t.tooltipDelay}}},
         {"views",{{"quickSendPlayerGuid",t.quickSendPlayerGuid},{"advancedMode",t.advancedMode},{"itemGrid",t.itemGridView},{"itemInternalNames",t.itemInternalNames},{"itemPageSize",t.itemPageSize},{"itemGridColumns",t.itemGridColumns},{"itemGridRows",t.itemGridRows},{"itemGridFitRows",t.itemGridFitRows},{"itemShowPlaceholders",t.itemShowPlaceholders},{"itemShowVariants",t.itemShowVariants},{"aiGrid",t.aiGridView},{"itemResultHeight",t.itemResultHeight},{"aiResultHeight",t.aiResultHeight},{"itemCategory",t.itemCategory},{"itemSource",t.itemSource},{"itemBayBrowseRatio",t.itemBayBrowseRatio},{"dockedBayHeight",t.dockedBayHeight},{"itemCartWidth",t.itemCartWidth}}},
         {"cache",{{"iconCacheMB",std::clamp(iconCacheMB,0,16384)},{"loadOrder",HelpyRuntimePreferences::CacheFirst.load()?"cacheFirst":"gameFirst"},{"passiveRefresh",HelpyRuntimePreferences::PassiveRefresh.load()}}},
         {"monitoring",{{"resources",t.resourceDiagnostics},{"gpu",t.gpuResourceDiagnostics},{"ue4ss",t.ue4ssDiagnostics},{"playTimeReminders",t.playTimeReminders},{"startupResourceAlerts",t.startupResourceAlerts},{"cpuThreshold",t.resourceCpuThreshold},{"memoryThreshold",t.resourceMemoryThreshold},{"gpuThreshold",t.resourceGpuThreshold},{"luaMessages",t.ue4ssLogBudget},{"overlapSeconds",t.ue4ssOverlapSeconds}}},
@@ -447,7 +449,7 @@ inline void Reload(bool createIfMissing=true) {
         next.diagnosticSplitRatio=ReadFloat(presentation,"splitRatio",.40f,.25f,.75f);
         next.diagnosticDeveloperMode=presentation.value("developerMode",false);
         try{next.logColors=LiveLog::ReadColors(doc.value("liveLog",nlohmann::json::object()).value("colorRules",nlohmann::json::array()));}catch(...){next.logColors.clear();}
-        next.dpiAware=display.value("dpiAware",true);next.userScale=ReadFloat(display,"userScale",1.18f,0.60f,2.50f);
+        next.glass=display.value("glass",true);next.dpiAware=display.value("dpiAware",true);next.userScale=ReadFloat(display,"userScale",1.18f,0.60f,2.50f);
         next.fontScale=ReadFloat(display,"fontScale",1.34f,0.70f,1.75f);next.density=ReadFloat(display,"density",1.14f,0.65f,1.50f);try{next.fontFamily=display.value("fontFamily",std::string("Segoe UI"));}catch(...){next.fontFamily="Segoe UI";}next.textBold=display.value("textBold",false);next.verboseTooltips=display.value("verboseTooltips",false);next.tooltipDelay=ReadFloat(display,"tooltipDelay",next.tooltipDelay,0.0f,2.0f);
         const auto workspaces=doc.value("workspaces",nlohmann::json::object());next.workspaces={workspaces.value("authoring",false),workspaces.value("tools",false),workspaces.value("liveLog",false),workspaces.value("saveEditor",false),workspaces.value("serverTools",false),workspaces.value("journal",true),false,workspaces.value("clone",false),workspaces.value("recipes",false)};
         const auto preview=doc.value("preview",nlohmann::json::object());next.scaleUsePortrait=preview.value("scaleUsePortrait",true);next.scaleReferenceIcon=preview.value("scaleReferenceIcon",std::string{});
@@ -535,18 +537,27 @@ inline void Poll() {
     if(forced||ec||!HaveStamp||stamp!=Stamp)Reload(true);
 }
 
+// Glass colours derived from the theme: panels are the window colour lifted toward the text colour and partly
+// transparent, so a picture background shows through; outlines and separators become faint hairlines.
+struct GlassColors {ImVec4 Panel,Popup,Control,Button,Border,Separator;};
+inline ImVec4 Mix(const ImVec4& a,const ImVec4& b,float t,float alpha){return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,alpha};}
+inline GlassColors Glass(const Theme& t){
+    return {Mix(t.panel,t.text,.045f,.58f),Mix(t.panelAlt,t.text,.05f,.97f),Mix(t.control,t.text,.06f,.62f),Mix(t.button,t.text,.07f,.66f),
+        ImVec4(t.text.x,t.text.y,t.text.z,.07f),ImVec4(t.text.x,t.text.y,t.text.z,.10f)};
+}
 struct Scope {
     int colors=0,vars=0;
     explicit Scope(const Theme& t) {
         const auto pc=[&](ImGuiCol col,const ImVec4& v){ImGui::PushStyleColor(col,v);++colors;};
         const auto pv=[&](ImGuiStyleVar var,float v){ImGui::PushStyleVar(var,v);++vars;};
         const auto pv2=[&](ImGuiStyleVar var,float x,float y){ImGui::PushStyleVar(var,ImVec2(x,y));++vars;};
+        const auto glass=Glass(t);
         pc(ImGuiCol_Text,t.text);pc(ImGuiCol_TextDisabled,t.textDisabled);pc(ImGuiCol_WindowBg,t.window);
-        pc(ImGuiCol_ChildBg,ImVec4(t.panel.x,t.panel.y,t.panel.z,PictureBackingActive?0.f:t.panel.w));pc(ImGuiCol_PopupBg,t.panelAlt);
+        pc(ImGuiCol_ChildBg,PictureBackingActive?ImVec4(t.panel.x,t.panel.y,t.panel.z,t.glass?glass.Panel.w*.5f:0.f):t.glass?glass.Panel:t.panel);pc(ImGuiCol_PopupBg,t.glass?glass.Popup:t.panelAlt);
         pc(ImGuiCol_TitleBg,t.navigation);pc(ImGuiCol_TitleBgActive,t.navigationActive);pc(ImGuiCol_TitleBgCollapsed,t.navigation);
         pc(ImGuiCol_ModalWindowDimBg,ImVec4(0,0,0,0.68f));
-        pc(ImGuiCol_Border,t.border);pc(ImGuiCol_FrameBg,t.control);pc(ImGuiCol_FrameBgHovered,t.controlHover);pc(ImGuiCol_FrameBgActive,t.controlActive);
-        pc(ImGuiCol_Button,t.button);pc(ImGuiCol_ButtonHovered,t.buttonHover);pc(ImGuiCol_ButtonActive,t.buttonActive);
+        pc(ImGuiCol_Border,t.glass?glass.Border:t.border);pc(ImGuiCol_FrameBg,t.glass?glass.Control:t.control);pc(ImGuiCol_FrameBgHovered,t.controlHover);pc(ImGuiCol_FrameBgActive,t.controlActive);
+        pc(ImGuiCol_Button,t.glass?glass.Button:t.button);pc(ImGuiCol_ButtonHovered,t.buttonHover);pc(ImGuiCol_ButtonActive,t.buttonActive);
         pc(ImGuiCol_Header,t.control);pc(ImGuiCol_HeaderHovered,t.controlHover);pc(ImGuiCol_HeaderActive,t.controlActive);
         pc(ImGuiCol_CheckMark,t.accentHover);pc(ImGuiCol_SliderGrab,t.accent);pc(ImGuiCol_SliderGrabActive,t.accentHover);
         pc(ImGuiCol_NavCursor,t.accentHover);
@@ -554,13 +565,17 @@ struct Scope {
         pc(ImGuiCol_ResizeGrip,t.border);pc(ImGuiCol_ResizeGripHovered,t.accent);pc(ImGuiCol_ResizeGripActive,t.accentHover);
         pc(ImGuiCol_DragDropTarget,t.accentHover);pc(ImGuiCol_NavCursor,t.accent);
         pc(ImGuiCol_ScrollbarBg,t.scrollbarTrack);pc(ImGuiCol_ScrollbarGrab,t.scrollbar);pc(ImGuiCol_ScrollbarGrabHovered,t.scrollbarHover);pc(ImGuiCol_ScrollbarGrabActive,t.scrollbarActive);
-        pc(ImGuiCol_Separator,t.separator);pc(ImGuiCol_TextSelectedBg,t.selection);
+        pc(ImGuiCol_Separator,t.glass?glass.Separator:t.separator);pc(ImGuiCol_TextSelectedBg,t.selection);
         pc(ImGuiCol_Tab,t.control);pc(ImGuiCol_TabHovered,t.controlHover);pc(ImGuiCol_TabSelected,t.selection);pc(ImGuiCol_TabSelectedOverline,t.accent);
         pc(ImGuiCol_TabDimmed,t.navigation);pc(ImGuiCol_TabDimmedSelected,t.selection);pc(ImGuiCol_TabDimmedSelectedOverline,t.accent);
         pv2(ImGuiStyleVar_FramePadding,t.X(t.framePaddingX),t.Y(t.framePaddingY));pv2(ImGuiStyleVar_ItemSpacing,t.X(t.itemSpacingX),t.Y(t.itemSpacingY));
-        pv(ImGuiStyleVar_FrameRounding,t.X(t.frameRounding));pv(ImGuiStyleVar_ChildRounding,t.X(t.childRounding));pv(ImGuiStyleVar_ScrollbarSize,t.X(t.scrollbarSize));
-        pv(ImGuiStyleVar_ScrollbarRounding,t.X(t.frameRounding));pv(ImGuiStyleVar_GrabRounding,t.X(t.frameRounding));
-        pv(ImGuiStyleVar_FrameBorderSize,1.0f);pv(ImGuiStyleVar_ChildBorderSize,1.0f);
+        const float frameRounding=t.glass?std::max(t.frameRounding,8.f):t.frameRounding,childRounding=t.glass?std::max(t.childRounding,12.f):t.childRounding;
+        pv(ImGuiStyleVar_FrameRounding,t.X(frameRounding));pv(ImGuiStyleVar_ChildRounding,t.X(childRounding));pv(ImGuiStyleVar_ScrollbarSize,t.X(t.scrollbarSize));
+        pv(ImGuiStyleVar_ScrollbarRounding,t.X(frameRounding));pv(ImGuiStyleVar_GrabRounding,t.X(frameRounding));
+        pv(ImGuiStyleVar_PopupRounding,t.X(t.glass?childRounding:0.f));pv(ImGuiStyleVar_TabRounding,t.X(frameRounding));
+        pv(ImGuiStyleVar_FrameBorderSize,t.glass?0.f:1.0f);pv(ImGuiStyleVar_ChildBorderSize,t.glass?0.f:1.0f);
+        pv(ImGuiStyleVar_PopupBorderSize,t.glass?0.f:1.0f);pv(ImGuiStyleVar_WindowBorderSize,t.glass?0.f:1.0f);pv(ImGuiStyleVar_TabBorderSize,0.f);
+        pv(ImGuiStyleVar_SeparatorTextBorderSize,t.glass?1.f:3.f);
     }
     ~Scope(){if(vars)ImGui::PopStyleVar(vars);if(colors)ImGui::PopStyleColor(colors);}
     Scope(const Scope&)=delete;Scope& operator=(const Scope&)=delete;
@@ -584,6 +599,30 @@ inline bool SearchIconButton(const char* id,float logicalSize=0.0f) {
     ImGui::PopID();return clicked;
 }
 
+// Glass cards: a rounded, slightly raised translucent group with a title and a short description.
+// CardColumns picks how many fit side by side, so a row of cards reflows to a stack in narrow windows.
+inline int CardColumns(float minWidth,int count){
+    const float width=ImGui::GetContentRegionAvail().x,spacing=ImGui::GetStyle().ItemSpacing.x;
+    return std::clamp(int((width+spacing)/(Current.X(minWidth)+spacing)),1,std::max(1,count));
+}
+inline bool BeginCard(const char* id,const char* title,const char* detail=nullptr){
+    const auto& t=Current;auto background=t.glass?Glass(t).Panel:t.panelAlt;if(t.glass)background.w=std::min(1.f,background.w+.14f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{t.X(14),t.Y(12)});ImGui::PushStyleColor(ImGuiCol_ChildBg,background);
+    const bool open=ImGui::BeginChild(id,{0,0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding|ImGuiChildFlags_NavFlattened|(t.glass?0:ImGuiChildFlags_Borders));
+    ImGui::PopStyleColor();ImGui::PopStyleVar();
+    if(title&&*title){ImGui::PushStyleColor(ImGuiCol_Text,t.accentHover);ImGui::TextUnformatted(title);ImGui::PopStyleColor();}
+    if(detail&&*detail){ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);ImGui::TextWrapped("%s",detail);ImGui::PopStyleColor();}
+    if((title&&*title)||(detail&&*detail))ImGui::Dummy({0,t.Y(2)});
+    return open;
+}
+inline void EndCard(){ImGui::EndChild();}
+// A row of cards laid out by CardColumns; call NextCard() before each card.
+inline bool BeginCardRow(const char* id,float minWidth,int count){
+    const int columns=CardColumns(minWidth,count);
+    return ImGui::BeginTable(id,columns,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_NoSavedSettings,{0,0});
+}
+inline void NextCard(){ImGui::TableNextColumn();}
+inline void EndCardRow(){ImGui::EndTable();}
 inline bool ControllerNavigation=false,EnterNextSection=false;
 struct PaneNavigationScope {ImGuiWindow* Source=nullptr;ImGuiNavItemData Saved;bool Section=false;ImGuiWindow* PreviousFocus=nullptr;};
 inline std::vector<PaneNavigationScope> PaneNavigationStack;

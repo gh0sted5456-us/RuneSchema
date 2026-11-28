@@ -1315,7 +1315,12 @@ void DownloadInitialAssets(bool all=false){
 void RenderStartupProgress(const HelpyImGuiTheme::Theme& theme,ImVec2 origin,ImVec2 viewport){
     if(!theme.showStartupProgress||!HelpyStartupProgress::Visible())return;
     const double elapsed=std::chrono::duration<double>(HelpyStartupProgress::Clock::now()-HelpyStartupProgress::Started).count();
-    const auto animation=LoadingIndicator::Startup(elapsed,ClientAreaAnimations);const float rune=animation.RuneAlpha;
+    const auto animation=LoadingIndicator::Startup(elapsed,ClientAreaAnimations);
+    // Loaded: the rune logo fades fully in, the wheel stops and the ready label ("RuneSchema 1.0") is the last frame.
+    const double ready=HelpyStartupProgress::ReadyElapsed();const bool loaded=ready>=0;
+    const float settle=loaded?float(std::clamp(ready/.45,0.,1.)):0.f,fadeOut=loaded?float(std::clamp((HelpyStartupProgress::ReadySeconds-ready)/.5,0.,1.)):1.f;
+    const float rune=loaded?animation.RuneAlpha+(1.f-animation.RuneAlpha)*settle:animation.RuneAlpha;
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*fadeOut);
     auto* draw=ImGui::GetForegroundDrawList();
     const auto layout=LoadingIndicator::FitStartup(viewport.x,viewport.y,theme.X(1),theme.fontScale);
     const auto box=HelpyHudLayout::Place(viewport.x,viewport.y,layout.Width,layout.Height,HelpyFeatureSettings::Hud.Loading);
@@ -1324,15 +1329,19 @@ void RenderStartupProgress(const HelpyImGuiTheme::Theme& theme,ImVec2 origin,ImV
     if(GameBrandTexture&&rune<1){using G=HelpyBranding::GameWordmark;const float height=width*G::Aspect;draw->AddImage(ImTextureRef(GameBrandTexture),{center.x-width*.5f,center.y-height*.5f},{center.x+width*.5f,center.y+height*.5f},{G::Left,G::Top},{G::Right,G::Bottom},ImGui::GetColorU32({1,1,1,1-rune}));}
     if(rune>0||!GameBrandTexture)DrawThemedLogo(draw,{center.x-logoHeight*.5f,center.y-logoHeight*.5f},{center.x+logoHeight*.5f,center.y+logoHeight*.5f},theme,GameBrandTexture?rune:1.f);
     const ImVec2 wheel{center.x,box.Y+layout.WheelY-origin.y};
-    HelpyLoadingIndicator::Paint(draw,wheel,layout.WheelRadius,theme,animation.Angle);
-    const auto text=ItemGridPicker::Ellipsize(HelpyStartupProgress::Stage,box.W*.9f);const auto label=ImGui::CalcTextSize(text.c_str());draw->AddText({center.x-label.x*.5f,box.Y+layout.TextY-origin.y},ImGui::GetColorU32(theme.text),text.c_str());
-    const auto tip=HelpyStartupProgress::Tip(elapsed);
+    if(!loaded)HelpyLoadingIndicator::Paint(draw,wheel,layout.WheelRadius,theme,animation.Angle);
+    const auto text=ItemGridPicker::Ellipsize(loaded?HelpyBranding::ReadyLabel:HelpyStartupProgress::Stage,box.W*.9f);
+    const float textSize=ImGui::GetFontSize()*(loaded?1.7f:1.f);const auto label=ImGui::GetFont()->CalcTextSizeA(textSize,FLT_MAX,0,text.c_str());
+    draw->AddText(ImGui::GetFont(),textSize,{center.x-label.x*.5f,box.Y+(loaded?layout.WheelY-label.y*.5f:layout.TextY)-origin.y},ImGui::GetColorU32(loaded?theme.accentHover:theme.text),text.c_str());
+    const auto tip=loaded?std::string{}:HelpyStartupProgress::Tip(elapsed);
     if(!tip.empty()){const float wrap=std::min(theme.X(600),box.W*.9f);const auto size=ImGui::CalcTextSize(tip.c_str(),nullptr,false,wrap);const float top=box.Y+layout.TipY-origin.y;draw->PushClipRect({box.X-origin.x,top},{box.X+box.W-origin.x,box.Y+box.H-origin.y},true);draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),{center.x-size.x*.5f,top},ImGui::GetColorU32(theme.textDisabled),tip.c_str(),nullptr,wrap);draw->PopClipRect();}
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::StartupBounds={box.X-origin.x,box.Y-origin.y,box.X+box.W-origin.x,box.Y+box.H-origin.y};
     HelpyPreviewHooks::StartupLogoBounds={center.x-logoHeight*.5f,center.y-logoHeight*.5f,center.x+logoHeight*.5f,center.y+logoHeight*.5f};
     HelpyPreviewHooks::StartupWheelBounds={wheel.x-layout.WheelRadius,wheel.y-layout.WheelRadius,wheel.x+layout.WheelRadius,wheel.y+layout.WheelRadius};
+    HelpyPreviewHooks::StartupLabel=text;
 #endif
+    ImGui::PopStyleVar();
 }
 double SplashElapsed(){
     if(!std::isfinite(SplashStarted))SplashStarted=ImGui::GetTime();
@@ -1649,7 +1658,7 @@ void RenderAuthorToolsDownload(){
 void RenderIconCacheSettings(bool advanced,bool expanded=false) {
     if(!expanded&&!ImGui::CollapsingHeader("Item cache"))return;
     CatalogProgressView::Render(SpawnToolsPanel::UiSnapshot);
-    if(ImGui::Button("Open cache window"))HelpyIconPacks::Open=true;
+    if(HelpyImGuiTheme::SoftButton("Open as a window"))HelpyIconPacks::Open=true;
     if(HelpyIconPacks::Advanced){
     static bool acknowledgeFullScan=false;
     HelpyImGuiTheme::Toggle("Allow full scan to load additional candidate assets",&acknowledgeFullScan);
@@ -1658,27 +1667,25 @@ void RenderIconCacheSettings(bool advanced,bool expanded=false) {
     ImGui::EndDisabled();
     ImGui::TextWrapped("Full scan discovers catalogue entries. Use Build & export game icons below for a portable, pre-mapped thumbnail pack, or import a shared pack to avoid recapturing its icons.");
     }
-    bool persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
-    ImGui::BeginDisabled(HelpyIconPacks::Building()||HelpyIconPacks::Busy());
-    if(HelpyImGuiTheme::Toggle("Keep icons between launches",&persistent)){HelpyRuntimePreferences::IconCacheLimitMB.store(persistent?200:0);HelpyImGuiTheme::SaveCurrent();}
-    if(advanced&&persistent){int megabytes=HelpyRuntimePreferences::IconCacheLimitMB.load();
-        if(ImGui::InputInt("Cache limit (MB)",&megabytes,16,128)){HelpyRuntimePreferences::IconCacheLimitMB.store(std::clamp(megabytes,1,16384));HelpyImGuiTheme::SaveCurrent();}}
-    ImGui::EndDisabled();
+    // Storage: what is kept on disk, how much it uses, and cleaning it, in one card above the cache actions.
     static ItemIconCache::DiskStats stats{};static PS::ProcessExitFuture<ItemIconCache::DiskStats> statsWorker;static bool measured=false;static std::filesystem::path measuredFolder;
     const auto folder=ItemIconCache::ActiveDiskFolder();if(folder!=measuredFolder){measured=false;stats={};}
     if(statsWorker.valid()&&statsWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){try{stats=statsWorker.get();measured=folder==measuredFolder;}catch(...){measured=false;}}
-    if(measured)ImGui::Text("%.2f MB / %zu cached icons",static_cast<double>(stats.Bytes)/(1024.0*1024.0),stats.Files);else ImGui::TextDisabled(statsWorker.valid()?"Measuring cache usage…":"Cache usage not measured");
-    ImGui::SameLine();ImGui::BeginDisabled(statsWorker.valid());
-    if(HelpyImGuiTheme::SoftButton("Refresh usage")){measuredFolder=folder;statsWorker=std::async(std::launch::async,[folder]{return ItemIconCache::ScanDiskStats(folder);});}ImGui::EndDisabled();
+    if(HelpyImGuiTheme::BeginCard("##icon-storage","Icon storage","Icons are kept on disk so items show pictures straight away next time.")){
+        bool persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
+        ImGui::BeginDisabled(HelpyIconPacks::Building()||HelpyIconPacks::Busy());
+        if(HelpyImGuiTheme::Toggle("Keep icons between launches",&persistent)){HelpyRuntimePreferences::IconCacheLimitMB.store(persistent?200:0);HelpyImGuiTheme::SaveCurrent();}
+        if(advanced&&persistent){int megabytes=HelpyRuntimePreferences::IconCacheLimitMB.load();ImGui::SetNextItemWidth(HelpyImGuiTheme::Current.X(160));
+            if(ImGui::InputInt("Cache limit (MB)",&megabytes,16,128)){HelpyRuntimePreferences::IconCacheLimitMB.store(std::clamp(megabytes,1,16384));HelpyImGuiTheme::SaveCurrent();}}
+        ImGui::EndDisabled();
+        if(measured)ImGui::Text("%.2f MB · %zu icons",static_cast<double>(stats.Bytes)/(1024.0*1024.0),stats.Files);else ImGui::TextDisabled(statsWorker.valid()?"Measuring…":"Usage not measured yet");
+        ImGui::SameLine();ImGui::BeginDisabled(statsWorker.valid());
+        if(ImGui::SmallButton("Measure")){measuredFolder=folder;statsWorker=std::async(std::launch::async,[folder]{return ItemIconCache::ScanDiskStats(folder);});}ImGui::EndDisabled();
+        ImGui::SameLine();ImGui::BeginDisabled(HelpyIconPacks::Busy()||HelpyIconPacks::Building());
+        if(ImGui::SmallButton("Clean icon cache")){const bool ok=ItemIconCache::CleanDiskCache();stats={};measured=false;measuredFolder.clear();PushToast(ok?"Icon cache cleaned. Visible icons can be cached again.":"Some cache files could not be removed.",3.0);}
+        ImGui::EndDisabled();
+    }HelpyImGuiTheme::EndCard();
     HelpyIconPacks::Render(SpawnToolsPanel::UiSnapshot.value("_CatalogIndexing",false));
-    ImGui::BeginDisabled(HelpyIconPacks::Busy()||HelpyIconPacks::Building());
-    if(HelpyImGuiTheme::SoftButton("Clean Icon Cache")){const bool ok=ItemIconCache::CleanDiskCache();stats={};measured=false;measuredFolder.clear();PushToast(ok?"Icon cache cleaned. Visible icons can be cached again.":"Some cache files could not be removed.",3.0);}
-    ImGui::EndDisabled();
-    ImGui::SameLine();if(ImGui::TextLink("Open cache folder")){
-        const auto folder=HostServices::CacheDirectory();std::error_code error;std::filesystem::create_directories(folder,error);
-        if(!error)ShellExecuteW(nullptr,L"explore",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-        else PushToast("The cache folder could not be opened.",3.0);
-    }
 }
 void RenderUpdatesAndRuntime(const HelpyImGuiTheme::Theme& t) {
     static int section=0;constexpr std::array labels{"Resources","RuneSchema","UE4SS"};
@@ -2018,8 +2025,9 @@ void RenderSettings(const HelpyImGuiTheme::Theme& t) {
         sectionActions("display-sizing",[&](){
             theme.itemPageSize=defaults.itemPageSize;
             theme.itemBayBrowseRatio=defaults.itemBayBrowseRatio;theme.dockedBayHeight=defaults.dockedBayHeight;theme.itemCartWidth=defaults.itemCartWidth;
-            theme.windowOpacity=defaults.windowOpacity;theme.dpiAware=defaults.dpiAware;theme.autoReload=defaults.autoReload;theme.verboseTooltips=defaults.verboseTooltips;theme.tooltipDelay=defaults.tooltipDelay;theme.userScale=defaults.userScale;theme.fontScale=defaults.fontScale;theme.density=defaults.density;theme.resultListHeight=defaults.resultListHeight;theme.itemResultHeight=defaults.itemResultHeight;theme.aiResultHeight=defaults.aiResultHeight;theme.itemGridView=defaults.itemGridView;theme.itemInternalNames=defaults.itemInternalNames;theme.itemGridColumns=defaults.itemGridColumns;theme.itemGridRows=defaults.itemGridRows;theme.itemGridFitRows=defaults.itemGridFitRows;theme.aiGridView=defaults.aiGridView;theme.itemCategory=defaults.itemCategory;theme.listIconSize=defaults.listIconSize;theme.gridIconSize=defaults.gridIconSize;theme.gridCardHeight=defaults.gridCardHeight;theme.gridMinCardWidth=defaults.gridMinCardWidth;theme.navigationItemHeight=defaults.navigationItemHeight;theme.navigationIconSize=defaults.navigationIconSize;theme.loadingSpinnerRadius=defaults.loadingSpinnerRadius;theme.loadingSpinnerThickness=defaults.loadingSpinnerThickness;theme.overscanRows=defaults.overscanRows;});
+            theme.glass=defaults.glass;theme.windowOpacity=defaults.windowOpacity;theme.dpiAware=defaults.dpiAware;theme.autoReload=defaults.autoReload;theme.verboseTooltips=defaults.verboseTooltips;theme.tooltipDelay=defaults.tooltipDelay;theme.userScale=defaults.userScale;theme.fontScale=defaults.fontScale;theme.density=defaults.density;theme.resultListHeight=defaults.resultListHeight;theme.itemResultHeight=defaults.itemResultHeight;theme.aiResultHeight=defaults.aiResultHeight;theme.itemGridView=defaults.itemGridView;theme.itemInternalNames=defaults.itemInternalNames;theme.itemGridColumns=defaults.itemGridColumns;theme.itemGridRows=defaults.itemGridRows;theme.itemGridFitRows=defaults.itemGridFitRows;theme.aiGridView=defaults.aiGridView;theme.itemCategory=defaults.itemCategory;theme.listIconSize=defaults.listIconSize;theme.gridIconSize=defaults.gridIconSize;theme.gridCardHeight=defaults.gridCardHeight;theme.gridMinCardWidth=defaults.gridMinCardWidth;theme.navigationItemHeight=defaults.navigationItemHeight;theme.navigationIconSize=defaults.navigationIconSize;theme.loadingSpinnerRadius=defaults.loadingSpinnerRadius;theme.loadingSpinnerThickness=defaults.loadingSpinnerThickness;theme.overscanRows=defaults.overscanRows;});
         checkbox("DPI aware",theme.dpiAware,defaults.dpiAware);checkbox("Auto reload ui.jsonc",theme.autoReload,defaults.autoReload);checkbox("Verbose tooltips",theme.verboseTooltips,defaults.verboseTooltips);ImGui::TextDisabled("Adds internal paths, IDs, classes and other available metadata to hover tooltips without triggering extra runtime queries.");slider("Tooltip delay",theme.tooltipDelay,0.0f,2.0f,defaults.tooltipDelay,"%.2f s");
+        checkbox("Glass panels",theme.glass,defaults.glass);ImGui::SameLine();ImGui::TextDisabled("Soft translucent panels without outlines.");
         slider("Window opacity",theme.windowOpacity,0.60f,1.0f,defaults.windowOpacity,"%.2f");
         slider("User scale",theme.userScale,0.60f,2.50f,defaults.userScale);slider("Font scale",theme.fontScale,0.70f,1.75f,defaults.fontScale);slider("Density",theme.density,0.65f,1.50f,defaults.density);
         sliderInt("Items per page",theme.itemPageSize,1,ItemPaging::MaximumSize,defaults.itemPageSize);
@@ -4397,7 +4405,9 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 if(HelpyIconPacks::Chrome.Maximized||std::abs((originalWindow.z-originalWindow.x)-(restoredWindow.z-restoredWindow.x))>1)throw std::runtime_error("Restore did not retain the cache window size");
                 click(Hooks::WindowControls.at("Content cache##rsmk-cache/minimize"));if(!HelpyTaskbar::Current.Contains(HelpyTaskbar::Window::IconCache))throw std::runtime_error("Title-bar minimize did not reach the Helpy taskbar");
                 click(Hooks::AuthoringButtons.at("Restore cache"));
-                if(!(Hooks::CacheImport.y<Hooks::CacheBuild.y&&Hooks::CacheBuild.y<Hooks::CacheExport.y))throw std::runtime_error("Cache controls must flow from import through optional build to export");
+                // Cards read left to right when side by side and top to bottom when stacked.
+                const auto before=[](ImVec4 a,ImVec4 b){return a.z<=b.x||a.w<=b.y;};
+                if(!(before(Hooks::CacheImport,Hooks::CacheBuild)&&before(Hooks::CacheBuild,Hooks::CacheExport)))throw std::runtime_error("Cache controls must flow from import through optional build to export");
                 click(Hooks::CacheAdvanced);PreviewCapture=output/"icon-cache-advanced.png";RenderFrame();PreviewCapture.clear();
                 click(Hooks::CacheAdvanced);click(Hooks::CacheDetach);
                 if(!m_cacheWindow||!m_cacheTarget||!m_cacheSwapChain)throw std::runtime_error("Cache window failed to detach into a native resizable surface");
@@ -5648,7 +5658,11 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 const auto captureStartup=[&](const char* file){const auto loadingSlot=HelpyOverlayFrames::Read(m_nativeOverlay.Page()->Published);if(loadingSlot<0)throw std::runtime_error("Startup indicator surface was not published");m_nativeOverlay.Target(loadingSlot)->GetResource(picture.ReleaseAndGetAddressOf());m_context->OMSetRenderTargets(0,nullptr,nullptr);m_context->CopyResource(back.Get(),picture.Get());CapturePreview(m_device,m_context,m_swapChain,output/file);};
                 captureStartup("native-startup-loading.png");
                 HelpyStartupProgress::Started-=std::chrono::seconds(4);RenderFrame();captureStartup("native-startup-runeschema.png");
-                HelpyStartupProgress::Pid=0;HelpyImGuiTheme::Current.showStartupProgress=startupEnabled;
+                // Loaded: the last frame shows the ready label, then the indicator leaves.
+                HelpyStartupProgress::Finished=true;HelpyStartupProgress::FinishedAt=HelpyStartupProgress::Clock::now()-std::chrono::milliseconds(600);RenderFrame();captureStartup("native-startup-ready.png");
+                if(HelpyPreviewHooks::StartupLabel!=HelpyBranding::ReadyLabel)throw std::runtime_error("The loaded startup frame must read "+std::string(HelpyBranding::ReadyLabel));
+                HelpyStartupProgress::FinishedAt=HelpyStartupProgress::Clock::now()-std::chrono::seconds(3);if(HelpyStartupProgress::Visible())throw std::runtime_error("The ready frame must leave after its hold");
+                HelpyStartupProgress::Finished=false;HelpyStartupProgress::Pid=0;HelpyImGuiTheme::Current.showStartupProgress=startupEnabled;
                 m_nativeOverlay.Shutdown();DiagnosticFeed=priorFeed;
             }
             for(const auto& error:PageErrors)if(!error.empty())throw std::runtime_error(error);

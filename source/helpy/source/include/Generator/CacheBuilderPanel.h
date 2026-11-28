@@ -19,6 +19,21 @@ inline std::vector<fs::path> Inputs;
 inline int Platform=0;
 inline std::map<std::string,std::array<char,2049>> Fields;
 inline constexpr std::array Keys{"ModID","Name","Author","Version","Nickname","Build","Website","NexusModID","NexusFileID","Description","Banner"};
+// ID.txt fields: the first four are shown; the rest sit under "More details".
+inline constexpr size_t RequiredKeys=4;
+inline bool MoreDetails=false;
+inline const char* FieldLabel(std::string_view key){
+    return key=="ModID"?"Mod ID":key=="NexusModID"?"Nexus mod ID":key=="NexusFileID"?"Nexus file ID":key=="Nickname"?"Short name":key.data();
+}
+inline void FieldRows(size_t first,size_t last){
+    const auto& t=HelpyImGuiTheme::Current;
+    if(!ImGui::BeginTable("##id-fields",2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_NoSavedSettings))return;
+    ImGui::TableSetupColumn("label",ImGuiTableColumnFlags_WidthFixed,t.X(108));ImGui::TableSetupColumn("value",ImGuiTableColumnFlags_WidthStretch);
+    for(size_t i=first;i<last;++i){const auto* key=Keys[i];ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);ImGui::TextUnformatted(FieldLabel(key));ImGui::PopStyleColor();
+        ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);ImGui::PushID(key);HelpyTextInput::InputText("##field",Fields[key].data(),Fields[key].size());ImGui::PopID();}
+    ImGui::EndTable();
+}
 #if defined(HELPY_PREVIEW)
 inline int PreviewTab=-1;
 #endif
@@ -49,7 +64,7 @@ inline void Dependencies(){
 inline void Render(const Json& snapshot,const Json& rows){
     const auto& t=HelpyImGuiTheme::Current;CreationVisible=false;
     if(HelpyModCacheBuilder::CurrentBatch().Active&&!HelpyModCacheBuilder::Current().Owner.empty()){Owner=HelpyModCacheBuilder::Current().Owner;Folder=HelpyModCacheBuilder::Current().Cache.parent_path();}
-    ImGui::TextWrapped("Build an installed mod's cache, or create a ready-to-distribute RuneSchema ZIP from archives and loose loader folders.");
+    ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);ImGui::TextWrapped("Build an installed mod's cache, or package archives and loose folders into a ready-to-install RuneSchema ZIP.");ImGui::PopStyleColor();
     int wanted=SelectInstalled?0:-1;
 #if defined(HELPY_PREVIEW)
     if(PreviewTab>=0)wanted=PreviewTab;
@@ -59,51 +74,62 @@ inline void Render(const Json& snapshot,const Json& rows){
     ImGui::PushID(tab);
     const auto available=ImGui::GetContentRegionAvail();const bool stacked=available.x<t.X(640);
     const float left=std::max(1.f,stacked?available.x:(available.x-ImGui::GetStyle().ItemSpacing.x)*.52f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg,t.panel);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImGui::GetStyleColorVec4(ImGuiCol_ChildBg));
     if(HelpyImGuiTheme::BeginPanel("##cache-builder-input",{left,stacked?std::max(t.Y(140),available.y*.55f):0},true,0,true)){
         ImGui::BeginDisabled(HelpyModCacheBuilder::Current().Running||HelpyModCacheBuilder::CurrentBatch().Active);
         if(!SelectedTab){
-            ImGui::SeparatorText("Installed mod");
-            ImGui::SetNextItemWidth(-1);
-            if(ImGui::BeginCombo("##cache-installed-mod",Owner.empty()?"Choose installed mod":Owner.c_str())){
-                if(rows.is_array())for(const auto& row:rows)if(row.value("Present",false)&&ImGui::Selectable(row.value("Name",std::string{}).c_str(),Owner==row.value("Name",std::string{})))FocusInstalled(snapshot,row);
-                ImGui::EndCombo();
-            }
-            if(!Folder.empty())ImGui::TextWrapped("%s",Folder.string().c_str());
-            ImGui::TextWrapped("Reads the entire selected mod's cooked inputs, reuses unchanged cache entries, then publishes /cache. The previous cache is retained if anything fails.");
-            ImGui::BeginDisabled(Folder.empty());
-            if(HelpyImGuiTheme::SoftButton("Start cache build",{-1,0}))HelpyModCacheBuilder::StartInstalled(Root,Folder,Owner,t.autoInstallAuthoringDotNet);
-            ImGui::EndDisabled();
+            if(HelpyImGuiTheme::BeginCard("##installed-card","Installed mod","Reads the mod's cooked files, reuses unchanged entries and publishes its cache. The previous cache stays if anything fails.")){
+                ImGui::SetNextItemWidth(-1);
+                if(ImGui::BeginCombo("##cache-installed-mod",Owner.empty()?"Choose installed mod":Owner.c_str())){
+                    if(rows.is_array())for(const auto& row:rows)if(row.value("Present",false)&&ImGui::Selectable(row.value("Name",std::string{}).c_str(),Owner==row.value("Name",std::string{})))FocusInstalled(snapshot,row);
+                    ImGui::EndCombo();
+                }
+                if(!Folder.empty()){ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);ImGui::TextWrapped("%s",Folder.string().c_str());ImGui::PopStyleColor();}
+                ImGui::BeginDisabled(Folder.empty());
+                if(HelpyImGuiTheme::SoftButton("Start cache build",{-1,0}))HelpyModCacheBuilder::StartInstalled(Root,Folder,Owner,t.autoInstallAuthoringDotNet);
+                ImGui::EndDisabled();
+            }HelpyImGuiTheme::EndCard();
         }else{
-            CreationVisible=true;ImGui::SeparatorText("Creation & conversion");
-            ImGui::TextWrapped("Drop a .zip/.7z, a RuneSchema mod or loader folder, a UE4SS mod folder, or loose PAK trio files into this page.");
-            if(HelpyImGuiTheme::SoftButton("Add files..."))ChooseFiles();ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Add folder..."))ChooseFolder();
-            if(!Inputs.empty()&&HelpyImGuiTheme::SoftButton("Clear inputs"))Inputs.clear();
-            for(size_t i=0;i<Inputs.size();++i){ImGui::PushID(static_cast<int>(i));ImGui::TextWrapped("%s",Inputs[i].string().c_str());if(ImGui::SmallButton("Remove")){Inputs.erase(Inputs.begin()+i);ImGui::PopID();break;}ImGui::PopID();}
-            ImGui::SeparatorText("ID.txt");
-            for(const auto* key:Keys){ImGui::TextUnformatted(key==std::string_view("ModID")?"Mod ID / folder name":key);ImGui::SetNextItemWidth(-1);ImGui::PushID(key);HelpyTextInput::InputText("##field",Fields[key].data(),Fields[key].size());ImGui::PopID();}
-            if(!Fields["Author"][0])ImGui::TextDisabled("Mod ID and Author are required.");
-            ImGui::TextUnformatted("Package for");ImGui::SetNextItemWidth(-1);ImGui::Combo("##package-platform",&Platform,"Steam / Epic / Server (Win64)\0Game Pass (WinGDK)\0");
-            ImGui::TextWrapped("The new ZIP goes to Downloads with Binaries/ and Content/ roots, ID.txt, the rebuilt cache, and Content/Paks/~mods/runeschema.txt. Original inputs stay untouched. Native UE4SS DLL mods retain their normal ue4ss/Mods path and produce a warning.");
-            ImGui::BeginDisabled(Inputs.empty()||!Fields["ModID"][0]||!Fields["Author"][0]);
-            if(HelpyImGuiTheme::SoftButton("Start",{-1,0})){
-                Json metadata=Json::object();for(const auto* key:Keys)metadata[key]=Fields[key].data();
-                HelpyModCacheBuilder::StartCreation(Inputs,metadata,Platform?"WinGDK":"Win64",t.autoInstallAuthoringDotNet);
-            }ImGui::EndDisabled();
+            CreationVisible=true;
+            if(HelpyImGuiTheme::BeginCard("##sources-card","Sources","Drop a .zip or .7z, a RuneSchema or UE4SS mod folder, or loose PAK files here.")){
+                if(HelpyImGuiTheme::SoftButton("Add files..."))ChooseFiles();ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Add folder..."))ChooseFolder();
+                if(!Inputs.empty()){ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Clear"))Inputs.clear();}
+                for(size_t i=0;i<Inputs.size();++i){ImGui::PushID(static_cast<int>(i));if(ImGui::SmallButton("x")){Inputs.erase(Inputs.begin()+i);ImGui::PopID();break;}
+                    if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Remove");ImGui::SameLine();ImGui::TextWrapped("%s",Inputs[i].filename().string().c_str());
+                    if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("%s",Inputs[i].string().c_str());ImGui::PopID();}
+            }HelpyImGuiTheme::EndCard();
+            if(HelpyImGuiTheme::BeginCard("##id-card","ID.txt","Mod ID and Author are required.")){
+                FieldRows(0,RequiredKeys);
+                HelpyImGuiTheme::Toggle("More details",&MoreDetails);
+                if(MoreDetails)FieldRows(RequiredKeys,Keys.size());
+            }HelpyImGuiTheme::EndCard();
+            if(HelpyImGuiTheme::BeginCard("##package-card","Package","A ready-to-install ZIP goes to Downloads. Your original files are left untouched.")){
+                ImGui::SetNextItemWidth(-1);ImGui::Combo("##package-platform",&Platform,"Steam / Epic / Server (Win64)\0Game Pass (WinGDK)\0");
+                if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("The ZIP holds Binaries/ and Content/ roots, ID.txt, the rebuilt cache and Content/Paks/~mods/runeschema.txt. Native UE4SS DLL mods keep their ue4ss/Mods path and produce a warning.");
+                ImGui::BeginDisabled(Inputs.empty()||!Fields["ModID"][0]||!Fields["Author"][0]);
+                if(HelpyImGuiTheme::SoftButton("Create package",{-1,0})){
+                    Json metadata=Json::object();for(const auto* key:Keys)metadata[key]=Fields[key].data();
+                    HelpyModCacheBuilder::StartCreation(Inputs,metadata,Platform?"WinGDK":"Win64",t.autoInstallAuthoringDotNet);
+                }ImGui::EndDisabled();
+            }HelpyImGuiTheme::EndCard();
         }
         ImGui::EndDisabled();Dependencies();if(!Notice.empty())ImGui::TextWrapped("%s",Notice.c_str());
     }PS::HelpyImGuiTheme::EndPanel();if(!stacked)ImGui::SameLine();
     if(HelpyImGuiTheme::BeginPanel("##cache-builder-progress",{0,stacked?std::max(t.Y(140),ImGui::GetContentRegionAvail().y):0},true,0,true)){
-        const auto& job=HelpyModCacheBuilder::Current();ImGui::SeparatorText("Progress & output");
+        const auto& job=HelpyModCacheBuilder::Current();
+        ImGui::PushStyleColor(ImGuiCol_Text,t.accentHover);ImGui::TextUnformatted("Progress");ImGui::PopStyleColor();
         const auto& batch=HelpyModCacheBuilder::CurrentBatch();
         if(batch.Total)ImGui::TextWrapped("Enabled mods: %u total · %u completed · %u failed · %u skipped",batch.Total,batch.Completed,batch.Failed,batch.Skipped);
         if(!job.Owner.empty())ImGui::TextWrapped("%s",job.Owner.c_str());
-        ImGui::TextWrapped("%s",job.Stage.c_str());ImGui::ProgressBar(job.Percent/100.f,{-1,0});
+        // Idle: one quiet line instead of an empty 0% bar.
+        const bool working=job.Running||batch.Active||job.Percent>0;
+        if(working){ImGui::TextWrapped("%s",job.Stage.c_str());ImGui::ProgressBar(job.Percent/100.f,{-1,0});}
+        else{ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);ImGui::TextWrapped("%s",SelectedTab?"Add sources, fill in ID.txt, then create the package.":"Choose an installed mod, then start the build.");ImGui::PopStyleColor();}
         if((job.Running||batch.Active)&&!job.Repair){
             const bool paused=batch.Paused||job.State=="Paused"||job.State=="Pausing";
             if(HelpyImGuiTheme::SoftButton(paused?"Resume":"Pause"))HelpyModCacheBuilder::Control(paused?"run":"pause");ImGui::SameLine();
             ImGui::BeginDisabled(job.State=="Stopping");if(HelpyImGuiTheme::SoftButton("Stop"))HelpyModCacheBuilder::Control("stop");ImGui::EndDisabled();
-            ImGui::TextWrapped("Pause and Stop wait for safe checkpoints. An SDK restore/build or a single asset decode can finish its current step first. Final publication completes as one operation.");
+            ImGui::SameLine();ImGui::TextDisabled("(?)");if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Pause and Stop wait for safe checkpoints. An SDK restore/build or a single asset decode can finish its current step first. Final publication completes as one operation.");
         }
         if(!job.Output.empty()){ImGui::TextUnformatted("Output");ImGui::TextWrapped("%s",job.Output.string().c_str());if(HelpyImGuiTheme::SoftButton("Open output folder"))ShellExecuteW(nullptr,L"open",job.Output.parent_path().c_str(),nullptr,nullptr,SW_SHOWNORMAL);}
         if(!job.Job.empty()&&HelpyImGuiTheme::SoftButton("Open job logs"))ShellExecuteW(nullptr,L"open",job.Job.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
