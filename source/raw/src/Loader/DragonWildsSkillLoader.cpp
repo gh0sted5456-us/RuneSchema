@@ -1,6 +1,7 @@
 #include "Loader/DragonWildsSkillLoader.h"
 #include "Generator/CharacterNativeData.h"
 #include "Loader/PlayerActivityEvents.h"
+#include "Loader/SkillPerkIndex.h"
 #include "Generator/EventParameters.h"
 #include "Utility/Config.h"
 #include "Runtime/BuildingPolicy/WorldEffects.h"
@@ -115,6 +116,7 @@ DragonWildsSkillLoader::DragonWildsSkillLoader() : DragonWildsModLoaderBase("ski
 DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_route);
     PS::ProcessEventDispatch::Remove(m_watchRoute);
+    PS::ProcessEventDispatch::Remove(m_indexRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
     PS::SkillDefinitions::Registry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
@@ -159,6 +161,14 @@ void DragonWildsSkillLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
 
 void DragonWildsSkillLoader::InstallXPSources() {
     if (m_route) return;
+    if (!PS::SkillDefinitions::PerkRegistry::Get().Snapshot().empty() || !PS::SkillDefinitions::Registry::Get().Snapshot().empty())
+        m_indexRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("HandlePossessedPawnChanged"), FNAME_Add)},
+            "RuneSchemaSkillPerkIndex", [this](Hook::TCallbackIterationData<void>&, UObject*, UFunction* function, void*) {
+                if (!function || to_string(function->GetPathName()) != "/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged") return;
+                const auto index = PS::SkillPerkIndex::Refresh();
+                if (!index.Applied) Report("perk index", true, "problem:" + index.Problem, "mod perks are missing from the Skills panel: " + index.Problem);
+                else if (index.Added) Report("perk index", false, "added", "added " + std::to_string(index.Added) + " perks (" + std::to_string(index.NewSkills) + " new skills) to the game's per-skill perk list");
+            });
     std::vector<FName> names;
     std::set<std::string> unique;
     for (const auto& skill : PS::SkillDefinitions::Registry::Get().Snapshot())

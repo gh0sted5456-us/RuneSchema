@@ -54,6 +54,8 @@ private:
     std::map<std::string, Unlock> m_unlocks;
     std::mt19937 m_random{std::random_device{}()};
     PS::ProcessEventDispatch::Route m_route{};
+    // Re-adds mod perks to the game's per-skill perk list before a character is possessed (see SkillPerkIndex.h).
+    PS::ProcessEventDispatch::Route m_indexRoute{};
     PS::SkillDefinitions::Cooldowns m_cooldowns;
     std::set<std::string> m_reported;
 };

@@ -133,6 +133,11 @@ While this loader is enabled they enroll after all skills, the log shows
 `PerkUnlockInfo`. Perks are not saved in character data, so removing them
 cannot block a load.
 
+The game lists each skill's perks once, before mod perks enroll. RuneSchema
+then adds the enrolled perks to that list under their
+`PerkUnlockInfo.AssociatedSkill`, so they show in the Skills panel and unlock
+with the skill's level. The log shows `[SKILLS][PERK-INDEX] added N perks`.
+
 A perk's own modules (spells, effects) work as in the game. For behaviour the
 game's modules don't cover, add trigger rules in the skills file under `Perks`:
 
@@ -217,6 +222,8 @@ registry, but its own function finder lists nothing on UE4SS v4.
 | `[SKILLS][XP] Watching N game functions for M XP sources.` | XP sources are active. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: first award applied (+XP, now X)` | The first award from that source worked. Later awards are not logged. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: award failed: <reason>` | Logged once per reason. |
+| `[SKILLS][PERK-INDEX] added N perks (M new skills) …` | Mod perks were added to the game's per-skill perk list. |
+| `[SKILLS][PERK] perk index: mod perks are missing from the Skills panel: <reason>` | The list could not be updated, for example after a game update changed it. Triggers still work. |
 
 ## Multiplayer and removal
 

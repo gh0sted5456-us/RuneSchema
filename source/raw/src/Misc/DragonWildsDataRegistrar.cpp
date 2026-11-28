@@ -1,3 +1,4 @@
+#include "Loader/SkillPerkIndex.h"
 #include "Utility/NativeFunctionHook.h"
 #include <Windows.h>
 #include <chrono>
@@ -1444,6 +1445,10 @@ namespace DragonWilds {
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
         }
+        // The game lists perks per skill once, before mod perks enroll; add them so the Skills panel and perk unlocks see them.
+        const auto index=PS::SkillPerkIndex::Refresh();
+        if(index.Applied&&index.Added)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
+        else if(!index.Applied)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
     }
 
     void DragonWildsDataRegistrar::PrepareDeclaredSkill(const PS::SkillDefinitions::Skill& skill)
