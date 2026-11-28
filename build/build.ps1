@@ -192,6 +192,13 @@ try {
                 [void]$builder.AppendLine('../helpy/CMakeLists.txt')
                 [void]$builder.AppendLine((Get-Content -LiteralPath $helpyCmake -Raw))
             }
+            # RSSaves is a sibling too, included by both raw and raw\core.
+            $rssavesCmake = Join-Path (Split-Path $SourceDirectory -Parent) 'rssaves\CMakeLists.txt'
+            if ((Split-Path $SourceDirectory -Leaf) -eq 'core') { $rssavesCmake = Join-Path $SourceDirectory '..\..\rssaves\CMakeLists.txt' }
+            if (Test-Path -LiteralPath $rssavesCmake -PathType Leaf) {
+                [void]$builder.AppendLine('rssaves/CMakeLists.txt')
+                [void]$builder.AppendLine((Get-Content -LiteralPath $rssavesCmake -Raw))
+            }
 
             # Adding/removing/renaming a .cpp must force configure for source
             # trees that discover files by glob. Smaller subprojects such as
@@ -751,6 +758,25 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         $sisterPlugin = Join-Path $payload 'plugins/RuneSchema.UE4SS.Bridge/dll'
         New-Item -ItemType Directory -Path $sisterPlugin -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.UE4SS.Bridge.dll') -Destination $sisterPlugin -Force
+        # RSSaves (source/rssaves): plugin.json comes from source/plugins/RSSaves; the DLL, its Lua
+        # scripts under the names its loader requires, the Mod Menu 2 page and the author's license.
+        $rssavesSource = Join-Path $SourceRoot 'rssaves'
+        $rssaves = Join-Path $payload 'plugins/RSSaves'
+        if (-not (Test-Path -LiteralPath (Join-Path $rssaves 'plugin.json') -PathType Leaf)) { throw 'The RSSaves plugin manifest is missing.' }
+        $rssavesDll = Join-Path (Split-Path -Parent $CoreDll) 'RSSaves.dll'
+        if (-not (Test-Path -LiteralPath $rssavesDll -PathType Leaf)) { throw "The RSSaves DLL is missing: $rssavesDll" }
+        New-Item -ItemType Directory -Path (Join-Path $rssaves 'dll'), (Join-Path $rssaves 'scripts') -Force | Out-Null
+        Copy-Item -LiteralPath $rssavesDll -Destination (Join-Path $rssaves 'dll/RSSaves.dll') -Force
+        foreach ($script in @(
+            @{ From = 'SteamCloudPreview.lua'; To = 'main.lua' },
+            @{ From = 'NativeLoading.lua'; To = 'J4SSavesNativeLoading.lua' },
+            @{ From = 'BlueprintSections.lua'; To = 'J4SSavesBlueprintSections.lua' },
+            @{ From = 'SkipIntro.lua'; To = 'J4SSavesSkipIntro.lua' }
+        )) {
+            Copy-Item -LiteralPath (Join-Path $rssavesSource ('src/' + $script.From)) -Destination (Join-Path $rssaves ('scripts/' + $script.To)) -Force
+        }
+        Copy-Item -LiteralPath (Join-Path $rssavesSource 'src/modmenu.json') -Destination (Join-Path $rssaves 'modmenu.json') -Force
+        Copy-Item -LiteralPath (Join-Path $rssavesSource 'license-jonesing4space.txt') -Destination (Join-Path $rssaves 'license-jonesing4space.txt') -Force
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'plugins\RuneSchema.Helpy\dll')
         Copy-HudPlugin $HelpyDll (Join-Path $payload 'plugins\RuneSchema.HUD')
         foreach($id in @('RuneSchema.ModMenu2','RuneSchema.DeveloperTools','RuneSchema.Achievements','RuneSchema.Wiki')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}

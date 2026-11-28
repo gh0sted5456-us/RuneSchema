@@ -47,6 +47,14 @@ public:
             const auto name=RuntimeModPath::Text(entry.path().filename());
             if(ModMenuGate::Identity(name)!="runeschema")add(entry.path(),name);
         }
+        // Core plugins with their own Mod Menu page, such as RSSaves (dlls/plugins/<Id>/modmenu.json).
+        std::error_code pluginError;
+        const auto plugins=Root/"dlls"/"plugins";
+        if(fs::is_directory(plugins,pluginError))for(const auto& entry:fs::directory_iterator(plugins,pluginError)){
+            if(++scanned>4096)throw std::runtime_error("Too many UE4SS folders to scan.");
+            std::error_code error;
+            if(entry.is_directory(error))add(entry.path(),RuntimeModPath::Text(entry.path().filename()));
+        }
         try{
             const auto parents=ModManager::Read(Root,true);
             for(const auto& row:parents.at("Rows"))if(row.value("Enabled",false)&&row.value("Present",false))try{

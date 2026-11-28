@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "J4SSaves",
-  "name": "J4SSaves",
+  "id": "RSSaves",
+  "name": "RSSaves",
   "author": "Jonesing4Space",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "blurb": "Character saves, shareable JSON and companion data.",
   "description": "Keeps native character progress and mod data in the same character slot. These options apply on the next character load or save.",
   "runsOn": "yours",
@@ -39,7 +39,7 @@
           "key": "CompanionSections",
           "label": "Keep mod data in a companion save",
           "default": false,
-          "help": "Keep data written through the J4SSaves API in a local companion save. Native inventory and progress stay in the character slot."
+          "help": "Keep data written through the RSSaves (J4SSaves) API in a local companion save. Native inventory and progress stay in the character slot."
         },
         {
           "type": "toggle",

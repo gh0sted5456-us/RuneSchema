@@ -98,6 +98,9 @@ function Install-LicenseBundle([string]$Payload) {
             $pluginNotices = @(Get-ChildItem -LiteralPath $plugin.FullName -File | Where-Object {
                 $_.Name -in @('LICENSE', 'AUTHORS.md', 'LICENSING.md', 'CONTRIBUTING.md', 'THIRD_PARTY_NOTICES.md')
             })
+            # A plugin's own license-<owner>.txt (RSSaves' license-jonesing4space.txt) stays in its
+            # folder and is also copied into the consolidated notices.
+            $pluginNotices += @(Get-ChildItem -LiteralPath $plugin.FullName -File -Filter 'license-*.txt')
             $pluginLicenses = Join-Path $plugin.FullName 'licenses'
             if (Test-Path -LiteralPath $pluginLicenses -PathType Container) {
                 $pluginNotices += @(Get-ChildItem -LiteralPath $pluginLicenses -File -Recurse)

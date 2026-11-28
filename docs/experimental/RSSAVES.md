@@ -1,0 +1,126 @@
+---
+channel: experimental
+promote_to: RSSAVES.md
+---
+
+!!! info "Experimental · 0.9.0.9"
+    RSSaves ships in the experimental 0.9.0.9 runtime and has not been tested in game yet.
+    For the current public package, see [stable downloads](../CURRENT-RELEASE.md).
+    [Experimental overview](index.md).
+
+# RSSaves character saves
+
+RSSaves is J4SSaves by Jonesing4Space, bundled with RuneSchema as a core plugin.
+It does what J4SSaves 1.3.2 does:
+
+- supplies the complete character document when the game loads a slot, and
+  combines native progress with mod sections when it saves, on Steam and PC
+  Game Pass, keeping the original slot and character GUID;
+- applies the game's relaxed persistence setting before characters load;
+- keeps the XP of skills whose mod is removed, and restores it when the mod
+  returns;
+- exports a shareable character JSON and imports a Steam export on PC Game Pass;
+- skips the opening cinematic on new characters (on by default).
+
+RSSaves has its own version (1.4.0), separate from RuneSchema's.
+
+## Where it is installed
+
+```text
+ue4ss/Mods/RuneSchema/
+  dlls/plugins/RSSaves/
+    plugin.json
+    dll/RSSaves.dll
+    scripts/            RSSaves' Lua scripts
+    settings.json       created by the menu; your settings
+    modmenu.json
+    license-jonesing4space.txt
+```
+
+RuneSchema's plugin host loads it. It needs no `mods.txt` line. To turn it off,
+set `RSSaves : 0` in `RuneSchema/settings/plugins.txt` and restart.
+RSSaves does not run on dedicated servers.
+
+## Your existing J4SSaves data
+
+RSSaves keeps using J4SSaves' data where it already is. Nothing is moved,
+copied or renamed:
+
+| Data | Location |
+| --- | --- |
+| Mod sections, kept skills and full character copies | `%LOCALAPPDATA%\J4SSaves\J4SSaves.sqlite3` |
+| Game Pass log and journal | `%LOCALAPPDATA%\J4SSaves\WinGdkPreview.log`, `WinGdkNative.sqlite3` |
+| Steam log | `%LOCALAPPDATA%\J4SSaves\NativeLoad.log` |
+| Shareable exports | `%LOCALAPPDATA%\J4SSaves\saves\` |
+| Game Pass import | `%LOCALAPPDATA%\J4SSaves\import-character.json` |
+
+Character saves keep their `"J4SSaves"` section. A character saved by RSSaves
+loads with J4SSaves 1.3.2, and the other way round.
+
+Your J4SSaves menu settings are in `ue4ss/Mods/J4SSaves/settings.json`. When
+RSSaves has no `settings.json` of its own, it copies that file once at startup.
+The original is left in place.
+
+## If J4SSaves is still installed {#j4ssaves-installed}
+
+J4SSaves and RSSaves hook the same load and Xbox save functions, so only one
+can run. When the standalone J4SSaves is loaded, RSSaves does nothing and
+logs:
+
+```text
+[RSSaves] J4SSaves is installed (...\Mods\J4SSaves\dlls\main.dll). RSSaves is standing down so that only one save mod runs. Remove ue4ss/Mods/J4SSaves to use RSSaves.
+```
+
+While it stands down, RSSaves registers no hooks or Lua functions, and its own
+C exports return `J4S_UNAVAILABLE`.
+
+J4SSaves keeps working as before. To switch to RSSaves, close the game, delete
+`ue4ss/Mods/J4SSaves` (or set `J4SSaves : 0` in `ue4ss/Mods/mods.txt`), and
+start the game. Your saves and `%LOCALAPPDATA%\J4SSaves` data are not touched.
+
+## Settings
+
+Helpy's **Mod Menu 2** lists RSSaves with the same four options as J4SSaves:
+shareable character JSON, a linked saves folder, a companion save for mod data,
+and skipping the opening cinematic. Changes apply on the next character load or
+save. Without a menu, edit `settings.json` in the RSSaves folder, for example
+`{"PortableJson":true}`.
+
+The F6 Settings Menu lists only folders directly in `ue4ss/Mods`, so it does not
+show RSSaves yet.
+
+## For mod authors
+
+The J4SSaves API keeps working unchanged, and RSSaves adds the same calls under
+its own name:
+
+| J4SSaves name (still works) | RSSaves name |
+| --- | --- |
+| Lua `J4SSavesReadV1`, `WriteV1`, `DeleteV1`, `ListV1`, `EmbeddedRevisionV1` | `RSSavesReadV1`, ... |
+| C exports in `J4SSaves.h` | the same calls in `RSSaves.h` |
+| Blueprint `J4SSaves_SectionRequestV1` / `J4SSaves_SectionResultV1` | unchanged |
+| Section owners such as `jonesing4space.jbm`, `j4ssaves.kept-skills` | unchanged |
+
+The Lua functions are registered in every UE4SS Lua mod, as before. Native
+callers find the DLL with `GetModuleHandleW(L"RSSaves.dll")` instead of
+looking for J4SSaves' `main.dll`. Section data, owners, revisions and receipts
+are shared between the two names. The J4SSaves author guides are in
+[`source/rssaves`](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/source/rssaves).
+
+## Plugin host change
+
+Plugins can now export an optional `RuneSchemaPlugin_OnLuaStart`. RuneSchema
+calls it from its UE4SS `on_lua_start` for every Lua mod that starts. See
+`RuneSchemaPluginApi.h`. RSSaves uses it to register its Lua functions and to run
+its own scripts inside RuneSchema's Lua mod.
+
+## Known limits
+
+- Not tested in game yet.
+- RSSaves runs only when RuneSchema starts. If RuneSchema stops during
+  startup, RSSaves stops too, and characters load the native way.
+- Log lines written by the save code still start with `[J4SSaves]`, so existing
+  searches keep working.
+- RuneSchema's own pre-load drop of unregistered skills and RSSaves' kept
+  skills are not combined yet. Both can run together; see
+  [Skills](SKILL-REGISTRY.md).

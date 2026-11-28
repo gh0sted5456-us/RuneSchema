@@ -22,6 +22,9 @@ Built against UE4SS v4.0.0. Not yet tested in game.
   [RuneSchema and Vortex](VORTEX-INSTALLATION.md).
 - The Linux/Proton choice installs uncompressed DLLs, now including Helpy's
   DLLs, which the Wine variant previously left compressed.
+- [RSSaves](RSSAVES.md), J4SSaves 1.3.2 bundled as a RuneSchema plugin. It keeps
+  using `%LOCALAPPDATA%\J4SSaves` and the `"J4SSaves"` save section. If the
+  standalone J4SSaves is still installed, RSSaves stands down.
 
 **For mod authors**
 
@@ -36,6 +39,9 @@ Built against UE4SS v4.0.0. Not yet tested in game.
   enroll at startup. Before, they were refused because UE4SS had not yet
   recorded the game thread.
 - Writing `settings.jsonc` no longer overruns a buffer in the JSON writer.
+- Plugins can export `RuneSchemaPlugin_OnLuaStart` to run when each UE4SS Lua
+  mod starts. RSSaves adds `RSSaves*V1` Lua functions and C exports beside the
+  J4SSaves names, which keep working.
 
 ## 0.9.0.8 pre-release
 

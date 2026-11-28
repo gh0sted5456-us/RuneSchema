@@ -2,15 +2,19 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <mutex>
+#include <vector>
 #include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <Windows.h>
 #include <ShlObj.h>
+#include <psapi.h>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <limits>
 #include "Store.h"
 #include "J4SSaves.h"
+#include "RSSaves.h"
 #include "SaveRuntime.h"
 #include "NativeLoad.h"
 #include "PortableExport.h"
@@ -300,15 +304,97 @@ int LuaPrepareGamePassImport(const Lua& lua) {
 #endif
 
 // RuneSchema plugin host entry points. They replace the UE4SS CppUserModBase lifecycle that the
-// standalone mod used: Initialize is start_mod, OnUnrealInit is on_unreal_init, OnLuaStart is
+// standalone J4SSaves used: Initialize is start_mod, OnUnrealInit is on_unreal_init, OnLuaStart is
 // on_lua_start and Shutdown is uninstall_mod.
 const RuneSchemaHostApi* host = nullptr;
 constexpr RuneSchemaPluginDescriptor descriptor{
-    sizeof(RuneSchemaPluginDescriptor), RUNESCHEMA_PLUGIN_API_VERSION, "RSSaves", "RSSaves", "1.3.2"};
+    sizeof(RuneSchemaPluginDescriptor), RUNESCHEMA_PLUGIN_API_VERSION, "RSSaves", "RSSaves", "1.4.0"};
 std::atomic<bool> ownScriptStarted = false;
+std::once_flag decided;
+std::atomic<bool> standingDown = false;
 
 void HostLog(std::uint32_t level, const std::string& message) {
     if (host && host->Log) host->Log(level, descriptor.Id, message.c_str());
+}
+
+std::string Utf8(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
+
+// A standalone J4SSaves hooks the same load and Xbox commit functions, so only one of the two may
+// run. UE4SS starts every C++ mod before it fires on_unreal_init, so when RuneSchema forwards that
+// phase, a standalone J4SSaves that is going to run is already loaded. It is the module, other than
+// this one, that exports both J4SSavesReadV1 and UE4SS's start_mod.
+std::filesystem::path FindStandaloneJ4SSaves() {
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&FindStandaloneJ4SSaves), &self)) return {};
+    std::vector<HMODULE> modules(1024);
+    DWORD needed = 0;
+    for (;;) {
+        const auto bytes = static_cast<DWORD>(modules.size() * sizeof(HMODULE));
+        if (!K32EnumProcessModules(GetCurrentProcess(), modules.data(), bytes, &needed)) return {};
+        if (needed <= bytes) break;
+        modules.resize(needed / sizeof(HMODULE) + 64);
+    }
+    modules.resize(needed / sizeof(HMODULE));
+    for (const auto module : modules) {
+        if (module == self || !GetProcAddress(module, "J4SSavesReadV1") || !GetProcAddress(module, "start_mod")) continue;
+        wchar_t path[32768]{};
+        const auto length = GetModuleFileNameW(module, path, _countof(path));
+        return length && length < _countof(path) ? std::filesystem::path(path) : std::filesystem::path(L"main.dll");
+    }
+    return {};
+}
+
+// RSSaves keeps its menu settings in its own folder. When it has none yet, it copies J4SSaves'
+// settings.json once and confirms the copy byte for byte. The original stays where it is.
+void AdoptJ4SSavesSettings(const std::filesystem::path& j4ssavesRoot) {
+    try {
+        const auto target = saves::native::PortableModRoot() / L"settings.json";
+        const auto source = j4ssavesRoot / L"settings.json";
+        if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES ||
+            GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        const auto read = [](const std::filesystem::path& path) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) throw std::runtime_error("cannot read " + Utf8(path));
+            std::string text{std::istreambuf_iterator<char>(input), {}};
+            if (text.size() > 64 * 1024) throw std::runtime_error("settings are too large: " + Utf8(path));
+            return text;
+        };
+        const auto bytes = read(source);
+        if (!CopyFileW(source.c_str(), target.c_str(), TRUE)) {
+            if (GetLastError() == ERROR_FILE_EXISTS) return;
+            throw std::runtime_error("cannot write " + Utf8(target));
+        }
+        if (read(target) != bytes) {
+            DeleteFileW(target.c_str());
+            throw std::runtime_error("copy did not read back identically");
+        }
+        HostLog(RS_LOG_INFO, "Copied J4SSaves settings from " + Utf8(source) + ". The original is unchanged.");
+    } catch (const std::exception& e) {
+        HostLog(RS_LOG_WARNING, std::string("J4SSaves settings were not copied: ") + e.what());
+    }
+}
+
+// Decides once whether RSSaves runs. While a standalone J4SSaves is loaded, RSSaves registers no
+// hooks or Lua functions, and its C exports return J4S_UNAVAILABLE.
+void Decide() {
+    std::call_once(decided, [] {
+        const auto standalone = FindStandaloneJ4SSaves();
+        // <Mods>/RuneSchema/dlls/plugins/RSSaves -> <Mods>/J4SSaves
+        std::filesystem::path j4ssavesRoot;
+        try { j4ssavesRoot = saves::native::PortableModRoot().parent_path().parent_path().parent_path().parent_path() / L"J4SSaves"; }
+        catch (...) {}
+        if (!standalone.empty()) j4ssavesRoot = standalone.parent_path().parent_path();
+        if (!j4ssavesRoot.empty()) AdoptJ4SSavesSettings(j4ssavesRoot);
+        if (standalone.empty()) return;
+        standingDown = true;
+        enabled = false;
+        HostLog(RS_LOG_WARNING, "J4SSaves is installed (" + Utf8(standalone) +
+            "). RSSaves is standing down so that only one save mod runs. Remove ue4ss/Mods/J4SSaves to use RSSaves.");
+    });
 }
 
 // The standalone mod kept its Lua scripts beside its DLL folder. The plugin keeps the same
@@ -330,9 +416,8 @@ int LuaBundledSource(const Lua& lua) {
                 std::ifstream input(path, std::ios::binary);
                 if (input) {
                     const std::string text{std::istreambuf_iterator<char>(input), {}};
-                    const auto chunk = path.generic_u8string();
                     lua.set_string(text);
-                    lua.set_string(std::string(chunk.begin(), chunk.end()));
+                    lua.set_string(Utf8(path.generic_wstring()));
                     return 2;
                 }
             }
@@ -346,8 +431,8 @@ int LuaBundledSource(const Lua& lua) {
 // Runs main.lua in the given state. require() of the bundled helpers resolves through
 // package.preload, so the scripts load from the plugin folder without changing package.path.
 constexpr std::string_view bootstrap = R"lua(
-local source = J4SSavesPluginSourceV1
-J4SSavesPluginSourceV1 = nil
+local source = RSSavesPluginSourceV1
+RSSavesPluginSourceV1 = nil
 local function chunk(name)
     local text, path = source(name)
     if not text then error(path, 0) end
@@ -357,24 +442,30 @@ for _, name in ipairs({"J4SSavesNativeLoading", "J4SSavesBlueprintSections", "J4
     package.preload[name] = function(...) return chunk(name)(...) end
 end
 local ok, problem = pcall(function() chunk("main")() end)
-if not ok then print("[J4SSaves] Plugin script failed: " .. tostring(problem)) end
+if not ok then print("[RSSaves] Plugin script failed: " .. tostring(problem)) end
 )lua";
 
+// Every name is registered twice: the RSSaves name and the J4SSaves name existing mods call.
+void Register(const Lua& lua, std::string_view rssaves, std::string_view j4ssaves, int (*function)(const Lua&)) {
+    lua.register_function(std::string(rssaves), function);
+    lua.register_function(std::string(j4ssaves), function);
+}
+
 void RegisterShared(const Lua& lua) {
-    lua.register_function("J4SSavesReadV1", LuaRead);
-    lua.register_function("J4SSavesWriteV1", LuaWrite);
-    lua.register_function("J4SSavesDeleteV1", LuaDelete);
-    lua.register_function("J4SSavesListV1", LuaList);
-    lua.register_function("J4SSavesEmbeddedRevisionV1", LuaEmbeddedRevision);
+    Register(lua, "RSSavesReadV1", "J4SSavesReadV1", LuaRead);
+    Register(lua, "RSSavesWriteV1", "J4SSavesWriteV1", LuaWrite);
+    Register(lua, "RSSavesDeleteV1", "J4SSavesDeleteV1", LuaDelete);
+    Register(lua, "RSSavesListV1", "J4SSavesListV1", LuaList);
+    Register(lua, "RSSavesEmbeddedRevisionV1", "J4SSavesEmbeddedRevisionV1", LuaEmbeddedRevision);
 }
 
 void RegisterOwn(const Lua& lua) {
-    lua.register_function("J4SRuntimeLane", LuaRuntimeLane);
+    Register(lua, "RSSavesRuntimeLane", "J4SRuntimeLane", LuaRuntimeLane);
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
     if (SaveLane() == j4s::SaveRuntime::GamePass) {
-        lua.register_function("J4SGamePassImportPending", LuaGamePassImportPending);
-        lua.register_function("J4SPrepareGamePassImport", LuaPrepareGamePassImport);
-        lua.register_function("J4SGamePassSaveResult", LuaGamePassSaveResult);
+        Register(lua, "RSSavesGamePassImportPending", "J4SGamePassImportPending", LuaGamePassImportPending);
+        Register(lua, "RSSavesPrepareGamePassImport", "J4SPrepareGamePassImport", LuaPrepareGamePassImport);
+        Register(lua, "RSSavesGamePassSaveResult", "J4SGamePassSaveResult", LuaGamePassSaveResult);
     }
 #endif
 #ifdef J4S_STEAM_CLOUD_PREVIEW
@@ -403,6 +494,8 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
 
 extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrealInit(void*) {
     if (!enabled) return RS_PLUGIN_OK;
+    Decide();
+    if (standingDown) return RS_PLUGIN_OK;
     try { saves::native::MigratePortableSettings(saves::native::PortableModRoot()); }
     catch (const std::exception& e) { std::fprintf(stderr,"[J4SSaves] Settings migration deferred; original retained: %s\n",e.what()); }
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
@@ -411,14 +504,19 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
 #ifdef J4S_STEAM_CLOUD_PREVIEW
     if (SaveLane() == j4s::SaveRuntime::Steam) StartSteamNativeLoad(DatabasePath(false));
 #endif
+    HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " (J4SSaves 1.3.2) is active on the " +
+        (SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported") +
+        " lane. Data: %LOCALAPPDATA%\\J4SSaves");
     return RS_PLUGIN_OK;
 }
 
 // Optional RuneSchema export, called from RuneSchema's on_lua_start for every UE4SS Lua mod.
-// lua and mainLua are that mod's RC::LuaMadeSimple::Lua root and main-thread states.
+// rootLua and mainLua are that mod's RC::LuaMadeSimple::Lua root and main-thread states.
 extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_OnLuaStart(void*, const wchar_t* modName,
                                                                                  void* rootLua, void* mainLua) {
     if (!enabled || !modName || !rootLua || !mainLua) return;
+    Decide();
+    if (standingDown) return;
     try {
         // The loader retains registered function pointers beyond the plugin's shutdown callback.
         HMODULE self = nullptr;
@@ -426,12 +524,12 @@ extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_OnLuaStart
                                reinterpret_cast<LPCWSTR>(&LuaRead), &self)) return;
         const auto& lua = *static_cast<const Lua*>(rootLua);
         RegisterShared(lua);
-        // The standalone mod ran its own scripts as the "J4SSaves" UE4SS Lua mod. The plugin has no
-        // Lua mod of its own, so it runs them once in RuneSchema's Lua mod.
+        // J4SSaves ran its own scripts as the "J4SSaves" UE4SS Lua mod. RSSaves has no Lua mod of
+        // its own, so it runs them once in RuneSchema's Lua mod.
         if (std::wstring_view(modName) != L"RuneSchema" || ownScriptStarted.exchange(true)) return;
         RegisterOwn(lua);
         const auto& main = *static_cast<const Lua*>(mainLua);
-        main.register_function("J4SSavesPluginSourceV1", LuaBundledSource);
+        main.register_function("RSSavesPluginSourceV1", LuaBundledSource);
         main.execute_string(bootstrap);
     } catch (const std::exception& e) {
         HostLog(RS_LOG_WARNING, std::string("Lua start failed: ") + e.what());
@@ -441,7 +539,9 @@ extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_OnLuaStart
 }
 
 extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(void*) {
-    enabled = false;
+    const bool started = enabled.exchange(false);
+    host = nullptr;
+    if (!started) return;
     try { saves::native::ClearPrimaryLoads(); } catch (...) {}
 #ifdef J4S_STEAM_CLOUD_PREVIEW
     StopSteamNativeLoad();
@@ -449,7 +549,6 @@ extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(v
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
     StopGamePassCloudPreview();
 #endif
-    host = nullptr;
 }
 
 extern "C" __declspec(dllexport) int J4SSavesReadV1(const char* character, const char* owner,
@@ -526,4 +625,29 @@ extern "C" __declspec(dllexport) int J4SSavesEmbeddedRevisionV1(const char* char
     } catch (...) {
         return J4S_STORAGE_ERROR;
     }
+}
+
+// RSSaves names for the J4SSaves C API (RSSaves.h). Same behaviour and the same stored sections.
+extern "C" __declspec(dllexport) int RSSavesReadV1(const char* character, const char* owner, std::int64_t* revision,
+    std::int32_t* schema, void* buffer, std::uint32_t capacity, std::uint32_t* size) {
+    return J4SSavesReadV1(character, owner, revision, schema, buffer, capacity, size);
+}
+
+extern "C" __declspec(dllexport) int RSSavesWriteV1(const char* character, const char* owner, std::int64_t expected,
+    std::int32_t schema, const void* payload, std::uint32_t size, std::int64_t* revision) {
+    return J4SSavesWriteV1(character, owner, expected, schema, payload, size, revision);
+}
+
+extern "C" __declspec(dllexport) int RSSavesDeleteV1(const char* character, const char* owner, std::int64_t expected) {
+    return J4SSavesDeleteV1(character, owner, expected);
+}
+
+extern "C" __declspec(dllexport) int RSSavesListV1(const char* character, char* buffer, std::uint32_t capacity,
+                                                  std::uint32_t* size) {
+    return J4SSavesListV1(character, buffer, capacity, size);
+}
+
+extern "C" __declspec(dllexport) int RSSavesEmbeddedRevisionV1(const char* character, const char* owner,
+    std::int64_t* revision, std::int64_t* saveGeneration) {
+    return J4SSavesEmbeddedRevisionV1(character, owner, revision, saveGeneration);
 }

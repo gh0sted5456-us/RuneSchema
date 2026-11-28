@@ -339,8 +339,11 @@ void RegisterSteamCloudPreview(const Lua& lua, std::string database) {
 #ifdef J4S_STEAM_PRECOMMIT
     static const bool installed = [] { InstallFinalMoveHooks(); return true; }();
 #endif
+    lua.register_function("RSSavesPreviewImport", Import);
     lua.register_function("J4SPreviewImport", Import);
+    lua.register_function("RSSavesPreviewPrepare", Prepare);
     lua.register_function("J4SPreviewPrepare", Prepare);
+    lua.register_function("RSSavesPreviewComplete", Complete);
     lua.register_function("J4SPreviewComplete", Complete);
 }
 
