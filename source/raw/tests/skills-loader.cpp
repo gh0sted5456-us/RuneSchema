@@ -123,6 +123,25 @@ int main(int argc, char** argv) {
         auto trigger = goodTrigger; trigger[field] = value;
         Rejects([&] { ParsePerks(perkWith(trigger), "RetiredSkills", "p"); }, ("perk trigger " + field + " invalid").c_str());
     }
+    // EndOn removes an applied effect on attack or damage taken; RemoveEffect removes one directly.
+    {
+        auto ending = goodTrigger;
+        ending["Action"] = {{"Type", "ApplyEffect"}, {"Effect", "/A/GE_X.GE_X_C"}, {"EndOn", json::array({"Attack", "DamageTaken"})}};
+        const auto parsed = ParsePerks(perkWith(ending), "RetiredSkills", "p");
+        assert(parsed[0].Triggers[0].Action.EndOn == std::vector<std::string>({"Attack", "DamageTaken"}));
+        auto removing = goodTrigger; removing["Action"] = {{"Type", "RemoveEffect"}, {"Effect", "/A/GE_X.GE_X_C"}};
+        assert(ParsePerks(perkWith(removing), "RetiredSkills", "p")[0].Triggers[0].Action.Type == "RemoveEffect");
+        for (const auto& action : std::vector<json>{
+                 {{"Type", "ApplyEffect"}, {"Effect", "/A/GE_X.GE_X_C"}, {"EndOn", json::array()}},
+                 {{"Type", "ApplyEffect"}, {"Effect", "/A/GE_X.GE_X_C"}, {"EndOn", json::array({"Jump"})}},
+                 {{"Type", "ApplyEffect"}, {"Effect", "/A/GE_X.GE_X_C"}, {"EndOn", json::array({"Attack", "Attack"})}},
+                 {{"Type", "ApplyEffect"}, {"Effect", "/A/GE_X.GE_X_C"}, {"EndOn", "Attack"}},
+                 {{"Type", "RemoveEffect"}, {"Effect", "/A/GE_X.GE_X_C"}, {"EndOn", json::array({"Attack"})}},
+                 {{"Type", "RemoveEffect"}, {"Effect", "/A/GE_X.GE_X"}}}) {
+            auto bad = goodTrigger; bad["Action"] = action;
+            Rejects([&] { ParsePerks(perkWith(bad), "RetiredSkills", "p"); }, "invalid EndOn/RemoveEffect");
+        }
+    }
     auto nearbyWithoutRadius = goodTrigger; nearbyWithoutRadius["Targets"] = "Nearby";
     Rejects([&] { ParsePerks(perkWith(nearbyWithoutRadius), "RetiredSkills", "p"); }, "Nearby without Radius");
     auto noAction = goodTrigger; noAction.erase("Action");

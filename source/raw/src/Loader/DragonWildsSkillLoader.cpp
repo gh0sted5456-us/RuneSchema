@@ -1,5 +1,8 @@
 #include "Loader/DragonWildsSkillLoader.h"
 #include "Generator/CharacterNativeData.h"
+#include "Loader/PlayerActivityEvents.h"
+#include "Generator/EventParameters.h"
+#include "Utility/Config.h"
 #include "Runtime/BuildingPolicy/WorldEffects.h"
 #include "SDK/Helper/EquipmentDelivery.h"
 #include "SDK/Structs/FSoftObjectPtr.h"
@@ -76,12 +79,37 @@ UObject* ResolveController(UObject* subject) {
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 } // namespace
 
-DragonWildsSkillLoader::DragonWildsSkillLoader() : DragonWildsModLoaderBase("skills") {
+struct DragonWildsSkillLoader::ActiveEffects {
+    struct Entry { std::unique_ptr<PS::Buildings::WorldEffects::Effect> Effect; std::string Path; std::vector<std::string> EndOn; };
+    std::map<UObject*, std::vector<Entry>> ByPawn;
+    // Drops entries whose effect has ended by itself (duration) or whose target is gone.
+    void Prune(std::vector<Entry>& entries) {
+        std::erase_if(entries, [](Entry& entry) {
+            try { return !entry.Effect || !PS::Buildings::WorldEffects::Exists(*entry.Effect); } catch (...) { return true; }
+        });
+    }
+    template<class Match> std::size_t Remove(UObject* pawn, Match&& match) {
+        const auto found = ByPawn.find(pawn);
+        if (found == ByPawn.end()) return 0;
+        Prune(found->second);
+        std::size_t removed = 0;
+        std::erase_if(found->second, [&](Entry& entry) {
+            if (!match(entry)) return false;
+            try { entry.Effect->Remove(); ++removed; } catch (...) {}
+            return true;
+        });
+        if (found->second.empty()) ByPawn.erase(found);
+        return removed;
+    }
+};
+
+DragonWildsSkillLoader::DragonWildsSkillLoader() : DragonWildsModLoaderBase("skills"), m_active(std::make_unique<ActiveEffects>()) {
     SetDisplayName(TEXT("Skills Loader"));
 }
 
 DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_route);
+    PS::ProcessEventDispatch::Remove(m_watchRoute);
     PS::SkillDefinitions::Registry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
 }
@@ -107,7 +135,7 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
             std::size_t sources = 0, triggers = 0;
             for (const auto& skill : skills) sources += skill.XPSources.size();
             for (const auto& perk : perks) triggers += perk.Triggers.size();
-            PS::Log<LogLevel::Normal>(STR("[SKILLS][DECLARED] owner='{}' file='{}' skills={} xp_sources={} perks={} perk_triggers={}; skills enroll at startup through the data registrar.\n"),
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} xp_sources={} perks={} perk_triggers={}; skills enroll at startup through the data registrar.\n"),
                 owner, relative.generic_wstring(), skills.size(), sources, perks.size(), triggers);
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(STR("[SKILLS][REJECTED] owner='{}' file='{}': {}. No skill from this file is declared.\n"),
@@ -118,7 +146,9 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
 }
 
 void DragonWildsSkillLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase == EEngineLifecyclePhase::GameInstanceInit) InstallXPSources();
+    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
+    InstallXPSources();
+    InstallFunctionWatch();
 }
 
 void DragonWildsSkillLoader::InstallXPSources() {
@@ -137,22 +167,35 @@ void DragonWildsSkillLoader::InstallXPSources() {
             ++triggers;
             if (unique.insert(trigger.Hook.FunctionName()).second) names.emplace_back(PS::ToWideSafe(trigger.Hook.FunctionName()).c_str(), FNAME_Add);
         }
+    bool endings = false;
+    for (const auto& [path, list] : m_perkBindings) for (const auto& binding : list) endings = endings || !binding.Trigger.Action.EndOn.empty();
+    if (endings)
+        for (const auto* path : {ToolAttackEvent, PlayerDamageEvent}) {
+            const std::string full(path);
+            const auto name = full.substr(full.rfind(':') + 1);
+            if (unique.insert(name).second) names.emplace_back(PS::ToWideSafe(name).c_str(), FNAME_Add);
+        }
     if (names.empty()) return;
     // Routed by function name through the shared dispatcher; Observe checks the full path.
     m_route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillXP",
         [this](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
             Observe(source, function, parameters);
             ObservePerks(source, function, parameters);
+            if (function && !m_active->ByPawn.empty()) {
+                const auto path = to_string(function->GetPathName());
+                if (path == ToolAttackEvent) EndEffects(source, "Attack");
+                else if (path == PlayerDamageEvent) EndEffects(source, "DamageTaken");
+            }
         });
     if (!m_route) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] The XP source observer could not be registered; declared skills enroll but earn no XP from sources.\n"));
-    else PS::Log<LogLevel::Normal>(STR("[SKILLS][XP] Watching {} game functions for {} XP sources and {} perk triggers.\n"), unique.size(),
+    else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] Watching {} game functions for {} XP sources and {} perk triggers.\n"), unique.size(),
         [&] { std::size_t n = 0; for (const auto& [path, list] : m_bindings) n += list.size(); return n; }(), triggers);
 }
 
 void DragonWildsSkillLoader::Report(const std::string& label, bool warning, const std::string& key, const std::string& message) {
     if (m_reported.size() >= 512 || !m_reported.insert(label + "|" + key).second) return;
     if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
-    else PS::Log<LogLevel::Normal>(STR("[SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
+    else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
 }
 
 void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void* parameters) {
@@ -166,7 +209,7 @@ void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void*
         const auto report = [&](bool warning, const std::string& key, const std::string& message) {
             if (m_reported.size() < 512 && m_reported.insert(label + "|" + key).second) {
                 if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
-                else PS::Log<LogLevel::Normal>(STR("[SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
+                else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
             }
         };
         try {
@@ -231,7 +274,18 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
         if (!effectType || !effect || !effect->IsA<UClass>() || !static_cast<UClass*>(effect)->IsChildOf(effectType))
             throw std::runtime_error(action.Asset + " is not a DominionGameplayEffectData class");
         auto* source = ActorHelper::GetObjectRef(instigator, STR("Pawn"));
-        (void)PS::Buildings::WorldEffects::ApplyTo(pawn, effect, source ? source : pawn, source ? source : pawn);
+        auto applied = PS::Buildings::WorldEffects::ApplyTo(pawn, effect, source ? source : pawn, source ? source : pawn);
+        if (!action.EndOn.empty()) {
+            auto& entries = m_active->ByPawn[pawn];
+            m_active->Prune(entries);
+            if (entries.size() >= 32) throw std::runtime_error("too many tracked effects on this player");
+            entries.push_back({std::move(applied), action.Asset, action.EndOn});
+        }
+        return;
+    }
+    if (action.Type == "RemoveEffect") {
+        // Only effects this loader applied are tracked, so a perk never removes another source's effect.
+        (void)m_active->Remove(pawn, [&](const ActiveEffects::Entry& entry) { return entry.Path == action.Asset; });
         return;
     }
     if (action.Type == "GrantItem") {
@@ -303,5 +357,77 @@ void DragonWildsSkillLoader::ObservePerks(UObject* source, UFunction* function, 
             Report(label, true, std::string("failed:") + error.what(), std::string("trigger failed: ") + error.what());
         }
     }
+}
+
+void DragonWildsSkillLoader::EndEffects(UObject* source, const char* event) {
+    try {
+        auto* controller = ResolveController(source);
+        if (!controller) return;
+        auto* pawn = ActorHelper::GetObjectRef(controller, STR("Pawn"));
+        if (!pawn) return;
+        const auto removed = m_active->Remove(pawn, [&](const ActiveEffects::Entry& entry) {
+            return std::find(entry.EndOn.begin(), entry.EndOn.end(), event) != entry.EndOn.end();
+        });
+        if (removed) Report(std::string("EndOn:") + event, false, "ended", std::to_string(removed) + " effect(s) ended on " + event + "; later endings are not logged");
+    } catch (const std::exception& error) {
+        Report(std::string("EndOn:") + event, true, std::string("failed:") + error.what(), std::string("ending effects failed: ") + error.what());
+    }
+}
+
+void DragonWildsSkillLoader::InstallFunctionWatch() {
+    if (m_watchRoute) return;
+    std::vector<std::string> words;
+    {
+        const auto& setting = PS::PSConfig::Get()->GetSettings().skillFunctionWatch;
+        std::string word;
+        for (const char c : setting + ",") {
+            if (c == ',') { while (!word.empty() && word.back() == ' ') word.pop_back(); if (!word.empty() && words.size() < 32) words.push_back(word); word.clear(); }
+            else if (c != ' ' || !word.empty()) word += c;
+        }
+    }
+    if (words.empty()) return;
+    const auto matches = [&](const std::string& text) {
+        for (const auto& word : words) if (text.find(word) != std::string::npos) return true;
+        return false;
+    };
+    auto* functionType = FindClass(TEXT("/Script/CoreUObject.Function"));
+    if (!functionType) { PS::Log<LogLevel::Warning>(STR("[SKILLS][WATCH] UFunction class unavailable; skillFunctionWatch is off.\n")); return; }
+    TArray<UObject*> functions;
+    UECustom::UObjectGlobals::GetObjectsOfClass(functionType, functions, true);
+    std::set<std::string> paths;
+    std::vector<FName> names;
+    std::set<std::string> uniqueNames;
+    constexpr std::size_t Limit = 300;
+    for (auto* object : functions) {
+        if (!object || paths.size() >= Limit) continue;
+        const auto path = to_string(object->GetPathName());
+        const auto colon = path.rfind(':');
+        if (colon == std::string::npos) continue;
+        const auto owner = path.substr(0, colon), name = path.substr(colon + 1);
+        // Native game classes: match the function name. Blueprint classes: match the class or function name.
+        const bool native = owner.starts_with("/Script/Dominion.");
+        const bool blueprint = !owner.starts_with("/Script/") && (matches(owner.substr(owner.find_last_of("/.") + 1)) || matches(name));
+        if (!(native && matches(name)) && !blueprint) continue;
+        if (!paths.insert(path).second) continue;
+        if (uniqueNames.insert(name).second) names.emplace_back(PS::ToWideSafe(name).c_str(), FNAME_Add);
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] Watching {}\n"), PS::ToWideSafe(path));
+    }
+    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] skillFunctionWatch: {} functions match {} words (limit {}). Calls through ProcessEvent are logged; C++-only calls are not visible.\n"),
+        paths.size(), words.size(), Limit);
+    if (names.empty()) return;
+    m_watchRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillFunctionWatch",
+        [this, paths](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
+            if (!function) return;
+            const auto path = to_string(function->GetPathName());
+            if (!paths.contains(path)) return;
+            auto& count = m_watchCalls[path];
+            if (++count > 20) return;
+            std::string captured;
+            try { captured = parameters ? PS::InspectionTools::CaptureEventParameters(function, parameters).dump() : "{}"; }
+            catch (const std::exception& error) { captured = std::string("<unreadable: ") + error.what() + ">"; }
+            if (captured.size() > 2000) captured = captured.substr(0, 2000) + "...";
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] Called {} on {} (#{}) params={}\n"),
+                PS::ToWideSafe(path), source ? source->GetFullName() : StringType(STR("<none>")), count, PS::ToWideSafe(captured));
+        });
 }
 }
