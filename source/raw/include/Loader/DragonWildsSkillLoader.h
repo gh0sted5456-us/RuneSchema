@@ -3,6 +3,7 @@
 #include "Core/SkillDefinitions.h"
 #include "Runtime/ProcessEventDispatch.h"
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -23,10 +24,20 @@ protected:
     void OnAutoReload(const RC::StringType&, const std::filesystem::path&) override;
 private:
     struct Binding { PS::SkillDefinitions::Skill Skill; PS::SkillDefinitions::XPSource Source; };
+    struct PerkBinding { PS::SkillDefinitions::Perk Perk; PS::SkillDefinitions::PerkTrigger Trigger; };
+    // A perk's PerkUnlockInfo, read once from its cooked asset.
+    struct Unlock { std::string Skill; int Level = 0; std::string Problem; };
     void InstallXPSources();
     void Observe(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters);
+    void ObservePerks(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters);
+    const Unlock& PerkUnlock(const std::string& perkPath);
+    void RunAction(const PS::SkillDefinitions::PerkAction& action, RC::Unreal::UObject* target, RC::Unreal::UObject* instigator);
+    void Report(const std::string& label, bool warning, const std::string& key, const std::string& message);
 
     std::map<std::string, std::vector<Binding>> m_bindings; // Keyed by full function path.
+    std::map<std::string, std::vector<PerkBinding>> m_perkBindings; // Keyed by full function path.
+    std::map<std::string, Unlock> m_unlocks;
+    std::mt19937 m_random{std::random_device{}()};
     PS::ProcessEventDispatch::Route m_route{};
     PS::SkillDefinitions::Cooldowns m_cooldowns;
     std::set<std::string> m_reported;

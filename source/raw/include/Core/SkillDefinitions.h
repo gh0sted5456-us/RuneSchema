@@ -118,7 +118,8 @@ inline XPSource ParseSource(const nlohmann::json& body, const std::string& where
 // Parses one skills document. Every skill path must be the mod's own cooked asset.
 inline std::vector<Skill> Parse(const nlohmann::json& document, const std::string& owner, const std::string& source) {
     if (!document.is_object()) throw std::runtime_error("A skills document must be an object with a \"Skills\" map");
-    Detail::Keys(document, {"Skills"}, "Skills document");
+    Detail::Keys(document, {"Skills", "Perks"}, "Skills document");
+    if (document.contains("Perks") && !document.contains("Skills")) return {};
     if (!document.contains("Skills") || !document["Skills"].is_object())
         throw std::runtime_error("A skills document needs a \"Skills\" object keyed by cooked SkillData path");
     const auto& skills = document["Skills"];
@@ -153,6 +154,160 @@ inline std::vector<Skill> Parse(const nlohmann::json& document, const std::strin
     }
     return result;
 }
+
+// ---- Perk triggers -------------------------------------------------------------------------------
+// "Perks": { "/<Mod>/Perks/PERK_X.PERK_X": { "Triggers": [ {
+//     "Id": "shield-on-block", "Function": "/Script/Pkg.Class:Function", "Where": {...}, "Subject": "Self",
+//     "Chance": 0.25, "CooldownSeconds": 10, "Targets": "Self" | "Nearby" | "Others", "Radius": 15,
+//     "Action": { "Type": "ApplyEffect", "Effect": "/Pkg/GE_X.GE_X_C" }
+//            | { "Type": "GrantItem", "Item": "/Pkg/ITEM_X.ITEM_X", "Count": 1 }
+//            | { "Type": "GrantXP", "Skill": "/Pkg/SKILL_X.SKILL_X", "XP": 10 } } ] } }
+// A trigger runs only for a player whose level in the perk's PerkUnlockInfo.AssociatedSkill reaches its
+// RequiredSkillLevel. The perk must be the mod's own cooked SkillPerkData, enrolled via NativeRegistries.SkillPerks.
+inline constexpr std::size_t MaxPerksPerDocument = 256;
+inline constexpr std::size_t MaxTriggersPerPerk = 16;
+inline constexpr double MaxTriggerRadiusMeters = 100;
+
+struct PerkAction {
+    std::string Type;   // ApplyEffect, GrantItem or GrantXP
+    std::string Asset;  // Effect class, item or skill path
+    int Count = 1;      // GrantItem
+    int XP = 0;         // GrantXP
+};
+
+struct PerkTrigger {
+    XPSource Hook;                  // Id, Function, Where, Subject and CooldownSeconds; Hook.XP is unused (0)
+    double Chance = 1;              // 0 < Chance <= 1
+    std::string Targets = "Self";   // Self, Nearby (the player and others in Radius) or Others (in Radius only)
+    double RadiusMeters = 0;
+    PerkAction Action;
+};
+
+struct Perk {
+    std::string Owner, Source, Path;
+    std::vector<PerkTrigger> Triggers;
+};
+
+namespace Detail {
+// Any full object path (game or mod content); actions may name existing game effects and items.
+inline bool ObjectPath(const std::string& value) {
+    if (value.size() < 4 || value.size() > 1024 || value.front() != '/' || value.find("..") != value.npos) return false;
+    if (std::any_of(value.begin(), value.end(), [](unsigned char c) { return c < 33 || c > 126 || c == '\\' || c == ':'; })) return false;
+    const auto dot = value.find('.', value.find_last_of('/') + 1);
+    return dot != value.npos && dot + 1 < value.size() && value.find('.', dot + 1) == value.npos;
+}
+}
+
+inline PerkAction ParseAction(const nlohmann::json& body, const std::string& label) {
+    if (!body.is_object()) throw std::runtime_error(label + ": Action must be an object");
+    if (!body.contains("Type") || !body["Type"].is_string()) throw std::runtime_error(label + ": Action.Type is required");
+    PerkAction action{body["Type"].get<std::string>()};
+    const auto path = [&](const char* field) {
+        if (!body.contains(field) || !body[field].is_string() || !Detail::ObjectPath(body[field].get<std::string>()))
+            throw std::runtime_error(label + ": Action." + field + " must be a full object path");
+        return body[field].get<std::string>();
+    };
+    if (action.Type == "ApplyEffect") {
+        Detail::Keys(body, {"Type", "Effect"}, label + " Action");
+        action.Asset = path("Effect");
+        if (!action.Asset.ends_with("_C")) throw std::runtime_error(label + ": Action.Effect must be a gameplay effect class path ending in _C");
+    } else if (action.Type == "GrantItem") {
+        Detail::Keys(body, {"Type", "Item", "Count"}, label + " Action");
+        action.Asset = path("Item");
+        if (body.contains("Count")) action.Count = Detail::Integer(body["Count"], 1, 999, label + ": Action.Count");
+    } else if (action.Type == "GrantXP") {
+        Detail::Keys(body, {"Type", "Skill", "XP"}, label + " Action");
+        action.Asset = path("Skill");
+        if (!body.contains("XP")) throw std::runtime_error(label + ": Action.XP is required");
+        action.XP = Detail::Integer(body["XP"], 1, MaxXPPerAward, label + ": Action.XP");
+    } else {
+        throw std::runtime_error(label + ": Action.Type '" + action.Type + "' is not supported; use ApplyEffect, GrantItem or GrantXP");
+    }
+    return action;
+}
+
+inline PerkTrigger ParseTrigger(const nlohmann::json& body, const std::string& where) {
+    if (!body.is_object()) throw std::runtime_error(where + " must be an object");
+    Detail::Keys(body, {"Id", "Function", "Subject", "Where", "CooldownSeconds", "Chance", "Targets", "Radius", "Action"}, where);
+    // Reuse the XP source checks for the shared hook fields.
+    auto hookBody = nlohmann::json::object();
+    for (const auto* field : {"Id", "Function", "Subject", "Where", "CooldownSeconds"}) if (body.contains(field)) hookBody[field] = body[field];
+    hookBody["XP"] = 1;
+    PerkTrigger trigger;
+    trigger.Hook = ParseSource(hookBody, where);
+    trigger.Hook.XP = 0;
+    const auto label = where + " '" + trigger.Hook.Id + "'";
+    if (body.contains("Chance")) {
+        const auto& value = body["Chance"];
+        if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() <= 0 || value.get<double>() > 1)
+            throw std::runtime_error(label + ": Chance must be greater than 0 and at most 1");
+        trigger.Chance = value.get<double>();
+    }
+    if (body.contains("Targets")) {
+        if (!body["Targets"].is_string()) throw std::runtime_error(label + ": Targets must be Self, Nearby or Others");
+        trigger.Targets = body["Targets"].get<std::string>();
+        if (trigger.Targets != "Self" && trigger.Targets != "Nearby" && trigger.Targets != "Others")
+            throw std::runtime_error(label + ": Targets must be Self, Nearby or Others");
+    }
+    if (body.contains("Radius")) {
+        const auto& value = body["Radius"];
+        if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() <= 0 || value.get<double>() > MaxTriggerRadiusMeters)
+            throw std::runtime_error(label + ": Radius must be greater than 0 and at most 100 metres");
+        trigger.RadiusMeters = value.get<double>();
+    }
+    if (trigger.Targets != "Self" && trigger.RadiusMeters <= 0) throw std::runtime_error(label + ": Targets Nearby or Others needs a Radius");
+    if (trigger.Targets == "Self" && body.contains("Radius")) throw std::runtime_error(label + ": Radius applies only to Targets Nearby or Others");
+    if (!body.contains("Action")) throw std::runtime_error(label + ": Action is required");
+    trigger.Action = ParseAction(body["Action"], label);
+    return trigger;
+}
+
+// Parses the optional "Perks" map of a skills document. Every perk path must be the mod's own cooked asset.
+inline std::vector<Perk> ParsePerks(const nlohmann::json& document, const std::string& owner, const std::string& source) {
+    std::vector<Perk> result;
+    if (!document.is_object() || !document.contains("Perks")) return result;
+    const auto& perks = document["Perks"];
+    if (!perks.is_object() || perks.size() > MaxPerksPerDocument) throw std::runtime_error("\"Perks\" must be an object of at most 256 perks keyed by cooked SkillPerkData path");
+    std::set<std::string> seen;
+    for (const auto& [path, body] : perks.items()) {
+        if (!CookedPakRegistryManifest::Detail::OwnedObjectPath(path, owner))
+            throw std::runtime_error("Perk '" + path + "' must be a full cooked object path owned by this mod (/" + owner + "/.../Asset.Asset)");
+        if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(path)).second) throw std::runtime_error("Duplicate perk path: " + path);
+        if (!body.is_object()) throw std::runtime_error("Perk '" + path + "' must map to an object");
+        Detail::Keys(body, {"Triggers"}, "Perk '" + path + "'");
+        Perk perk{owner, source, path, {}};
+        if (body.contains("Triggers")) {
+            const auto& triggers = body["Triggers"];
+            if (!triggers.is_array() || triggers.size() > MaxTriggersPerPerk) throw std::runtime_error("Perk '" + path + "': Triggers must be an array of at most 16 entries");
+            std::set<std::string> ids;
+            for (std::size_t i = 0; i < triggers.size(); ++i) {
+                auto parsed = ParseTrigger(triggers[i], "Perk '" + path + "' Triggers[" + std::to_string(i) + "]");
+                if (!ids.insert(parsed.Hook.Id).second) throw std::runtime_error("Perk '" + path + "': duplicate trigger Id '" + parsed.Hook.Id + "'");
+                perk.Triggers.push_back(std::move(parsed));
+            }
+        }
+        result.push_back(std::move(perk));
+    }
+    return result;
+}
+
+class PerkRegistry {
+public:
+    static PerkRegistry& Get() { static PerkRegistry value; return value; }
+    void Add(const std::vector<Perk>& perks) {
+        std::lock_guard lock(m_mutex);
+        std::set<std::string> paths;
+        for (const auto& existing : m_perks) paths.insert(CookedPakRegistryManifest::Detail::Fold(existing.Path));
+        for (const auto& perk : perks)
+            if (!paths.insert(CookedPakRegistryManifest::Detail::Fold(perk.Path)).second) throw std::runtime_error("Perk triggers already declared for " + perk.Path);
+        m_perks.insert(m_perks.end(), perks.begin(), perks.end());
+    }
+    std::vector<Perk> Snapshot() const { std::lock_guard lock(m_mutex); return m_perks; }
+    void Clear() { std::lock_guard lock(m_mutex); m_perks.clear(); }
+private:
+    mutable std::mutex m_mutex;
+    std::vector<Perk> m_perks;
+};
 
 // Process-wide declarations, filled by the loader before the registrar enrolls them.
 class Registry {

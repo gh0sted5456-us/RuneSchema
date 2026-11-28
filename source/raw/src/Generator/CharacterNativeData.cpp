@@ -190,6 +190,14 @@ Json AwardSkillXP(UObject* controller,UObject* data,int amount){
     *target=after;notify.Invoke();
     return {{"Applied",true},{"Before",before},{"XP",after},{"Capped",after==cap}};
 }
+int SkillLevel(UObject* controller,UObject* data){
+    namespace C=DragonWilds::ReflectedContract;
+    if(!controller||!data)throw std::runtime_error("Skill level needs a player controller and a skill");
+    auto* component=EquipmentDelivery::Owned(controller,L"SkillComponent",L"/Script/Dominion.SkillComponent");
+    Call level(component,L"/Script/Dominion.SkillComponent:GetSkillLevel");level.Obj(L"SkillData",data);
+    if(C::Count(level.Fn)!=2)throw std::runtime_error("Native skill level getter changed");
+    level.Invoke();return level.Integer();
+}
 Json InventoryLayout(){
     Json result=Json::array();auto* type=Load(L"/Script/Dominion.PagedInventoryWithLogComponent");if(!type->IsA<UClass>())throw std::runtime_error("Native paged inventory class unavailable");TArray<UObject*> components;UECustom::UObjectGlobals::GetObjectsOfClass(static_cast<UClass*>(type),components,true);
     if(components.Num()<0||components.Num()>512)throw std::runtime_error("Native inventory layout inventory exceeds its bound");

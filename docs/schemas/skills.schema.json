@@ -1,10 +1,179 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "Skills"
+      ]
+    },
+    {
+      "required": [
+        "Perks"
+      ]
+    }
+  ],
   "description": "Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply.",
   "properties": {
     "$Comment": {
       "type": "string"
+    },
+    "Perks": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "Triggers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "Action": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Effect": {
+                          "maxLength": 1024,
+                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "type": "string"
+                        },
+                        "Type": {
+                          "const": "ApplyEffect"
+                        }
+                      },
+                      "required": [
+                        "Type",
+                        "Effect"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Count": {
+                          "maximum": 999,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "Item": {
+                          "maxLength": 1024,
+                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "type": "string"
+                        },
+                        "Type": {
+                          "const": "GrantItem"
+                        }
+                      },
+                      "required": [
+                        "Type",
+                        "Item"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Skill": {
+                          "maxLength": 1024,
+                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "type": "string"
+                        },
+                        "Type": {
+                          "const": "GrantXP"
+                        },
+                        "XP": {
+                          "maximum": 1000000,
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "Type",
+                        "Skill",
+                        "XP"
+                      ]
+                    }
+                  ],
+                  "required": [
+                    "Type"
+                  ],
+                  "type": "object"
+                },
+                "Chance": {
+                  "default": 1,
+                  "exclusiveMinimum": 0,
+                  "maximum": 1,
+                  "type": "number"
+                },
+                "CooldownSeconds": {
+                  "maximum": 3600,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "Function": {
+                  "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                  "maxLength": 512,
+                  "pattern": "^/[^\\s:]+\\.[^\\s:]+:[A-Za-z0-9_-]{1,128}$",
+                  "type": "string"
+                },
+                "Id": {
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$",
+                  "type": "string"
+                },
+                "Radius": {
+                  "description": "Metres. Required for Targets Nearby or Others.",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100,
+                  "type": "number"
+                },
+                "Subject": {
+                  "default": "Self",
+                  "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                  "type": "string"
+                },
+                "Targets": {
+                  "default": "Self",
+                  "enum": [
+                    "Self",
+                    "Nearby",
+                    "Others"
+                  ]
+                },
+                "Where": {
+                  "additionalProperties": {
+                    "type": [
+                      "boolean",
+                      "integer",
+                      "string"
+                    ]
+                  },
+                  "description": "Required parameter values: bool, integer (including enums) or name/string.",
+                  "maxProperties": 8,
+                  "type": "object"
+                }
+              },
+              "required": [
+                "Id",
+                "Function",
+                "Action"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Cooked SkillPerkData owned by this mod, keyed by full object path, with trigger rules. Triggers run only for players whose level meets the perk's PerkUnlockInfo.",
+      "maxProperties": 256,
+      "propertyNames": {
+        "pattern": "^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"
+      },
+      "type": "object"
     },
     "Skills": {
       "additionalProperties": {
@@ -96,9 +265,6 @@
       "type": "object"
     }
   },
-  "required": [
-    "Skills"
-  ],
   "title": "RuneSchema /skills",
   "type": "object",
   "x-runeschema-coverage": "structural",

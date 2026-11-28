@@ -92,6 +92,50 @@ int main(int argc, char** argv) {
     assert(registry.Snapshot().size() == 3);
     registry.Clear();
 
+    // Perk triggers.
+    const auto shield = "/RetiredSkills/Perks/Defence/PERK_ShieldOnBlock.PERK_ShieldOnBlock";
+    const json perkDocument = {{"Perks", {{shield, {{"Triggers", json::array({
+        {{"Id", "self"}, {"Function", "/Game/Gameplay/Character/Components/BP_Components_Skill.BP_Components_Skill_C:BP_OnSkillXPChanged"},
+         {"Where", {{"SkillData", "/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence"}}}, {"Chance", 0.25}, {"CooldownSeconds", 10},
+         {"Action", {{"Type", "ApplyEffect"}, {"Effect", "/Game/Gameplay/Effects/GE_Defence_BlockStaminaCost.GE_Defence_BlockStaminaCost_C"}}}},
+        {{"Id", "allies"}, {"Function", "/Script/Dominion.A:B"}, {"Targets", "Nearby"}, {"Radius", 15},
+         {"Action", {{"Type", "GrantItem"}, {"Item", "/Game/Items/ITEM_Herb.ITEM_Herb"}, {"Count", 2}}}},
+        {{"Id", "xp"}, {"Function", "/Script/Dominion.A:C"}, {"Targets", "Others"}, {"Radius", 5},
+         {"Action", {{"Type", "GrantXP"}, {"Skill", "/RetiredSkills/Skills/SKILL_Thieving.SKILL_Thieving"}, {"XP", 7}}}}
+    })}}}}}};
+    assert(Parse(perkDocument, "RetiredSkills", "p").empty()); // A perks-only document declares no skills.
+    const auto perks = ParsePerks(perkDocument, "RetiredSkills", "p");
+    assert(perks.size() == 1 && perks[0].Triggers.size() == 3);
+    const auto& t0 = perks[0].Triggers[0];
+    assert(t0.Chance == 0.25 && t0.Targets == "Self" && t0.Hook.CooldownSeconds == 10 && t0.Hook.FunctionName() == "BP_OnSkillXPChanged");
+    assert(t0.Action.Type == "ApplyEffect" && t0.Action.Asset.ends_with("_C") && t0.Hook.XP == 0);
+    assert(perks[0].Triggers[1].Targets == "Nearby" && perks[0].Triggers[1].RadiusMeters == 15 && perks[0].Triggers[1].Action.Count == 2);
+    assert(perks[0].Triggers[2].Action.Type == "GrantXP" && perks[0].Triggers[2].Action.XP == 7);
+    const auto perkWith = [&](json trigger) { return json{{"Perks", {{shield, {{"Triggers", json::array({trigger})}}}}}}; };
+    const json goodTrigger = {{"Id", "t"}, {"Function", "/Script/Dominion.A:B"}, {"Action", {{"Type", "GrantXP"}, {"Skill", "/A/B.B"}, {"XP", 1}}}};
+    assert(ParsePerks(perkWith(goodTrigger), "RetiredSkills", "p").size() == 1);
+    for (const auto& [field, value] : std::vector<std::pair<std::string, json>>{
+             {"Chance", 0}, {"Chance", 1.5}, {"Targets", "Everyone"}, {"Radius", 0}, {"Radius", 101}, {"Radius", 5},
+             {"Action", {{"Type", "CastSpell"}, {"Spell", "/A/B.B"}}}, {"Action", {{"Type", "ApplyEffect"}, {"Effect", "/A/GE.GE"}}},
+             {"Action", {{"Type", "GrantItem"}, {"Item", "/A/B.B"}, {"Count", 0}}}, {"Action", {{"Type", "GrantXP"}, {"Skill", "/A/B.B"}}},
+             {"Action", {{"Type", "GrantItem"}, {"Item", "not-a-path"}}}, {"Action", {{"Type", "GrantXP"}, {"Skill", "/A/B.B"}, {"XP", 1}, {"Extra", 1}}},
+             {"Function", "OnBlock"}, {"Unknown", 1}}) {
+        auto trigger = goodTrigger; trigger[field] = value;
+        Rejects([&] { ParsePerks(perkWith(trigger), "RetiredSkills", "p"); }, ("perk trigger " + field + " invalid").c_str());
+    }
+    auto nearbyWithoutRadius = goodTrigger; nearbyWithoutRadius["Targets"] = "Nearby";
+    Rejects([&] { ParsePerks(perkWith(nearbyWithoutRadius), "RetiredSkills", "p"); }, "Nearby without Radius");
+    auto noAction = goodTrigger; noAction.erase("Action");
+    Rejects([&] { ParsePerks(perkWith(noAction), "RetiredSkills", "p"); }, "missing Action");
+    Rejects([&] { ParsePerks(json{{"Perks", {{"/Game/Gameplay/Character/Player/PerksV2/Magic/PerkV2_Magic_Enfeeble.PerkV2_Magic_Enfeeble", json::object()}}}}, "RetiredSkills", "p"); }, "game perk path");
+    Rejects([&] { ParsePerks(json{{"Perks", {{shield, {{"Triggers", json::array({goodTrigger, goodTrigger})}}}}}}, "RetiredSkills", "p"); }, "duplicate trigger Id");
+    auto& perkRegistry = PerkRegistry::Get();
+    perkRegistry.Clear();
+    perkRegistry.Add(perks);
+    Rejects([&] { perkRegistry.Add(perks); }, "same perk twice");
+    assert(perkRegistry.Snapshot().size() == 1);
+    perkRegistry.Clear();
+
     // Cooldowns are per key and only allow another award after the interval.
     Cooldowns cooldowns;
     assert(cooldowns.Allow("p1|block", 10.0, 0.5) && !cooldowns.Allow("p1|block", 10.2, 0.5) && cooldowns.Allow("p1|block", 10.6, 0.5));

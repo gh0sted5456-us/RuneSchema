@@ -17,6 +17,8 @@ foreach ($name in 'players','spawns') {
 Check-Schema vendors '[]' $true
 Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"MaxLevel":99,"XPSources":[{"Id":"block","Function":"/Script/Dominion.A:B","XP":12}]}}}' $true
 Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"MaxLevel":0}}}' $false
+Check-Schema skills '{"Perks":{"/RetiredSkills/Perks/P.P":{"Triggers":[{"Id":"t","Function":"/Script/Dominion.A:B","Chance":0.25,"Targets":"Nearby","Radius":15,"Action":{"Type":"ApplyEffect","Effect":"/Game/GE/GE_X.GE_X_C"}}]}}}' $true
+Check-Schema skills '{"Perks":{"/RetiredSkills/Perks/P.P":{"Triggers":[{"Id":"t","Function":"/Script/Dominion.A:B","Action":{"Type":"CastSpell"}}]}}}' $false
 Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"XPSources":[{"Id":"block","Function":"OnBlock","XP":12}]}}}' $false
 Check-Schema vendors '{}' $false
 Check-Schema vendors '42' $false

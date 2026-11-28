@@ -13,4 +13,6 @@ nlohmann::json SaveSkillLevel(RC::Unreal::UObject* controller,const nlohmann::js
 // Authority game thread: adds XP to the character's record for this SkillData, capped at its max level,
 // and notifies the game through OnRep_Skills. No save request; the game saves progression itself.
 nlohmann::json AwardSkillXP(RC::Unreal::UObject* controller,RC::Unreal::UObject* skillData,int amount);
+// Game thread: the character's current level in this SkillData, from the game's own getter.
+int SkillLevel(RC::Unreal::UObject* controller,RC::Unreal::UObject* skillData);
 }

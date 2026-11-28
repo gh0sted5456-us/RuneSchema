@@ -124,6 +124,65 @@ events, RPCs and functions called from Blueprint. A native function that only
 C++ calls is not visible. If a source never fires, choose a Blueprint or RPC
 function from the probe's list.
 
+## Perks and triggers
+
+Perks are cooked `SkillPerkData` in the mod's PAK. List them under
+`NativeRegistries.SkillPerks` in a [cooked declaration](../../COOKED-PAK-REGISTRY-MANIFEST.md).
+While this loader is enabled they enroll after all skills, the log shows
+`[SKILLS][PERKS-ENROLLED]`, and they unlock by skill level through
+`PerkUnlockInfo`. Perks are not saved in character data, so removing them
+cannot block a load.
+
+A perk's own modules (spells, effects) work as in the game. For behaviour the
+game's modules don't cover, add trigger rules in the skills file under `Perks`:
+
+```jsonc
+{
+  "Perks": {
+    "/RetiredSkills/Perks/Defence/PERK_ShieldOnBlock.PERK_ShieldOnBlock": {
+      "Triggers": [
+        {
+          "Id": "shield-on-block",
+          "Function": "/Game/Gameplay/Character/Components/BP_Components_Skill.BP_Components_Skill_C:BP_OnSkillXPChanged",
+          "Where": { "SkillData": "/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence" },
+          "Chance": 0.25,
+          "CooldownSeconds": 10,
+          "Targets": "Nearby",
+          "Radius": 15,
+          "Action": { "Type": "ApplyEffect", "Effect": "/RetiredSkills/Effects/GE_Shield.GE_Shield_C" }
+        }
+      ]
+    }
+  }
+}
+```
+
+A file may hold `Skills`, `Perks` or both.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `Id`, `Function`, `Where`, `Subject`, `CooldownSeconds` | `Id`, `Function` | As for [XP sources](#skills-file). `Where` also matches object parameters by full path, so `BP_OnSkillXPChanged` with `SkillData` fires when that skill gains XP (for example from the game's block, parry or stealth XP events). |
+| `Chance` | No | Greater than 0, up to 1 (default 1). |
+| `Targets` | No | `Self` (default), `Nearby` (the player and other players within `Radius`) or `Others` (only the others). |
+| `Radius` | For `Nearby`/`Others` | Metres, up to 100. |
+| `Action` | Yes | What happens; see below. |
+
+Actions:
+
+| `Type` | Fields | Effect |
+| --- | --- | --- |
+| `ApplyEffect` | `Effect`: a `DominionGameplayEffectData` class path ending in `_C` | Applied through the game's own gameplay-effect component. Its duration, stacking and modifiers come from the effect. Use effects for damage multipliers, stealth or invisibility attributes, and shields. |
+| `GrantItem` | `Item`, `Count` (1–999, default 1) | Added to the player's inventory if there is room. |
+| `GrantXP` | `Skill`, `XP` | XP for that skill, capped at its max level. |
+
+A trigger runs only on the host, and only for a player whose level in the
+perk's `PerkUnlockInfo.AssociatedSkill` has reached its `RequiredSkillLevel`.
+Each trigger logs its first application and each distinct failure once, under
+`[SKILLS][PERK]`.
+
+Casting a spell is not a trigger action. Give the perk a cooked spell module,
+or make an effect that does what the spell does.
+
 ## Find the function for an XP source
 
 The read-only [skill probe](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/tools/skill-probe)
@@ -173,12 +232,7 @@ the dropped XP so it returns with the skill.
 
 ## Limits
 
-- Perks: list mod-owned `SkillPerkData` under `NativeRegistries.SkillPerks` in a
-  [cooked declaration](../../COOKED-PAK-REGISTRY-MANIFEST.md). While this loader is
-  enabled they enroll after all skills and unlock by skill level through
-  `PerkUnlockInfo`. The log shows `[SKILLS][PERKS-ENROLLED]`. Perks are not saved in
-  character data, so removing them cannot block a load. Perk behaviour beyond the
-  perk's own modules (trigger rules) is not part of the loader yet.
+- Perks: see [Perks and triggers](#perks-and-triggers).
 - The Skills menu order list is not part of the loader.
 - XP is added directly to the record, not through the game's XP events, so the
   game's own XP pop-ups or level-up effects may not play. Test this per skill.

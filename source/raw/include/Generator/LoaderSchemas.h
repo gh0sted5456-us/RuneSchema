@@ -943,8 +943,22 @@ inline nlohmann::json LoaderSchemas() {
             {"InternalName",{{"type","string"},{"minLength",1},{"maxLength",128},{"description","Optional check against the cooked asset."}}},
             {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"description","Optional override applied before enrollment."}}},
             {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},{"$Comment",text}}}};
-        result["skills"]={{"type","object"},{"additionalProperties",false},{"required",{"Skills"}},{"properties",{
+        const json objectPath={{"type","string"},{"pattern","^/[^\\s:]+\\.[^\\s:.]+$"},{"maxLength",1024}};
+        json action={{"type","object"},{"required",{"Type"}},{"oneOf",json::array({
+            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","ApplyEffect"}}},{"Effect",objectPath}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Item"}},{"properties",{{"Type",{{"const","GrantItem"}}},{"Item",objectPath},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Skill","XP"}},{"properties",{{"Type",{{"const","GrantXP"}}},{"Skill",objectPath},{"XP",{{"type","integer"},{"minimum",1},{"maximum",1000000}}}}}}})}};
+        json trigger=source;trigger["required"]={"Id","Function","Action"};trigger["properties"].erase("XP");
+        trigger["properties"]["Chance"]={{"type","number"},{"exclusiveMinimum",0},{"maximum",1},{"default",1}};
+        trigger["properties"]["Targets"]={{"enum",{"Self","Nearby","Others"}},{"default","Self"}};
+        trigger["properties"]["Radius"]={{"type","number"},{"exclusiveMinimum",0},{"maximum",100},{"description","Metres. Required for Targets Nearby or Others."}};
+        trigger["properties"]["Action"]=action;
+        const json perk={{"type","object"},{"additionalProperties",false},{"properties",{
+            {"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"$Comment",text}}}};
+        result["skills"]={{"type","object"},{"additionalProperties",false},{"anyOf",json::array({json{{"required",{"Skills"}}},json{{"required",{"Perks"}}}})},{"properties",{
             {"Skills",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",skill}}},
+            {"Perks",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",perk},
+                {"description","Cooked SkillPerkData owned by this mod, keyed by full object path, with trigger rules. Triggers run only for players whose level meets the perk's PerkUnlockInfo."}}},
             {"$Comment",text}}},
             {"description","Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply."}};
     }
