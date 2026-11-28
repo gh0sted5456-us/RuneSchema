@@ -28,6 +28,7 @@ UClass* FindClass(const TCHAR* path) { return UECustom::UObjectGlobals::StaticFi
 
 // Reads a bool, integer, enum, name or string parameter for a Where check. Unsupported types never match.
 nlohmann::json ReadParameter(UFunction* function, void* parameters, const std::string& name) {
+    if (!parameters) return nullptr;
     auto* property = function->FindProperty(FName(PS::ToWideSafe(name).c_str(), FNAME_Find));
     if (!property || !property->HasAnyPropertyFlags(CPF_Parm) || property->GetOffset_Internal() < 0
         || property->GetOffset_Internal() + property->GetSize() > function->GetParmsSize()) return nullptr;
@@ -55,6 +56,7 @@ nlohmann::json ReadParameter(UFunction* function, void* parameters, const std::s
 }
 
 UObject* ObjectParameter(UFunction* function, void* parameters, const std::string& name) {
+    if (!parameters) return nullptr;
     auto* property = CastField<FObjectPropertyBase>(function->FindProperty(FName(PS::ToWideSafe(name).c_str(), FNAME_Find)));
     if (!property || !property->HasAnyPropertyFlags(CPF_Parm) || property->GetOffset_Internal() < 0
         || property->GetOffset_Internal() + property->GetSize() > function->GetParmsSize()) return nullptr;
@@ -199,7 +201,8 @@ void DragonWildsSkillLoader::Report(const std::string& label, bool warning, cons
 }
 
 void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void* parameters) {
-    if (!function || !parameters) return;
+    // Functions without parameters arrive with a null frame; Where and parameter subjects then simply do not match.
+    if (!function) return;
     const auto found = m_bindings.find(to_string(function->GetPathName()));
     if (found == m_bindings.end()) return;
     for (const auto& binding : found->second) {
@@ -305,30 +308,40 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
 }
 
 void DragonWildsSkillLoader::ObservePerks(UObject* source, UFunction* function, void* parameters) {
-    if (!function || !parameters || m_perkBindings.empty()) return;
+    if (!function || m_perkBindings.empty()) return;
     const auto found = m_perkBindings.find(to_string(function->GetPathName()));
     if (found == m_perkBindings.end()) return;
     static auto* controllerType = FindClass(TEXT("/Script/Dominion.DominionPlayerControllerBase"));
     for (const auto& binding : found->second) {
         const auto& rule = binding.Trigger;
         const auto label = binding.Perk.Owner + ":" + binding.Perk.Path + ":" + rule.Hook.Id;
+        // Each trigger logs, once per reason, when its hook is first seen and why it did not apply.
+        const auto skip = [&](const std::string& key, const std::string& why) { Report(label, false, "skip:" + key, "hook seen, not applied: " + why); };
         try {
+            Report(label, false, "seen", "hook first seen on " + (source ? to_string(source->GetFullName()) : std::string("<none>")));
             bool matched = true;
             for (const auto& [name, expected] : rule.Hook.Where.items())
-                if (!PS::SkillDefinitions::Matches(expected, ReadParameter(function, parameters, name))) { matched = false; break; }
+                if (!PS::SkillDefinitions::Matches(expected, ReadParameter(function, parameters, name))) {
+                    matched = false;
+                    skip("where:" + name, "Where " + name + " expected " + expected.dump() + ", got " + ReadParameter(function, parameters, name).dump());
+                    break;
+                }
             if (!matched) continue;
-            auto* controller = ResolveController(rule.Hook.Subject == "Self" ? source : ObjectParameter(function, parameters, rule.Hook.Subject));
-            if (!controller) continue;
+            auto* subject = rule.Hook.Subject == "Self" ? source : ObjectParameter(function, parameters, rule.Hook.Subject);
+            auto* controller = ResolveController(subject);
+            if (!controller) { skip("player", "no player controller found from " + (subject ? to_string(subject->GetFullName()) : std::string("<null subject>"))); continue; }
             // Host only: the authority decides perk outcomes; clients receive the results.
             PS::EquipmentDelivery::Call authority(controller, L"/Script/Engine.Actor:HasAuthority", 1); authority.Invoke();
-            if (!authority.Bool()) continue;
+            if (!authority.Bool()) { skip("authority", "not the authority (client)"); continue; }
             const auto& unlock = PerkUnlock(binding.Perk.Path);
             if (!unlock.Problem.empty()) { Report(label, true, "unlock", "perk unlock unavailable: " + unlock.Problem); continue; }
             auto* skill = ActorHelper::ResolveObject(PS::ToWideSafe(unlock.Skill));
             if (!skill) { Report(label, true, "skill", "the perk's skill " + unlock.Skill + " is not loaded"); continue; }
-            if (PS::CharacterNativeData::SkillLevel(controller, skill) < unlock.Level) continue;
-            if (!m_cooldowns.Allow(to_string(controller->GetPathName()) + "|" + label, Now(), rule.Hook.CooldownSeconds)) continue;
-            if (rule.Chance < 1 && std::uniform_real_distribution<double>(0, 1)(m_random) >= rule.Chance) continue;
+            const auto level = PS::CharacterNativeData::SkillLevel(controller, skill);
+            if (level < unlock.Level) { skip("level", "player level " + std::to_string(level) + " in " + unlock.Skill + " is below " + std::to_string(unlock.Level)); continue; }
+            // Roll first: only a successful roll starts the cooldown, so failed rolls do not lock the trigger.
+            if (rule.Chance < 1 && std::uniform_real_distribution<double>(0, 1)(m_random) >= rule.Chance) { skip("chance", "chance roll failed (Chance " + std::to_string(rule.Chance) + ")"); continue; }
+            if (!m_cooldowns.Allow(to_string(controller->GetPathName()) + "|" + label, Now(), rule.Hook.CooldownSeconds)) { skip("cooldown", "cooldown running"); continue; }
             std::vector<UObject*> targets;
             if (rule.Targets != "Others") targets.push_back(controller);
             if (rule.Targets != "Self" && controllerType) {
