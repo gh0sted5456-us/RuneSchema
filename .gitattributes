@@ -1,2 +1,3 @@
 resources/tools/*.sh text eol=lf
 resources/tools/*.bat text eol=crlf
+source/proton/*.sh text eol=lf

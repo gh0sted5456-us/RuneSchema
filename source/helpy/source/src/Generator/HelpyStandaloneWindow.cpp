@@ -4596,7 +4596,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             CurrentPage=Page::Authoring;
             {namespace Hooks=HelpyPreviewHooks;
                 const auto click=[&](const char* label){const auto rect=Hooks::AuthoringButtons.at(label);if(rect.w>height||rect.z>width)throw std::runtime_error("Authoring control escaped viewport");Hooks::MouseEnabled=true;Hooks::Mouse={(rect.x+rect.z)*.5f,(rect.y+rect.w)*.5f};Hooks::MouseDown=false;RenderFrame();Hooks::MouseDown=true;RenderFrame();Hooks::MouseDown=false;for(int i=0;i<5;++i){AuthoringClient::NextPoll={};RenderFrame();}};
-                click("Activate authoring");if(!authoringFixture.Host.Active()||AuthoringClient::Result("Catalogue")["Loaders"].size()!=22)throw std::runtime_error("Authoring activation/catalogue failed");
+                click("Activate authoring");if(!authoringFixture.Host.Active()||AuthoringClient::Result("Catalogue")["Loaders"].size()!=PS::LoaderCapabilities.size())throw std::runtime_error("Authoring activation/catalogue failed");
                 AuthoringPanel::Copy(AuthoringPanel::Query,sizeof(AuthoringPanel::Query),"iron ore");click("Search");
                 if(authoringFixture.Last["Operation"]!="AssetSearch"||authoringFixture.Last["Arguments"]["Query"]!="iron ore"||AuthoringClient::Result("AssetSearch")["AssetMatches"].size()!=1)throw std::runtime_error("Authoring search wire failed");
                 if(width>=1200&&height>=850){
@@ -5009,10 +5009,10 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 check(std::abs(mapPlacement["TargetLocation"]["X"].get<double>()-expectedMapPoint.X)<1&&std::abs(mapPlacement["TargetLocation"]["Y"].get<double>()-expectedMapPoint.Y)<1,"Map click changed the selected world position");
                 mouse(mapCenter,false);Hooks::RightDown=true;RenderFrame();Hooks::RightDown=false;for(int i=0;i<3;++i)RenderFrame();
                 check(MapPanel::Data.Popup,"Map placement could not be opened again");
-                MapPanel::Data.Definition=definitions[8];MapPanel::Data.Kind=1;MapPanel::Data.Permanent=true;for(int i=0;i<3;++i)RenderFrame();
+                MapPanel::Data.Definition=definitions[16];MapPanel::Data.Kind=2;MapPanel::Data.Permanent=true;for(int i=0;i<3;++i)RenderFrame();
                 PreviewCapture=output/"map-placement.png";RenderFrame();PreviewCapture.clear();
                 mouse(center(Hooks::MapSpawn),true);mouse(center(Hooks::MapSpawn),false);
-                check(mapPlacement["Resource"]==false&&mapPlacement["Permanent"]==true,"Map did not submit the permanent enemy choice");
+                check(mapPlacement["Resource"]==true&&mapPlacement["Permanent"]==true,"Map did not submit the permanent resource choice");
                 mouse(center(Hooks::Map),false);Hooks::RightDown=true;RenderFrame();Hooks::RightDown=false;for(int i=0;i<5;++i)RenderFrame();
                 MapPanel::Data.Operation=1;MapPanel::Data.Buildings=nlohmann::json::array();MapPanel::Data.BuildingsWanted=false;MapPanel::Data.BuildingsMore=false;MapPanel::Data.BuildingsOffset=0;for(int i=0;i<5;++i)RenderFrame();
                 mouse(center(Hooks::BuildingBrowse),true);mouse(center(Hooks::BuildingBrowse),false,4);

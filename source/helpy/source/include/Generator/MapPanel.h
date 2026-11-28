@@ -348,9 +348,11 @@ inline void PlacePopup(){
         if(!groundReady)ImGui::TextDisabled("%s",Data.GroundReadPending?"Reading native ground Z (optional)...":"Ground Z unavailable here; travel prepares the destination separately.");
     }
     if(Data.Operation==0){
-    const char* types[]{"Resources", "Ore / mineral nodes", "Trees / wood", "Enemies / AI"};
-    ImGui::SetNextItemWidth(-1);if(ImGui::Combo("##spawn-type",&Data.SpawnType,types,4)){
-        Data.Kind=Data.SpawnType==3?1:2;Data.Definition=Json::object();Data.SearchWanted=true;Data.SearchDue={};
+    // The World tab places resources only; NPC and AI summoning is not offered here.
+    const char* types[]{"Resources", "Ore / mineral nodes", "Trees / wood"};
+    Data.Kind=2;Data.SpawnType=std::clamp(Data.SpawnType,0,2);
+    ImGui::SetNextItemWidth(-1);if(ImGui::Combo("##spawn-type",&Data.SpawnType,types,3)){
+        Data.Definition=Json::object();Data.SearchWanted=true;Data.SearchDue={};
     }
     SpawnToolsPanel::RefreshSnapshot(Data.Kind);auto& window=LazyCatalog::For(Data.Kind);
     if(!window.Started&&!window.Pending){Data.SearchWanted=true;Data.SearchDue={};}
@@ -371,7 +373,7 @@ inline void PlacePopup(){
     size_t matches=0;
     const SpawnCatalogSearch::Query match(query);
     if(!Data.SearchWanted&&window.Query==query)for(const auto& row:window.Rows){
-        const auto type=ItemPresentation::Text(row,"Type");if(type!=(Data.Kind==2?"Resource":"AI")||!match(row))continue;
+        const auto type=ItemPresentation::Text(row,"Type");if(type!="Resource"||!match(row))continue;
         ++matches;const auto key=ItemPresentation::Text(row,"Key");ImGui::PushID(key.c_str());
         if(ImGui::Selectable(ItemPresentation::Text(row,"Name").c_str(),ItemPresentation::Text(Data.Definition,"Key")==key))Data.Definition=row;ImGui::PopID();
     }

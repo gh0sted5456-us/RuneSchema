@@ -138,7 +138,9 @@ int main(){
     const auto request=PS::MapSpawnRequest::Build(p,p.Center,definition,"player",true,1,500,123);
     assert(request["Permanent"]==true&&request["Resource"]==true&&request["TargetLocation"]["X"]==198000&&request["TargetLocation"]["Y"]==91450&&request["PlacementRadius"]==0);
     bool rejected=false;try{PS::MapSpawnRequest::Build(p,{1e9,0},definition,"player",false,1,0,124);}catch(...){rejected=true;}assert(rejected);
-    definition["Type"]="AI";const auto temporary=PS::MapSpawnRequest::Build(p,p.Center,definition,"player",false,4,250,124);assert(temporary["Permanent"]==false&&temporary["Resource"]==false&&temporary["Count"]==4&&temporary["PlacementRadius"]==250);
+    const auto temporary=PS::MapSpawnRequest::Build(p,p.Center,definition,"player",false,4,250,124);assert(temporary["Permanent"]==false&&temporary["Resource"]==true&&temporary["Count"]==4&&temporary["PlacementRadius"]==250);
+    // The World tab never summons NPCs or AI.
+    definition["Type"]="AI";rejected=false;try{PS::MapSpawnRequest::Build(p,p.Center,definition,"player",false,1,0,124);}catch(...){rejected=true;}assert(rejected);
     const auto building=PS::MapSpawnRequest::Building(p,p.Center,{{"Path","/Game/Building/TeleportStone.TeleportStone"}},"named-player",true,90,125);
     assert(building["Action"]=="SpawnBuilding"&&building["Player"]=="named-player"&&building["Permanent"]==true&&building["Count"]==1&&building["Yaw"]==90);
     auto prefab=nlohmann::json{{"schema","rsdwtools.buildings.v1"},{"pieces",nlohmann::json::array({{{"piece_id",1},{"piece_data_name","/Game/Buildings/Wall.Wall"},{"x",10},{"y",20},{"z",30}}})}};

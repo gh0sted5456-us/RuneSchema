@@ -56,7 +56,6 @@ if ($env:RUNESCHEMA_BUILD_CACHE) {
 }
 $DistRoot = Join-Path $BuildRoot 'dist'
 $LogRoot = Join-Path $PSScriptRoot 'logs'
-$Upx = Join-Path $DependencyCache 'tools\upx\upx.exe'
 $Configuration = 'Game__Shipping__Win64'
 
 $OwnTranscript = -not [bool]$env:RUNESCHEMA_OUTER_TRANSCRIPT
@@ -98,8 +97,7 @@ try {
         return $headers
     }
     function Ensure-BuildDependencies {
-        if ((Test-Path -LiteralPath $CleanBase -PathType Container) -and
-            (Test-Path -LiteralPath $Upx -PathType Leaf)) {
+        if (Test-Path -LiteralPath $CleanBase -PathType Container) {
             return
         }
 
@@ -121,8 +119,7 @@ try {
         Remove-Item -LiteralPath (Join-Path $DependencyCache 'tools') -Recurse -Force -ErrorAction SilentlyContinue
         Expand-Archive -LiteralPath $BuildDependencyArchive -DestinationPath $DependencyCache -Force
 
-        if (-not (Test-Path -LiteralPath $CleanBase -PathType Container) -or
-            -not (Test-Path -LiteralPath $Upx -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $CleanBase -PathType Container)) {
             throw 'RuneSchema build dependency package did not contain the expected runtime-template/tools layout.'
         }
         Write-Host "Build dependencies ready in $DependencyCache" -ForegroundColor Green
@@ -367,22 +364,12 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         Write-Host "UE4SS source ready: $UE4SSSource" -ForegroundColor Green
         return $pin
     }
-    function Compress-DllBestEffort([string]$Dll) {
-        $backup = "$Dll.uncompressed"
-        Copy-Item -LiteralPath $Dll -Destination $backup -Force
-        try {
-            & $Upx -9 --best --lzma --compress-icons=0 --compress-resources=0 --compress-exports=0 --strip-relocs=0 $Dll | Out-Host
-            if ($LASTEXITCODE) { throw "UPX declined the DLL (exit $LASTEXITCODE)" }
-            & $Upx -t $Dll | Out-Host
-            if ($LASTEXITCODE) { throw "UPX verification failed (exit $LASTEXITCODE)" }
-            return 'UPX -9 --best --lzma; verified'
-        } catch {
-            Write-Warning "Compression skipped for $Dll; keeping original: $_"
-            Copy-Item -LiteralPath $backup -Destination $Dll -Force
-            return "Uncompressed; $($_.Exception.Message)"
-        } finally {
-            Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-        }
+    function Assert-DllUncompressed([string]$Dll) {
+        # DLLs ship uncompressed so Wine/Proton loads them like Windows does.
+        $head = New-Object byte[] 4096
+        $read = [IO.File]::OpenRead($Dll)
+        try { $count = $read.Read($head, 0, $head.Length) } finally { $read.Dispose() }
+        if ([Text.Encoding]::ASCII.GetString($head, 0, $count).Contains('UPX0')) { throw "Release DLL is UPX-packed: $Dll" }
     }
     function Find-SignTool {
         $found = Get-Command signtool.exe -ErrorAction SilentlyContinue
@@ -553,7 +540,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         . (Join-Path $PSScriptRoot 'runtime-layout.ps1')
         Set-RuneSchemaRuntimeLayout $runtime
         $dlls=@(Get-ChildItem -LiteralPath $runtime -Filter '*.dll' -File -Recurse|ForEach-Object FullName)
-        foreach($dll in $dlls){Compress-DllBestEffort $dll|Out-Null}
+        foreach($dll in $dlls){Assert-DllUncompressed $dll}
         Attempt-Signing $dlls
         $zip=Join-Path $DistRoot "$name.zip"
         if(Test-Path $zip){Remove-Item -LiteralPath $zip -Force}
@@ -756,13 +743,9 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         foreach($id in @('RuneSchema.ModMenu2','RuneSchema.DeveloperTools','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}
         . (Join-Path $PSScriptRoot "runtime-layout.ps1")
         Set-RuneSchemaRuntimeLayout $payload
-        $report = foreach ($dll in Get-ChildItem -LiteralPath $payload -Filter '*.dll' -File -Recurse) {
-            $before = $dll.Length; $state = Compress-DllBestEffort $dll.FullName
-            [pscustomobject]@{ File = $dll.FullName.Substring($payload.Length + 1); Before = $before; After = (Get-Item $dll.FullName).Length; State = $state }
-        }
-        if (-not $report) { throw "No RuneSchema DLLs found in $payload" }
-        $report | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $payload 'settings\DLL-COMPRESSION.json') -Encoding utf8
         $dlls = @(Get-ChildItem -LiteralPath $payload -Filter '*.dll' -File -Recurse | ForEach-Object FullName)
+        if (-not $dlls) { throw "No RuneSchema DLLs found in $payload" }
+        foreach ($dll in $dlls) { Assert-DllUncompressed $dll }
         Attempt-Signing $dlls
         # Keep the loose payload lean too: the launcher finalizes its notices
         # after this step, and must not recreate documentation/sample clutter.
@@ -783,20 +766,13 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         }
         $vortexArchive=Join-Path $DistRoot "$Name-Vortex.zip"
         if(Test-Path -LiteralPath $vortexArchive){Remove-Item -LiteralPath $vortexArchive}
-        # The FOMOD's Linux/Proton choice installs the Wine variant (no UPX).
-        $protonArchive=Join-Path $BuildCache "$Name-Wine.zip"
-        if(Test-Path -LiteralPath $protonArchive){Remove-Item -LiteralPath $protonArchive}
-        & (Join-Path $BuildRoot 'build/package-wine-compat.ps1') -SourceArchive $zip -DestinationArchive $protonArchive -UpxPath $Upx -RepositoryRoot $BuildRoot
-        try {
-            & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version -ProtonArchive $protonArchive
-        } finally {
-            Remove-Item -LiteralPath $protonArchive -ErrorAction SilentlyContinue
-        }
+        # Its FOMOD offers Steam on Windows, Steam on Linux / Steam Deck (adds tools/proton) and Game Pass.
+        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version -RepositoryRoot $BuildRoot
         Write-Host "Created $zip" -ForegroundColor Green
     }
 
     Ensure-BuildDependencies
-    foreach ($required in @((Join-Path $RawSource 'CMakeLists.txt'), $CleanBase, $Upx)) {
+    foreach ($required in @((Join-Path $RawSource 'CMakeLists.txt'), $CleanBase)) {
         if (-not (Test-Path -LiteralPath $required)) { throw "Required build input is missing: $required" }
     }
     $cmake = Find-Exe 'cmake.exe'; $git = Find-Exe 'git.exe'

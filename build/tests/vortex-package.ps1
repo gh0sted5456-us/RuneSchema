@@ -15,21 +15,8 @@ try{
     Put 'plugins/RSNetworking/plugin.json' '{}';Put 'plugins/RuneSchema.RegistryBridge/plugin.json' '{}'
     foreach($extension in @('pak','ucas','utoc')){Put "plugins/RSNetworking/paks/Networking/Networking_P.$extension";Put "plugins/RuneSchema.RegistryBridge/paks/RegistryBridge/RegistryBridge_P.$extension"}
     Put 'plugins/RSNetworking/paks/RegistryBridge/RegistryBridge_P.pak' 'retired partial duplicate'
-    # A synthetic Wine compatibility archive, as package-wine-compat.ps1 produces.
-    $wine=Join-Path $fixture 'Wine.zip'
-    $wineZip=[IO.Compression.ZipFile]::Open($wine,[IO.Compression.ZipArchiveMode]::Create)
-    try{foreach($pair in @(@('RuneSchema/dlls/main.dll','unpacked core'),@('RuneSchema/settings/WINE-COMPATIBILITY.json','{}'),@('RuneSchema/tools/proton/check-ue4ss-abi.py','checker'))){$entry=$wineZip.CreateEntry($pair[0]);$writer=New-Object IO.StreamWriter($entry.Open());try{$writer.Write($pair[1])}finally{$writer.Dispose()}}}finally{$wineZip.Dispose()}
-    $plain=Join-Path $fixture 'VortexWindowsOnly.zip'
-    & (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $plain -Version '0.0.0.1' | Out-Null
-    $stream=[IO.File]::OpenRead($plain);$zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Read,$false)
-    try{
-        $entry=$zip.GetEntry('fomod/ModuleConfig.xml');$reader=New-Object IO.StreamReader($entry.Open());try{[xml]$config=$reader.ReadToEnd()}finally{$reader.Dispose()}
-        Need (@($config.config.installSteps.installStep).Count -eq 1) 'Without a Proton archive only the store is asked'
-        Need (@($config.config.conditionalFileInstalls.patterns.pattern).Count -eq 2) 'Without a Proton archive each store installs the Windows tree'
-        Need (@($zip.Entries|Where-Object {$_.FullName -like 'RuneSchema-Proton/*'}).Count -eq 0) 'No Proton tree without a Proton archive'
-    }finally{$zip.Dispose();$stream.Dispose()}
     $output=Join-Path $fixture 'Vortex.zip'
-    & (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $output -Version '0.0.0.1' -ProtonArchive $wine | Out-Null
+    & (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $output -Version '0.0.0.1' | Out-Null
     $stream=[IO.File]::OpenRead($output);$zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Read,$false)
     function ReadEntry([string]$name){$entry=$zip.GetEntry($name);Need ($null -ne $entry) "Missing archive entry: $name";$reader=New-Object IO.StreamReader($entry.Open());try{$reader.ReadToEnd()}finally{$reader.Dispose()}}
     try{
@@ -38,29 +25,27 @@ try{
         [xml]$config=ReadEntry 'fomod/ModuleConfig.xml';[xml]$info=ReadEntry 'fomod/info.xml'
         Need ($info.fomod.Version -eq '0.0.0.1') 'FOMOD info must carry the package version'
         $steps=@($config.config.installSteps.installStep)
-        Need ($steps.Count -eq 2 -and $steps[0].name -eq 'Store' -and $steps[1].name -eq 'System') 'FOMOD asks the store, then the system'
+        Need ($steps.Count -eq 1 -and $steps[0].name -eq 'Game') 'FOMOD asks one question: which version of the game'
+        $group=$steps[0].optionalFileGroups.group
+        Need ($group.type -eq 'SelectExactlyOne') 'Exactly one game choice is required'
         $flags=@{}
-        foreach($step in $steps){
-            $group=$step.optionalFileGroups.group
-            Need ($group.type -eq 'SelectExactlyOne') "Exactly one $($step.name) choice is required"
-            foreach($plugin in @($group.plugins.plugin)){Need ($null -eq $plugin.files) 'Choices only set flags';$flags[$plugin.name]=$plugin.conditionFlags.flag}
-        }
-        Need ((($flags.Keys|Sort-Object) -join ',') -eq 'Game Pass,Linux / Proton,Steam,Windows') 'Offered choices differ'
-        Need ($flags['Steam'].name -eq 'store' -and $flags['Steam'].'#text' -eq 'Win64' -and $flags['Game Pass'].'#text' -eq 'WinGDK') 'Store flags differ'
-        Need ($flags['Windows'].name -eq 'system' -and $flags['Windows'].'#text' -eq 'Windows' -and $flags['Linux / Proton'].'#text' -eq 'Proton') 'System flags differ'
+        foreach($plugin in @($group.plugins.plugin)){Need ($null -eq $plugin.files) 'Choices only set flags';Need ($plugin.conditionFlags.flag.name -eq 'game') 'Choices set the game flag';$flags[$plugin.name]=$plugin.conditionFlags.flag.'#text'}
+        Need ((($flags.Keys|Sort-Object) -join ',') -eq 'Game Pass,Steam on Linux / Steam Deck,Steam on Windows') 'Offered choices differ'
+        Need ($flags['Steam on Windows'] -eq 'Steam' -and $flags['Steam on Linux / Steam Deck'] -eq 'Proton' -and $flags['Game Pass'] -eq 'GamePass') 'Game flags differ'
         $installs=@{}
         foreach($pattern in @($config.config.conditionalFileInstalls.patterns.pattern)){
-            Need ($pattern.dependencies.operator -eq 'And') 'Patterns need both choices'
-            $key=(@($pattern.dependencies.flagDependency|ForEach-Object {"$($_.flag)=$($_.value)"})|Sort-Object) -join ';'
-            $folders=@($pattern.files.folder);Need ($folders.Count -eq 1) 'One complete framework tree per pattern'
-            $installs[$key]="$($folders[0].source)>$($folders[0].destination)"
+            $dependency=@($pattern.dependencies.flagDependency);Need ($dependency.Count -eq 1 -and $dependency[0].flag -eq 'game') 'Each pattern depends on the game choice only'
+            $installs[$dependency[0].value]=(@($pattern.files.folder)|ForEach-Object {"$($_.source)>$($_.destination)"}) -join ';'
         }
-        Need ($installs.Count -eq 4) 'Every store/system combination installs exactly one tree'
-        foreach($case in @(@('Win64','Windows','RuneSchema'),@('Win64','Proton','RuneSchema-Proton'),@('WinGDK','Windows','RuneSchema'),@('WinGDK','Proton','RuneSchema-Proton'))){
-            Need ($installs["store=$($case[0]);system=$($case[1])"] -eq "$($case[2])>RSDragonwilds\Binaries\$($case[0])\ue4ss\Mods\RuneSchema") "Wrong install for $($case[0]) / $($case[1])"
-        }
-        foreach($name in @('RuneSchema-Proton/dlls/main.dll','RuneSchema-Proton/settings/WINE-COMPATIBILITY.json','RuneSchema-Proton/tools/proton/check-ue4ss-abi.py','RuneSchema-Proton/mods/.keep')){Need ($null -ne $zip.GetEntry($name)) "Proton tree missing: $name"}
-        Need ((ReadEntry 'RuneSchema-Proton/dlls/main.dll') -eq 'unpacked core') 'Proton tree must come from the Wine archive'
+        Need ($installs.Count -eq 3) 'Every game choice installs files'
+        Need ($installs['Steam'] -eq 'RuneSchema>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema') 'Wrong Steam on Windows install'
+        Need ($installs['Proton'] -eq 'RuneSchema>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema;RuneSchema-Proton>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema') 'Linux installs the same framework plus the Proton tools'
+        Need ($installs['GamePass'] -eq 'RuneSchema>RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema') 'Wrong Game Pass install'
+        # The Proton tree only adds files; it never replaces framework files.
+        $proton=@($zip.Entries|Where-Object {$_.FullName -like 'RuneSchema-Proton/*'}|ForEach-Object {$_.FullName.Substring('RuneSchema-Proton/'.Length)})
+        Need ((($proton|Sort-Object) -join ',') -eq 'mods/.keep,tools/proton/check-ue4ss-abi.py,tools/proton/proton-setup.sh,tools/proton/README.txt') "Proton tree differs: $($proton -join ',')"
+        Need (!(ReadEntry 'RuneSchema-Proton/tools/proton/proton-setup.sh').Contains("`r")) 'The setup script must have Unix line endings'
+        Need ((ReadEntry 'RuneSchema-Proton/tools/proton/proton-setup.sh').StartsWith('#!/bin/sh')) 'The setup script is a POSIX shell script'
         $required=@($config.config.requiredInstallFiles.file)
         Need ($required.Count -eq 2) 'FOMOD requires only the PAK note and the override file'
         Need (@($required|Where-Object {$_.source -eq 'RuneSchema-Paks-README.txt' -and $_.destination -eq 'RSDragonwilds\Content\Paks\~mods\RuneSchema-README.txt'}).Count -eq 1) 'Only the explanatory note belongs in ordinary PAK mods'
@@ -77,10 +62,14 @@ try{
     & (Join-Path $repo 'build/package-helpy-desktop.ps1') -Executable (Join-Path $payload 'plugins/RuneSchema.Helpy/dll/Helpy.exe') -OutputPath $desktop|Out-Null
     $stream=[IO.File]::OpenRead($desktop);$zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Read,$false)
     try{Need ($null -ne $zip.GetEntry('Helpy.exe') -and $null -ne $zip.GetEntry('HELPY-STANDALONE.md') -and $null -ne $zip.GetEntry('LICENSE')) 'Optional desktop archive includes executable, setup guide and license';Need (@($zip.Entries|Where-Object {$_.Name -in @('main.dll','RuneSchema.Helpy.dll')}).Count -eq 0) 'Optional archive must not silently replace runtime DLLs'}finally{$zip.Dispose();$stream.Dispose()}
+    Put 'plugins/RuneSchema.HUD/dll/Packed.dll' ('MZ'+('.'*200)+'UPX0');$rejected=$false
+    try{& (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath (Join-Path $fixture 'packed.zip') | Out-Null}catch{$rejected=$true}
+    Need ($rejected -and !(Test-Path -LiteralPath (Join-Path $fixture 'packed.zip'))) 'UPX-packed DLLs must be refused'
+    Remove-Item -LiteralPath (Join-Path $payload 'plugins/RuneSchema.HUD/dll/Packed.dll')
     Put 'RuneSchema.log' 'private runtime data';$rejected=$false
     try{& (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath (Join-Path $fixture 'bad.zip') | Out-Null}catch{$rejected=$true}
     Need $rejected 'Runtime logs must not leak into release archives'
-    Write-Output 'Vortex package destination, complete-container and privacy checks passed.'
+    Write-Output 'Vortex package destination, Proton tools, uncompressed-DLL, complete-container and privacy checks passed.'
 }finally{
     if(!$fixture.StartsWith($temporaryBase.TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or !(Split-Path $fixture -Leaf).StartsWith('RuneSchemaVortexContract-')){throw 'Refusing cleanup outside private test root'}
     if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture -Recurse -Force}

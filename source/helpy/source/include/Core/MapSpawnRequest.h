@@ -17,9 +17,9 @@ inline nlohmann::json Prefab(const MapProjection::Projection& projection,MapProj
 inline nlohmann::json Build(const MapProjection::Projection& projection,MapProjection::Point point,const nlohmann::json& definition,
     const std::string& player,bool permanent,int count,double radius,uint64_t requestId) {
     const auto type=ItemPresentation::Text(definition,"Type");const auto key=ItemPresentation::Text(definition,"Key"),path=ItemPresentation::Text(definition,"Class");
-    if(!projection.Contains(point)||key.empty()||path.empty()||player.empty()||(type!="AI"&&type!="Resource")||count<1||count>20||!std::isfinite(radius)||radius<0||radius>10000)
-        throw std::runtime_error("Choose a player, a supported spawn and a valid map position");
-    return {{"Action","Spawn"},{"_Source","HelpyMap"},{"_RequestId",requestId},{"Player",player},{"Definition",key},{"Class",path},{"Resource",type=="Resource"},{"NPC",false},
+    if(!projection.Contains(point)||key.empty()||path.empty()||player.empty()||type!="Resource"||count<1||count>20||!std::isfinite(radius)||radius<0||radius>10000)
+        throw std::runtime_error("Choose a player, a resource and a valid map position");
+    return {{"Action","Spawn"},{"_Source","HelpyMap"},{"_RequestId",requestId},{"Player",player},{"Definition",key},{"Class",path},{"Resource",true},{"NPC",false},
         {"Permanent",permanent},{"Count",count},{"Scale",1.0},{"Distance",5.0},{"PlacementMode","Radius"},{"PlacementRadius",count==1?0.0:radius},{"Height",0.0},{"Yaw",0.0},
         {"TargetLocation",{{"X",point.X},{"Y",point.Y}}}};
 }

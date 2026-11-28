@@ -61,47 +61,51 @@ Helpy cache browsing separately with no game, then connection and reconnect in t
 same prefix. Record Wine/Proton, UE4SS, game and graphics-driver versions with logs.
 Provider file upload access alone does not establish permission to run this setup.
 
-### 0.8.1.0 Wine compatibility packaging
+### Steam on Linux and Steam Deck (Proton)
 
-The source includes a packaging-only Wine path. Normal Windows packages
-retain UPX compression. The Wine variant keeps ZIP compression and removes UPX
-from the native DLLs, so the platform loader resolves their imports directly.
-Every source component and license notice is retained. Standard framework paths
-are normalized to `ue4ss/Mods/RuneSchema/dlls/main.dll` casing. Helpy's DLLs
-under `RuneSchema/Helpy` are unpacked too; earlier Wine variants left them
-UPX-packed.
+<a id="0810-wine-compatibility-packaging"></a>
+RuneSchema ships one package for Windows and Proton. Every DLL is uncompressed:
+there's no UPX packing, so Wine loads RuneSchema's DLLs and resolves their imports
+like Windows does. The build refuses a UPX-packed DLL.
 
-The Vortex archive includes this variant. Choose **Linux / Proton** in its
-installer; see [RuneSchema and Vortex](VORTEX-INSTALLATION.md).
+1. Install UE4SS into `RSDragonwilds/Binaries/Win64` as usual.
+2. Install RuneSchema. In the Vortex installer, choose **Steam on Linux / Steam
+   Deck**. It installs the same framework into `Binaries/Win64` and adds
+   `RuneSchema/tools/proton`. To install by hand, copy `RuneSchema-Proton`'s
+   contents into the `RuneSchema` folder.
+3. Run the setup script once:
 
-After assembling and licensing the **complete matching runtime ZIP**, maintainers
-can create its separate Wine variant on the Windows build machine:
+   ```text
+   sh ".../RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/tools/proton/proton-setup.sh" --fix
+   ```
 
-```powershell
-./build/package-wine-compat.ps1 -SourceArchive ./RuneSchema-0.8.1.0.zip -DestinationArchive ./RuneSchema-0.8.1.0-Wine.zip
-```
+   It finds the UE4SS proxy DLL and `UE4SS.dll`, checks that RuneSchema's DLLs
+   aren't packed, and runs `check-ue4ss-abi.py` when `python3` is installed. With
+   `--fix` it also enables `RuneSchema : 1` in UE4SS's `mods.txt`, after a backup.
+   Without `--fix` it only reads files.
+4. Paste the launch option it prints into **Steam > Dragonwilds > Properties >
+   General > Launch Options**, usually:
 
-The script uses the project's existing UPX tool when a source DLL is packed;
-`-UpxPath` can select its configured location. It preserves the source archive
-and refuses to overwrite an existing destination. This is a packaging operation,
-not installation, a UE4SS upgrade or a change to saves/settings.
+   ```text
+   WINEDLLOVERRIDES="dwmapi=n,b" %command%
+   ```
 
-The Wine package includes a read-only Python 3 checker:
+   Without it, Proton uses its own `dwmapi.dll` and UE4SS never starts. The script
+   prints the right name if your UE4SS build uses a different proxy, such as
+   `dinput8`.
 
-```text
-python3 /path/to/RuneSchema/tools/proton/check-ue4ss-abi.py /path/to/RuneSchema/dlls/main.dll /path/to/ue4ss/UE4SS.dll
-```
+Helpy.exe runs inside the same Proton prefix as the game, so it needs no extra
+setup. Save Sync's Bluetooth link isn't available under Wine; Wi-Fi sync still works.
 
-It checks the actual exported names/ordinals, without loading either DLL and
-without rejecting a host based on a version label. Missing exports identify a
-host that cannot satisfy the core's imports. Matching exports do not prove C++
-layout compatibility, Wine's system libraries or gameplay support.
+The export checker reads both DLLs without loading them. Missing exports mean that
+UE4SS build can't load this RuneSchema core. Matching exports don't prove C++
+layout compatibility or gameplay support.
 
-The 0.8.1.0 candidate passes this export check against the working Windows host.
-Synthetic checker tests and package-preservation/unpacking tests also pass.
-**A real Wine/Proton load remains required before this variant is called a
-confirmed fix or supported release.** A core-only test overlay must be identified
-as such; it is not a replacement for the complete matching runtime package.
+**Not yet verified on Linux.** The package, the FOMOD choice and the setup script
+are tested on Windows against a mock game folder. A real Proton or Steam Deck run
+is still needed. When you report a problem, add `PROTON_LOG=1` before `%command%`
+and include `~/steam-<appid>.log`, UE4SS.log, RuneSchema's log and your Proton
+version.
 
 ### Core DLL fails with `0x45A`
 
@@ -110,7 +114,8 @@ failing dependency or initializer. A fresh UE4SS log showing this while loading
 `RuneSchema/dlls/main.dll` establishes a loader failure, not a registry or world
 cleanup failure ([Microsoft error reference](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-)).
 
-The official 0.8.0.3 core DLL is UPX-packed and passes UPX's integrity test. A
+Packages up to 0.9.0.9 shipped UPX-packed DLLs; current packages don't. The
+official 0.8.0.3 core DLL is UPX-packed and passes UPX's integrity test. A
 controlled Windows fixture reproduced error 127 for an unpacked DLL with a
 missing dependency export, but error 1114 when UPX deferred that same missing
 export into its loader. UPX's loader returns failure if `GetProcAddress` cannot
