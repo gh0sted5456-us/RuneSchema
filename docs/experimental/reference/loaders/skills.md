@@ -173,7 +173,13 @@ the dropped XP so it returns with the skill.
 
 ## Limits
 
-- Perks (`SkillPerkData`) and the Skills menu order list are not part of the loader yet.
+- Perks: list mod-owned `SkillPerkData` under `NativeRegistries.SkillPerks` in a
+  [cooked declaration](../../COOKED-PAK-REGISTRY-MANIFEST.md). While this loader is
+  enabled they enroll after all skills and unlock by skill level through
+  `PerkUnlockInfo`. The log shows `[SKILLS][PERKS-ENROLLED]`. Perks are not saved in
+  character data, so removing them cannot block a load. Perk behaviour beyond the
+  perk's own modules (trigger rules) is not part of the loader yet.
+- The Skills menu order list is not part of the loader.
 - XP is added directly to the record, not through the game's XP events, so the
   game's own XP pop-ups or level-up effects may not play. Test this per skill.
 - `NativeRegistries.Skills` in a [cooked declaration](../../COOKED-PAK-REGISTRY-MANIFEST.md)

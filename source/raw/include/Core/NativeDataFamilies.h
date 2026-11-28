@@ -26,7 +26,12 @@ inline const Family* Find(std::string_view lane){for(const auto& family:Families
 // by PersistenceID. It stays outside Families: Find("Skills") is null, and it enrolls only while the `skills`
 // loader is enabled. The game builds a record per registered skill; XP comes from the loader's XP sources.
 inline constexpr Family Skills{"Skills","/Script/Dominion.SkillData","/Script/Dominion.SkillSubsystem"};
-inline const Family* Gated(std::string_view lane,bool skills){if(const auto* family=Find(lane))return family;return skills&&lane==Skills.Lane?&Skills:nullptr;}
+// SkillPerkSubsystem has the same inherited containers. Perks are not stored in character saves (they unlock by
+// skill level), so a missing perk cannot block a load. Enrolled with skills, after them.
+inline constexpr Family SkillPerks{"SkillPerks","/Script/Dominion.SkillPerkData","/Script/Dominion.SkillPerkSubsystem"};
+inline bool SkillFamily(const Family* family){return family==&Skills||family==&SkillPerks;}
+inline const Family* Gated(std::string_view lane,bool skills){if(const auto* family=Find(lane))return family;
+    if(!skills)return nullptr;return lane==Skills.Lane?&Skills:lane==SkillPerks.Lane?&SkillPerks:nullptr;}
 struct Identity {std::string Persistence,Internal,Asset,Path;std::size_t SourceIndex;};
 inline std::vector<Identity> Order(std::vector<Identity> entries){
     if(entries.size()>4096)throw std::runtime_error("Cooked native family exceeds its 4096-asset limit");

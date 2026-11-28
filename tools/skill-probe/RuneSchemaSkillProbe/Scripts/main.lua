@@ -124,35 +124,26 @@ local function watchedName(name)
 end
 function Probe.WatchCombatFunctions()
     local listed = 0
-    local classes = {}
+    -- UE4SS v4 returns nothing from UClass:ForEachFunction in Lua, so scan every UFunction and split its path.
     -- Native game classes: watch matching function names. Blueprint classes (abilities such as a block ability):
     -- watch every function of a class whose own name matches.
-    for _, class in ipairs(safe(function() return FindAllOf("Class") end, nil) or {}) do
-        local path = full(class):match("^Class (.+)$")
-        if path and path:find("^/Script/Dominion%.") then classes[#classes + 1] = { class, path, false } end
-    end
-    for _, class in ipairs(safe(function() return FindAllOf("BlueprintGeneratedClass") end, nil) or {}) do
-        local path = full(class):match("^BlueprintGeneratedClass (.+)$")
-        if path and watchedName(path:match("[^/.]+$") or "") then classes[#classes + 1] = { class, path, true } end
-    end
-    for _, entry in ipairs(classes) do
-        local class, classPath, wholeClass = entry[1], entry[2], entry[3]
-        do
-            pcall(function() class:ForEachFunction(function(fn)
-                local name = safe(function() return fn:GetFName():ToString() end, "")
-                local path = classPath .. ":" .. name
-                if listed < WatchLimit and not Watched[path] and (wholeClass or watchedName(name)) then
-                    Watched[path] = 0
-                    listed = listed + 1
-                    local ok = pcall(RegisterHook, path, function(self)
-                        Watched[path] = Watched[path] + 1
-                        if Watched[path] <= 20 then
-                            log(string.format("Called %s on %s (#%d)", path, full(safe(function() return self:get() end)), Watched[path]))
-                        end
-                    end)
-                    log(string.format("Watching %s%s", path, ok and "" or " (hook refused)"))
-                end
-            end) end)
+    for _, fn in ipairs(safe(function() return FindAllOf("Function") end, nil) or {}) do
+        local path = full(fn):match("^Function (.+)$")
+        local classPath, name = (path or ""):match("^([^:]+):([^:]+)$")
+        if classPath then
+            local native = classPath:find("^/Script/Dominion%.") ~= nil
+            local wholeClass = not classPath:find("^/Script/") and watchedName(classPath:match("[^/.]+$") or "")
+            if listed < WatchLimit and not Watched[path] and ((native and watchedName(name)) or wholeClass) then
+                Watched[path] = 0
+                listed = listed + 1
+                local ok = pcall(RegisterHook, path, function(self)
+                    Watched[path] = Watched[path] + 1
+                    if Watched[path] <= 20 then
+                        log(string.format("Called %s on %s (#%d)", path, full(safe(function() return self:get() end)), Watched[path]))
+                    end
+                end)
+                log(string.format("Watching %s%s", path, ok and "" or " (hook refused)"))
+            end
         end
     end
     log(string.format("Combat-event finder: watching %d functions (limit %d)", listed, WatchLimit))

@@ -245,7 +245,10 @@ int main()
     assert(!PS::NativeDataFamilies::Find("Skills")&&!PS::NativeDataFamilies::Find("Difficulty")&&!PS::NativeDataFamilies::Find("Entitlements"));
     // Skills enroll only while the skills loader is enabled; other families are unchanged by it.
     assert(!PS::NativeDataFamilies::Gated("Skills",false)&&PS::NativeDataFamilies::Gated("Skills",true)==&PS::NativeDataFamilies::Skills);
-    assert(!PS::NativeDataFamilies::Gated("SkillPerks",true)&&PS::NativeDataFamilies::Gated("Trees",false)==PS::NativeDataFamilies::Find("Trees"));
+    assert(PS::NativeDataFamilies::Gated("SkillPerks",true)==&PS::NativeDataFamilies::SkillPerks&&!PS::NativeDataFamilies::Gated("SkillPerks",false));
+    assert(!PS::NativeDataFamilies::Find("SkillPerks")&&PS::NativeDataFamilies::Gated("Trees",false)==PS::NativeDataFamilies::Find("Trees"));
+    assert(PS::NativeDataFamilies::SkillFamily(&PS::NativeDataFamilies::SkillPerks)&&!PS::NativeDataFamilies::SkillFamily(PS::NativeDataFamilies::Find("Trees")));
+    assert(std::string_view(PS::NativeDataFamilies::SkillPerks.Subsystem)=="/Script/Dominion.SkillPerkSubsystem"&&std::string_view(PS::NativeDataFamilies::SkillPerks.DataClass)=="/Script/Dominion.SkillPerkData");
     assert(std::string_view(PS::NativeDataFamilies::Skills.Subsystem)=="/Script/Dominion.SkillSubsystem"&&std::string_view(PS::NativeDataFamilies::Skills.DataClass)=="/Script/Dominion.SkillData");
     // Skills come only from mod-owned cooked paths; the game's own (retired) SkillData can never be declared by a mod.
     assert(!Detail::OwnedObjectPath("/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Defence.SKILL_Defence","RetiredSkills"));

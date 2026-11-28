@@ -154,7 +154,7 @@ public:
     static uint16_t RegisterFamily(UObject* subsystem,UObject* gameInstance,UObject* asset,const PS::NativeDataFamilies::Family& family,bool publish=true) {
         // UE4SS records the game thread on the first engine tick; GameInstance startup runs earlier on that same thread.
         // Before the first tick the caller vouches for the thread (the registrar checks its startup thread).
-        if((RC::Unreal::IsGameThreadInitialized()&&!RC::Unreal::IsInGameThread())||(PS::NativeDataFamilies::Find(family.Lane)!=&family&&&family!=&PS::NativeDataFamilies::Skills))throw std::runtime_error("Native family registration requires a known startup game-thread contract");
+        if((RC::Unreal::IsGameThreadInitialized()&&!RC::Unreal::IsInGameThread())||(PS::NativeDataFamilies::Find(family.Lane)!=&family&&!PS::NativeDataFamilies::SkillFamily(&family)))throw std::runtime_error("Native family registration requires a known startup game-thread contract");
         return RegisterAsset(subsystem,gameInstance,asset,false,&family,publish);
     }
 private:
@@ -228,9 +228,9 @@ private:
         const auto plan=NetworkPlan(reinterpret_cast<uintptr_t>(quest),slots,oldId);
         Stage idStage(ids,subsystem),nameStage(names,subsystem),assetStage(assets,subsystem),reverseStage(reverse,subsystem),arrayStage(array,subsystem);
         StringEntry(ids,idStage.Data,persistence,quest);
-        // SkillSubsystem keys InternalNameToDataMap by internal name only (12 native skills, 12 entries); match it.
-        // Quests and other families keep their persistence-ID alias.
-        if(family!=&PS::NativeDataFamilies::Skills)StringEntry(names,nameStage.Data,persistence,quest);
+        // SkillSubsystem and SkillPerkSubsystem key InternalNameToDataMap by internal name only (12 skills and 204 perks,
+        // one entry each); match them. Quests and other families keep their persistence-ID alias.
+        if(!PS::NativeDataFamilies::SkillFamily(family))StringEntry(names,nameStage.Data,persistence,quest);
         StringEntry(names,nameStage.Data,internal,quest);
         StringEntry(assets,assetStage.Data,asset,quest);
         if(plan.Append) {

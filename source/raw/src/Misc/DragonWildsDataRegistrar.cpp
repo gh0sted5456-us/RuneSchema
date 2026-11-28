@@ -837,8 +837,7 @@ namespace DragonWilds {
                 if(PS::NativeDataFamilies::Gated(lane.Name,PS::PSConfig::Get()->IsLoaderEnabled("skills")))continue;
                 // Reflected base maps alone do not verify a subsystem's startup caches or consumers.
                 if(lane.Name=="Skills"||lane.Name=="SkillPerks"){
-                    const std::string reason=lane.Name=="Skills"?"the skills loader is disabled (loaders.skills = false)"
-                        :"SkillPerkSubsystem enrollment is blocked until native startup/cache and unlock lifecycle are verified";
+                    const std::string reason="the skills loader is disabled (loaders.skills = false)";
                     PS::RegistryEnrollment::RecordDeclaration(manifest.Owner,manifest.Source,reason);
                     PS::Log<LogLevel::Warning>(STR("[NATIVE-REGISTRY][UNVERIFIED] owner='{}' lane='{}' declared={}: {}; no skill/perk registry or progress was modified.\n"),
                         PS::ToWideSafe(manifest.Owner),PS::ToWideSafe(lane.Name),lane.Paths.size(),PS::ToWideSafe(reason));
@@ -1415,7 +1414,7 @@ namespace DragonWilds {
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
-            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family)continue;
+            const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,lane.Paths);
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::Log<LogLevel::Normal>(STR("[SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
@@ -1437,6 +1436,14 @@ namespace DragonWilds {
         }
         for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second)
             PS::Log<LogLevel::Normal>(STR("[SKILLS][ENROLLED] owner='{}' skills={} of {} declared; characters get records for them when they are built.\n"),PS::ToWideSafe(owner),counts.first,counts.second);
+        // Perks name their skill (PerkUnlockInfo.AssociatedSkill), so they enroll after every skill.
+        for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
+            if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
+            const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
+            if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second)
+                PS::Log<LogLevel::Normal>(STR("[SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
+                    PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
+        }
     }
 
     void DragonWildsDataRegistrar::PrepareDeclaredSkill(const PS::SkillDefinitions::Skill& skill)
