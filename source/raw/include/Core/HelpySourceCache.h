@@ -26,6 +26,7 @@ namespace PS::HelpySourceCache {
 struct Snapshot {
     std::map<std::string,std::string> DisplayNames;
     std::map<std::string,std::string> Versions;
+    std::map<std::string,std::string> Series; // Declared mod series labels; presentation only.
     std::string Key,CatalogKey;std::set<std::string> Files,NativePlugins;
     std::string FileKey;uint64_t IconBase=0;
     std::map<std::string,uint64_t> OwnerHashes;
@@ -45,7 +46,7 @@ inline std::string Hex(uint64_t value){char text[17]{};std::snprintf(text,sizeof
 inline Snapshot Replan(Snapshot result,const HelpyCacheSources::Plan& plan){
     if(result.FileKey.empty()||result.ContentRevision!=plan.ContentRevision||result.Authoritative!=plan.Authoritative)
         throw std::runtime_error("Source content requires fresh discovery");
-    result.PlanRevision=plan.Revision;result.Complete=plan.Complete;result.DisplayNames=plan.DisplayNames;result.Versions=plan.Versions;
+    result.PlanRevision=plan.Revision;result.Complete=plan.Complete;result.DisplayNames=plan.DisplayNames;result.Versions=plan.Versions;result.Series=plan.Series;
     result.AssetOwners=plan.AssetOwners;result.DeclaredOwners=plan.DeclaredOwners;
     for(const auto& [group,owners]:plan.Owners)result.Owners[group].insert(owners.begin(),owners.end());
     result.SourceKeys.clear();uint64_t hash=std::stoull(result.FileKey,nullptr,16);
@@ -123,7 +124,7 @@ inline Snapshot Inspect(const std::filesystem::path& root,const HelpyCacheSource
     tree(game/"Plugins");tree(game/"GameFeatures");tree(game.parent_path()/"Engine"/"Plugins");
     for(const auto& folder:pakRoots)if(std::filesystem::is_directory(folder.Path))for(const auto& entry:std::filesystem::directory_iterator(folder.Path))add(entry);
     Snapshot result;result.Authoritative=plan.Authoritative;result.Complete=plan.Complete;result.PlanRevision=plan.Revision;result.ContentRevision=plan.ContentRevision;
-    result.Owners=plan.Owners;result.DisplayNames=plan.DisplayNames;result.FilePaths=std::move(filePaths);
+    result.Owners=plan.Owners;result.DisplayNames=plan.DisplayNames;result.Series=plan.Series;result.FilePaths=std::move(filePaths);
     result.AuthoredAssets=std::move(authored);
     result.AssetOwners=plan.AssetOwners;
     result.DeclaredOwners=plan.DeclaredOwners;
@@ -246,7 +247,7 @@ inline nlohmann::json ForClient(std::string_view known={}){Requested=true;std::l
     result["CheckingChanges"]=checking;result["Stamp"]=stamp;return result;}
 inline nlohmann::json Document(const Snapshot& value){return {{"Version",4},{"Ready",!value.Provisional&&value.Complete&&!value.Key.empty()&&(!value.Authoritative||!value.SourceKeys.empty())},{"Provisional",value.Provisional},
     {"Authoritative",value.Authoritative},{"PlanRevision",value.PlanRevision},{"ContentRevision",value.ContentRevision},{"Key",value.Key},{"CatalogKey",value.CatalogKey},{"Sources",value.SourceKeys},{"Owners",value.Owners},{"DeclaredOwners",value.DeclaredOwners},{"NativePlugins",value.NativePlugins},
-    {"Discovery","ContainerDirectoryIndex"},{"Containers",value.Containers},{"ModNames",value.DisplayNames},{"ModVersions",value.Versions},{"UpdateAware",true}};}
+    {"Discovery","ContainerDirectoryIndex"},{"Containers",value.Containers},{"ModNames",value.DisplayNames},{"ModVersions",value.Versions},{"ModSeries",value.Series},{"UpdateAware",true}};}
 inline bool AcceptRemote(const nlohmann::json& value){
     if(!value.is_object()||!value.value("Ready",false))return false;
     if(value.value("Version",0)!=4||!value.value("Authoritative",false))throw std::runtime_error("Icon source manifest requires a matching RuneSchema core");
@@ -291,6 +292,14 @@ inline bool AcceptRemote(const nlohmann::json& value){
             next.Versions.emplace(HelpyCacheSources::Lower(owner),version.get<std::string>());
         }
     }
+    if(value.contains("ModSeries")){
+        if(!value["ModSeries"].is_object()||value["ModSeries"].size()>512)throw std::runtime_error("Invalid mod series labels");
+        for(const auto& [owner,label]:value["ModSeries"].items()){
+            if(!ContentSource::Valid(ContentSource::Mod(owner))||!label.is_string()||label.get_ref<const std::string&>().empty()||label.get_ref<const std::string&>().size()>96
+                ||std::any_of(label.get_ref<const std::string&>().begin(),label.get_ref<const std::string&>().end(),[](unsigned char c){return c<32||c==127;}))throw std::runtime_error("Invalid mod series label");
+            next.Series.emplace(HelpyCacheSources::Lower(owner),label.get<std::string>());
+        }
+    }
     if(value.contains("Containers")){
         const auto& containers=value.at("Containers");
         if(!containers.is_object()||containers.size()>4096)throw std::runtime_error("Invalid container discovery manifest");
@@ -305,7 +314,7 @@ inline bool AcceptRemote(const nlohmann::json& value){
         }
         next.Containers=containers;
     }
-    if(next.Key==Current.Key&&next.PresentationOnly==Current.PresentationOnly&&next.Authoritative==Current.Authoritative&&next.Owners==Current.Owners&&next.NativePlugins==Current.NativePlugins&&next.DeclaredOwners==Current.DeclaredOwners&&next.DisplayNames==Current.DisplayNames&&next.Versions==Current.Versions){
+    if(next.Key==Current.Key&&next.PresentationOnly==Current.PresentationOnly&&next.Authoritative==Current.Authoritative&&next.Owners==Current.Owners&&next.NativePlugins==Current.NativePlugins&&next.DeclaredOwners==Current.DeclaredOwners&&next.DisplayNames==Current.DisplayNames&&next.Versions==Current.Versions&&next.Series==Current.Series){
         Current.PlanRevision=next.PlanRevision;Current.ContentRevision=next.ContentRevision;Current.Containers=std::move(next.Containers);return false;
     }
     bool removed=false;for(const auto& [group,key]:Current.SourceKeys)if(!next.SourceKeys.contains(group)){removed=true;break;}

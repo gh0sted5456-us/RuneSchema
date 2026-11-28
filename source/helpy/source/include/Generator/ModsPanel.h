@@ -288,7 +288,7 @@ inline void ModActions(const Json& row,const std::string& owner,const std::strin
     if(ImGui::MenuItem("Create/Update Cache",nullptr,false,row.value("Present",false)&&!Worker.valid()))CacheBuilderPanel::FocusInstalled(Snapshot,row);
     if(ImGui::MenuItem("Create/Edit ID.txt...",nullptr,false,row.value("Present",false)&&!Worker.valid()&&!Dirty&&!HelpyModCacheBuilder::Current().Running&&!HelpyModCacheBuilder::CurrentBatch().Active))ModMetadataPanel::Open(Snapshot,row);
     if(ImGui::MenuItem("Mod saves...",nullptr,false,row.value("Present",false)&&!ModSaveFilesPanel::Worker.valid()))ModSaveFilesPanel::Open(Snapshot,row);
-    if(ImGui::MenuItem("Set nickname..."))PersonalizationPanel::Edit(HelpyPersonalization::ModKey(owner),owner,false);
+    if(ImGui::MenuItem("Set nickname & series..."))PersonalizationPanel::Edit(HelpyPersonalization::ModKey(owner),owner,false);
     if(ImGui::MenuItem("Cache & banner...",nullptr,false,!source.empty())){HelpyIconPacks::SelectedSource=source;HelpyIconPacks::Open=true;}
     if(ImGui::MenuItem("Export source cache…",nullptr,false,!source.empty()&&!HelpyIconPacks::Busy()&&!HelpyIconPacks::Building())){HelpyIconPacks::SelectedSource=source;HelpyIconPacks::Open=true;HelpyIconPacks::Choose(false);}
     if(ImGui::MenuItem("Change banner...",nullptr,false,!source.empty()))SourceBanners::Choose(source);

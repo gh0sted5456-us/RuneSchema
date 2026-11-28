@@ -94,6 +94,8 @@ struct Pane {
     std::array<bool, 3> Buttons{};
     bool Hovered = false, KeyFocus = false;
     POINT Mouse{LONG_MIN, LONG_MIN};
+    // Width of the centred navigation row, measured last frame (0 until first drawn).
+    float NavWidth = 0;
     // Helpy's browser: any web address, its own profile, an address bar and an address bar.
     bool Browser = false;
     std::array<char, HelpyBrowserAddress::MaxLength + 1> Address{};
@@ -690,12 +692,23 @@ int32_t Draw(const std::string& route, const RuneSchemaWebPageV1* page) {
         Go(pane, Wide(page->Navigate));
     }
     if (const auto blocked = Unavailable(pane)) return *blocked;
+    // App pages (the Wiki and other plugins): the navigation row is centred, with the page
+    // title centred under it. Helpy's own browser keeps its full-width address bar.
+    const float left = ImGui::GetCursorPosX(), avail = ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorPosX(left + std::max(0.f, (avail - pane.NavWidth) * .5f));
+    const float start = ImGui::GetCursorScreenPos().x;
     Buttons(pane);
     ImGui::SameLine();
     if (HelpyImGuiTheme::SoftButton("Open in browser")) OpenExternal(pane.Current.empty() ? pane.Home : pane.Current);
-    ImGui::SameLine();
-    if (pane.Loading || !pane.Page) ImGui::TextDisabled("Loading...");
-    else if (!pane.Title.empty()) ImGui::TextDisabled("%s", pane.Title.c_str());
+    pane.NavWidth = ImGui::GetItemRectMax().x - start;
+    const auto title = pane.Loading || !pane.Page ? std::string("Loading...") : pane.Title;
+    if (!title.empty()) {
+        const float width = ImGui::CalcTextSize(title.c_str()).x;
+        ImGui::SetCursorPosX(left + std::max(0.f, (avail - width) * .5f));
+        ImGui::PushTextWrapPos(left + avail);
+        ImGui::TextDisabled("%s", title.c_str());
+        ImGui::PopTextWrapPos();
+    }
     return Surface(pane, route);
 }
 

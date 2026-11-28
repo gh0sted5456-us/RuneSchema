@@ -1992,9 +1992,10 @@ namespace DragonWilds {
             {
                 const auto identity=ReadModIdentity(modPath,modName);
                 auto sourceName=identity.Nickname.empty()?identity.Name:identity.Nickname;
-                auto sourceVersion=identity.Version;
-                try{const auto metadata=PS::ModManager::Metadata(modPath);sourceName=metadata.value("nickname",std::string{});if(sourceName.empty())sourceName=metadata.value("name",identity.Name);sourceVersion=metadata.value("version",sourceVersion);}catch(...){}
+                auto sourceVersion=identity.Version;auto sourceSeries=identity.Series;
+                try{const auto metadata=PS::ModManager::Metadata(modPath);sourceName=metadata.value("nickname",std::string{});if(sourceName.empty())sourceName=metadata.value("name",identity.Name);sourceVersion=metadata.value("version",sourceVersion);sourceSeries=metadata.value("series",sourceSeries);}catch(...){}
                 PS::HelpyCacheSources::SetDisplayName(RC::to_string(modName),sourceName,sourceVersion);
+                PS::HelpyCacheSources::SetSeries(RC::to_string(modName),sourceSeries);
                 PS::SaveBackups::ObserveMod(RC::to_string(modName),sourceName,sourceVersion);
                 bool modSuccessful=true;
                 PS::StartupTrace::Mark("load mod: " + RC::to_string(modName));

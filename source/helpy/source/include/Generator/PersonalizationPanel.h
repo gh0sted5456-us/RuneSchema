@@ -8,12 +8,14 @@ namespace PS::PersonalizationPanel {
 using Json=nlohmann::json;
 inline bool Open=false,Item=false,Favorite=false,Locked=false;
 inline std::string Key,Original,Message;
-inline char Nickname[193]{},Tags[589]{};
+inline char Nickname[193]{},Tags[589]{},Series[97]{};
+inline bool SeparateSeries=false;
 inline void Edit(const std::string& key,const std::string& original,bool item){
     Key=key;Original=original;Item=item;const auto data=HelpyPersonalization::Get(key);
     std::snprintf(Nickname,sizeof(Nickname),"%s",data.value("Nickname",std::string{}).c_str());std::string tags;
     if(data.contains("Tags"))for(const auto& tag:data["Tags"]){if(!tags.empty())tags+=", ";tags+=tag.get<std::string>();}
     std::snprintf(Tags,sizeof(Tags),"%s",tags.c_str());Favorite=data.value("Favorite",false);Locked=data.value("Locked",false);Message.clear();Open=true;
+    const auto series=data.value("Series",std::string{});SeparateSeries=series=="-";std::snprintf(Series,sizeof(Series),"%s",SeparateSeries?"":series.c_str());
 }
 inline void Menu(const Json& row){
     if(!ImGui::BeginMenu("Organize"))return;
@@ -60,8 +62,15 @@ inline void Render(){
     if(ImGui::Begin("Helpy labels###personalization",&Open,ImGuiWindowFlags_AlwaysAutoResize)){
         ImGui::TextWrapped("Original: {%s}",Original.c_str());ImGui::SetNextItemWidth(theme.X(380));HelpyTextInput::InputText("Nickname",Nickname,sizeof(Nickname));
         if(Item){ImGui::SetNextItemWidth(theme.X(380));HelpyTextInput::InputText("Tags",Tags,sizeof(Tags));ImGui::TextDisabled("Comma-separated tags; use junk for removal review.");HelpyImGuiTheme::Toggle("Favorite",&Favorite);HelpyImGuiTheme::Toggle("Protect every copy from Helpy removal",&Locked);}
+        const bool mod=Key.starts_with("mod:");
+        if(mod){
+            ImGui::BeginDisabled(SeparateSeries);ImGui::SetNextItemWidth(theme.X(380));HelpyTextInput::InputTextWithHint("Series",SeparateSeries?"Kept separate":"The mod's own (ID.txt Series=)",Series,sizeof(Series));ImGui::EndDisabled();
+            HelpyImGuiTheme::Toggle("Keep this mod out of any series",&SeparateSeries);
+            ImGui::TextDisabled("Mods with the same series show as one source in item browsing.");
+        }
         ImGui::TextWrapped("Display labels only. Game IDs, folders and saves are not renamed.");
         if(HelpyImGuiTheme::SoftButton("Save")){try{Json patch={{"Nickname",std::string(Nickname)}};if(Item){Json tags=Json::array();std::string text=Tags;size_t begin=0;while(begin<text.size()){const auto end=text.find(',',begin);auto tag=HelpyPersonalization::Trim(text.substr(begin,end==text.npos?text.npos:end-begin));if(!tag.empty())tags.push_back(tag);if(end==text.npos)break;begin=end+1;}patch["Tags"]=tags;patch["Favorite"]=Favorite;patch["Locked"]=Locked;}
+            if(mod)patch["Series"]=SeparateSeries?std::string("-"):HelpyPersonalization::Trim(Series);
             if(HelpyPersonalization::Set(Key,patch))Open=false;else Message=HelpyPersonalization::Status;}catch(const std::exception& error){Message=error.what();}}
         ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Use original name")){if(HelpyPersonalization::Set(Key,{{"Nickname",""}}))Open=false;else Message=HelpyPersonalization::Status;}
         if(!Message.empty())ImGui::TextWrapped("%s",Message.c_str());

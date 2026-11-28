@@ -36,6 +36,7 @@ inline Json Metadata(const std::filesystem::path& folder){
     if(std::filesystem::exists(identityFile)){const auto identity=ModIdentity::Parse(ConfigFiles::Read(identityFile,64*1024),folder.filename().string());
         display={{"name",identity.Name},{"nickname",identity.Nickname},{"author",identity.Author},{"version",identity.Version},{"website",identity.Website},{"modId",identity.Id},{"build",identity.Build},{"nexusModId",identity.NexusModID},{"nexusFileId",identity.NexusFileID},{"description",identity.Description}};
         if(!identity.Banner.empty())display["banner"]=identity.Banner;
+        if(!identity.Series.empty())display["series"]=identity.Series;
         if(!identity.Tips.empty())display["tips"]=identity.Tips;
     }
     const auto tips=folder/"cache/tips.json";
@@ -47,6 +48,8 @@ inline Json Metadata(const std::filesystem::path& folder){
     if(!document.is_object()||(document.contains("format")&&document.at("format")!=1)||document.value("id",folder.filename().string())!=folder.filename().string())throw std::runtime_error("mod.json has an unsupported format or a different folder ID.");
     for(const auto* key:{"name","version","author","description","banner"})if(document.contains(key)&&document[key].is_string()&&(std::string_view(key)!="version"||display.value("version",std::string{}).empty()))display[key]=document[key].get<std::string>().substr(0,1024);
     for(const auto* key:{"website","url"})if(document.value(key,Json{}).is_string()){const auto url=document.at(key).get<std::string>();if(url.size()<=2048&&(url.starts_with("https://")||url.starts_with("http://"))&&std::none_of(url.begin(),url.end(),[](unsigned char c){return c<32||c==127;}))display["website"]=url;}
+    if(display.value("series",std::string{}).empty()&&document.value("series",Json{}).is_string()){const auto series=document.at("series").get<std::string>();
+        if(!series.empty()&&series.size()<=96&&std::none_of(series.begin(),series.end(),[](unsigned char c){return c<32||c==127;}))display["series"]=series;}
     if(document.value("contentRoot",Json{}).is_string())display["contentRoot"]=document.at("contentRoot").get<std::string>().substr(0,1024);
     if(document.contains("history")&&document["history"].is_array()){
         display["history"]=Json::array();for(const auto& row:document["history"]){if(display["history"].size()>=12)break;if(!row.is_object())continue;

@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <vector>
 namespace PS::ModIdentity {
-struct Record {std::string Id,Name,Nickname,Author="Unknown Author",Website,Version,Build,NexusModID,NexusFileID,Description,Banner;bool Present=false;std::vector<std::string> Tips;std::string DisplayName()const{return Nickname.empty()?Name:Nickname;}};
+struct Record {std::string Id,Name,Nickname,Author="Unknown Author",Website,Version,Build,NexusModID,NexusFileID,Description,Banner,Series;bool Present=false;std::vector<std::string> Tips;std::string DisplayName()const{return Nickname.empty()?Name:Nickname;}};
 inline std::string Trim(std::string value){const auto first=value.find_first_not_of(" \t\r\n");return first==value.npos?std::string{}:value.substr(first,value.find_last_not_of(" \t\r\n")-first+1);}
 inline std::string NexusID(std::string value){
     auto lower=value;for(auto& ch:lower)if(ch>='A'&&ch<='Z')ch+=32;
@@ -32,10 +32,11 @@ inline Record Parse(const std::string& contents,const std::string& folder){
         else if(key=="Website"||key=="ModWebsite"||key=="ModSite")out.Website=value;else if(key=="Version"||key=="ModVersion")out.Version=value;
         else if(key=="Build")out.Build=value;else if(key=="NexusModID")out.NexusModID=NexusID(value);else if(key=="NexusFileID")out.NexusFileID=NexusID(value);
         else if(key=="Description")out.Description=value;else if(key=="Banner")out.Banner=value;
+        else if(key=="Series"||key=="ModSeries")out.Series=value; // Groups related mods (e.g. several dye packs) under one source in Helpy.
     }
     if(out.Id.empty())throw std::runtime_error("ID.txt ModID cannot be empty.");if(out.Name.empty())out.Name=out.Id;
-    if(out.Author.empty()||out.Id.size()>128||out.Name.size()>256||out.Nickname.size()>192||out.Author.size()>256||out.Website.size()>2048||out.Version.size()>64||out.Build.size()>64||out.Description.size()>1024||!RelativeBanner(out.Banner))throw std::runtime_error("ID.txt metadata exceeds its limits or has an unsafe banner path.");
-    for(const auto* value:{&out.Id,&out.Name,&out.Nickname,&out.Author,&out.Website,&out.Version,&out.Build,&out.Description,&out.Banner})for(unsigned char c:*value)if(c<32||c==127)throw std::runtime_error("ID.txt metadata contains control characters.");
+    if(out.Author.empty()||out.Id.size()>128||out.Name.size()>256||out.Nickname.size()>192||out.Author.size()>256||out.Website.size()>2048||out.Version.size()>64||out.Build.size()>64||out.Description.size()>1024||out.Series.size()>96||!RelativeBanner(out.Banner))throw std::runtime_error("ID.txt metadata exceeds its limits or has an unsafe banner path.");
+    for(const auto* value:{&out.Id,&out.Name,&out.Nickname,&out.Author,&out.Website,&out.Version,&out.Build,&out.Description,&out.Banner,&out.Series})for(unsigned char c:*value)if(c<32||c==127)throw std::runtime_error("ID.txt metadata contains control characters.");
     if(!out.Website.empty()&&!out.Website.starts_with("https://")&&!out.Website.starts_with("http://"))throw std::runtime_error("ID.txt Website must use http or https.");return out;
 }
 }

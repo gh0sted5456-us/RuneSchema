@@ -21,6 +21,7 @@
 #include "Core/ItemBadges.h"
 #include "Core/ItemSource.h"
 #include "Core/ItemSourcePrefix.h"
+#include "Core/ModSeries.h"
 #include "Core/ItemFamily.h"
 #include "Core/ItemPopulation.h"
 #include "Core/LoadoutEligibility.h"
@@ -178,9 +179,28 @@ struct Result {
 };
 inline std::string Lower(std::string value){for(auto& c:value)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return value;}
 inline void SearchSyntaxTooltip(){if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)&&!ImGui::IsItemActive())HelpyImGuiTheme::Tooltip("Words must all match. OR (or |) matches either side, -word or NOT excludes, ( ) groups, \"quotes\" match an exact phrase.\nExample: (sword OR axe) -rusty");}
+// Mod series (Core/ModSeries.h): rebuilt with the source choices, and on demand for a saved series filter.
+inline ModSeries::Groups SeriesGroups;
+inline std::string SeriesOf(const std::string& name){
+    const auto& declared=HelpySourceCache::Current.Series;const auto found=declared.find(HelpyCacheSources::Lower(name));
+    return ModSeries::Label(name,HelpyPersonalization::Series(HelpyPersonalization::ModKey(name)),found==declared.end()?std::string{}:found->second);
+}
+inline std::set<std::string> KnownModProviders(){
+    std::set<std::string> providers;const auto& snapshot=HelpySourceCache::Current;
+    for(const auto* names:{&snapshot.DisplayNames,&snapshot.Series})for(const auto& [owner,label]:*names)if(const auto mod=ContentSource::Mod(owner);!mod.empty()&&providers.size()<1024)providers.insert(mod);
+    return providers;
+}
+inline ItemSource::Kind ProviderKind(const std::string& provider){return ModSeries::IsToken(provider)?ItemSource::Kind::Modded:ItemSource::Decode(provider);}
+// The provider filter sent to the catalogue: a series becomes its member mods.
+inline std::string ActiveProvider(const std::string& provider){
+    if(!ModSeries::IsToken(provider))return provider;
+    if(!ModSeries::Find(provider,SeriesGroups))SeriesGroups=ModSeries::Build(KnownModProviders(),SeriesOf);
+    return ModSeries::Expand(provider,SeriesGroups);
+}
 inline std::string BackendQuery(const State& state){const auto query=HelpyPersonalization::QueryUsesLabels(state.Query)?std::string{}:state.Query;return ItemSource::Query(state.SourceFilter,state.ActiveCategory,
-    state.FamilyKey.empty()?query:"__helpyfamily:"+state.FamilyKey+(query.empty()?std::string{}:" "+query),state.SourceProvider);}
+    state.FamilyKey.empty()?query:"__helpyfamily:"+state.FamilyKey+(query.empty()?std::string{}:" "+query),ActiveProvider(state.SourceProvider));}
 inline std::string ProviderLabel(const std::string& provider){
+    if(ModSeries::IsToken(provider)){const auto* group=ModSeries::Find(provider,SeriesGroups);return group?group->Label:provider.substr(ModSeries::Prefix.size());}
     const auto kind=ItemSource::Decode(provider);const auto name=provider.substr(provider.find('/')+1);
     if(kind==ItemSource::Kind::Modded){
         const auto nickname=HelpyPersonalization::Nickname(HelpyPersonalization::ModKey(name));if(!nickname.empty())return nickname;
@@ -196,7 +216,11 @@ inline std::vector<std::pair<std::string,std::string>> ProviderChoices(const jso
     for(const auto& plugin:snapshot.NativePlugins)add("plugins/"+plugin);
     for(const auto& [file,container]:snapshot.Containers.items())if(container.value("Status",std::string{})=="Indexed")add(container.value("Owner",std::string{}));
     if(const auto rows=catalog.find("Items");rows!=catalog.end()&&rows->is_array())for(const auto& row:*rows)add(ItemSource::Provider(ItemSource::Row(row)));
+    for(const auto& provider:KnownModProviders())add(provider);
+    SeriesGroups=ModSeries::Build(providers,SeriesOf);
+    // Each series is one choice; its member mods stay listed so typing a member's name still finds it.
     std::vector<std::pair<std::string,std::string>> choices;for(const auto& provider:providers)choices.emplace_back(provider,ProviderLabel(provider));
+    for(const auto& [key,group]:SeriesGroups)choices.emplace_back(ModSeries::Token(key),group.Label);
     std::sort(choices.begin(),choices.end(),[](const auto& a,const auto& b){return ItemNameOrder::Key(a.second,a.first)<ItemNameOrder::Key(b.second,b.first);});return choices;
 }
 inline void EnsureSourceChoices(State& state,const json& catalog,uint64_t revision){
@@ -214,7 +238,7 @@ inline std::string ApplyTypedSource(State& state,const json& catalog,uint64_t re
     EnsureSourceChoices(state,catalog,revision);
     const auto resolved=ItemSourcePrefix::Resolve(*parsed.Source,state.SourceChoices);
     if(!resolved){state.SourceNotice=parsed.Source->empty()?"Type a mod or source name after source:":"No single source matches \""+*parsed.Source+"\". Pick one from the Source list.";return parsed.Text;}
-    const bool group=resolved->find('/')==std::string::npos;const auto kind=ItemSource::Decode(*resolved);const auto provider=group?std::string{}:*resolved;
+    const bool group=resolved->find('/')==std::string::npos;const auto kind=ProviderKind(*resolved);const auto provider=group?std::string{}:*resolved;
     if(kind!=state.SourceFilter||provider!=state.SourceProvider){state.SourceFilter=kind;state.SourceProvider=provider;if(sharedPreference)SaveSourcePreference(state);}
     return parsed.Text;
 }
@@ -248,12 +272,23 @@ inline bool SourceControl(State& state,const json& catalog,uint64_t revision,con
         for(const bool mods:{true,false}){
             bool heading=false;
             for(const auto& [provider,name]:state.SourceChoices){
-                if(provider.starts_with("mods/")!=mods||(!query.empty()&&Lower(name+" "+provider).find(query)==std::string::npos))continue;
+                const bool series=ModSeries::IsToken(provider);const auto* group=series?ModSeries::Find(provider,SeriesGroups):nullptr;
+                if((provider.starts_with("mods/")||series)!=mods||(series&&!group))continue;
+                // A series member is listed on its own only while the search names it.
+                const auto* parent=series?nullptr:ModSeries::Of(provider,SeriesGroups);
+                std::string memberText;if(group)for(const auto& member:group->Providers)memberText+=" "+member;
+                if(parent&&query.empty())continue;
+                if(!query.empty()&&Lower(name+" "+provider+memberText).find(query)==std::string::npos)continue;
                 if(!heading){ImGui::SeparatorText(mods?"Mods":"Other sources");heading=true;}
                 ++matches;ImGui::PushID(provider.c_str());const bool selected=state.SourceProvider==provider;
-                if(ImGui::Selectable(name.c_str(),selected))choose(ItemSource::Decode(provider),provider);
+                const auto text=group?name+"  ("+std::to_string(group->Providers.size())+" mods)":parent?"    "+name+"  - "+parent->Label:name;
+                if(ImGui::Selectable(text.c_str(),selected))choose(ProviderKind(provider),provider);
                 if(selected)ImGui::SetItemDefaultFocus();
-                if(ImGui::IsItemHovered()||ImGui::IsItemFocused())HelpyImGuiTheme::Tooltip("%s",provider.c_str());
+                if(ImGui::IsItemHovered()||ImGui::IsItemFocused()){
+                    if(group){std::string members;for(const auto& member:group->Providers){if(!members.empty())members+="\n";members+=ProviderLabel(member)+"  ("+member+")";}
+                        HelpyImGuiTheme::Tooltip("Mod series: %s\n%s\nRight-click a mod in the Mods panel to change its series.",group->Label.c_str(),members.c_str());}
+                    else HelpyImGuiTheme::Tooltip("%s",provider.c_str());
+                }
 #if defined(HELPY_PREVIEW)
                 HelpyPreviewHooks::SourceOptions[provider]=HelpyPreviewHooks::LastRect();
 #endif
@@ -305,12 +340,12 @@ inline json BuildActionItems(const json& catalog,const State& state,const std::s
 inline void Rebuild(const json& catalog,State& state,uint64_t revision) {
     state.Matches.clear();state.CatalogRevision=revision;
     if(!catalog.contains("Items")||!catalog["Items"].is_array())return;
-    const ItemCatalogFilter::Query query(state.Query);const auto& items=catalog["Items"];state.Matches.reserve(items.size());
+    const ItemCatalogFilter::Query query(state.Query);const auto& items=catalog["Items"];state.Matches.reserve(items.size());const auto provider=ActiveProvider(state.SourceProvider);
     for(size_t i=0;i<items.size();++i) {
         const auto& row=items[i];
         if(!row.is_object())continue;
         if(!HelpyImGuiTheme::Current.itemShowPlaceholders&&ItemPresentation::Placeholder(row))continue;
-        if(!ItemSource::Matches(state.SourceFilter,ItemSource::Row(row),state.SourceProvider)||!ItemFamily::MatchesRow(state.FamilyKey,row)||!PersonalizationPanel::Matches(row,state.FavoritesOnly,state.PersonalTag))continue;
+        if(!ItemSource::Matches(state.SourceFilter,ItemSource::Row(row),provider)||!ItemFamily::MatchesRow(state.FamilyKey,row)||!PersonalizationPanel::Matches(row,state.FavoritesOnly,state.PersonalTag))continue;
         if(state.ActiveCategory!="All"&&ItemCategory::Resolve(row)!=state.ActiveCategory)continue;
         const auto labels=HelpyPersonalization::SearchText(row);if(labels.empty()){if(query(row))state.Matches.push_back(i);}else{auto searchable=row;searchable["Tags"]=ItemPresentation::Text(row,"Tags")+" "+labels;if(query(searchable))state.Matches.push_back(i);}
     }
@@ -788,8 +823,8 @@ inline bool ApplyPendingFamily(State& state,char* filter,bool shared){
 inline bool ApplySearchPreferences(State& state){
     if(LazyCatalog::For(0).Stopped)return false;
     const auto& theme=HelpyImGuiTheme::Current;
-    const auto source=ItemSource::Decode(theme.itemSource);
-    const auto provider=ContentSource::Valid(theme.itemSource)?theme.itemSource:std::string{};
+    const auto provider=ContentSource::Valid(theme.itemSource)||ModSeries::IsToken(theme.itemSource)?theme.itemSource:std::string{};
+    const auto source=ModSeries::IsToken(provider)?ItemSource::Kind::Modded:ItemSource::Decode(theme.itemSource);
     if(state.SourceFilter==source&&state.SourceProvider==provider&&state.ActiveCategory==theme.itemCategory)return false;
     state.SourceFilter=source;state.SourceProvider=provider;state.ActiveCategory=theme.itemCategory;
     state.Matches.clear();state.CatalogRevision=0;state.PageIndex=0;state.ResetScroll=true;

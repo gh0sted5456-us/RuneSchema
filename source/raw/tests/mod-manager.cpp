@@ -41,6 +41,10 @@ int main(int argc,char**argv){
     assert(Name("RSDWSpears")&&!Name("../bad")&&!Name("CON")&&!Name("bad ")&&!Name("a:b"));
     const auto identity=PS::ModIdentity::Parse("ModID=stable\nName=Original\nNickname=Friendly name\nVersion=1.2\nAuthor=Example","Alpha");assert(identity.Id=="stable"&&identity.Name=="Original"&&identity.DisplayName()=="Friendly name"&&identity.Version=="1.2");
     assert(PS::ModIdentity::Parse("LegacyID","Alpha").Id=="LegacyID");
+    // Series= groups related mods in Helpy (docs/experimental/HELPY-MOD-SERIES.md).
+    assert(PS::ModIdentity::Parse("ModID=Dye_GoldTrim\nSeries=Dyes","Dye_GoldTrim").Series=="Dyes");
+    assert(PS::ModIdentity::Parse("ModID=X\nModSeries=Colours","X").Series=="Colours"&&PS::ModIdentity::Parse("ModID=X","X").Series.empty());
+    {bool rejected=false;try{(void)PS::ModIdentity::Parse("ModID=X\nSeries="+std::string(97,'a'),"X");}catch(const std::runtime_error&){rejected=true;}assert(rejected);}
     {const auto extended=PS::ModIdentity::Parse("ModID=stable\nVersion=V142\nBuild=local-2\nNexusModID=123\nNexusFileID=Unknown\nDescription=Owned source cache\nBanner=cache/banner.png","Folder");
         assert(extended.Id=="stable"&&extended.Build=="local-2"&&extended.NexusModID=="123"&&extended.NexusFileID.empty()&&extended.Description=="Owned source cache"&&extended.Banner=="cache/banner.png");
         assert(PS::ModIdentity::Parse("NexusFileID=456","Folder").NexusFileID=="456"&&PS::ModIdentity::Parse("NexusFileID=unset","Folder").NexusFileID.empty());

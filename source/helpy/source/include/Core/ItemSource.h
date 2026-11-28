@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <stdexcept>
+#include <vector>
 namespace PS::ItemSource {
 enum class Kind { All, Vanilla, Expansion, Modded, Unknown };
 inline constexpr const char* Labels[]{"All sources","Base Game","Plugins","Mods","Unknown"};
@@ -16,16 +17,22 @@ inline Kind Decode(std::string_view value){
     return Kind::Unknown;
 }
 struct Info {Kind Group=Kind::Unknown;std::string Name,Root,Evidence;bool Modified=false;std::string ModifiedBy;std::set<std::string> Containers;};
+// Letters and digits of a name, folded; the identity of a mod series label.
+inline std::string SeriesKey(std::string_view name){std::string key;for(unsigned char c:name){if(c>='A'&&c<='Z')c+=32;if(c>='a'&&c<='z'||c>='0'&&c<='9')key+=char(c);}return key.size()>64?key.substr(0,64):key;}
+// Mod families that shipped before ID.txt Series= existed. A declared series always wins.
+inline std::string BuiltinSeries(std::string_view modName){
+    const auto key=SeriesKey(modName);
+    if(key.starts_with("dye")||key=="jobboarddyequests"||key.starts_with("colorfuldye")||key.starts_with("runeschemadye"))return "Dyes";
+    if(key=="rsdw"||key=="rsdwspears"||key=="spearsscythes"||key=="spearsandscythes"||key=="runeschemaspearsscythes")return "Spears & Scythes";
+    if(key=="flintlocks"||key=="flintlockpistols"||key=="runeschemaflintlockpistols"||key=="gunslinger")return "Flintlock Pistols";
+    if(key=="shadowmancer"||key=="shadowmancerarmor"||key=="runeschemashadowmancer")return "Shadowmancer";
+    return {};
+}
 inline std::string DisplayName(const Info& info){
     if(info.Group==Kind::Vanilla)return "Base Game";
     if(info.Group==Kind::Unknown||info.Name.empty())return "Unknown";
-    std::string key;for(unsigned char c:HelpyCacheSources::Lower(info.Name))if(c>='a'&&c<='z'||c>='0'&&c<='9')key+=char(c);
-    if(info.Group==Kind::Modded){
-        if(key.starts_with("dye")||key=="jobboarddyequests"||key.starts_with("colorfuldye")||key.starts_with("runeschemadye"))return "Dyes";
-        if(key=="rsdw"||key=="rsdwspears"||key=="spearsscythes"||key=="spearsandscythes"||key=="runeschemaspearsscythes")return "Spears & Scythes";
-        if(key=="flintlocks"||key=="flintlockpistols"||key=="runeschemaflintlockpistols"||key=="gunslinger")return "Flintlock Pistols";
-        if(key=="shadowmancer"||key=="shadowmancerarmor"||key=="runeschemashadowmancer")return "Shadowmancer";
-    }
+    const auto key=SeriesKey(info.Name);
+    if(info.Group==Kind::Modded){if(auto series=BuiltinSeries(info.Name);!series.empty())return series;}
     if(info.Group==Kind::Expansion){
         if(key=="umbralsands")return "Umbral Sands";
         if(key=="scornedwilderness"||key=="scorchedwilderness")return "Scorched Wilderness";
@@ -123,12 +130,43 @@ inline std::string Provider(const Info& info){
     const auto value=info.Group==Kind::Vanilla?"core":info.Group==Kind::Modded?ContentSource::Mod(name):info.Group==Kind::Expansion?"plugins/"+name:std::string{};
     return ContentSource::Valid(value)?value:std::string{};
 }
-inline bool Matches(Kind filter,const Info& info,const std::string& provider={}){return (filter==Kind::All||filter==info.Group)&&(provider.empty()||Provider(info)==provider);}
+// A provider filter is one provider, or a mod series: several "mods/" providers joined by '|'.
+inline constexpr size_t MaxSeriesProviders=32;
+inline std::vector<std::string> Providers(const std::string& provider){
+    std::vector<std::string> out;size_t begin=0;
+    while(begin<=provider.size()){const auto end=provider.find('|',begin);out.push_back(provider.substr(begin,end==provider.npos?provider.npos:end-begin));if(end==provider.npos)break;begin=end+1;}
+    return out;
+}
+inline bool Matches(Kind filter,const Info& info,const std::string& provider={}){
+    if(filter!=Kind::All&&filter!=info.Group)return false;if(provider.empty())return true;
+    const auto own=Provider(info);if(provider.find('|')==provider.npos)return own==provider;
+    for(const auto& value:Providers(provider))if(own==value)return true;return false;
+}
 inline std::string ProviderToken(const std::string& provider){
-    if(provider.empty())return {};if(!ContentSource::Valid(provider)||provider!=HelpyCacheSources::Lower(provider))throw std::runtime_error("Invalid item provider filter");
+    if(provider.empty())return {};
+    if(provider.find('|')!=provider.npos){
+        // Series: compact, readable mod names; every member must be a plain lowercase mod provider.
+        const auto values=Providers(provider);if(values.size()<2||values.size()>MaxSeriesProviders)throw std::runtime_error("A mod series filter needs 2-32 mods");
+        std::string out="__helpyowners:";
+        for(const auto& value:values){if(!value.starts_with("mods/")||!ContentSource::Valid(value)||value!=HelpyCacheSources::Lower(value)||value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-./")!=value.npos)throw std::runtime_error("Invalid mod series filter");
+            if(out.size()>14)out+=',';out+=value.substr(5);}
+        if(out.size()>384)throw std::runtime_error("Mod series filter exceeds its bound");return out+" ";
+    }
+    if(!ContentSource::Valid(provider)||provider!=HelpyCacheSources::Lower(provider))throw std::runtime_error("Invalid item provider filter");
     std::string out="__helpyowner:";for(unsigned char c:provider){out+="0123456789abcdef"[c>>4];out+="0123456789abcdef"[c&15];}return out+" ";
 }
 inline std::string TakeProvider(std::string& query){
+    constexpr std::string_view series="__helpyowners:";
+    if(query.starts_with(series)){
+        const auto end=query.find(' ');const auto list=query.substr(series.size(),end==query.npos?query.npos:end-series.size());
+        if(list.empty()||list.size()>370)throw std::runtime_error("Invalid mod series filter");
+        std::string provider;size_t begin=0,count=0;
+        while(true){const auto comma=list.find(',',begin);const auto name=list.substr(begin,comma==list.npos?list.npos:comma-begin);
+            if(name.empty()||++count>MaxSeriesProviders)throw std::runtime_error("Invalid mod series filter");
+            if(!provider.empty())provider+='|';provider+="mods/"+name;if(comma==list.npos)break;begin=comma+1;}
+        if(count<2)throw std::runtime_error("A mod series filter needs 2-32 mods");
+        (void)ProviderToken(provider);query=end==query.npos?std::string{}:query.substr(end+1);return provider;
+    }
     constexpr std::string_view prefix="__helpyowner:";if(!query.starts_with(prefix))return {};
     const auto end=query.find(' '),count=(end==query.npos?query.size():end)-prefix.size();
     if(!count||count>400||count%2)throw std::runtime_error("Invalid item provider encoding");

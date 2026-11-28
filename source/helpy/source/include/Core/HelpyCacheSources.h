@@ -28,6 +28,7 @@ inline std::string Source(std::string_view path) {
 struct Plan {
     std::map<std::string,std::string> DisplayNames;
     std::map<std::string,std::string> Versions;
+    std::map<std::string,std::string> Series; // Folded mod owner -> declared series label (ID.txt Series=).
     bool Authoritative=false,Complete=true;
     std::uint64_t Revision=0;
     std::map<std::string,std::set<std::string>> Owners;
@@ -51,6 +52,14 @@ inline void SetDisplayName(const std::string& owner,const std::string& label,con
     if(Current.DisplayNames[key]!=label){Current.DisplayNames[key]=label;++Current.Revision;}
     if(!version.empty()&&version.size()<=128&&version.find_first_of("\r\n\t")==version.npos
         &&std::none_of(version.begin(),version.end(),[](unsigned char c){return c<32||c==127;})&&Current.Versions[key]!=version){Current.Versions[key]=version;++Current.Revision;}
+}catch(...) {}}
+inline void SetSeries(const std::string& owner,const std::string& series) noexcept {try{
+    if(owner.empty()||owner.size()>128||owner.find("..")!=owner.npos||owner.find_first_of("/\\\r\n\t:")!=owner.npos||series.size()>96
+        ||std::any_of(series.begin(),series.end(),[](unsigned char c){return c<32||c==127;}))return;
+    std::lock_guard lock(Mutex);const auto key=Lower(owner);
+    if(series.empty()){if(Current.Series.erase(key))++Current.Revision;return;}
+    if(Current.Series.size()>=1024&&!Current.Series.contains(key))return;
+    if(Current.Series[key]!=series){Current.Series[key]=series;++Current.Revision;}
 }catch(...) {}}
 inline std::shared_ptr<Plan::AssetOwnerMap> CurrentAssetOwners=std::make_shared<Plan::AssetOwnerMap>();
 inline std::string AssetKey(const std::string& path){
