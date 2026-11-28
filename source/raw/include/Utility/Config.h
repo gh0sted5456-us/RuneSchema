@@ -209,6 +209,9 @@ namespace PS {
         bool advancedRuntime = false;
         bool colorCodeLoaderAnnotations = true;
         bool enableExperimentalDropScaling = false;
+        // Diagnostic: comma-separated words. At startup, every game UFunction whose name (or Blueprint class name)
+        // contains one is hooked read-only and its first calls are logged with parameters. Empty turns it off.
+        std::string skillFunctionWatch = "";
         LoadOrderSettings loadOrder{};
         LoaderActivationSettings loaders{};
         CombatFallbackSettings combatFallback{};

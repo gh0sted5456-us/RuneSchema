@@ -945,7 +945,8 @@ inline nlohmann::json LoaderSchemas() {
             {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},{"$Comment",text}}}};
         const json objectPath={{"type","string"},{"pattern","^/[^\\s:]+\\.[^\\s:.]+$"},{"maxLength",1024}};
         json action={{"type","object"},{"required",{"Type"}},{"oneOf",json::array({
-            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","ApplyEffect"}}},{"Effect",objectPath}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","ApplyEffect"}}},{"Effect",objectPath},{"EndOn",{{"type","array"},{"minItems",1},{"maxItems",2},{"uniqueItems",true},{"items",{{"enum",{"Attack","DamageTaken"}}}},{"description","Remove the applied effect when the target attacks or takes damage."}}}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","RemoveEffect"}}},{"Effect",objectPath}}}},
             json{{"additionalProperties",false},{"required",{"Type","Item"}},{"properties",{{"Type",{{"const","GrantItem"}}},{"Item",objectPath},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}}}}},
             json{{"additionalProperties",false},{"required",{"Type","Skill","XP"}},{"properties",{{"Type",{{"const","GrantXP"}}},{"Skill",objectPath},{"XP",{{"type","integer"},{"minimum",1},{"maximum",1000000}}}}}}})}};
         json trigger=source;trigger["required"]={"Id","Function","Action"};trigger["properties"].erase("XP");

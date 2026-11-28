@@ -42,8 +42,38 @@
                           "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
                           "type": "string"
                         },
+                        "EndOn": {
+                          "description": "Remove the applied effect when the target attacks or takes damage.",
+                          "items": {
+                            "enum": [
+                              "Attack",
+                              "DamageTaken"
+                            ]
+                          },
+                          "maxItems": 2,
+                          "minItems": 1,
+                          "type": "array",
+                          "uniqueItems": true
+                        },
                         "Type": {
                           "const": "ApplyEffect"
+                        }
+                      },
+                      "required": [
+                        "Type",
+                        "Effect"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Effect": {
+                          "maxLength": 1024,
+                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "type": "string"
+                        },
+                        "Type": {
+                          "const": "RemoveEffect"
                         }
                       },
                       "required": [

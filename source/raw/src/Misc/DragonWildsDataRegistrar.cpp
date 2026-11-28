@@ -1429,7 +1429,7 @@ namespace DragonWilds {
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,lane.Paths);
-            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::Log<LogLevel::Normal>(STR("[SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
+            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
         if(!skills)return;
         // Skills declared by the `skills` loader. Each enrolls on its own, so one bad asset does not hold back the rest.
@@ -1448,13 +1448,13 @@ namespace DragonWilds {
             counts.first+=EnrollNativeFamily(skill.Owner,skill.Source,"Skills",PS::NativeDataFamilies::Skills,{skill.Path});
         }
         for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second)
-            PS::Log<LogLevel::Normal>(STR("[SKILLS][ENROLLED] owner='{}' skills={} of {} declared; characters get records for them when they are built.\n"),PS::ToWideSafe(owner),counts.first,counts.second);
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} of {} declared; characters get records for them when they are built.\n"),PS::ToWideSafe(owner),counts.first,counts.second);
         // Perks name their skill (PerkUnlockInfo.AssociatedSkill), so they enroll after every skill.
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
             if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second)
-                PS::Log<LogLevel::Normal>(STR("[SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
         }
     }

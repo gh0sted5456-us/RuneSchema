@@ -28,6 +28,8 @@
   },
   "colorCodeLoaderAnnotations": true,
   "enableExperimentalDropScaling": false,
+  // Diagnostic for skill authors: comma-separated words, e.g. "Block,Parry,Stealth". Logs matching game functions and their calls.
+  "skillFunctionWatch": "",
   "plugins": {
     "compatibilityNotices": "quiet"
   },

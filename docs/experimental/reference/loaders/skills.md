@@ -171,7 +171,8 @@ Actions:
 
 | `Type` | Fields | Effect |
 | --- | --- | --- |
-| `ApplyEffect` | `Effect`: a `DominionGameplayEffectData` class path ending in `_C` | Applied through the game's own gameplay-effect component. Its duration, stacking and modifiers come from the effect. Use effects for damage multipliers, stealth or invisibility attributes, and shields. |
+| `ApplyEffect` | `Effect`: a `DominionGameplayEffectData` class path ending in `_C`. Optional `EndOn`: `["Attack"]`, `["DamageTaken"]` or both | Applied through the game's own gameplay-effect component. Its duration, stacking and modifiers come from the effect. Use effects for damage multipliers, stealth or invisibility attributes, and shields. With `EndOn`, the effect is removed as soon as that player attacks or takes damage, for example to break stealth in combat. |
+| `RemoveEffect` | `Effect`: a class path ending in `_C` | Removes that effect from the targets, but only instances a trigger applied with `EndOn`. Effects from other sources are never removed. |
 | `GrantItem` | `Item`, `Count` (1–999, default 1) | Added to the player's inventory if there is room. |
 | `GrantXP` | `Skill`, `XP` | XP for that skill, capped at its max level. |
 
@@ -185,18 +186,25 @@ or make an effect that does what the spell does.
 
 ## Find the function for an XP source
 
-The read-only [skill probe](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/tools/skill-probe)
-logs, a few seconds after the main menu:
+On UE4SS v4, Lua cannot list game functions, so RuneSchema lists them itself.
+In `settings.ini`, set `skillFunctionWatch` to comma-separated words, for
+example `Block,Parry,Stealth,Harvest,Loot,Brew,Consume`, and restart.
 
-- every game function named for blocking, parrying, guarding, deflecting or XP;
-- every function of a Blueprint class named that way;
-- each call of those functions while you play.
+- RuneSchema logs every game function whose name or native class name matches
+  (a class name such as `SkillPerkSubsystem` lists all of its functions), plus every function
+  of a Blueprint class whose name matches. Other mods' content under `/Game/Mods/` is
+  left out, and each word gets its own share of the 300-function limit:
+  `[SKILLS][WATCH] Watching /Script/Dominion.SomeComponent:SomeFunction`.
+- While you play, the first 20 calls of each are logged with their parameters:
+  `[SKILLS][WATCH] Called … on … (#1) params={…}`. The parameters show which
+  `Where` values tell a success from a failure.
+- Only calls through ProcessEvent are visible (Blueprint events, RPCs,
+  Blueprint-callable functions), which is also what XP sources and triggers can hook.
 
-1. Install the probe on a test copy.
-2. Enter a world and do the action, for example block a few hits.
-3. Find `[SkillProbe] Called <function> on <object>` lines from that moment.
-4. Use that function as `Function`. If it also fires for failed actions, add a
-   `Where` parameter that tells them apart.
+Clear the setting when you are done.
+
+The read-only Lua skill probe in `tools/skill-probe` still logs skills, records and the
+registry, but its own function finder lists nothing on UE4SS v4.
 
 ## Check it in the log
 

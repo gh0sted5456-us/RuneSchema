@@ -14,6 +14,7 @@
 // }
 #include "Core/CookedPakRegistryManifest.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -159,7 +160,8 @@ inline std::vector<Skill> Parse(const nlohmann::json& document, const std::strin
 // "Perks": { "/<Mod>/Perks/PERK_X.PERK_X": { "Triggers": [ {
 //     "Id": "shield-on-block", "Function": "/Script/Pkg.Class:Function", "Where": {...}, "Subject": "Self",
 //     "Chance": 0.25, "CooldownSeconds": 10, "Targets": "Self" | "Nearby" | "Others", "Radius": 15,
-//     "Action": { "Type": "ApplyEffect", "Effect": "/Pkg/GE_X.GE_X_C" }
+//     "Action": { "Type": "ApplyEffect", "Effect": "/Pkg/GE_X.GE_X_C", "EndOn": ["Attack", "DamageTaken"] }
+//            | { "Type": "RemoveEffect", "Effect": "/Pkg/GE_X.GE_X_C" }
 //            | { "Type": "GrantItem", "Item": "/Pkg/ITEM_X.ITEM_X", "Count": 1 }
 //            | { "Type": "GrantXP", "Skill": "/Pkg/SKILL_X.SKILL_X", "XP": 10 } } ] } }
 // A trigger runs only for a player whose level in the perk's PerkUnlockInfo.AssociatedSkill reaches its
@@ -168,11 +170,15 @@ inline constexpr std::size_t MaxPerksPerDocument = 256;
 inline constexpr std::size_t MaxTriggersPerPerk = 16;
 inline constexpr double MaxTriggerRadiusMeters = 100;
 
+// Events that end an effect applied by a trigger (ApplyEffect "EndOn").
+inline constexpr std::array<const char*, 2> EndOnEvents{"Attack", "DamageTaken"};
+
 struct PerkAction {
-    std::string Type;   // ApplyEffect, GrantItem or GrantXP
+    std::string Type;   // ApplyEffect, RemoveEffect, GrantItem or GrantXP
     std::string Asset;  // Effect class, item or skill path
     int Count = 1;      // GrantItem
     int XP = 0;         // GrantXP
+    std::vector<std::string> EndOn; // ApplyEffect: remove the applied effect when the target attacks or takes damage
 };
 
 struct PerkTrigger {
@@ -207,10 +213,24 @@ inline PerkAction ParseAction(const nlohmann::json& body, const std::string& lab
             throw std::runtime_error(label + ": Action." + field + " must be a full object path");
         return body[field].get<std::string>();
     };
-    if (action.Type == "ApplyEffect") {
-        Detail::Keys(body, {"Type", "Effect"}, label + " Action");
+    if (action.Type == "ApplyEffect" || action.Type == "RemoveEffect") {
+        if (action.Type == "ApplyEffect") Detail::Keys(body, {"Type", "Effect", "EndOn"}, label + " Action");
+        else Detail::Keys(body, {"Type", "Effect"}, label + " Action");
         action.Asset = path("Effect");
         if (!action.Asset.ends_with("_C")) throw std::runtime_error(label + ": Action.Effect must be a gameplay effect class path ending in _C");
+        if (body.contains("EndOn")) {
+            const auto& events = body["EndOn"];
+            if (!events.is_array() || events.empty() || events.size() > EndOnEvents.size())
+                throw std::runtime_error(label + ": Action.EndOn must be a non-empty array of Attack and/or DamageTaken");
+            for (const auto& event : events) {
+                const auto name = event.is_string() ? event.get<std::string>() : std::string{};
+                if (std::find_if(EndOnEvents.begin(), EndOnEvents.end(), [&](const char* known) { return name == known; }) == EndOnEvents.end())
+                    throw std::runtime_error(label + ": Action.EndOn entries must be Attack or DamageTaken");
+                if (std::find(action.EndOn.begin(), action.EndOn.end(), name) != action.EndOn.end())
+                    throw std::runtime_error(label + ": Action.EndOn lists " + name + " twice");
+                action.EndOn.push_back(name);
+            }
+        }
     } else if (action.Type == "GrantItem") {
         Detail::Keys(body, {"Type", "Item", "Count"}, label + " Action");
         action.Asset = path("Item");
@@ -221,7 +241,7 @@ inline PerkAction ParseAction(const nlohmann::json& body, const std::string& lab
         if (!body.contains("XP")) throw std::runtime_error(label + ": Action.XP is required");
         action.XP = Detail::Integer(body["XP"], 1, MaxXPPerAward, label + ": Action.XP");
     } else {
-        throw std::runtime_error(label + ": Action.Type '" + action.Type + "' is not supported; use ApplyEffect, GrantItem or GrantXP");
+        throw std::runtime_error(label + ": Action.Type '" + action.Type + "' is not supported; use ApplyEffect, RemoveEffect, GrantItem or GrantXP");
     }
     return action;
 }

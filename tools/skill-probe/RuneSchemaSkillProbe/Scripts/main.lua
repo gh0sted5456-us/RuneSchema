@@ -109,6 +109,36 @@ function Probe.Component(component, reason)
     end
 end
 
+-- Each player's per-skill perk state: which perks the game attached to each skill. Mod perks that enrolled but
+-- are missing here explain an empty perk list in the Skills panel.
+local PerkStatesLogged = {}
+function Probe.PerkStates(reason)
+    for _, component in ipairs(safe(function() return FindAllOf("SkillPerkComponent") end, nil) or {}) do
+        if valid(component) then
+            local lines = {}
+            pcall(function() component.SkillPerkRuntimeStates:ForEach(function(index, element)
+                local state = element:get()
+                local perks, active = {}, 0
+                pcall(function() state.Perks:ForEach(function(_, perk)
+                    local value = perk:get()
+                    local data = safe(function() return value.PerkData end, nil)
+                    perks[#perks + 1] = full(valid(data) and data or value):match("[^/.]+$") or "?"
+                end) end)
+                active = count(safe(function() return state.ActivePerkDatas end))
+                lines[#lines + 1] = string.format("    [%d] %s perks=%d active=%d: %s", index, describeSkill(safe(function() return state.AssociatedSkill end)),
+                    #perks, active, table.concat(perks, ","))
+            end) end)
+            local key = full(component) .. "|" .. table.concat(lines, "\n")
+            if not PerkStatesLogged[key] then
+                PerkStatesLogged[key] = true
+                log(string.format("SkillPerkComponent %s (%s): %d skill states, MaxActivePerks=%s", full(component), reason, #lines,
+                    tostring(safe(function() return component.MaxActivePerks end, "?"))))
+                for _, line in ipairs(lines) do log(line) end
+            end
+        end
+    end
+end
+
 function Probe.Components(reason)
     for _, component in ipairs(safe(function() return FindAllOf("SkillComponent") end, nil) or {}) do Probe.Component(component, reason) end
 end
@@ -167,6 +197,7 @@ function Probe.Install()
             -- Game classes are all loaded by the main menu; install the finder once.
             if passes == 3 then Probe.WatchCombatFunctions() end
             Probe.Components("periodic")
+            Probe.PerkStates("periodic")
         end)
         return passes >= 360 -- stop after an hour
     end)

@@ -3,6 +3,7 @@
 #include "Core/SkillDefinitions.h"
 #include "Runtime/ProcessEventDispatch.h"
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <string>
@@ -33,6 +34,14 @@ private:
     const Unlock& PerkUnlock(const std::string& perkPath);
     void RunAction(const PS::SkillDefinitions::PerkAction& action, RC::Unreal::UObject* target, RC::Unreal::UObject* instigator);
     void Report(const std::string& label, bool warning, const std::string& key, const std::string& message);
+    // Removes tracked effects on the player behind `source` whose EndOn lists `event`.
+    void EndEffects(RC::Unreal::UObject* source, const char* event);
+    // skillFunctionWatch diagnostic: native UFunction enumeration (Lua cannot enumerate functions on UE4SS v4).
+    void InstallFunctionWatch();
+    std::map<std::string, int> m_watchCalls;
+    PS::ProcessEventDispatch::Route m_watchRoute{};
+    struct ActiveEffects; // Effects applied with EndOn or removable by RemoveEffect, per target pawn.
+    std::unique_ptr<ActiveEffects> m_active;
 
     std::map<std::string, std::vector<Binding>> m_bindings; // Keyed by full function path.
     std::map<std::string, std::vector<PerkBinding>> m_perkBindings; // Keyed by full function path.
