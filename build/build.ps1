@@ -878,7 +878,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'presentation-transport-contract','summoning-authority-contract','cooked-registry-discovery-contract',
                 'json-document','asset-patch-v2-contract','helpy-instant-open',
                 'plugin-catalog-compatibility','item-snapshot-contract','recipe-placement-contract',
-                'loader-folder-case','usmap-index','native-binding-resolution','identity-only-cleanup','persistence-diagnostic-ledger','native-persistence-policy','character-load-audit','quick-load-settings','quick-launch-contract','quick-launch-configuration','additional-logging',
+                'loader-folder-case','usmap-index','native-binding-resolution','identity-only-cleanup','rssaves-kept-records','persistence-diagnostic-ledger','native-persistence-policy','character-load-audit','quick-load-settings','quick-launch-contract','quick-launch-configuration','additional-logging',
                 'vendor-category-refresh-contract','storefront-lanes','state-storage-contract',
                 'equipment-storefront-lane','native-contract','journal-failure-isolation',
                 'journal-wingdk-lane','journal-save-ownership','journal-player-selection','journal-unlock-condition','loader-lifecycle-contract',
@@ -891,7 +891,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         $rssavesTests = @(
             'rssaves-native-load','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
             'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-portable-save','rssaves-embedded-receipt',
-            'rssaves-save-receipt','rssaves-runeschema-settings','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
+            'rssaves-save-receipt','rssaves-runeschema-settings','rssaves-keep-skills','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
         )
         $rssavesTargets = @($rssavesTests | Where-Object { $_ -notin @('rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro') }) + 'rssaves-lua'
         if (-not $PluginOnly) {

@@ -30,4 +30,8 @@ struct SkillPass {
 // Documents that are not a complete character (roster-only, unreadable) are returned unchanged.
 SkillPass RetainSkills(const char* sections, std::string_view document, std::string_view previous,
                        const std::unordered_set<std::string>& registered);
+
+// Adds skill XP that another pass removed (RuneSchema's pre-load cleanup) to the character's
+// j4ssaves.kept-skills record, keeping the higher XP per Id. Returns a problem, or empty on success.
+std::string KeepSkills(const char* sections, std::string_view character, const std::vector<SkillEntry>& entries);
 }

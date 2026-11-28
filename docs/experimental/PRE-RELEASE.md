@@ -27,6 +27,10 @@ Built against UE4SS v4.0.0. Not yet tested in game.
   standalone J4SSaves is still installed, RSSaves stands down. Its options are
   RuneSchema settings (`[rssaves]`, on the Saves tab in Settings Menu and Helpy).
   J4SSaves' `settings.json` values are copied in once.
+- Removing a skill or item mod no longer loses that progress. The skill XP and
+  whole item records that RuneSchema's pre-load cleanup removes are kept with the
+  character by RSSaves. They come back when the mod is installed again. See
+  [When you remove a mod](RSSAVES.md#removed-mods).
 
 **For mod authors**
 

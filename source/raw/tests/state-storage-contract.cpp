@@ -107,7 +107,7 @@ int main(int argc, char** argv)
         && pruner.find("Every incoming gameplay payload is checked") != std::string::npos
         && pruner.find("if (!registry || !registry->AnyCleanable())") < pruner.find("SaveCleanup::PlanAvailable(")
         && pruner.find("if (characterId.empty()) return 0;") != std::string::npos
-        && pruner.find("if (cleaned.Removed.empty() && restored.empty())") != std::string::npos
+        && pruner.find("if (cleaned.Removed.empty() && restored.empty() && !kept.ChangedDocument())") != std::string::npos
         && pruner.find("verified != serialized") < pruner.find("characterJson=std::move(replacement)"),
         "each character payload must use a certified registry, stable identity, verified writeback and a nonempty removal plan");
     Check(registrar.find("for (auto* subsystem : subsystems)") != std::string::npos

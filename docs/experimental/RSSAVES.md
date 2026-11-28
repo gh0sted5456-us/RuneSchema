@@ -100,6 +100,36 @@ It keeps the previous file as `settings/settings.ini.before-rssaves` and logs
 `Copied J4SSaves settings`. J4SSaves' own file is not changed, and later
 changes to it are not copied.
 
+## When you remove a mod {#removed-mods}
+
+The game refuses to load a character whose save lists a skill or item that no
+mod registers anymore. Before each character load, RuneSchema removes those
+entries from the load. RSSaves keeps them with the character, and they come
+back when you install the mod again:
+
+| Removed | Kept in | Comes back |
+| --- | --- | --- |
+| A skill's XP | `j4ssaves.kept-skills` (the record J4SSaves 1.3.2 already used) | on the next load, as the skill entry with its XP |
+| A bag or personal-inventory item | `rssaves.kept-items`, the whole item | in its old slot, or the first free slot if that one is taken |
+| An equipped item | `rssaves.kept-items`, the whole item | in its equipment slot, or in the bag if that slot is taken |
+
+Perks are not stored in the save. They follow the skill's level, so a kept
+skill's perks return with it.
+
+Both records are mod sections, so they travel inside the character save like any
+other RSSaves section. The UE4SS log reports each load, for example:
+
+```text
+[PERSISTENCE-PRUNER][RSSAVES] kept items=2 kept skills=1 restored items=0 retired=0 still kept=2.
+```
+
+A kept item whose GUID is already in the save (you got it back another way) is
+retired without changes. RuneSchema keeps only what its certified registries
+prove is missing, the same rule its cleanup always used. The whole original
+load is still backed up before each cleanup. Without RSSaves (turned off, or
+standing down for a standalone J4SSaves), cleanup removes entries as before and
+keeps nothing. J4SSaves 1.3.2 keeps skill XP on its own, but not items.
+
 ## For mod authors
 
 The J4SSaves API keeps working unchanged, and RSSaves adds the same calls under
@@ -132,6 +162,8 @@ its own scripts inside RuneSchema's Lua mod.
   startup, RSSaves stops too, and characters load the native way.
 - Log lines written by the save code still start with `[J4SSaves]`, so existing
   searches keep working.
-- RuneSchema's own pre-load drop of unregistered skills and RSSaves' kept
-  skills are not combined yet. Both can run together; see
-  [Skills](SKILL-REGISTRY.md).
+- Only skills and items are kept. Recipes, quests and journal entries that
+  RuneSchema's cleanup removes are not kept.
+- An equipped item whose equipment slot is taken goes back into the bag, and only
+  into a gap below the bag's highest used slot. Without a gap it stays kept and
+  is tried again on the next load.

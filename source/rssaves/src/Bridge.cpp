@@ -1,4 +1,6 @@
 #include "Runtime/RuneSchemaPluginApi.h"
+#include <nlohmann/json.hpp>
+#include <cctype>
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -16,6 +18,7 @@
 #include "J4SSaves.h"
 #include "RSSaves.h"
 #include "RuneSchemaSettings.h"
+#include "SkillRetention.h"
 
 // The save code reads its options from RuneSchema settings.ini [rssaves] (PortableExport.h).
 saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
@@ -473,6 +476,104 @@ void RegisterOwn(const Lua& lua) {
 }
 }
 
+// Kept records for RuneSchema's pre-load cleanup. RuneSchema decides what a character cannot load
+// (it holds the certified registries); RSSaves keeps what was removed with the character:
+//  - skill XP in j4ssaves.kept-skills (the record J4SSaves 1.3.2 already uses), and
+//  - whole item records in rssaves.kept-items: {"format":1,"items":[{"Section","Slot","Record"}]}.
+// rssaves.kept.read  {"Character"} -> {"Available","Skills":{Id:Xp},"Items":[...],"ItemsRevision","Problem"}
+// rssaves.kept.write {"Character","KeepSkills":[{"Id","Xp"}],"Items":[...],"ItemsRevision"} -> {"Ok","Problem"}
+// Items, when present, replaces the whole kept-item list; ItemsRevision is the revision read.
+namespace {
+using Json = nlohmann::json;
+constexpr std::string_view keptItemsOwner = "rssaves.kept-items";
+int32_t Reply(const Json& value, char* response, std::uint32_t capacity, std::uint32_t* size) {
+    if (!size) return RS_PLUGIN_INVALID_ARGUMENT;
+    const auto text = value.dump();
+    *size = static_cast<std::uint32_t>(text.size() + 1);
+    if (!response || capacity < *size) return RS_PLUGIN_BUFFER_TOO_SMALL;
+    std::memcpy(response, text.c_str(), *size);
+    return RS_PLUGIN_OK;
+}
+std::string Character(const Json& request) {
+    const auto character = request.value("Character", std::string{});
+    if (character.empty() || character.size() > 64 ||
+        !std::all_of(character.begin(), character.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; }))
+        throw std::runtime_error("invalid character identity");
+    return character;
+}
+int32_t RS_PLUGIN_CALL KeptRead(void*, const char* requestJson, char* response, std::uint32_t capacity, std::uint32_t* size) {
+    Json reply{{"Available", false}, {"Skills", Json::object()}, {"Items", Json::array()}, {"ItemsRevision", 0}, {"Problem", ""}};
+    try {
+        const auto character = Character(Json::parse(requestJson ? requestJson : "{}"));
+        if (!enabled) return Reply(reply, response, capacity, size);
+        const auto path = ModDatabasePath(character, false);
+        if (path.empty()) throw std::runtime_error("store unavailable");
+        saves::Section skills, items;
+        const auto skillStatus = saves::Read(path.c_str(), character, saves::native::keptSkillsOwner, skills);
+        const auto itemStatus = saves::Read(path.c_str(), character, keptItemsOwner, items);
+        for (const auto status : {skillStatus, itemStatus})
+            if (status != Status::Ok && status != Status::Missing) throw std::runtime_error(std::string("store ") + saves::Name(status));
+        if (skillStatus == Status::Ok) {
+            const auto kept = Json::parse(skills.payload, nullptr, false);
+            if (kept.is_object() && kept.value("format", 0) == 1 && kept.contains("skills") && kept["skills"].is_object())
+                for (const auto& [id, xp] : kept["skills"].items()) if (xp.is_number_integer()) reply["Skills"][id] = xp;
+        }
+        if (itemStatus == Status::Ok) {
+            const auto kept = Json::parse(items.payload, nullptr, false);
+            if (!kept.is_object() || kept.value("format", 0) != 1 || !kept.contains("items") || !kept["items"].is_array())
+                throw std::runtime_error("kept-item record is unreadable");
+            reply["Items"] = kept["items"];
+            reply["ItemsRevision"] = items.revision;
+        }
+        reply["Available"] = true;
+    } catch (const std::exception& e) {
+        reply["Available"] = false;
+        reply["Problem"] = e.what();
+    }
+    return Reply(reply, response, capacity, size);
+}
+int32_t RS_PLUGIN_CALL KeptWrite(void*, const char* requestJson, char* response, std::uint32_t capacity, std::uint32_t* size) {
+    // Never write during the host's response-size probe.
+    if (!size) return RS_PLUGIN_INVALID_ARGUMENT;
+    if (!response || capacity < 4096) { *size = 4096; return RS_PLUGIN_BUFFER_TOO_SMALL; }
+    Json reply{{"Ok", false}, {"Problem", ""}};
+    try {
+        const auto request = Json::parse(requestJson ? requestJson : "{}");
+        const auto character = Character(request);
+        if (!enabled) throw std::runtime_error("RSSaves is not active");
+        const auto path = ModDatabasePath(character, true);
+        if (path.empty()) throw std::runtime_error("store unavailable");
+        std::string problems;
+        if (request.contains("KeepSkills")) {
+            std::vector<saves::native::SkillEntry> entries;
+            for (const auto& row : request.at("KeepSkills"))
+                if (row.is_object() && row.contains("Id") && row["Id"].is_string())
+                    entries.push_back({row["Id"].get<std::string>(), row.contains("Xp") && row["Xp"].is_number_integer() ? row["Xp"].get<std::int64_t>() : 0});
+            problems += saves::native::KeepSkills(path.c_str(), character, entries);
+        }
+        if (request.contains("Items")) {
+            const auto& items = request.at("Items");
+            if (!items.is_array()) throw std::runtime_error("Items must be a list");
+            const auto expected = request.value("ItemsRevision", std::int64_t{0});
+            Status status;
+            if (items.empty()) {
+                status = expected ? saves::Delete(path.c_str(), character, keptItemsOwner, expected) : Status::Ok;
+            } else {
+                std::int64_t revision = 0;
+                status = saves::Write(path.c_str(), character, keptItemsOwner, expected, 1,
+                                      Json{{"format", 1}, {"items", items}}.dump(), revision);
+            }
+            if (status != Status::Ok) problems += std::string(problems.empty() ? "" : "; ") + "kept items could not be stored (" + saves::Name(status) + ")";
+        }
+        reply["Ok"] = problems.empty();
+        reply["Problem"] = problems.substr(0, 3000);
+    } catch (const std::exception& e) {
+        reply["Problem"] = e.what();
+    }
+    return Reply(reply, response, capacity, size);
+}
+}
+
 extern "C" __declspec(dllexport) const RuneSchemaPluginDescriptor* RS_PLUGIN_CALL RuneSchemaPlugin_Query() {
     return &descriptor;
 }
@@ -486,8 +587,14 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
     *instance = nullptr;
     host = api;
     const auto result = api->RegisterCapability(descriptor.Id, "saves.character-sections");
-    if (result == RS_PLUGIN_OK) enabled = true;
-    return result;
+    if (result != RS_PLUGIN_OK) return result;
+    enabled = true;
+    // RuneSchema's pre-load cleanup keeps what it removes through these (see KeptRead).
+    if (api->StructSize >= offsetof(RuneSchemaHostApi, CallService) && api->RegisterService &&
+        (api->RegisterService(descriptor.Id, "rssaves.kept.read", KeptRead, nullptr) != RS_PLUGIN_OK ||
+         api->RegisterService(descriptor.Id, "rssaves.kept.write", KeptWrite, nullptr) != RS_PLUGIN_OK))
+        HostLog(RS_LOG_WARNING, "Kept-record services are unavailable; RuneSchema's cleanup will not keep removed skills or items.");
+    return RS_PLUGIN_OK;
 }
 
 extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrealInit(void*) {

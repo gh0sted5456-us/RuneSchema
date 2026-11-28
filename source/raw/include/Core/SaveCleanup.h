@@ -3,7 +3,10 @@
 #include "Loader/JournalSaveOwnership.h"
 #include "Core/SaveRegistrySnapshot.h"
 #include "Core/SavedLoadout.h"
+#include <algorithm>
 #include <cctype>
+#include <optional>
+#include <set>
 #include <map>
 #include <limits>
 #include <unordered_map>
@@ -125,7 +128,8 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
                 }
                 if(remove) {
                     if(std::string_view(section)=="Inventory")removedSlots.insert(it.key());
-                    result.Removed.push_back({{"Kind",section},{"Id",id.empty()?it.key():id},{"Slot",it.key()},{"Mod","Registry-unknown (owner unavailable)"}});
+                    result.Removed.push_back({{"Kind",section},{"Id",id.empty()?it.key():id},{"Slot",it.key()},{"Mod","Registry-unknown (owner unavailable)"},
+                        {"Record",item}});
                     it=entries.erase(it);
                 }else ++it;
             }
@@ -255,6 +259,74 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             }
         }
         game["Journal"]=std::move(payload);
+    }
+    return result;
+}
+
+// Kept records (RSSaves). Items PlanAvailable removes because their ItemData is not registered are
+// kept whole with the character; they come back once the item is registered again. Equipped
+// entries that only point at a bag slot are not kept: the item itself is.
+// A kept entry: {"Section":"Inventory"|"PersonalInventory"|"Loadout","Slot":"12","Record":{...}}.
+inline Json KeptItemsFrom(const std::vector<Json>& removed){
+    Json kept=Json::array();
+    for(const auto& row:removed){
+        const auto kind=row.value("Kind",std::string{});
+        if((kind!="Inventory"&&kind!="PersonalInventory"&&kind!="Loadout")||!row.contains("Record"))continue;
+        const auto& record=row.at("Record");
+        if(!record.is_object()||!record.contains("ItemData")||!record.at("ItemData").is_string()||SavedLoadout::InventoryReference(record))continue;
+        kept.push_back({{"Section",kind},{"Slot",row.value("Slot",std::string{})},{"Record",record}});
+    }
+    return kept;
+}
+struct KeptItemsRestore{Json Save;Json Remaining=Json::array();Json Restored=Json::array();};
+// Puts kept items back when their ItemData is registered: into their own slot when it is free, else
+// (bag items, or equipment whose slot is taken) into a free bag slot at or below MaxSlotIndex, which
+// the character already had. Without room an item stays kept. A GUID already in the save retires
+// its record. Nothing changes while the item registry is not certified.
+inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,const RegistrySnapshot& registry){
+    KeptItemsRestore result{source};
+    if(!kept.is_array())return result;
+    if(!registry.CanClean(RegistryEnrollment::IdentityKind::Item)||!result.Save.contains("GameProgress")||!result.Save["GameProgress"].is_object()){
+        result.Remaining=kept;return result;
+    }
+    auto& game=result.Save["GameProgress"];
+    std::set<std::string> guids;
+    for(const auto* section:{"Inventory","PersonalInventory","Loadout"})if(game.contains(section)&&game[section].is_object())
+        for(const auto& [slot,item]:game[section].items())if(item.is_object()&&item.contains("GUID")&&item["GUID"].is_string())guids.insert(item["GUID"].get<std::string>());
+    const auto slotNumber=[](const std::string& key)->std::optional<int>{
+        if(key.empty()||key.size()>6||!std::all_of(key.begin(),key.end(),[](unsigned char c){return std::isdigit(c);}))return std::nullopt;
+        return std::stoi(key);
+    };
+    const auto place=[&](const char* section,const std::string& preferred,bool gapsOnly)->std::optional<std::string>{
+        if(!game.contains(section)||!game[section].is_object())return std::nullopt;
+        auto& entries=game[section];
+        const int maximum=entries.contains("MaxSlotIndex")&&entries["MaxSlotIndex"].is_number_integer()?entries["MaxSlotIndex"].get<int>():-1;
+        if(!gapsOnly&&slotNumber(preferred)&&!entries.contains(preferred))return preferred;
+        for(int slot=0;slot<=maximum;++slot)if(!entries.contains(std::to_string(slot)))return std::to_string(slot);
+        return std::nullopt;
+    };
+    for(const auto& entry:kept){
+        if(!entry.is_object()||!entry.contains("Record")||!entry["Record"].is_object())continue;
+        const auto& record=entry["Record"];
+        const auto id=record.value("ItemData",std::string{});
+        const auto section=entry.value("Section",std::string{});
+        if(id.empty()||(section!="Inventory"&&section!="PersonalInventory"&&section!="Loadout"))continue;
+        if(!registry.Items.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id)){result.Remaining.push_back(entry);continue;}
+        const auto guid=record.contains("GUID")&&record["GUID"].is_string()?record["GUID"].get<std::string>():std::string{};
+        if(!guid.empty()&&guids.contains(guid)){result.Restored.push_back({{"Section",section},{"Id",id},{"Slot",nullptr},{"Retired","GUID already in the save"}});continue;}
+        const auto preferred=entry.value("Slot",std::string{});
+        std::optional<std::string> slot;std::string target=section;
+        if(section=="Loadout"){
+            if(slotNumber(preferred)&&game.contains("Loadout")&&game["Loadout"].is_object()&&!game["Loadout"].contains(preferred))slot=preferred;
+            else {target="Inventory";slot=place("Inventory",{},true);}
+        } else slot=place(section.c_str(),preferred,false);
+        if(!slot){result.Remaining.push_back(entry);continue;}
+        auto& entries=game[target];
+        entries[*slot]=record;
+        const auto number=*slotNumber(*slot);
+        if(!entries.contains("MaxSlotIndex")||!entries["MaxSlotIndex"].is_number_integer()||entries["MaxSlotIndex"].get<int>()<number)entries["MaxSlotIndex"]=number;
+        if(!guid.empty())guids.insert(guid);
+        result.Restored.push_back({{"Section",target},{"Id",id},{"Slot",*slot}});
     }
     return result;
 }

@@ -12,6 +12,8 @@
 #include "Core/AppearanceDefaults.h"
 #include "Core/ConfigFiles.h"
 #include "Core/SaveCleanup.h"
+#include "Core/RSSavesKeptRecords.h"
+#include "Runtime/PluginHost.h"
 #include "Core/SaveRegistrySnapshot.h"
 #include "Core/SavePruneBackup.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
@@ -224,6 +226,18 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         // Plan is idempotent and uses only the certified registry snapshot;
         // this does not rescan assets or mutate registries on world transitions.
 
+        // RSSaves keeps what cleanup removes; registered kept items come back first.
+        const RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PluginHost::Call("RuneSchema.Core",service,request);};
+        const auto kept=RSSavesKept::Begin(keptCall,characterId,source,*registry);
+        if(!kept.Available&&!kept.Problem.empty()&&kept.Problem.find("Plugin service unavailable")==std::string::npos)
+            Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][UNAVAILABLE] Kept records could not be read: {}. Cleanup continues without keeping.\n"),ToWideSafe(kept.Problem));
+        const auto commitKept=[&](const std::vector<nlohmann::json>& removed){
+            if(!kept.Available)return;
+            const auto problem=RSSavesKept::Commit(keptCall,kept,removed);
+            if(problem.empty())Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][RSSAVES] {}.\n"),ToWideSafe(RSSavesKept::Summary(kept,removed)));
+            else Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][NOT-KEPT] {}: {}. The whole original load payload is in the prune backup.\n"),ToWideSafe(RSSavesKept::Summary(kept,removed)),ToWideSafe(problem));
+        };
+
         SaveCleanup::Preview cleaned{source};
         cleaned = SaveCleanup::PlanAvailable(cleaned.Save, *registry);
         for(const auto& skipped:cleaned.Skipped)Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][SECTION-SKIPPED] {}: {}. Other verified sections continue; native loading is not blocked.\n"),
@@ -284,7 +298,8 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
             }
         }
 
-        if (cleaned.Removed.empty() && restored.empty()) {
+        if (cleaned.Removed.empty() && restored.empty() && !kept.ChangedDocument()) {
+            commitKept({}); // retires kept items whose GUID the save already carries
             if(prepared)*prepared=true;
             Log<LogLevel::Verbose>(STR(
                 "[PERSISTENCE-PRUNER][CHECKED] No confirmed orphan IDs; pending declarations={} are protected individually, not a cleanup barrier. No persistence data was changed.\n"),RegistryEnrollment::PendingCount());
@@ -301,6 +316,7 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         const auto backup=SavePruneBackup::Write(SavePruneBackup::Directory(runtime),utf8,characterId,true);
         Log<LogLevel::Normal>(STR("[PERSISTENCE-BACKUP][VERIFIED] Whole original character load payload saved before pruning: '{}'.\n"),backup.wstring());
         characterJson=std::move(replacement);applied=true;committedRemovals=removed;
+        commitKept(cleaned.Removed);
         LoadProtectionNotice::Record(characterId,removed,0,false,LoadProtectionNotice::UninstalledOwners(cleaned.Removed,cleaned.Owners,SaveBackups::ActiveMods(),HostServices::ModDirectory()/"mods"),true);
         if(prepared)*prepared=true;
 

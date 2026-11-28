@@ -212,3 +212,25 @@ SkillPass RetainSkills(const char* sections, std::string_view document, std::str
     return pass;
 }
 }
+
+namespace saves::native {
+std::string KeepSkills(const char* sections, std::string_view character, const std::vector<SkillEntry>& entries) {
+    if (!sections || character.empty() || entries.empty()) return {};
+    auto db = Memory();
+    Section stored;
+    const auto status = Read(sections, character, keptSkillsOwner, stored);
+    if (status != Status::Ok && status != Status::Missing)
+        return std::string("kept skill store unavailable (") + Name(status) + ")";
+    auto kept = status == Status::Ok ? ParseKept(db.get(), stored.payload) : std::map<std::string, std::int64_t>{};
+    bool changed = false;
+    for (const auto& entry : entries)
+        if (!entry.id.empty()) Raise(kept, entry.id, std::max<std::int64_t>(entry.xp, 0), changed);
+    if (!changed) return {};
+    const auto payload = ComposeKept(db.get(), kept);
+    std::int64_t revision = 0;
+    const auto written = Write(sections, character, keptSkillsOwner, status == Status::Ok ? stored.revision : 0, 1,
+                               payload, revision);
+    return written == Status::Ok ? std::string{}
+                                 : std::string("kept skill XP could not be stored (") + Name(written) + "); record: " + payload;
+}
+}
