@@ -16,6 +16,7 @@
 #include "Generator/RecipeStudioPanel.h"
 #include "Core/HelpyKitFiles.h"
 #include "Core/CartDeliveryBatch.h"
+#include "Core/ItemCartEntry.h"
 #include "Generator/DeliveryStatus.h"
 #include "Generator/PlayerBadges.h"
 #include "Generator/PartyMemberView.h"
@@ -488,6 +489,19 @@ inline bool DrawCartCheck(const ImVec2& bottomLeft,const std::string& state,cons
     const bool hover=ImGui::IsWindowHovered()&&ImGui::IsMouseHoveringRect({c.x-r,c.y-r},{c.x+r,c.y+r});
     if(hover)HelpyImGuiTheme::TooltipAt({c.x-r,c.y-r},{c.x+r,c.y+r},message.c_str());return hover;
 }
+// Adds a typed item path or PersistenceID to the cart. A known item keeps its name and icon; an unknown path is
+// added by name and checked by the game before delivery. Returns a message to show, or empty when added.
+inline std::string AddTypedToCart(const std::string& text){
+    const auto entry=ItemCartEntry::Parse(text);
+    if(!entry)return "Type a full item path (/Game/.../ITEM_Name) or a PersistenceID without spaces.";
+    std::optional<nlohmann::json> found;
+    const auto look=[&](const nlohmann::json& rows){if(found||!rows.is_array())return;for(const auto& row:rows)if(ItemCartEntry::Matches(row,*entry)){found=row;return;}};
+    if(UiSnapshot.contains("Items"))look(UiSnapshot["Items"]);
+    LazyCatalog::ForEachKnownItem(LazyCatalog::For(0).RuntimeGeneration,look);
+    if(found){if(!ItemGridPicker::AddToCart(*found))return "The cart is full or busy.";ItemGridPicker::CartStatus="Added "+ItemPresentation::Name(*found)+".";return {};}
+    if(entry->Path){if(!ItemGridPicker::AddToCart(ItemCartEntry::PathOnlyRow(*entry)))return "The cart is full or busy.";ItemGridPicker::CartStatus="Added "+entry->Text+". The game checks it before giving it.";return {};}
+    return "No loaded item has that PersistenceID. Search for it in Items first, or type its path.";
+}
 inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
     static bool equipOnReceipt=false;
     const auto& theme=HelpyImGuiTheme::Current;
@@ -531,6 +545,22 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
             ImGui::EndPopup();
         }
         RenderKitLibrary();
+        {   // Type an item path or PersistenceID and add it straight to the cart.
+            static char typed[1024]{};static std::string typedNote;
+            ImGui::BeginDisabled(delivering);
+            const float addWidth=ImGui::CalcTextSize("Add").x+ImGui::GetStyle().FramePadding.x*2;
+            ImGui::SetNextItemWidth(std::max(theme.X(80),ImGui::GetContentRegionAvail().x-addWidth-ImGui::GetStyle().ItemSpacing.x));
+            const bool enter=HelpyTextInput::InputTextWithHint("##cart-typed","Item path or PersistenceID",typed,sizeof(typed),ImGuiInputTextFlags_EnterReturnsTrue);
+            if(ImGui::IsItemEdited())typedNote.clear();
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)&&!ImGui::IsItemActive())HelpyImGuiTheme::Tooltip("Type or paste an item's path (/Game/.../ITEM_Name) or its PersistenceID, then press Enter.");
+#if defined(HELPY_PREVIEW)
+            HelpyPreviewHooks::CartTypedField=HelpyPreviewHooks::LastRect();
+#endif
+            ImGui::SameLine();const bool add=HelpyImGuiTheme::SoftButton("Add##cart-typed-add");
+            ImGui::EndDisabled();
+            if((enter||add)&&*typed){typedNote=AddTypedToCart(typed);if(typedNote.empty())typed[0]=0;}
+            if(!typedNote.empty()){ImGui::PushStyleColor(ImGuiCol_Text,theme.warning);ImGui::TextWrapped("%s",typedNote.c_str());ImGui::PopStyleColor();}
+        }
         ImGui::BeginDisabled(delivering||cart.Entries().empty());
         bool all=!cart.Entries().empty()&&cart.Selection().size()==cart.Entries().size();
         const bool mixed=!all&&!cart.Selection().empty();
