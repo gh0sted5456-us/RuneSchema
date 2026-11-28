@@ -89,7 +89,7 @@ try{
     # Each choice names a store folder and the trees it installs there.
     $games=[ordered]@{
         'Steam on Windows'=@{Flag='Steam';Folder='Win64';Trees=@('RuneSchema');Text='Installs into RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema.'};
-        'Steam on Linux / Steam Deck'=@{Flag='Proton';Folder='Win64';Trees=@('RuneSchema','RuneSchema-Proton');Text='For Proton. Installs into RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema and adds tools/proton. Run tools/proton/proton-setup.sh once: it enables RuneSchema and prints the Steam launch option UE4SS needs.'};
+        'Steam on Linux / Steam Deck'=@{Flag='Proton';Folder='Win64';Trees=@('RuneSchema','RuneSchema-Proton');Text='For Proton. Installs into RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema and adds tools/proton. The next step asks how UE4SS should start.'};
         'Game Pass'=@{Flag='GamePass';Folder='WinGDK';Trees=@('RuneSchema');Text='Installs into RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema.'}
     }
     $locations=($storefronts.Keys|ForEach-Object {"  ${_}: RSDragonwilds/Binaries/$($storefronts[$_])/ue4ss/Mods/RuneSchema"}) -join "`r`n"
@@ -116,11 +116,40 @@ $folders
       </pattern>
 "@
     }
+    # Linux only: how UE4SS starts under Proton. Each choice adds tools/proton/NEXT-STEP.txt.
+    $script='sh RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/tools/proton/proton-setup.sh'
+    $starts=[ordered]@{
+        'Setup script (recommended)'=@{Flag='Script';Text="No launch option needed. Start Dragonwilds once with Proton, close it, then run this once in a terminal from the game folder:`r`n  $script --fix`r`nIt enables RuneSchema in UE4SS's mods.txt and tells the game's Proton prefix to load UE4SS's dwmapi.dll. It backs up every file it changes."};
+        'Steam launch option'=@{Flag='LaunchOption';Text="Leaves Proton's settings alone. In Steam, set Dragonwilds > Properties > General > Launch Options to:`r`n  WINEDLLOVERRIDES=`"dwmapi=n,b`" %command%`r`nThen run this once in a terminal from the game folder, to enable RuneSchema in UE4SS's mods.txt:`r`n  $script --fix --no-prefix"}
+    }
+    $startChoices=foreach($start in $starts.Keys){
+@"
+          <plugin name="$(ConvertTo-XmlText $start)">
+            <description>$(ConvertTo-XmlText $starts[$start].Text)</description>
+            <conditionFlags><flag name="proton">$($starts[$start].Flag)</flag></conditionFlags>
+            <typeDescriptor><type name="Optional" /></typeDescriptor>
+          </plugin>
+"@
+    }
+    $protonTarget=ConvertTo-XmlText (ConvertTo-FomodPath 'RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/tools/proton/NEXT-STEP.txt')
+    $patterns+=foreach($start in $starts.Keys){
+@"
+      <pattern>
+        <dependencies operator="And">
+          <flagDependency flag="game" value="Proton" />
+          <flagDependency flag="proton" value="$($starts[$start].Flag)" />
+        </dependencies>
+        <files>
+          <file source="RuneSchema-Proton-$($starts[$start].Flag)/NEXT-STEP.txt" destination="$protonTarget" priority="0" />
+        </files>
+      </pattern>
+"@
+    }
     $label=if($Version){"RuneSchema $Version"}else{'RuneSchema'}
     $texts=@{
         'RuneSchema/mods/.keep'='';
         'RuneSchema-Paks-README.txt'="RuneSchema framework location:`r`n$locations`r`n`r`nThis note does not load content. Keep framework plugin .pak/.ucas/.utoc files together inside RuneSchema/plugins. Install RuneSchema add-ons inside RuneSchema/mods.`r`nHelp: https://gh0sted5456-us.github.io/RuneSchema/INSTALLATION/`r`n";
-        'INSTALL.txt'="RuneSchema Vortex package for Steam (Windows, Linux and Steam Deck) and Game Pass.`r`nInstall with Vortex 1.14 or newer and choose your version of the game in the installer, then deploy with the game closed. The override sets the Engine Injector/game-root mod type, so the chosen path is relative to the game folder. UE4SS must already be installed separately.`r`n`r`nFor manual installation, copy the RuneSchema folder to the UE4SS Mods folder for your store:`r`n$locations`r`nOn Linux or Steam Deck, also copy the contents of RuneSchema-Proton into that RuneSchema folder, then run tools/proton/proton-setup.sh --fix.`r`nCopy RuneSchema-Paks-README.txt to $paksNote if desired.`r`n`r`nVortex collections do not apply file override instructions. Verify the collection's mod type and install mapping before deployment; the supplied overrides are not a collection installer.`r`n";
+        'INSTALL.txt'="RuneSchema Vortex package for Steam (Windows, Linux and Steam Deck) and Game Pass.`r`nInstall with Vortex 1.14 or newer and choose your version of the game in the installer, then deploy with the game closed. The override sets the Engine Injector/game-root mod type, so the chosen path is relative to the game folder. UE4SS must already be installed separately.`r`n`r`nFor manual installation, copy the RuneSchema folder to the UE4SS Mods folder for your store:`r`n$locations`r`nOn Linux or Steam Deck, also copy the contents of RuneSchema-Proton into that RuneSchema folder, then follow RuneSchema/tools/proton/README.txt: run proton-setup.sh --fix once (no launch option needed), or set the Steam launch option and run proton-setup.sh --fix --no-prefix.`r`nCopy RuneSchema-Paks-README.txt to $paksNote if desired.`r`n`r`nVortex collections do not apply file override instructions. Verify the collection's mod type and install mapping before deployment; the supplied overrides are not a collection installer.`r`n";
         'fomod/info.xml'="<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<fomod>`r`n  <Name>$(ConvertTo-XmlText $label)</Name>`r`n  <Author>RuneSchema</Author>`r`n  <Version>$(ConvertTo-XmlText $Version)</Version>`r`n  <Website>https://gh0sted5456-us.github.io/RuneSchema/</Website>`r`n</fomod>`r`n";
         'fomod/ModuleConfig.xml'=@"
 <?xml version="1.0" encoding="utf-8"?>
@@ -140,6 +169,18 @@ $($gameChoices -join "`r`n")
         </group>
       </optionalFileGroups>
     </installStep>
+    <installStep name="Proton">
+      <visible>
+        <flagDependency flag="game" value="Proton" />
+      </visible>
+      <optionalFileGroups order="Explicit">
+        <group name="How should UE4SS start under Proton?" type="SelectExactlyOne">
+          <plugins order="Explicit">
+$($startChoices -join "`r`n")
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
   </installSteps>
   <conditionalFileInstalls>
     <patterns>
@@ -150,6 +191,7 @@ $($patterns -join "`r`n")
 "@
     }
     $texts['RuneSchema-Proton/mods/.keep']=''
+    foreach($start in $starts.Keys){$texts["RuneSchema-Proton-$($starts[$start].Flag)/NEXT-STEP.txt"]="RuneSchema on Linux / Steam Deck: $start`r`n`r`n$($starts[$start].Text)`r`n`r`nSee README.txt in this folder for both ways and for troubleshooting.`r`n"}
     $texts['vortex_override_instructions.json']=ConvertTo-Json -InputObject @($instructions.ToArray()) -Depth 4
     foreach($name in $texts.Keys){$entry=$archive.CreateEntry($name);$write=$entry.Open();try{$bytes=$utf8.GetBytes($texts[$name]);$write.Write($bytes,0,$bytes.Length)}finally{$write.Dispose()}}
     $archive.Dispose();$archive=$null;$stream.Dispose();$stream=$null

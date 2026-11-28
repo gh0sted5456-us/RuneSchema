@@ -18,7 +18,9 @@ Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
 4. When the installer asks, choose your version of the game. **Steam on Windows**
    installs to `Binaries/Win64` and **Game Pass** to `Binaries/WinGDK`. **Steam on
    Linux / Steam Deck** installs the same framework to `Binaries/Win64` and adds
-   `tools/proton`. Then follow [Steam on Linux and Steam Deck](COMPATIBILITY.md#steam-on-linux-and-steam-deck-proton).
+   `tools/proton`. A second question, shown only for Linux, asks how UE4SS should
+   start: **Setup script (recommended)**, with no launch option, or **Steam launch
+   option**. Then follow [Steam on Linux and Steam Deck](COMPATIBILITY.md#steam-on-linux-and-steam-deck-proton).
    The archive's override file sets the game-root Engine Injector mod type, so the
    chosen path is relative to the game folder.
 5. All DLLs are uncompressed, so the same files work on Windows and under Proton.

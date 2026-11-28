@@ -25,19 +25,37 @@ try{
         [xml]$config=ReadEntry 'fomod/ModuleConfig.xml';[xml]$info=ReadEntry 'fomod/info.xml'
         Need ($info.fomod.Version -eq '0.0.0.1') 'FOMOD info must carry the package version'
         $steps=@($config.config.installSteps.installStep)
-        Need ($steps.Count -eq 1 -and $steps[0].name -eq 'Game') 'FOMOD asks one question: which version of the game'
+        Need ($steps.Count -eq 2 -and $steps[0].name -eq 'Game' -and $steps[1].name -eq 'Proton') 'FOMOD asks the game version, then (Linux only) how UE4SS starts'
+        # The Proton step is shown only after the Linux choice.
+        Need ($null -eq $steps[0].visible -and $steps[1].visible.flagDependency.flag -eq 'game' -and $steps[1].visible.flagDependency.value -eq 'Proton') 'Proton step must be visible only for Linux'
+        $startGroup=$steps[1].optionalFileGroups.group
+        Need ($startGroup.type -eq 'SelectExactlyOne') 'Exactly one Proton start choice is required'
+        $starts=@{};foreach($plugin in @($startGroup.plugins.plugin)){Need ($plugin.conditionFlags.flag.name -eq 'proton') 'Start choices set the proton flag';$starts[$plugin.name]=$plugin.conditionFlags.flag.'#text'}
+        Need ($starts['Setup script (recommended)'] -eq 'Script' -and $starts['Steam launch option'] -eq 'LaunchOption' -and $starts.Count -eq 2) 'Proton start choices differ'
+        Need ((@($startGroup.plugins.plugin)[0].description).Contains('proton-setup.sh --fix') -and (@($startGroup.plugins.plugin)[1].description).Contains('WINEDLLOVERRIDES')) 'Start choices explain what to do next'
         $group=$steps[0].optionalFileGroups.group
         Need ($group.type -eq 'SelectExactlyOne') 'Exactly one game choice is required'
         $flags=@{}
         foreach($plugin in @($group.plugins.plugin)){Need ($null -eq $plugin.files) 'Choices only set flags';Need ($plugin.conditionFlags.flag.name -eq 'game') 'Choices set the game flag';$flags[$plugin.name]=$plugin.conditionFlags.flag.'#text'}
         Need ((($flags.Keys|Sort-Object) -join ',') -eq 'Game Pass,Steam on Linux / Steam Deck,Steam on Windows') 'Offered choices differ'
         Need ($flags['Steam on Windows'] -eq 'Steam' -and $flags['Steam on Linux / Steam Deck'] -eq 'Proton' -and $flags['Game Pass'] -eq 'GamePass') 'Game flags differ'
-        $installs=@{}
+        $installs=@{};$nextSteps=@{}
         foreach($pattern in @($config.config.conditionalFileInstalls.patterns.pattern)){
-            $dependency=@($pattern.dependencies.flagDependency);Need ($dependency.Count -eq 1 -and $dependency[0].flag -eq 'game') 'Each pattern depends on the game choice only'
-            $installs[$dependency[0].value]=(@($pattern.files.folder)|ForEach-Object {"$($_.source)>$($_.destination)"}) -join ';'
+            $dependency=@($pattern.dependencies.flagDependency)
+            if($dependency.Count -eq 1){
+                Need ($dependency[0].flag -eq 'game') 'Framework patterns depend on the game choice only'
+                $installs[$dependency[0].value]=(@($pattern.files.folder)|ForEach-Object {"$($_.source)>$($_.destination)"}) -join ';'
+            }else{
+                Need ($dependency.Count -eq 2 -and $dependency[0].flag -eq 'game' -and $dependency[0].value -eq 'Proton' -and $dependency[1].flag -eq 'proton') 'Start patterns need the Linux choice and a start choice'
+                $file=@($pattern.files.file);Need ($file.Count -eq 1 -and $null -eq $pattern.files.folder) 'A start choice adds one note'
+                $nextSteps[$dependency[1].value]="$($file[0].source)>$($file[0].destination)"
+            }
         }
         Need ($installs.Count -eq 3) 'Every game choice installs files'
+        foreach($flag in @('Script','LaunchOption')){
+            Need ($nextSteps[$flag] -eq "RuneSchema-Proton-$flag/NEXT-STEP.txt>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema\tools\proton\NEXT-STEP.txt") "Wrong next-step note for $flag"
+        }
+        Need ((ReadEntry 'RuneSchema-Proton-Script/NEXT-STEP.txt').Contains('proton-setup.sh --fix') -and (ReadEntry 'RuneSchema-Proton-LaunchOption/NEXT-STEP.txt').Contains('--no-prefix')) 'Next-step notes describe the chosen way'
         Need ($installs['Steam'] -eq 'RuneSchema>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema') 'Wrong Steam on Windows install'
         Need ($installs['Proton'] -eq 'RuneSchema>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema;RuneSchema-Proton>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema') 'Linux installs the same framework plus the Proton tools'
         Need ($installs['GamePass'] -eq 'RuneSchema>RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema') 'Wrong Game Pass install'

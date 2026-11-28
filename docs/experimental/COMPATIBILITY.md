@@ -68,31 +68,40 @@ RuneSchema ships one package for Windows and Proton. Every DLL is uncompressed:
 there's no UPX packing, so Wine loads RuneSchema's DLLs and resolves their imports
 like Windows does. The build refuses a UPX-packed DLL.
 
+Proton has its own `dwmapi.dll` and uses it instead of UE4SS's unless told
+otherwise, so UE4SS never starts. You can fix that with the setup script or a
+Steam launch option.
+
 1. Install UE4SS into `RSDragonwilds/Binaries/Win64` as usual.
 2. Install RuneSchema. In the Vortex installer, choose **Steam on Linux / Steam
    Deck**. It installs the same framework into `Binaries/Win64` and adds
-   `RuneSchema/tools/proton`. To install by hand, copy `RuneSchema-Proton`'s
-   contents into the `RuneSchema` folder.
-3. Run the setup script once:
+   `RuneSchema/tools/proton`. The next step asks how UE4SS should start, and your
+   answer is saved as `tools/proton/NEXT-STEP.txt`. To install by hand, copy
+   `RuneSchema-Proton`'s contents into the `RuneSchema` folder and follow
+   `tools/proton/README.txt`.
+3. Start Dragonwilds once with Proton and close it, so its Proton prefix exists.
+4. Do one of these:
+   - **Setup script (recommended).** From the game folder, run:
 
-   ```text
-   sh ".../RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/tools/proton/proton-setup.sh" --fix
-   ```
+     ```text
+     sh RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/tools/proton/proton-setup.sh --fix
+     ```
 
-   It finds the UE4SS proxy DLL and `UE4SS.dll`, checks that RuneSchema's DLLs
-   aren't packed, and runs `check-ue4ss-abi.py` when `python3` is installed. With
-   `--fix` it also enables `RuneSchema : 1` in UE4SS's `mods.txt`, after a backup.
-   Without `--fix` it only reads files.
-4. Paste the launch option it prints into **Steam > Dragonwilds > Properties >
-   General > Launch Options**, usually:
+     It enables `RuneSchema : 1` in UE4SS's `mods.txt`. It also adds a DLL override
+     for the game's `*-Shipping.exe` to the Proton prefix's `user.reg`, under
+     `Software\Wine\AppDefaults\<exe>\DllOverrides`, so only Dragonwilds
+     prefers UE4SS's DLL. It finds the prefix from the game's Steam app manifest.
+     It backs up every file it changes as `*.before-runeschema`, and it refuses
+     to run while Proton is running. No launch option is needed. If a Proton update
+     ever undoes the override, run the script again.
+   - **Steam launch option.** Set **Steam > Dragonwilds > Properties > General >
+     Launch Options** to `WINEDLLOVERRIDES="dwmapi=n,b" %command%`. Then run the
+     script with `--fix --no-prefix`, which only enables RuneSchema in `mods.txt`.
 
-   ```text
-   WINEDLLOVERRIDES="dwmapi=n,b" %command%
-   ```
-
-   Without it, Proton uses its own `dwmapi.dll` and UE4SS never starts. The script
-   prints the right name if your UE4SS build uses a different proxy, such as
-   `dinput8`.
+Without options, the script only reads files. It finds the UE4SS proxy DLL and
+`UE4SS.dll`, checks that RuneSchema's DLLs aren't packed, and runs
+`check-ue4ss-abi.py` when `python3` is installed. If your UE4SS uses a different
+proxy, such as `dinput8`, the script uses that name.
 
 Helpy.exe runs inside the same Proton prefix as the game, so it needs no extra
 setup. Save Sync's Bluetooth link isn't available under Wine; Wi-Fi sync still works.
