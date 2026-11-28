@@ -826,6 +826,8 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             '-G', 'Ninja',
             "-DRUNESCHEMA_JSON_INCLUDE_DIR=$jsonHeaders",
             "-DRUNESCHEMA_GLAZE_INCLUDE_DIR=$glazeHeaders",
+            # RSSaves' Lua script tests run on a Lua built from the sources Helpy already fetched.
+            "-DRUNESCHEMA_LUA_SOURCE_DIR=$(Join-Path $dependencyRoot 'helpy_lua-src')",
             '-DCMAKE_BUILD_TYPE=Release',
             '-DCMAKE_SUPPRESS_REGENERATION=ON',
             '-Wno-author',
@@ -858,6 +860,22 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'recipe-reference-contract','main-menu-log-budget','runtime-widget-contract','ue4ss-companion-bootstrap-contract','config-settings','config-migration',
                 'persistence-mode-contract','preview-refresh-contract','logic-pak-bridge-contract'
             )
+        }
+        # RSSaves (source/rssaves): the J4SSaves 1.3.2 test suite. The three Lua tests run on
+        # rssaves-lua, which has no test of its own.
+        $rssavesTests = @(
+            'rssaves-native-load','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
+            'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-portable-save','rssaves-embedded-receipt',
+            'rssaves-save-receipt','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
+        )
+        $rssavesTargets = @($rssavesTests | Where-Object { $_ -notin @('rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro') }) + 'rssaves-lua'
+        if (-not $PluginOnly) {
+            & ninja.exe -C $contractBuild -j 1 @rssavesTargets
+            if ($LASTEXITCODE) { throw "RSSaves test build failed (exit $LASTEXITCODE)." }
+            $rssavesPattern = '^(' + (($rssavesTests | ForEach-Object {[regex]::Escape($_)}) -join '|') + ')$'
+            Invoke-Checked 'ctest.exe' @('--test-dir', $contractBuild, '--output-on-failure', '-R', $rssavesPattern) 'RSSaves tests'
+            $rssavesListed = @(& ctest.exe --test-dir $contractBuild -N -R $rssavesPattern | Select-String '^\s*Test\s+#')
+            if ($rssavesListed.Count -ne $rssavesTests.Count) { throw "Expected $($rssavesTests.Count) RSSaves tests, found $($rssavesListed.Count)." }
         }
 
         & ninja.exe -C $contractBuild -j 1 @releaseContracts

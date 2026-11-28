@@ -1,4 +1,7 @@
-#include <Mod/CppUserModBase.hpp>
+#include "Runtime/RuneSchemaPluginApi.h"
+#include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <Windows.h>
 #include <ShlObj.h>
@@ -296,72 +299,148 @@ int LuaPrepareGamePassImport(const Lua& lua) {
 }
 #endif
 
-class Framework final : public RC::CppUserModBase {
-public:
-    Framework() {
-        ModName = L"J4SSaves";
-        ModVersion = L"1.3.2";
-        ModDescription = L"Native character-save takeover with independent mod sections";
-        ModAuthors = L"Jonesing4Space";
-    }
+// RuneSchema plugin host entry points. They replace the UE4SS CppUserModBase lifecycle that the
+// standalone mod used: Initialize is start_mod, OnUnrealInit is on_unreal_init, OnLuaStart is
+// on_lua_start and Shutdown is uninstall_mod.
+const RuneSchemaHostApi* host = nullptr;
+constexpr RuneSchemaPluginDescriptor descriptor{
+    sizeof(RuneSchemaPluginDescriptor), RUNESCHEMA_PLUGIN_API_VERSION, "RSSaves", "RSSaves", "1.3.2"};
+std::atomic<bool> ownScriptStarted = false;
 
-    void on_unreal_init() override {
-        if (!enabled) return;
-        try { saves::native::MigratePortableSettings(saves::native::PortableModRoot()); }
-        catch (const std::exception& e) { std::fprintf(stderr,"[J4SSaves] Settings migration deferred; original retained: %s\n",e.what()); }
+void HostLog(std::uint32_t level, const std::string& message) {
+    if (host && host->Log) host->Log(level, descriptor.Id, message.c_str());
+}
+
+// The standalone mod kept its Lua scripts beside its DLL folder. The plugin keeps the same
+// layout: <plugin>/dll/RSSaves.dll and <plugin>/scripts/*.lua.
+std::filesystem::path ScriptFile(std::string_view name) {
+    return saves::native::PortableModRoot() / L"scripts" / std::filesystem::u8path(std::string(name) + ".lua");
+}
+
+// Returns the source and the chunk path of one bundled script. The chunk path is the file's own
+// absolute path, so scripts that locate settings.json from their source keep working.
+int LuaBundledSource(const Lua& lua) {
+    static constexpr std::string_view names[]{"main", "J4SSavesNativeLoading", "J4SSavesBlueprintSections",
+                                              "J4SSavesSkipIntro"};
+    try {
+        if (lua.get_stack_size() == 1 && lua.is_string(1)) {
+            const auto name = std::string(lua.get_string());
+            if (std::find(std::begin(names), std::end(names), name) != std::end(names)) {
+                const auto path = ScriptFile(name);
+                std::ifstream input(path, std::ios::binary);
+                if (input) {
+                    const std::string text{std::istreambuf_iterator<char>(input), {}};
+                    const auto chunk = path.generic_u8string();
+                    lua.set_string(text);
+                    lua.set_string(std::string(chunk.begin(), chunk.end()));
+                    return 2;
+                }
+            }
+        }
+    } catch (...) {}
+    lua.set_nil();
+    lua.set_string("bundled script unavailable");
+    return 2;
+}
+
+// Runs main.lua in the given state. require() of the bundled helpers resolves through
+// package.preload, so the scripts load from the plugin folder without changing package.path.
+constexpr std::string_view bootstrap = R"lua(
+local source = J4SSavesPluginSourceV1
+J4SSavesPluginSourceV1 = nil
+local function chunk(name)
+    local text, path = source(name)
+    if not text then error(path, 0) end
+    return assert(load(text, "@" .. path, "t"))
+end
+for _, name in ipairs({"J4SSavesNativeLoading", "J4SSavesBlueprintSections", "J4SSavesSkipIntro"}) do
+    package.preload[name] = function(...) return chunk(name)(...) end
+end
+local ok, problem = pcall(function() chunk("main")() end)
+if not ok then print("[J4SSaves] Plugin script failed: " .. tostring(problem)) end
+)lua";
+
+void RegisterShared(const Lua& lua) {
+    lua.register_function("J4SSavesReadV1", LuaRead);
+    lua.register_function("J4SSavesWriteV1", LuaWrite);
+    lua.register_function("J4SSavesDeleteV1", LuaDelete);
+    lua.register_function("J4SSavesListV1", LuaList);
+    lua.register_function("J4SSavesEmbeddedRevisionV1", LuaEmbeddedRevision);
+}
+
+void RegisterOwn(const Lua& lua) {
+    lua.register_function("J4SRuntimeLane", LuaRuntimeLane);
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
-        if (SaveLane() == j4s::SaveRuntime::GamePass) StartGamePassCloudPreview(DatabasePath(false));
+    if (SaveLane() == j4s::SaveRuntime::GamePass) {
+        lua.register_function("J4SGamePassImportPending", LuaGamePassImportPending);
+        lua.register_function("J4SPrepareGamePassImport", LuaPrepareGamePassImport);
+        lua.register_function("J4SGamePassSaveResult", LuaGamePassSaveResult);
+    }
 #endif
 #ifdef J4S_STEAM_CLOUD_PREVIEW
-        if (SaveLane() == j4s::SaveRuntime::Steam) StartSteamNativeLoad(DatabasePath(false));
+    if (SaveLane() == j4s::SaveRuntime::Steam)
+        RegisterSteamCloudPreview(lua, DatabasePath(false));
 #endif
-    }
+}
+}
 
-    void on_lua_start(RC::StringViewType name, Lua& lua, Lua&, Lua&, Lua*) override {
-        // The loader retains registered function pointers beyond a mod's uninstall callback.
+extern "C" __declspec(dllexport) const RuneSchemaPluginDescriptor* RS_PLUGIN_CALL RuneSchemaPlugin_Query() {
+    return &descriptor;
+}
+
+extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initialize(const RuneSchemaHostApi* api,
+                                                                                     void** instance) {
+    if (!api || api->ApiVersion != RUNESCHEMA_PLUGIN_API_VERSION ||
+        api->StructSize < offsetof(RuneSchemaHostApi, RegisterService) || !api->RegisterCapability)
+        return RS_PLUGIN_INCOMPATIBLE_API;
+    if (!instance) return RS_PLUGIN_INVALID_ARGUMENT;
+    *instance = nullptr;
+    host = api;
+    const auto result = api->RegisterCapability(descriptor.Id, "saves.character-sections");
+    if (result == RS_PLUGIN_OK) enabled = true;
+    return result;
+}
+
+extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrealInit(void*) {
+    if (!enabled) return RS_PLUGIN_OK;
+    try { saves::native::MigratePortableSettings(saves::native::PortableModRoot()); }
+    catch (const std::exception& e) { std::fprintf(stderr,"[J4SSaves] Settings migration deferred; original retained: %s\n",e.what()); }
+#ifdef J4S_GAMEPASS_CLOUD_PREVIEW
+    if (SaveLane() == j4s::SaveRuntime::GamePass) StartGamePassCloudPreview(DatabasePath(false));
+#endif
+#ifdef J4S_STEAM_CLOUD_PREVIEW
+    if (SaveLane() == j4s::SaveRuntime::Steam) StartSteamNativeLoad(DatabasePath(false));
+#endif
+    return RS_PLUGIN_OK;
+}
+
+// Optional RuneSchema export, called from RuneSchema's on_lua_start for every UE4SS Lua mod.
+// lua and mainLua are that mod's RC::LuaMadeSimple::Lua root and main-thread states.
+extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_OnLuaStart(void*, const wchar_t* modName,
+                                                                                 void* rootLua, void* mainLua) {
+    if (!enabled || !modName || !rootLua || !mainLua) return;
+    try {
+        // The loader retains registered function pointers beyond the plugin's shutdown callback.
         HMODULE self = nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                reinterpret_cast<LPCWSTR>(&LuaRead), &self)) return;
-        lua.register_function("J4SSavesReadV1", LuaRead);
-        lua.register_function("J4SSavesWriteV1", LuaWrite);
-        lua.register_function("J4SSavesDeleteV1", LuaDelete);
-        lua.register_function("J4SSavesListV1", LuaList);
-        lua.register_function("J4SSavesEmbeddedRevisionV1", LuaEmbeddedRevision);
-        bool ownScript = name == L"J4SSaves";
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-        ownScript = ownScript || name == L"J4SSavesDesktopProof";
-#endif
-        if (ownScript && enabled) {
-            lua.register_function("J4SRuntimeLane", LuaRuntimeLane);
-#ifdef J4S_GAMEPASS_CLOUD_PREVIEW
-            if (SaveLane() == j4s::SaveRuntime::GamePass) {
-                lua.register_function("J4SGamePassImportPending", LuaGamePassImportPending);
-                lua.register_function("J4SPrepareGamePassImport", LuaPrepareGamePassImport);
-                lua.register_function("J4SGamePassSaveResult", LuaGamePassSaveResult);
-            }
-#endif
-#ifdef J4S_STEAM_CLOUD_PREVIEW
-            if (SaveLane() == j4s::SaveRuntime::Steam)
-                RegisterSteamCloudPreview(lua, DatabasePath(false));
-#endif
-        }
-#ifdef J4S_PRIVATE_NATIVE_LOAD_PROBE
-        if (name == L"NativeSaveProbe") RegisterNativePrimaryProbe(lua);
-#endif
-#ifdef J4S_PRIVATE_NATIVE_BOUNDARY_PROBE
-        if (name == L"NativeSaveProbe") j4s::probe::Register(lua, DatabasePath(true));
-#endif
+        const auto& lua = *static_cast<const Lua*>(rootLua);
+        RegisterShared(lua);
+        // The standalone mod ran its own scripts as the "J4SSaves" UE4SS Lua mod. The plugin has no
+        // Lua mod of its own, so it runs them once in RuneSchema's Lua mod.
+        if (std::wstring_view(modName) != L"RuneSchema" || ownScriptStarted.exchange(true)) return;
+        RegisterOwn(lua);
+        const auto& main = *static_cast<const Lua*>(mainLua);
+        main.register_function("J4SSavesPluginSourceV1", LuaBundledSource);
+        main.execute_string(bootstrap);
+    } catch (const std::exception& e) {
+        HostLog(RS_LOG_WARNING, std::string("Lua start failed: ") + e.what());
+    } catch (...) {
+        HostLog(RS_LOG_WARNING, "Lua start failed");
     }
-};
 }
 
-extern "C" __declspec(dllexport) RC::CppUserModBase* start_mod() {
-    auto* mod = new Framework();
-    enabled = true;
-    return mod;
-}
-
-extern "C" __declspec(dllexport) void uninstall_mod(RC::CppUserModBase* mod) {
+extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(void*) {
     enabled = false;
     try { saves::native::ClearPrimaryLoads(); } catch (...) {}
 #ifdef J4S_STEAM_CLOUD_PREVIEW
@@ -370,10 +449,7 @@ extern "C" __declspec(dllexport) void uninstall_mod(RC::CppUserModBase* mod) {
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
     StopGamePassCloudPreview();
 #endif
-#ifdef J4S_PRIVATE_NATIVE_BOUNDARY_PROBE
-    j4s::probe::Unregister();
-#endif
-    delete mod;
+    host = nullptr;
 }
 
 extern "C" __declspec(dllexport) int J4SSavesReadV1(const char* character, const char* owner,

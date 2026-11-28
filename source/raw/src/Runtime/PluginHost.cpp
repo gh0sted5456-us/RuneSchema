@@ -68,7 +68,7 @@
 namespace PS {
 namespace {
 struct Service { std::string Owner;RuneSchemaServiceFn Callback{};void* Context{}; };
-struct Loaded { PluginCatalog::Plugin Manifest;HMODULE Module{};void* Instance{};RuneSchemaPluginShutdownFn Shutdown{};RuneSchemaPluginPhaseFn UiInit{};RuneSchemaPluginPhaseFn UnrealInit{};bool UnrealReady=false; };
+struct Loaded { PluginCatalog::Plugin Manifest;HMODULE Module{};void* Instance{};RuneSchemaPluginShutdownFn Shutdown{};RuneSchemaPluginPhaseFn UiInit{};RuneSchemaPluginPhaseFn UnrealInit{};bool UnrealReady=false;RuneSchemaPluginLuaStartFn LuaStart{}; };
 std::mutex Gate;std::unordered_map<std::string,Service> Services;std::unordered_map<std::string,std::string> Capabilities;
 std::unordered_map<std::string,std::string> ActiveConnections;
 // Owned plugin events: loaded Host=helpy game halves (guarded by Gate) and the push target.
@@ -622,7 +622,8 @@ void PluginHost::LoadCatalog(const std::vector<PluginCatalog::Plugin>& catalog){
             FreeLibrary(module);continue;}
         const auto uiInit=reinterpret_cast<RuneSchemaPluginPhaseFn>(GetProcAddress(module,"RuneSchemaPlugin_OnUiInit"));
         const auto unrealInit=reinterpret_cast<RuneSchemaPluginPhaseFn>(GetProcAddress(module,"RuneSchemaPlugin_OnUnrealInit"));
-        m_state->LoadedPlugins.push_back({manifest,module,instance,shutdown,uiInit,unrealInit});
+        const auto luaStart=reinterpret_cast<RuneSchemaPluginLuaStartFn>(GetProcAddress(module,"RuneSchemaPlugin_OnLuaStart"));
+        m_state->LoadedPlugins.push_back({manifest,module,instance,shutdown,uiInit,unrealInit,false,luaStart});
         if(std::find(manifest.Capabilities.begin(),manifest.Capabilities.end(),ItemDestroy::Capability)!=manifest.Capabilities.end()){std::scoped_lock lock(Gate);DestroyCallers.insert(manifest.Id);}
         {std::scoped_lock lock(Gate);auto& declared=DeclaredCapabilities[manifest.Id];declared.insert(manifest.Capabilities.begin(),manifest.Capabilities.end());}
         if(!manifest.GameEntryPoint.empty()){std::scoped_lock lock(Gate);HelpyGameHalves.insert(manifest.Id);}
@@ -634,6 +635,12 @@ void PluginHost::OnUiInit(){for(auto& plugin:m_state->LoadedPlugins)if(plugin.Ui
         PS::CodedLog<RC::LogLevel::Error>(PS::Diagnostics::Id::PluginUiFailed,TEXT("Plugin {}: UI initialization rejected.\n"),PS::ToWideSafe(plugin.Manifest.Id));}
 }catch(...){m_state->Messages.push_back(plugin.Manifest.Id+": UI initialization threw an exception");
     PS::CodedLog<RC::LogLevel::Error>(PS::Diagnostics::Id::PluginUiFailed,TEXT("Plugin {}: UI initialization threw an exception.\n"),PS::ToWideSafe(plugin.Manifest.Id));}}
+void PluginHost::OnLuaStart(const wchar_t* modName,void* rootLua,void* mainLua){
+    if(!m_state||!modName||!rootLua||!mainLua)return;
+    for(auto& plugin:m_state->LoadedPlugins)if(plugin.LuaStart)try{plugin.LuaStart(plugin.Instance,modName,rootLua,mainLua);}
+    catch(...){m_state->Messages.push_back(plugin.Manifest.Id+": Lua start threw an exception");
+        HostLog(RS_LOG_WARNING,plugin.Manifest.Id.c_str(),"Lua start threw an exception");}
+}
 void PluginHost::StartDesktop(){
     const auto root=HostServices::ModDirectory();
     if(HelpyDesktop::Enabled(root)&&std::any_of(m_state->LoadedPlugins.begin(),m_state->LoadedPlugins.end(),[](const auto& plugin){return plugin.Manifest.Id=="RuneSchema.Helpy";})){

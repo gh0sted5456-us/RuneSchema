@@ -858,8 +858,15 @@ public:
                 modName,PS::ToWideSafe(error.what()));
         }
     }
-    void on_lua_start(RC::StringViewType name,RC::LuaMadeSimple::Lua&,RC::LuaMadeSimple::Lua& main,
-            RC::LuaMadeSimple::Lua&,RC::LuaMadeSimple::Lua*) override {InstallPackageDiscovery(name,main);}
+    // Plugins see each Lua start once: UE4SS v4 also calls the deprecated overload below, which does
+    // not forward.
+    void on_lua_start(RC::StringViewType name,RC::LuaMadeSimple::Lua& lua,RC::LuaMadeSimple::Lua& main,
+            RC::LuaMadeSimple::Lua&,RC::LuaMadeSimple::Lua*) override {
+        InstallPackageDiscovery(name,main);
+        if(m_startupFailed.load(std::memory_order_acquire))return;
+        const std::wstring modName(name.begin(),name.end());
+        m_pluginHost.OnLuaStart(modName.c_str(),&lua,&main);
+    }
     // Older stock hosts call the vector overload; installation is idempotent on hosts calling both.
     void on_lua_start(RC::StringViewType name,RC::LuaMadeSimple::Lua&,RC::LuaMadeSimple::Lua& main,
             RC::LuaMadeSimple::Lua&,std::vector<RC::LuaMadeSimple::Lua*>&) override {InstallPackageDiscovery(name,main);}

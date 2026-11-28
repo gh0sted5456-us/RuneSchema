@@ -125,4 +125,10 @@ using RuneSchemaPluginInitializeFn = int32_t (RS_PLUGIN_CALL *)(const RuneSchema
 using RuneSchemaPluginShutdownFn = void (RS_PLUGIN_CALL *)(void*);
 // Optional exports: OnUiInit and OnUnrealInit.
 using RuneSchemaPluginPhaseFn = int32_t (RS_PLUGIN_CALL *)(void*);
+// Optional export RuneSchemaPlugin_OnLuaStart (game host only). RuneSchema calls it from its UE4SS
+// on_lua_start for every UE4SS Lua mod that starts, including RuneSchema's own. rootLua and mainLua
+// are that mod's RC::LuaMadeSimple::Lua root and main-thread states, valid only during the call.
+// Plugins that use them must be built against RuneSchema's pinned UE4SS SDK.
+using RuneSchemaPluginLuaStartFn = void (RS_PLUGIN_CALL *)(void* instance,const wchar_t* modName,
+    void* rootLua,void* mainLua);
 }
