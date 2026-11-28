@@ -23,6 +23,8 @@ inline std::shared_mutex Mutex;
 inline std::map<std::string,Tab> Tabs;
 // One pending route requested by an owned plugin event; the window takes it on its next frame.
 inline std::string PendingRoute;
+// Host service: {"Route":"<owner>.route"} opens one of the caller's own routes and brings Helpy forward.
+inline constexpr auto OpenService = "helpy.open";
 inline bool Label(const char* text,size_t limit,bool empty=false) {
     if(!text)return false;
     size_t n=0;for(;n<=limit&&text[n];++n)if(static_cast<unsigned char>(text[n])<32||text[n]=='#')return false;

@@ -66,6 +66,14 @@ int main(int argc,char** argv){
         Check(window.contains("OwnsWindow(foreground),HelpyCompanionSurface::Opaque()?1.f:HelpyImGuiTheme::Current.overlayOpacity"),"A companion workspace shows at full overlay opacity");
         Check(companion.contains("inline bool Opaque(){return !ActiveRoute.empty()&&Active&&Active->Route()==ActiveRoute;}"),"Full opacity only while that companion's route is open");
         Check(At(companion,"if(View&&Completed&&!Shown&&Page&&LONG(Page->Width)==wantWidth&&LONG(Page->Height)==wantHeight)Shown=true;")<At(companion,"if(View&&Completed&&Shown){const auto at="),"The first companion picture waits for the requested size");
-        std::cout<<"Helpy web pane contract passed: modes, capture, drag follow, top navigation, browser lifecycle, companion opacity.\n";return 0;
+        // Companions stay inside Helpy: a new Helpy device gets a new session (with its GPU), a bound companion that
+        // sends no picture is asked again, and a plugin's app can ask Helpy to open its own route.
+        Check(companion.contains("if(Owner!=route||!Session||Base!=Current.Device)Create(route);"),"A new Helpy device gets a new companion session");
+        Check(companion.contains("if(Bound&&!Completed&&now-BoundAt>3000){")&&companion.contains("if(Binds>=4)throw"),"A silent companion is bound again, a bounded number of times");
+        Check(companion.contains("--helpy-host \"+std::to_wstring(GetCurrentProcessId())"),"Helpy tells the companion its process for open requests");
+        const auto desktop=Read(root/"helpy/source/src/HelpyDesktopMain.cpp");
+        Check(desktop.contains("std::string_view(service)==PS::HelpyPluginNavigation::OpenService")&&desktop.contains("PS::HelpyPluginNavigation::RequestOpen(caller,request[\"Route\"].get<std::string>())")
+            &&desktop.contains("||std::string_view(name)==PS::HelpyPluginNavigation::OpenService)return RS_PLUGIN_DUPLICATE;"),"helpy.open opens only the caller's own route and can't be registered by a plugin");
+        std::cout<<"Helpy web pane contract passed: modes, capture, drag follow, top navigation, browser lifecycle, companion opacity and hosting.\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}
 }

@@ -23,7 +23,8 @@ class Surface {
     std::array<ComPtr<ID3D11Texture2D>,3> Pictures;
     ComPtr<ID3D11Texture2D> Copy;ComPtr<ID3D11ShaderResourceView> View;
     ComPtr<ID3D11Fence> Ready,Done;
-    std::string Nonce,FrameNonce,Owner,Status;uint32_t AppPid{};uint64_t Completed{},Started{},LastBind{},FrameAt{};
+    std::string Nonce,FrameNonce,Owner,Status;uint32_t AppPid{};uint64_t Completed{},Started{},LastBind{},FrameAt{},BoundAt{};
+    ID3D11Device* Base{};int Binds=0;   // the Helpy device the session was made for, and binds sent for it
     bool Launched=false,Bound=false,Shown=false;std::array<bool,256> Keys{};std::array<bool,5> Buttons{};
     void CloseFrame() {
         if(Page){InterlockedExchange(&Page->Visible,0);InterlockedExchange(&Page->Bound,0);UnmapViewOfFile(Page);Page=nullptr;}
@@ -33,10 +34,10 @@ class Surface {
     }
     void Reset() {
         CloseFrame();if(Session){InterlockedExchange(&Session->Visible,0);UnmapViewOfFile(Session);Session=nullptr;}
-        if(Mapping){CloseHandle(Mapping);Mapping=nullptr;}Device.Reset();Context.Reset();Owner.clear();Nonce.clear();Status.clear();Launched=Bound=Shown=false;
+        if(Mapping){CloseHandle(Mapping);Mapping=nullptr;}Device.Reset();Context.Reset();Owner.clear();Nonce.clear();Status.clear();Launched=Bound=Shown=false;Base=nullptr;Binds=0;BoundAt=0;
     }
     void Create(const std::string& route) {
-        Reset();Owner=route;Started=FrameAt=GetTickCount64();
+        Reset();Owner=route;Base=Current.Device;Started=FrameAt=GetTickCount64();
         unsigned char random[16]{};if(BCryptGenRandom(nullptr,random,sizeof(random),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)throw std::runtime_error("Cannot create companion session");
         constexpr char hex[]="0123456789abcdef";for(auto byte:random){Nonce+=hex[byte>>4];Nonce+=hex[byte&15];}
         HudGpu::Need(Current.Device->QueryInterface(IID_PPV_ARGS(&Device)),"Companion sharing requires Direct3D 11.4");HudGpu::Need(Current.Context->QueryInterface(IID_PPV_ARGS(&Context)),"Companion context sharing unavailable");
@@ -82,7 +83,9 @@ public:
     const std::string& Route()const{return Owner;}
     int32_t Draw(const std::string& route,const RuneSchemaCompanionV1& app) {
         if(!Current.Window||!Current.Device||!Current.Context)return RS_PLUGIN_FAILED;
-        if(Owner!=route||!Session)Create(route);
+        // A new Helpy device (the in-game overlay moves Helpy to the game's GPU) needs a new session: the old one
+        // names the old adapter, and the companion must draw on the GPU Helpy reads from.
+        if(Owner!=route||!Session||Base!=Current.Device)Create(route);
         if(HudFrames::Read(Session->ReturnRequested)){Reset();Current.ReturnHome=true;return RS_PLUGIN_OK;}
         const auto size=ImGui::GetContentRegionAvail();const LONG wantWidth=std::clamp(LONG(size.x),160L,LONG(HudFrames::MaxWidth)),wantHeight=std::clamp(LONG(size.y),120L,LONG(HudFrames::MaxHeight));
         InterlockedExchange(&Session->RequestedWidth,wantWidth);InterlockedExchange(&Session->RequestedHeight,wantHeight);InterlockedExchange(&Session->Visible,1);InterlockedExchange64(&Session->HostHeartbeat,LONG64(GetTickCount64()));
@@ -99,8 +102,14 @@ public:
         if(View&&Completed&&Shown){const auto at=ImGui::GetCursorScreenPos();ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(View.Get())),size);Input(at,size);return RS_PLUGIN_OK;}
         if(!Bound&&now-LastBind>=250){LastBind=now;const auto window=FindWindowW(app.WindowClass,app.WindowTitle);
             if(window){Wire::BindRequest request;request.HostPid=GetCurrentProcessId();strcpy_s(request.Nonce,Nonce.c_str());COPYDATASTRUCT data{Wire::BindMessage,sizeof(request),&request};DWORD_PTR result{};
-                if(!SendMessageTimeoutW(window,WM_COPYDATA,reinterpret_cast<WPARAM>(Current.Window),reinterpret_cast<LPARAM>(&data),SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&result)||!result)throw std::runtime_error("The companion needs a matching build with Helpy workspace support");Bound=true;}
-            else if(!Launched){if(!std::filesystem::is_regular_file(app.Executable))throw std::runtime_error("Grand Exchange companion is missing; repair this plugin");const auto result=ShellExecuteW(Current.Window,L"open",app.Executable,L"--no-handoff --helpy-workspace",std::filesystem::path(app.Executable).parent_path().c_str(),SW_HIDE);if(reinterpret_cast<INT_PTR>(result)<=32)throw std::runtime_error("Cannot start Grand Exchange");Launched=true;}}
+                if(!SendMessageTimeoutW(window,WM_COPYDATA,reinterpret_cast<WPARAM>(Current.Window),reinterpret_cast<LPARAM>(&data),SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&result)||!result)throw std::runtime_error("The companion needs a matching build with Helpy workspace support");Bound=true;BoundAt=now;++Binds;}
+            else if(!Launched){if(!std::filesystem::is_regular_file(app.Executable))throw std::runtime_error("Grand Exchange companion is missing; repair this plugin");const auto arguments=L"--no-handoff --helpy-workspace --helpy-host "+std::to_wstring(GetCurrentProcessId());
+                const auto result=ShellExecuteW(Current.Window,L"open",app.Executable,arguments.c_str(),std::filesystem::path(app.Executable).parent_path().c_str(),SW_HIDE);if(reinterpret_cast<INT_PTR>(result)<=32)throw std::runtime_error("Cannot start Grand Exchange");Launched=true;}}
+        // A bound companion that sends no picture failed to attach (for example while changing GPU): ask again.
+        if(Bound&&!Completed&&now-BoundAt>3000){
+            if(Binds>=4)throw std::runtime_error("Grand Exchange didn't open inside Helpy. Update Grand Exchange, then return to Helpy and reopen it.");
+            Bound=false;LastBind=0;
+        }
         ImGui::TextWrapped("Opening Grand Exchange...");return RS_PLUGIN_BUFFER_TOO_SMALL;
     }
 };

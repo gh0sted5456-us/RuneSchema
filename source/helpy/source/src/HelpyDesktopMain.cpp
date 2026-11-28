@@ -77,7 +77,7 @@ void Deliver(const Json& reply){
 int32_t RS_PLUGIN_CALL Capability(const char* plugin,const char* name){return plugin&&name&&PS::PluginCatalog::Token(name)&&(std::string_view(plugin)=="RuneSchema.Helpy"||FrontendPlugins.CanRegister(plugin))?RS_PLUGIN_OK:RS_PLUGIN_INVALID_ARGUMENT;}
 int32_t RS_PLUGIN_CALL Register(const char* plugin,const char* name,RuneSchemaServiceFn callback,void* context){
     if(!plugin||(std::string_view(plugin)!="RuneSchema.Helpy"&&!FrontendPlugins.CanRegister(plugin))||!name||!PS::PluginCatalog::Token(name)||!callback)return RS_PLUGIN_INVALID_ARGUMENT;
-    if(std::string_view(name)=="helpy.host"||std::string_view(name)=="runeschema.tools"||std::string_view(name)==PS::HelpyPluginNotices::Service)return RS_PLUGIN_DUPLICATE;
+    if(std::string_view(name)=="helpy.host"||std::string_view(name)=="runeschema.tools"||std::string_view(name)==PS::HelpyPluginNotices::Service||std::string_view(name)==PS::HelpyPluginNavigation::OpenService)return RS_PLUGIN_DUPLICATE;
     if(!PS::PluginEvents::ServiceNameAllowed(plugin,name))return RS_PLUGIN_INVALID_ARGUMENT;
     std::lock_guard lock(ServicesMutex);return Services.emplace(name,Service{callback,context,plugin}).second?RS_PLUGIN_OK:RS_PLUGIN_DUPLICATE;
 }
@@ -104,6 +104,17 @@ int32_t RS_PLUGIN_CALL Call(const char* caller,const char* service,const char* i
             try{if(!PS::HelpyPluginNotices::Pending().Accept(caller,input,GetTickCount64())){*size=0;return RS_PLUGIN_FAILED;}}
             catch(...){*size=0;return RS_PLUGIN_INVALID_ARGUMENT;}
             std::memcpy(response,queued.c_str(),*size);return RS_PLUGIN_OK;
+        }
+        // helpy.open: a frontend plugin asks Helpy to show one of its own workspace routes, so its app opens
+        // inside Helpy (and its in-game overlay) instead of as a separate desktop window. Opening authorizes nothing.
+        if(std::string_view(service)==PS::HelpyPluginNavigation::OpenService){
+            if(std::string_view(caller)=="RuneSchema.Helpy")return RS_PLUGIN_INVALID_ARGUMENT;
+            const auto request=Json::parse(input);
+            if(!request.is_object()||!request.contains("Route")||!request["Route"].is_string())return RS_PLUGIN_INVALID_ARGUMENT;
+            const auto opened=PS::HelpyPluginNavigation::RequestOpen(caller,request["Route"].get<std::string>());
+            if(opened!=RS_PLUGIN_OK)return opened;
+            if(const auto activate=ActivateEvent.load())SetEvent(activate);
+            return Reply({{"Opened",true}},response,capacity,size);
         }
         if(std::string_view(service)!="runeschema.tools"){
             Service local;bool here=false;{std::lock_guard lock(ServicesMutex);const auto found=Services.find(service);if(found!=Services.end()){local=found->second;here=true;}}
