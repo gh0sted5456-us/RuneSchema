@@ -535,9 +535,11 @@ namespace DragonWilds {
         append('R', snapshot.Recipes);
         append('Q', snapshot.Quests);
         append('J', snapshot.Journals);
+        append('S', snapshot.Skills);
         for(const auto& [key,binding]:snapshot.Bindings)result+=key+"="+binding.Asset+"|"+binding.Class+"|"+binding.Owner+";";
         result += snapshot.QuestsComplete ? "Q1" : "Q0";
         result += snapshot.JournalsComplete ? "J1" : "J0";
+        result += snapshot.SkillsComplete ? "S1" : "S0";
         return result;
     }
 
@@ -1427,6 +1429,7 @@ namespace DragonWilds {
                 PrepareDeclaredSkill(skill);
             }catch(const std::exception& error){
                 PS::RegistryEnrollment::RecordDeclaration(skill.Owner,skill.Source,"Skills: "+std::string(error.what()));
+                PS::RegistryEnrollment::Reject("skills:"+skill.Owner+":"+skill.Path,error.what(),PS::RegistryEnrollment::IdentityKind::Skill);
                 if(m_registryStatusReported.insert(reportKey+":rejected").second)PS::Log<LogLevel::Warning>(STR("[SKILLS][REJECTED] owner='{}' skill='{}': {}; other skills continue.\n"),PS::ToWideSafe(skill.Owner),PS::ToWideSafe(skill.Path),PS::ToWideSafe(error.what()));
                 continue;
             }
@@ -1700,6 +1703,18 @@ namespace DragonWilds {
                 }
             }
         }
+        // Saved skills are keyed by PersistenceID. Read the live SkillSubsystem after skill enrollment above.
+        if(auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.Subsystem))){
+            TArray<UObject*> skillSubsystems;UECustom::UObjectGlobals::GetObjectsOfClass(skillClass,skillSubsystems,true);
+            for(auto* skillSubsystem:skillSubsystems){
+                if(!skillSubsystem||skillSubsystem->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
+                auto* skillMap=CastField<FMapProperty>(PropertyHelper::GetPropertyByName(skillSubsystem->GetClassPrivate(),TEXT("PersistenceIDToDataMap")));
+                if(!skillMap||!CastField<FStrProperty>(skillMap->GetKeyProp()))continue;
+                UECustom::FScriptMapHelper view(skillMap,skillMap->ContainerPtrToValuePtr<void>(skillSubsystem));
+                view.ForEachPair([&](void* keyPtr,void*){auto* key=static_cast<FString*>(keyPtr);if(key&&key->GetCharArray().Num()>1)snapshot.Skills.insert(RC::to_string(RC::StringType(**key)));});
+                snapshot.SkillsComplete=!snapshot.Skills.empty();
+            }
+        }
         if (snapshot.AnyCleanable())
         {
             // Never prune from the first apparently complete view. A second
@@ -1735,9 +1750,9 @@ namespace DragonWilds {
                 m_registrySummaryReported = true;
                 const auto published=PS::SaveCleanup::ReadRegistry();
                 if(published&&published->AnyCleanable())PS::Log<LogLevel::Normal>(STR(
-                    "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
+                    "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}, skills={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
                     snapshot.Items.size(), snapshot.Recipes.size(),
-                    snapshot.Quests.size(), snapshot.Journals.size());
+                    snapshot.Quests.size(), snapshot.Journals.size(), snapshot.Skills.size());
                 else PS::Log<LogLevel::Warning>(STR("[REGISTRY][PERSISTENCE-PRUNER][DEFERRED] Registry enrollment is not certified; automatic character pruning remains disabled. Non-blocking: native loading continues; individually verified content remains eligible for its own runtime checks.\n"));
             }
         }

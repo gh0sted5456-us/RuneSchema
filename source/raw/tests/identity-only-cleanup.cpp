@@ -144,6 +144,29 @@ int main()
         if(independent.Save["GameProgress"]["Inventory"].contains("1")||independent.Save["GameProgress"]["QuestProgress"]!="unsupported"
             ||independent.Save["GameProgress"]["Progress"]["RecipesNew"]!="unsupported"||independent.Save["GameProgress"]["Progress"]["RecipesUnlocked"]!=Json::array({"recipe0"}))
             throw std::runtime_error("Malformed section rolled back another verified cleanup");
+        // Saved skills: an Id with no registered SkillData (a removed skill mod) blocks the native load, so it is dropped,
+        // but only from a certified skill registry; its XP stays in the removal row.
+        auto skillRegistry=registry;for(int i=0;i<12;++i)skillRegistry.Skills.insert("skill"+std::to_string(i));skillRegistry.SkillsComplete=true;
+        auto withSkills=source;withSkills["GameProgress"]["Skills"]={{"Skills",Json::array({{{"Id","skill0"},{"Xp",2699}},{{"Id","JOeGVO8aVUaGeZK7DwsDMA"},{"Xp",40}},{{"Id","skill1"},{"Xp",0}},"opaque"})}};
+        const auto skills=PlanAvailable(withSkills,skillRegistry);
+        const auto& keptSkills=skills.Save["GameProgress"]["Skills"]["Skills"];
+        if(keptSkills.size()!=3||keptSkills[0]["Id"]!="skill0"||keptSkills[0]["Xp"]!=2699||keptSkills[1]["Id"]!="skill1"||keptSkills[2]!="opaque")
+            throw std::runtime_error("Unregistered skill cleanup removed the wrong entries");
+        bool recorded=false;for(const auto& row:skills.Removed)if(row["Kind"]=="Skill"&&row["Id"]=="JOeGVO8aVUaGeZK7DwsDMA"&&row["Xp"]==40)recorded=true;
+        if(!recorded)throw std::runtime_error("Removed skill row lost its Id or XP");
+        if(PlanAvailable(skills.Save,skillRegistry).Save!=skills.Save)throw std::runtime_error("Skill cleanup is not idempotent");
+        const auto unchanged=[&](const RegistrySnapshot& snapshot,const char* why){
+            const auto result=PlanAvailable(withSkills,snapshot);
+            if(result.Save["GameProgress"]["Skills"]!=withSkills["GameProgress"]["Skills"])throw std::runtime_error(why);
+        };
+        auto uncertified=skillRegistry;uncertified.SkillsComplete=false;unchanged(uncertified,"Uncertified skill registry removed saved skills");
+        auto partialSkills=skillRegistry;partialSkills.Skills.erase("skill11");unchanged(partialSkills,"A skill registry under the native 12 removed saved skills");
+        PS::RegistryEnrollment::Reject("skills:Mod:/Mod/SKILL_X.SKILL_X","did not enroll",PS::RegistryEnrollment::IdentityKind::Skill);
+        unchanged(skillRegistry,"A failed skill declaration still allowed skill cleanup");
+        PS::RegistryEnrollment::Reset();
+        PS::RegistryEnrollment::Await("skills:pending",PS::RegistryEnrollment::IdentityKind::Skill,"JOeGVO8aVUaGeZK7DwsDMA");
+        unchanged(skillRegistry,"A pending skill declaration was removed");
+        PS::RegistryEnrollment::Reset();
         auto itemOnly=registry;itemOnly.RecipesComplete=false;itemOnly.QuestsComplete=false;
         if(!itemOnly.AnyCleanable()||PlanAvailable(source,itemOnly).Save["GameProgress"]["Inventory"].contains("1"))
             throw std::runtime_error("Incomplete unrelated registry remained a global cleanup barrier");

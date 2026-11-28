@@ -283,7 +283,22 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
         for(const auto& key:keys)if(game[section].contains(key))run(section,{{section,{{key,game[section][key]}}}},key);
     }
     if(game.contains("QuestProgress"))run("QuestProgress",{{"QuestProgress",game["QuestProgress"]}});
-    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"}})
+    // The game refuses a whole character when a saved skill Id has no registered SkillData (for example a removed
+    // skill mod). Drop only those entries, and only from a certified skill registry; the row keeps the XP for the log.
+    if(game.contains("Skills")){
+        const auto& section=game["Skills"];
+        if(!section.is_object()||!section.contains("Skills")||!section["Skills"].is_array())result.Skipped.push_back({{"Section","Skills"},{"Reason","Unsupported section layout; retained"}});
+        else if(registry.CanClean(RegistryEnrollment::IdentityKind::Skill)){
+            Json kept=Json::array();
+            for(const auto& entry:section["Skills"]){
+                const auto id=entry.is_object()&&entry.contains("Id")&&entry["Id"].is_string()?entry["Id"].get<std::string>():std::string{};
+                if(id.empty()||registry.Skills.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Skill,id)){kept.push_back(entry);continue;}
+                result.Removed.push_back({{"Kind","Skill"},{"Id",id},{"Xp",entry.contains("Xp")?entry["Xp"]:Json(nullptr)},{"Mod","Registry-unknown (owner unavailable)"}});
+            }
+            if(kept.size()!=section["Skills"].size())result.Save["GameProgress"]["Skills"]["Skills"]=std::move(kept);
+        }
+    }
+    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"}})
         if(!registry.CanClean(kind))result.Skipped.push_back({{"Section",name},{"Reason","Applicable registry is incomplete; other sections continue"}});
     return result;
 }

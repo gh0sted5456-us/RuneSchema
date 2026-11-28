@@ -156,9 +156,20 @@ logs, a few seconds after the main menu:
 Hosts and clients need the same mods so each skill has the same network ID.
 Awards happen on the host; clients receive the updated records.
 
-If the mod is removed, saves still hold XP under its `PersistenceID`, and the
-game no longer has that skill. Clean or keep that save data with your save
-tool of choice.
+If a skill is no longer registered (its mod was removed, disabled or failed
+to load), the game refuses to load any character whose save still lists that
+skill's `PersistenceID`. RuneSchema prevents this. Before a character loads, it
+drops saved skill entries with no registered skill, and logs each one with its
+XP under `[PERSISTENCE-PRUNER]`.
+
+It does this only when the skill registry is certified:
+
+- SkillSubsystem was read completely, with at least the game's 12 skills;
+- no declared skill failed to enroll this session;
+- the skill is not still pending.
+
+Otherwise the entries are left alone. A save tool such as J4SSaves can keep
+the dropped XP so it returns with the skill.
 
 ## Limits
 

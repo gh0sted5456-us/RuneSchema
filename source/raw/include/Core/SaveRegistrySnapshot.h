@@ -10,8 +10,8 @@ namespace PS::SaveCleanup {
 struct RegistrySnapshot {
     struct Binding {std::string Asset,Class,Owner;bool operator==(const Binding&)const=default;};
     std::map<std::string,Binding> Bindings; // Exact live kind:ID -> asset/class/provider; recovery only, never pruning authority.
-    std::unordered_set<std::string> Items,Recipes,Quests,Journals;
-    bool QuestsComplete=false,JournalsComplete=false;
+    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills;
+    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false;
     bool ItemsComplete=true,RecipesComplete=true;
     std::optional<int64_t> QuestCompletedState;
     bool Ready()const{return RegistryEnrollment::Healthy()&&ItemsComplete&&RecipesComplete&&Items.size()>=500 && Recipes.size()>=300;}
@@ -20,9 +20,11 @@ struct RegistrySnapshot {
         switch(kind){case RegistryEnrollment::IdentityKind::Item:return ItemsComplete&&Items.size()>=500;
         case RegistryEnrollment::IdentityKind::Recipe:return RecipesComplete&&Recipes.size()>=300;
         case RegistryEnrollment::IdentityKind::Quest:return QuestsComplete&&QuestCompletedState.has_value();
-        case RegistryEnrollment::IdentityKind::Journal:return JournalsComplete;}return false;
+        case RegistryEnrollment::IdentityKind::Journal:return JournalsComplete;
+        // The game registers 12 skills; fewer means SkillSubsystem was not read completely.
+        case RegistryEnrollment::IdentityKind::Skill:return SkillsComplete&&Skills.size()>=12;}return false;
     }
-    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal);}
+    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill);}
 };
 inline std::mutex RegistryMutex;
 inline std::shared_ptr<const RegistrySnapshot> CurrentRegistry;
@@ -41,7 +43,7 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
     if(!CurrentRegistry||id.empty()||id.size()>1024)return false;
     try{
         auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
-        auto& ids=kind==VerifiedKind::Item?next->Items:kind==VerifiedKind::Recipe?next->Recipes:kind==VerifiedKind::Quest?next->Quests:next->Journals;
+        auto& ids=kind==VerifiedKind::Item?next->Items:kind==VerifiedKind::Recipe?next->Recipes:kind==VerifiedKind::Quest?next->Quests:kind==VerifiedKind::Skill?next->Skills:next->Journals;
         if(!ids.insert(id).second)return true;
         CurrentRegistry=std::move(next);return true;
     }catch(...){CurrentRegistry.reset();return false;} // Fail closed for deletion, never fail a committed native registration.
