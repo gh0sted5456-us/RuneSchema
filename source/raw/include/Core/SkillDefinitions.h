@@ -119,8 +119,8 @@ inline XPSource ParseSource(const nlohmann::json& body, const std::string& where
 // Parses one skills document. Every skill path must be the mod's own cooked asset.
 inline std::vector<Skill> Parse(const nlohmann::json& document, const std::string& owner, const std::string& source) {
     if (!document.is_object()) throw std::runtime_error("A skills document must be an object with a \"Skills\" map");
-    Detail::Keys(document, {"Skills", "Perks"}, "Skills document");
-    if (document.contains("Perks") && !document.contains("Skills")) return {};
+    Detail::Keys(document, {"Skills", "Perks", "SpellXP"}, "Skills document");
+    if ((document.contains("Perks") || document.contains("SpellXP")) && !document.contains("Skills")) return {};
     if (!document.contains("Skills") || !document["Skills"].is_object())
         throw std::runtime_error("A skills document needs a \"Skills\" object keyed by cooked SkillData path");
     const auto& skills = document["Skills"];
@@ -310,6 +310,80 @@ inline std::vector<Perk> ParsePerks(const nlohmann::json& document, const std::s
     }
     return result;
 }
+
+// "SpellXP": [ { "Id": "shadow-spells",
+//                "WhileEquipped": ["/<Mod>/Items/ITEM_X.ITEM_X"],              // the mod's own cooked items; any one worn
+//                "XPEvent": { "DataTable": "/<Mod>/Data/DT_X.DT_X", "RowName": "SpellDamage" } } ]
+// While a player wears one of the items, their spell-damage XP uses the mod's cooked XP-event row instead of the
+// game's, so the row decides which skill earns it. The game's own row comes back when none is worn.
+struct SpellXPRule {
+    std::string Owner, Source, Id;
+    std::vector<std::string> WhileEquipped;
+    std::string DataTable, RowName;
+};
+inline constexpr std::size_t MaxSpellXPRules = 32;
+inline constexpr std::size_t MaxEquippedPerRule = 16;
+
+inline std::vector<SpellXPRule> ParseSpellXP(const nlohmann::json& document, const std::string& owner, const std::string& source) {
+    std::vector<SpellXPRule> result;
+    if (!document.is_object() || !document.contains("SpellXP")) return result;
+    const auto& rules = document["SpellXP"];
+    if (!rules.is_array() || rules.empty() || rules.size() > MaxSpellXPRules) throw std::runtime_error("\"SpellXP\" must be an array of 1 to 32 rules");
+    std::set<std::string> ids;
+    for (std::size_t i = 0; i < rules.size(); ++i) {
+        const auto where = "SpellXP[" + std::to_string(i) + "]";
+        const auto& body = rules[i];
+        if (!body.is_object()) throw std::runtime_error(where + " must be an object");
+        Detail::Keys(body, {"Id", "WhileEquipped", "XPEvent"}, where);
+        SpellXPRule rule{owner, source};
+        if (!body.contains("Id") || !body["Id"].is_string() || !Detail::Token(body["Id"].get<std::string>()))
+            throw std::runtime_error(where + ": Id must be 1-96 letters, digits, '_' or '-'");
+        rule.Id = body["Id"].get<std::string>();
+        if (!ids.insert(rule.Id).second) throw std::runtime_error(where + ": duplicate Id '" + rule.Id + "'");
+        const auto label = "SpellXP '" + rule.Id + "'";
+        const auto owned = [&](const nlohmann::json& value, const std::string& field) {
+            if (!value.is_string() || !CookedPakRegistryManifest::Detail::OwnedObjectPath(value.get<std::string>(), owner))
+                throw std::runtime_error(label + ": " + field + " must be a full cooked object path owned by this mod (/" + owner + "/.../Asset.Asset)");
+            return value.get<std::string>();
+        };
+        const auto& items = body.contains("WhileEquipped") ? body["WhileEquipped"] : nlohmann::json();
+        if (!items.is_array() || items.empty() || items.size() > MaxEquippedPerRule)
+            throw std::runtime_error(label + ": WhileEquipped must be an array of 1 to 16 cooked item paths");
+        std::set<std::string> seen;
+        for (const auto& item : items) {
+            auto path = owned(item, "WhileEquipped");
+            if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(path)).second) throw std::runtime_error(label + ": WhileEquipped lists " + path + " twice");
+            rule.WhileEquipped.push_back(std::move(path));
+        }
+        const auto& event = body.contains("XPEvent") ? body["XPEvent"] : nlohmann::json();
+        if (!event.is_object()) throw std::runtime_error(label + ": XPEvent must be an object with DataTable and RowName");
+        Detail::Keys(event, {"DataTable", "RowName"}, label + " XPEvent");
+        rule.DataTable = owned(event.contains("DataTable") ? event["DataTable"] : nlohmann::json(), "XPEvent.DataTable");
+        if (!event.contains("RowName") || !event["RowName"].is_string() || !Detail::Identity(event["RowName"].get<std::string>()))
+            throw std::runtime_error(label + ": XPEvent.RowName must be a row name of 1-128 visible characters");
+        rule.RowName = event["RowName"].get<std::string>();
+        result.push_back(std::move(rule));
+    }
+    return result;
+}
+
+class SpellXPRegistry {
+public:
+    static SpellXPRegistry& Get() { static SpellXPRegistry value; return value; }
+    void Add(const std::vector<SpellXPRule>& rules) {
+        std::lock_guard lock(m_mutex);
+        std::set<std::string> keys;
+        for (const auto& existing : m_rules) keys.insert(existing.Owner + "|" + existing.Id);
+        for (const auto& rule : rules)
+            if (!keys.insert(rule.Owner + "|" + rule.Id).second) throw std::runtime_error("SpellXP rule '" + rule.Id + "' is already declared by " + rule.Owner);
+        m_rules.insert(m_rules.end(), rules.begin(), rules.end());
+    }
+    std::vector<SpellXPRule> Snapshot() const { std::lock_guard lock(m_mutex); return m_rules; }
+    void Clear() { std::lock_guard lock(m_mutex); m_rules.clear(); }
+private:
+    mutable std::mutex m_mutex;
+    std::vector<SpellXPRule> m_rules;
+};
 
 class PerkRegistry {
 public:

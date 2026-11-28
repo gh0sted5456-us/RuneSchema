@@ -22,6 +22,7 @@
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Helpers/String.hpp"
 #include <chrono>
+#include <cstring>
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -82,6 +83,9 @@ UObject* ResolveController(UObject* subject) {
     return nullptr;
 }
 
+// Each spell cast passes through here on the host before its damage awards XP.
+constexpr const char* SpellCastEvent = "/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting";
+
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 } // namespace
 
@@ -117,9 +121,11 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_route);
     PS::ProcessEventDispatch::Remove(m_watchRoute);
     PS::ProcessEventDispatch::Remove(m_indexRoute);
+    PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
     PS::SkillDefinitions::Registry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
+    PS::SkillDefinitions::SpellXPRegistry::Get().Clear();
 }
 
 // Skills must be declared before the data registrar enrolls them at GameInstance startup.
@@ -138,13 +144,15 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
             const auto source = to_string(relative.generic_wstring());
             const auto skills = PS::SkillDefinitions::Parse(data, mod, source);
             const auto perks = PS::SkillDefinitions::ParsePerks(data, mod, source);
+            const auto spellRules = PS::SkillDefinitions::ParseSpellXP(data, mod, source);
             PS::SkillDefinitions::Registry::Get().Add(skills);
             PS::SkillDefinitions::PerkRegistry::Get().Add(perks);
+            PS::SkillDefinitions::SpellXPRegistry::Get().Add(spellRules);
             std::size_t sources = 0, triggers = 0;
             for (const auto& skill : skills) sources += skill.XPSources.size();
             for (const auto& perk : perks) triggers += perk.Triggers.size();
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} xp_sources={} perks={} perk_triggers={}; skills enroll at startup through the data registrar.\n"),
-                owner, relative.generic_wstring(), skills.size(), sources, perks.size(), triggers);
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
+                owner, relative.generic_wstring(), skills.size(), sources, perks.size(), triggers, spellRules.size());
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(STR("[SKILLS][REJECTED] owner='{}' file='{}': {}. No skill from this file is declared.\n"),
                 owner, relative.generic_wstring(), PS::ToWideSafe(error.what()));
@@ -161,6 +169,15 @@ void DragonWildsSkillLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
 
 void DragonWildsSkillLoader::InstallXPSources() {
     if (m_route) return;
+    m_spellRules = PS::SkillDefinitions::SpellXPRegistry::Get().Snapshot();
+    if (!m_spellRules.empty()) {
+        m_spellRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("Multicast_SendPayloadForSpellCasting"), FNAME_Add)},
+            "RuneSchemaSpellXP", [this](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void*) {
+                if (!function || to_string(function->GetPathName()) != SpellCastEvent) return;
+                ApplySpellXP(source);
+            });
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SPELL-XP] {} rule(s) switch spell-damage XP by equipped item at each spell cast.\n"), m_spellRules.size());
+    }
     if (!PS::SkillDefinitions::PerkRegistry::Get().Snapshot().empty() || !PS::SkillDefinitions::Registry::Get().Snapshot().empty())
         m_indexRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("HandlePossessedPawnChanged"), FNAME_Add)},
             "RuneSchemaSkillPerkIndex", [this](Hook::TCallbackIterationData<void>&, UObject*, UFunction* function, void*) {
@@ -636,6 +653,79 @@ void DragonWildsSkillLoader::DumpPerkLayout(const std::string& reason) {
             try { result = CallGetter(components.front(), function, skill); } catch (const std::exception& error) { result = std::string("failed: ") + error.what(); }
             Line(to_string(function->GetName()) + "(" + Short(skill) + ") -> " + result);
         }
+    }
+}
+
+void DragonWildsSkillLoader::ApplySpellXP(UObject* magic) {
+    if (!magic) return;
+    const auto label = std::string("SpellXP");
+    try {
+        auto* controller = ResolveController(magic);
+        if (!controller) return;
+        PS::EquipmentDelivery::Call authority(controller, L"/Script/Engine.Actor:HasAuthority", 1); authority.Invoke();
+        if (!authority.Bool()) return; // XP is decided on the host.
+        auto* handle = CastField<FStructProperty>(magic->GetClassPrivate()->GetPropertyByNameInChain(STR("SpellDamageXpEvent")));
+        auto* tableField = handle && handle->GetStruct() ? CastField<FObjectPropertyBase>(handle->GetStruct()->FindProperty(FName(STR("DataTable"), FNAME_Find))) : nullptr;
+        auto* rowField = handle && handle->GetStruct() ? CastField<FNameProperty>(handle->GetStruct()->FindProperty(FName(STR("RowName"), FNAME_Find))) : nullptr;
+        if (!tableField || !rowField) throw std::runtime_error("PlayerMagicComponent.SpellDamageXpEvent changed");
+        auto* value = handle->ContainerPtrToValuePtr<void>(magic);
+        auto* currentTable = tableField->GetObjectPropertyValue(tableField->ContainerPtrToValuePtr<void>(value));
+        auto& currentRow = *rowField->ContainerPtrToValuePtr<FName>(value);
+        const auto original = m_spellOriginals.try_emplace(magic, XPEventHandle{currentTable, currentRow}).first->second;
+
+        // Worn item paths, folded for comparison.
+        std::set<std::string> worn;
+        auto* loadout = PS::EquipmentDelivery::Owned(controller, STR("LoadoutComponent"), STR("/Script/Dominion.LoadoutComponent"));
+        for (auto* item : PS::EquipmentDelivery::Slots(loadout))
+            if (item) if (auto* data = PS::EquipmentDelivery::Data(item)) worn.insert(PS::CookedPakRegistryManifest::Detail::Fold(to_string(data->GetPathName())));
+
+        const PS::SkillDefinitions::SpellXPRule* chosen = nullptr;
+        std::string wornItem;
+        for (const auto& rule : m_spellRules) {
+            for (const auto& path : rule.WhileEquipped)
+                if (worn.contains(PS::CookedPakRegistryManifest::Detail::Fold(path))) { chosen = &rule; wornItem = path; break; }
+            if (chosen) break;
+        }
+        UObject* table = original.Table;
+        FName row = original.Row;
+        if (chosen) {
+            const auto key = chosen->Owner + ":" + chosen->Id;
+            auto* target = ActorHelper::ResolveObject(PS::ToWideSafe(chosen->DataTable));
+            auto* tableType = FindClass(TEXT("/Script/Engine.DataTable"));
+            auto& ready = m_spellRuleReady[key];
+            if (!ready) {
+                if (!target || !tableType || !target->IsA(tableType)) throw std::runtime_error(key + ": XPEvent.DataTable " + chosen->DataTable + " is not a loaded DataTable");
+                auto* rowStruct = CastField<FObjectPropertyBase>(target->GetClassPrivate()->GetPropertyByNameInChain(STR("RowStruct")));
+                if (rowStruct && original.Table) {
+                    auto* mine = rowStruct->GetObjectPropertyValue(rowStruct->ContainerPtrToValuePtr<void>(target));
+                    auto* theirs = rowStruct->GetObjectPropertyValue(rowStruct->ContainerPtrToValuePtr<void>(original.Table));
+                    if (mine != theirs) throw std::runtime_error(key + ": XPEvent.DataTable rows are " + (mine ? to_string(mine->GetName()) : std::string("unknown")) +
+                        ", but the game's spell XP table uses " + (theirs ? to_string(theirs->GetName()) : std::string("unknown")));
+                }
+                ActorHelper::FunctionCall exists(UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__DataTableFunctionLibrary"), false),
+                    STR("/Script/Engine.DataTableFunctionLibrary:DoesDataTableRowExist"));
+                exists.Arg(STR("Table"), target).Arg(STR("RowName"), FName(PS::ToWideSafe(chosen->RowName).c_str(), FNAME_Add)).Invoke();
+                if (!exists.Result<bool>()) throw std::runtime_error(key + ": row '" + chosen->RowName + "' is not in " + chosen->DataTable);
+                ready = true;
+            }
+            table = target;
+            row = FName(PS::ToWideSafe(chosen->RowName).c_str(), FNAME_Add);
+            Report(label, false, "on:" + key, key + ": spell-damage XP uses " + chosen->DataTable + ":" + chosen->RowName + " while " + wornItem + " is worn; later switches are not logged");
+        } else if (table == currentTable && row == currentRow) {
+            return;
+        } else {
+            Report(label, false, "off", "spell-damage XP is back on the game's own row (no listed item worn); later switches are not logged");
+        }
+        if (table == currentTable && row == currentRow) return;
+        // A plain object pointer; UE4SS v4 has no SetObjectPropertyValue on UE 5.6, so write it directly after checking the field.
+        auto* hard = CastField<FObjectProperty>(tableField);
+        if (!hard || hard->GetSize() != sizeof(UObject*) || (table && hard->GetPropertyClass() && !table->IsA(hard->GetPropertyClass().Get())))
+            throw std::runtime_error("SpellDamageXpEvent.DataTable is not a plain DataTable pointer");
+        std::memcpy(tableField->ContainerPtrToValuePtr<void>(value), &table, sizeof(table));
+        if (tableField->GetObjectPropertyValue(tableField->ContainerPtrToValuePtr<void>(value)) != table) throw std::runtime_error("the XP event table could not be set");
+        currentRow = row;
+    } catch (const std::exception& error) {
+        Report(label, true, std::string("failed:") + error.what(), std::string("spell XP switch failed: ") + error.what());
     }
 }
 }

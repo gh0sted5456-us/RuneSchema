@@ -189,6 +189,40 @@ Each trigger logs its first application and each distinct failure once, under
 Casting a spell is not a trigger action. Give the perk a cooked spell module,
 or make an effect that does what the spell does.
 
+## Spell XP while an item is worn
+
+Spell damage normally earns Magic XP through one game-wide XP event. A
+`SpellXP` rule makes it earn your skill's XP instead, but only while the
+player wears one of your mod's items:
+
+```jsonc
+{
+  "SpellXP": [
+    {
+      "Id": "shadow-spells",
+      "WhileEquipped": ["/Game/Mods/Shadowmancer/Items/ITEM_ShadowHood.ITEM_ShadowHood"],
+      "XPEvent": {
+        "DataTable": "/Game/Mods/Shadowmancer/Data/DT_ShadowSpellXP.DT_ShadowSpellXP",
+        "RowName": "SpellDamage"
+      }
+    }
+  ]
+}
+```
+
+- Both the items and the table must be your mod's own cooked assets. Cook the
+  table with the same row type as the game's spell XP table
+  (`DT_XPEvents_SpellDamage`). The row decides which skill earns the XP and how much.
+- Before each spell cast, RuneSchema checks what the caster wears. With a
+  listed item on, their spell-damage XP uses your row; with none, the game's
+  own row comes back. The game then awards the XP as usual, so level-ups and
+  the Skills panel behave normally.
+- The first rule with a worn item wins. It is decided on the host.
+- The log shows `[SKILLS][SPELL-XP] N rule(s) …` at startup and, once per
+  rule, `SpellXP: <Mod>:<Id>: spell-damage XP uses … while … is worn`. A table
+  that isn't loaded, a missing row or a different row type is logged as
+  `spell XP switch failed: <reason>`, and the game's row stays in use.
+
 ## Find the function for an XP source
 
 On UE4SS v4, Lua cannot list game functions, so RuneSchema lists them itself.

@@ -956,10 +956,20 @@ inline nlohmann::json LoaderSchemas() {
         trigger["properties"]["Action"]=action;
         const json perk={{"type","object"},{"additionalProperties",false},{"properties",{
             {"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"$Comment",text}}}};
-        result["skills"]={{"type","object"},{"additionalProperties",false},{"anyOf",json::array({json{{"required",{"Skills"}}},json{{"required",{"Perks"}}}})},{"properties",{
+        const json spellXP={{"type","object"},{"additionalProperties",false},{"required",{"Id","WhileEquipped","XPEvent"}},{"properties",{
+            {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,96}$"}}},
+            {"WhileEquipped",{{"type","array"},{"minItems",1},{"maxItems",16},{"uniqueItems",true},{"items",objectPath},
+                {"description","Cooked items owned by this mod. While the player wears any one, their spell-damage XP uses XPEvent."}}},
+            {"XPEvent",{{"type","object"},{"additionalProperties",false},{"required",{"DataTable","RowName"}},{"properties",{
+                {"DataTable",objectPath},{"RowName",{{"type","string"},{"minLength",1},{"maxLength",128}}}}},
+                {"description","A row in this mod's cooked XP-event table, with the same row type as the game's spell XP table. The row decides which skill earns the XP."}}},
+            {"$Comment",text}}}};
+        result["skills"]={{"type","object"},{"additionalProperties",false},{"anyOf",json::array({json{{"required",{"Skills"}}},json{{"required",{"Perks"}}},json{{"required",{"SpellXP"}}}})},{"properties",{
             {"Skills",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",skill}}},
             {"Perks",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",perk},
                 {"description","Cooked SkillPerkData owned by this mod, keyed by full object path, with trigger rules. Triggers run only for players whose level meets the perk's PerkUnlockInfo."}}},
+            {"SpellXP",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",spellXP},
+                {"description","Spell-damage XP switches to the mod's cooked XP-event row while the player wears one of the mod's items; the game's row returns otherwise."}}},
             {"$Comment",text}}},
             {"description","Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply."}};
     }

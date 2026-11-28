@@ -56,6 +56,14 @@ private:
     PS::ProcessEventDispatch::Route m_route{};
     // Re-adds mod perks to the game's per-skill perk list before a character is possessed (see SkillPerkIndex.h).
     PS::ProcessEventDispatch::Route m_indexRoute{};
+    // SpellXP rules: before each spell cast, point the caster's spell-damage XP event at the mod's row while a listed
+    // item is worn, and back at the game's own row otherwise.
+    void ApplySpellXP(RC::Unreal::UObject* magic);
+    struct XPEventHandle { RC::Unreal::UObject* Table = nullptr; RC::Unreal::FName Row{}; };
+    std::vector<PS::SkillDefinitions::SpellXPRule> m_spellRules;
+    std::map<RC::Unreal::UObject*, XPEventHandle> m_spellOriginals;
+    std::map<std::string, bool> m_spellRuleReady; // Rule key -> its table and row resolved.
+    PS::ProcessEventDispatch::Route m_spellRoute{};
     PS::SkillDefinitions::Cooldowns m_cooldowns;
     std::set<std::string> m_reported;
 };

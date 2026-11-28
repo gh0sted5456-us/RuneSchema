@@ -155,6 +155,28 @@ int main(int argc, char** argv) {
     assert(perkRegistry.Snapshot().size() == 1);
     perkRegistry.Clear();
 
+    // SpellXP: the mod's own items and XP-event table only; a SpellXP-only document declares no skills.
+    const json spellRule = {{"Id", "shadow-spells"}, {"WhileEquipped", json::array({"/Game/Mods/RetiredSkills/Items/ITEM_Hood.ITEM_Hood"})},
+        {"XPEvent", {{"DataTable", "/Game/Mods/RetiredSkills/Data/DT_SpellXP.DT_SpellXP"}, {"RowName", "SpellDamage"}}}};
+    const json spellDocument = {{"SpellXP", json::array({spellRule})}};
+    assert(Parse(spellDocument, "RetiredSkills", "s").empty());
+    const auto spellRules = ParseSpellXP(spellDocument, "RetiredSkills", "s");
+    assert(spellRules.size() == 1 && spellRules[0].RowName == "SpellDamage" && spellRules[0].WhileEquipped.size() == 1);
+    for (const auto& [field, value] : std::vector<std::pair<std::string, json>>{
+             {"WhileEquipped", json::array({"/Game/Gameplay/Items/ITEM_Hat.ITEM_Hat"})}, {"WhileEquipped", json::array()},
+             {"WhileEquipped", json::array({"/Game/Mods/RetiredSkills/Items/ITEM_Hood.ITEM_Hood", "/Game/Mods/RetiredSkills/Items/ITEM_Hood.ITEM_Hood"})},
+             {"XPEvent", {{"DataTable", "/Game/Gameplay/Data/DT_XPEvents_SpellDamage.DT_XPEvents_SpellDamage"}, {"RowName", "SpellDamage"}}},
+             {"XPEvent", {{"DataTable", "/Game/Mods/RetiredSkills/Data/DT_SpellXP.DT_SpellXP"}}}, {"Id", "bad id"}, {"Extra", 1}}) {
+        auto bad = spellRule; bad[field] = value;
+        Rejects([&] { ParseSpellXP(json{{"SpellXP", json::array({bad})}}, "RetiredSkills", "s"); }, ("SpellXP " + field + " invalid").c_str());
+    }
+    Rejects([&] { ParseSpellXP(json{{"SpellXP", json::array({spellRule, spellRule})}}, "RetiredSkills", "s"); }, "duplicate SpellXP Id");
+    auto& spellRegistry = SpellXPRegistry::Get();
+    spellRegistry.Clear();
+    spellRegistry.Add(spellRules);
+    Rejects([&] { spellRegistry.Add(spellRules); }, "same SpellXP rule twice");
+    spellRegistry.Clear();
+
     // Cooldowns are per key and only allow another award after the interval.
     Cooldowns cooldowns;
     assert(cooldowns.Allow("p1|block", 10.0, 0.5) && !cooldowns.Allow("p1|block", 10.2, 0.5) && cooldowns.Allow("p1|block", 10.6, 0.5));

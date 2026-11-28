@@ -11,6 +11,11 @@
       "required": [
         "Perks"
       ]
+    },
+    {
+      "required": [
+        "SpellXP"
+      ]
     }
   ],
   "description": "Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply.",
@@ -293,6 +298,63 @@
         "pattern": "^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"
       },
       "type": "object"
+    },
+    "SpellXP": {
+      "description": "Spell-damage XP switches to the mod's cooked XP-event row while the player wears one of the mod's items; the game's row returns otherwise.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "Id": {
+            "pattern": "^[A-Za-z0-9_-]{1,96}$",
+            "type": "string"
+          },
+          "WhileEquipped": {
+            "description": "Cooked items owned by this mod. While the player wears any one, their spell-damage XP uses XPEvent.",
+            "items": {
+              "maxLength": 1024,
+              "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "XPEvent": {
+            "additionalProperties": false,
+            "description": "A row in this mod's cooked XP-event table, with the same row type as the game's spell XP table. The row decides which skill earns the XP.",
+            "properties": {
+              "DataTable": {
+                "maxLength": 1024,
+                "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                "type": "string"
+              },
+              "RowName": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "DataTable",
+              "RowName"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "Id",
+          "WhileEquipped",
+          "XPEvent"
+        ],
+        "type": "object"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
     }
   },
   "title": "RuneSchema /skills",
