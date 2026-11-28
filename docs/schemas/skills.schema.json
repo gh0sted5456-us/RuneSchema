@@ -9,6 +9,11 @@
     },
     {
       "required": [
+        "GameSkills"
+      ]
+    },
+    {
+      "required": [
         "Perks"
       ]
     },
@@ -18,10 +23,99 @@
       ]
     }
   ],
-  "description": "Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply.",
+  "description": "Skills document: the mod's own cooked SkillData (Skills), extra XP sources for the game's skills (GameSkills), perk triggers (Perks) and spell XP rules (SpellXP). Read at startup; restart to apply.",
   "properties": {
     "$Comment": {
       "type": "string"
+    },
+    "GameSkills": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "XP sources only. The game's skill is not enrolled or changed; MaxLevel and identity checks apply to the mod's own skills.",
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "XPSources": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "CooldownSeconds": {
+                  "maximum": 3600,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "Function": {
+                  "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                  "maxLength": 512,
+                  "not": {
+                    "pattern": "\\.\\."
+                  },
+                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                  "type": "string"
+                },
+                "Id": {
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$",
+                  "type": "string"
+                },
+                "Subject": {
+                  "default": "Self",
+                  "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                  "type": "string"
+                },
+                "Where": {
+                  "additionalProperties": {
+                    "maxLength": 128,
+                    "type": [
+                      "boolean",
+                      "integer",
+                      "string"
+                    ]
+                  },
+                  "description": "Required parameter values: bool, integer (including enums) or name/string.",
+                  "maxProperties": 8,
+                  "propertyNames": {
+                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                  },
+                  "type": "object"
+                },
+                "XP": {
+                  "maximum": 1000000,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "Id",
+                "Function",
+                "XP"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "XPSources"
+        ],
+        "type": "object"
+      },
+      "description": "The game's own registered skills (vanilla or add-on mounts such as /Fishing/), keyed by SkillData path, with extra XP sources. Retired DeprecatedSkills paths are refused.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "not": {
+          "pattern": "/[Dd]eprecated[Ss]kills/"
+        },
+        "pattern": "^/(?![Ss]cript/|[Ee]ngine/)[^\\r\\n\\t :]+\\.[^\\r\\n\\t :.]+$"
+      },
+      "type": "object"
     },
     "Perks": {
       "additionalProperties": {
@@ -33,6 +127,34 @@
           "Triggers": {
             "items": {
               "additionalProperties": false,
+              "anyOf": [
+                {
+                  "properties": {
+                    "Targets": {
+                      "enum": [
+                        "Nearby",
+                        "Others"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "Targets",
+                    "Radius"
+                  ]
+                },
+                {
+                  "not": {
+                    "required": [
+                      "Radius"
+                    ]
+                  },
+                  "properties": {
+                    "Targets": {
+                      "const": "Self"
+                    }
+                  }
+                }
+              ],
               "properties": {
                 "$Comment": {
                   "type": "string"
@@ -42,9 +164,13 @@
                     {
                       "additionalProperties": false,
                       "properties": {
+                        "$Comment": {
+                          "type": "string"
+                        },
                         "Effect": {
+                          "description": "DominionGameplayEffectData class path ending in _C.",
                           "maxLength": 1024,
-                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
                           "type": "string"
                         },
                         "EndOn": {
@@ -72,9 +198,13 @@
                     {
                       "additionalProperties": false,
                       "properties": {
+                        "$Comment": {
+                          "type": "string"
+                        },
                         "Effect": {
+                          "description": "DominionGameplayEffectData class path ending in _C.",
                           "maxLength": 1024,
-                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
                           "type": "string"
                         },
                         "Type": {
@@ -89,6 +219,9 @@
                     {
                       "additionalProperties": false,
                       "properties": {
+                        "$Comment": {
+                          "type": "string"
+                        },
                         "Count": {
                           "maximum": 999,
                           "minimum": 1,
@@ -111,6 +244,9 @@
                     {
                       "additionalProperties": false,
                       "properties": {
+                        "$Comment": {
+                          "type": "string"
+                        },
                         "Skill": {
                           "maxLength": 1024,
                           "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
@@ -151,7 +287,10 @@
                 "Function": {
                   "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                   "maxLength": 512,
-                  "pattern": "^/[^\\s:]+\\.[^\\s:]+:[A-Za-z0-9_-]{1,128}$",
+                  "not": {
+                    "pattern": "\\.\\."
+                  },
+                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
@@ -167,6 +306,7 @@
                 "Subject": {
                   "default": "Self",
                   "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Targets": {
@@ -179,6 +319,7 @@
                 },
                 "Where": {
                   "additionalProperties": {
+                    "maxLength": 128,
                     "type": [
                       "boolean",
                       "integer",
@@ -187,6 +328,9 @@
                   },
                   "description": "Required parameter values: bool, integer (including enums) or name/string.",
                   "maxProperties": 8,
+                  "propertyNames": {
+                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                  },
                   "type": "object"
                 }
               },
@@ -218,9 +362,8 @@
             "type": "string"
           },
           "InternalName": {
-            "description": "Optional check against the cooked asset.",
-            "maxLength": 128,
-            "minLength": 1,
+            "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
+            "pattern": "^[!-~]{1,128}$",
             "type": "string"
           },
           "MaxLevel": {
@@ -230,9 +373,8 @@
             "type": "integer"
           },
           "PersistenceID": {
-            "description": "Optional check against the cooked asset.",
-            "maxLength": 128,
-            "minLength": 1,
+            "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
+            "pattern": "^[!-~]{1,128}$",
             "type": "string"
           },
           "XPSources": {
@@ -250,7 +392,10 @@
                 "Function": {
                   "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                   "maxLength": 512,
-                  "pattern": "^/[^\\s:]+\\.[^\\s:]+:[A-Za-z0-9_-]{1,128}$",
+                  "not": {
+                    "pattern": "\\.\\."
+                  },
+                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
@@ -260,10 +405,12 @@
                 "Subject": {
                   "default": "Self",
                   "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Where": {
                   "additionalProperties": {
+                    "maxLength": 128,
                     "type": [
                       "boolean",
                       "integer",
@@ -272,6 +419,9 @@
                   },
                   "description": "Required parameter values: bool, integer (including enums) or name/string.",
                   "maxProperties": 8,
+                  "propertyNames": {
+                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                  },
                   "type": "object"
                 },
                 "XP": {
@@ -293,6 +443,7 @@
         },
         "type": "object"
       },
+      "description": "Cooked SkillData owned by this mod (/<Mod>/... or /Game/Mods/<Mod>/...), keyed by full object path. Enrolled at startup as new skills.",
       "maxProperties": 256,
       "propertyNames": {
         "pattern": "^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"
@@ -318,7 +469,7 @@
               "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
               "type": "string"
             },
-            "maxItems": 16,
+            "maxItems": 64,
             "minItems": 1,
             "type": "array",
             "uniqueItems": true
@@ -327,14 +478,16 @@
             "additionalProperties": false,
             "description": "A row in this mod's cooked XP-event table, with the same row type as the game's spell XP table. The row decides which skill earns the XP.",
             "properties": {
+              "$Comment": {
+                "type": "string"
+              },
               "DataTable": {
                 "maxLength": 1024,
                 "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
                 "type": "string"
               },
               "RowName": {
-                "maxLength": 128,
-                "minLength": 1,
+                "pattern": "^[!-~]{1,128}$",
                 "type": "string"
               }
             },

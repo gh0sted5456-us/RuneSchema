@@ -10,7 +10,8 @@
 //       "XPSources": [ { "Id": "block", "Function": "/Script/Pkg.Class:Function", "XP": 12,
 //                        "Subject": "Self", "Where": { "bFlag": true }, "CooldownSeconds": 0.5 } ]
 //     }
-//   }
+//   },
+//   "GameSkills": { "/Game/.../SKILL_Y.SKILL_Y": { "XPSources": [ ... ] } }  // XP sources for the game's own skills
 // }
 #include "Core/CookedPakRegistryManifest.h"
 #include <algorithm>
@@ -80,6 +81,13 @@ inline int Integer(const nlohmann::json& value, int low, int high, const std::st
     if (number < low || number > high) throw std::runtime_error(what + " must be between " + std::to_string(low) + " and " + std::to_string(high));
     return static_cast<int>(number);
 }
+// Any full object path (game or mod content); actions may name existing game effects and items.
+inline bool ObjectPath(const std::string& value) {
+    if (value.size() < 4 || value.size() > 1024 || value.front() != '/' || value.find("..") != value.npos) return false;
+    if (std::any_of(value.begin(), value.end(), [](unsigned char c) { return c < 33 || c > 126 || c == '\\' || c == ':'; })) return false;
+    const auto dot = value.find('.', value.find_last_of('/') + 1);
+    return dot != value.npos && dot + 1 < value.size() && value.find('.', dot + 1) == value.npos;
+}
 } // namespace Detail
 
 inline XPSource ParseSource(const nlohmann::json& body, const std::string& where) {
@@ -116,11 +124,25 @@ inline XPSource ParseSource(const nlohmann::json& body, const std::string& where
     return source;
 }
 
+// An XPSources array of at most 32 entries with unique Ids; `required` also refuses an empty array.
+inline std::vector<XPSource> ParseSources(const nlohmann::json& sources, const std::string& label, bool required) {
+    if (!sources.is_array() || sources.size() > MaxSourcesPerSkill || (required && sources.empty()))
+        throw std::runtime_error(label + ": XPSources must be an array of " + (required ? "1 to 32" : "at most 32") + " entries");
+    std::vector<XPSource> result;
+    std::set<std::string> ids;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        auto parsed = ParseSource(sources[i], label + " XPSources[" + std::to_string(i) + "]");
+        if (!ids.insert(parsed.Id).second) throw std::runtime_error(label + ": duplicate XP source Id '" + parsed.Id + "'");
+        result.push_back(std::move(parsed));
+    }
+    return result;
+}
+
 // Parses one skills document. Every skill path must be the mod's own cooked asset.
 inline std::vector<Skill> Parse(const nlohmann::json& document, const std::string& owner, const std::string& source) {
     if (!document.is_object()) throw std::runtime_error("A skills document must be an object with a \"Skills\" map");
-    Detail::Keys(document, {"Skills", "Perks", "SpellXP"}, "Skills document");
-    if ((document.contains("Perks") || document.contains("SpellXP")) && !document.contains("Skills")) return {};
+    Detail::Keys(document, {"Skills", "GameSkills", "Perks", "SpellXP"}, "Skills document");
+    if ((document.contains("GameSkills") || document.contains("Perks") || document.contains("SpellXP")) && !document.contains("Skills")) return {};
     if (!document.contains("Skills") || !document["Skills"].is_object())
         throw std::runtime_error("A skills document needs a \"Skills\" object keyed by cooked SkillData path");
     const auto& skills = document["Skills"];
@@ -141,16 +163,41 @@ inline std::vector<Skill> Parse(const nlohmann::json& document, const std::strin
             (std::string_view(field) == "PersistenceID" ? skill.PersistenceID : skill.InternalName) = body[field].get<std::string>();
         }
         if (body.contains("MaxLevel")) skill.MaxLevel = Detail::Integer(body["MaxLevel"], 1, MaxLevelLimit, "Skill '" + path + "': MaxLevel");
-        if (body.contains("XPSources")) {
-            const auto& sources = body["XPSources"];
-            if (!sources.is_array() || sources.size() > MaxSourcesPerSkill) throw std::runtime_error("Skill '" + path + "': XPSources must be an array of at most 32 entries");
-            std::set<std::string> ids;
-            for (std::size_t i = 0; i < sources.size(); ++i) {
-                auto parsed = ParseSource(sources[i], "Skill '" + path + "' XPSources[" + std::to_string(i) + "]");
-                if (!ids.insert(parsed.Id).second) throw std::runtime_error("Skill '" + path + "': duplicate XP source Id '" + parsed.Id + "'");
-                skill.XPSources.push_back(std::move(parsed));
-            }
-        }
+        if (body.contains("XPSources")) skill.XPSources = ParseSources(body["XPSources"], "Skill '" + path + "'", false);
+        result.push_back(std::move(skill));
+    }
+    return result;
+}
+
+// ---- XP sources for the game's own skills ----------------------------------------------------------
+// "GameSkills": { "/Game/Gameplay/Character/Player/Skills/SKILL_Artisan.SKILL_Artisan": { "XPSources": [ ... ] } }
+// Adds XP sources to a skill the game already registers (vanilla, or an add-on mount such as /Fishing/).
+// Nothing is enrolled and the cooked asset is not changed, so saves are unaffected when the mod is removed.
+inline constexpr std::size_t MaxGameSkillsPerDocument = 64;
+
+inline std::vector<Skill> ParseGameSkills(const nlohmann::json& document, const std::string& owner, const std::string& source) {
+    std::vector<Skill> result;
+    if (!document.is_object() || !document.contains("GameSkills")) return result;
+    const auto& skills = document["GameSkills"];
+    if (!skills.is_object() || skills.empty() || skills.size() > MaxGameSkillsPerDocument)
+        throw std::runtime_error("\"GameSkills\" must be an object of 1 to 64 game skills keyed by SkillData path");
+    std::set<std::string> seen;
+    for (const auto& [path, body] : skills.items()) {
+        const auto label = "Game skill '" + path + "'";
+        const auto folded = CookedPakRegistryManifest::Detail::Fold(path);
+        if (!Detail::ObjectPath(path) || folded.starts_with("/script/") || folded.starts_with("/engine/"))
+            throw std::runtime_error(label + " must be a full SkillData object path (/Mount/Path/Asset.Asset)");
+        if (CookedPakRegistryManifest::Detail::OwnedObjectPath(path, owner))
+            throw std::runtime_error(label + " is this mod's own asset; declare it under \"Skills\"");
+        if (folded.find("/deprecatedskills/") != std::string::npos)
+            throw std::runtime_error(label + " is a retired skill the game does not register, so players have no record for it; restore it as a mod-owned copy under \"Skills\"");
+        if (!seen.insert(folded).second) throw std::runtime_error("Duplicate game skill path: " + path);
+        if (!body.is_object()) throw std::runtime_error(label + " must map to an object");
+        for (const auto* field : {"PersistenceID", "InternalName", "MaxLevel"})
+            if (body.contains(field)) throw std::runtime_error(label + ": " + field + " is not supported for game skills; GameSkills entries take only XPSources");
+        Detail::Keys(body, {"XPSources"}, label);
+        if (!body.contains("XPSources")) throw std::runtime_error(label + ": XPSources is required");
+        Skill skill{owner, source, path, std::nullopt, std::nullopt, std::nullopt, ParseSources(body["XPSources"], label, true)};
         result.push_back(std::move(skill));
     }
     return result;
@@ -193,16 +240,6 @@ struct Perk {
     std::string Owner, Source, Path;
     std::vector<PerkTrigger> Triggers;
 };
-
-namespace Detail {
-// Any full object path (game or mod content); actions may name existing game effects and items.
-inline bool ObjectPath(const std::string& value) {
-    if (value.size() < 4 || value.size() > 1024 || value.front() != '/' || value.find("..") != value.npos) return false;
-    if (std::any_of(value.begin(), value.end(), [](unsigned char c) { return c < 33 || c > 126 || c == '\\' || c == ':'; })) return false;
-    const auto dot = value.find('.', value.find_last_of('/') + 1);
-    return dot != value.npos && dot + 1 < value.size() && value.find('.', dot + 1) == value.npos;
-}
-}
 
 inline PerkAction ParseAction(const nlohmann::json& body, const std::string& label) {
     if (!body.is_object()) throw std::runtime_error(label + ": Action must be an object");
@@ -421,6 +458,27 @@ public:
             if (skill.PersistenceID && !ids.insert(*skill.PersistenceID).second) throw std::runtime_error("PersistenceID already declared by another skill: " + *skill.PersistenceID);
             if (skill.InternalName && !names.insert(*skill.InternalName).second) throw std::runtime_error("InternalName already declared by another skill: " + *skill.InternalName);
         }
+        m_skills.insert(m_skills.end(), skills.begin(), skills.end());
+    }
+    std::vector<Skill> Snapshot() const { std::lock_guard lock(m_mutex); return m_skills; }
+    void Clear() { std::lock_guard lock(m_mutex); m_skills.clear(); }
+private:
+    mutable std::mutex m_mutex;
+    std::vector<Skill> m_skills;
+};
+
+// XP sources that mods add to the game's own skills. Never enrolled; the loader only binds their sources.
+// Several mods may add sources to one game skill; one mod may list a game skill in only one file.
+class GameSkillRegistry {
+public:
+    static GameSkillRegistry& Get() { static GameSkillRegistry value; return value; }
+    void Add(const std::vector<Skill>& skills) {
+        std::lock_guard lock(m_mutex);
+        std::set<std::string> keys;
+        for (const auto& existing : m_skills) keys.insert(existing.Owner + "|" + CookedPakRegistryManifest::Detail::Fold(existing.Path));
+        for (const auto& skill : skills)
+            if (!keys.insert(skill.Owner + "|" + CookedPakRegistryManifest::Detail::Fold(skill.Path)).second)
+                throw std::runtime_error("Game skill " + skill.Path + " already has XP sources from " + skill.Owner);
         m_skills.insert(m_skills.end(), skills.begin(), skills.end());
     }
     std::vector<Skill> Snapshot() const { std::lock_guard lock(m_mutex); return m_skills; }

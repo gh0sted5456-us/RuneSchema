@@ -46,6 +46,28 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(!properties.at("Unlock").contains("default"));
     }
     assert(schemas["lore"]["patternProperties"]["^[^$]"]["properties"].contains("PageDescriptions"));
+    {
+        // Skills: the schema mirrors SkillDefinitions.h limits and the GameSkills entry for the game's own skills.
+        const auto& skills=schemas.at("skills");
+        assert(skills.at("anyOf").size()==4);
+        const auto& properties=skills.at("properties");
+        const auto& source=properties.at("Skills").at("additionalProperties").at("properties").at("XPSources").at("items");
+        assert(source.at("required")==nlohmann::json::array({"Id","Function","XP"}));
+        assert(source.at("properties").at("Subject").at("pattern")=="^[A-Za-z0-9_-]{1,128}$");
+        assert(source.at("properties").at("Where").at("propertyNames").at("pattern")=="^[A-Za-z0-9_-]{1,128}$");
+        assert(properties.at("Skills").at("additionalProperties").at("properties").at("PersistenceID").at("pattern")=="^[!-~]{1,128}$");
+        const auto& game=properties.at("GameSkills");
+        assert(game.at("maxProperties")==64 && game.at("minProperties")==1);
+        assert(game.at("additionalProperties").at("required")==nlohmann::json::array({"XPSources"}));
+        assert(game.at("additionalProperties").at("additionalProperties")==false);
+        assert(!game.at("additionalProperties").at("properties").contains("MaxLevel"));
+        assert(game.at("additionalProperties").at("properties").at("XPSources").at("minItems")==1);
+        assert(game.at("additionalProperties").at("properties").at("XPSources").at("items")==source);
+        const auto& trigger=properties.at("Perks").at("additionalProperties").at("properties").at("Triggers").at("items");
+        assert(trigger.at("anyOf").size()==2 && !trigger.at("properties").contains("XP"));
+        assert(trigger.at("properties").at("Action").at("oneOf")[0].at("properties").at("Effect").at("pattern").get<std::string>().ends_with("_C$"));
+        assert(properties.at("SpellXP").at("items").at("properties").at("XPEvent").at("properties").at("RowName").at("pattern")=="^[!-~]{1,128}$");
+    }
     assert(schemas.contains("events"));
     assert(schemas.contains("quests"));
     for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","nameplates","niagara","players","raw","recipes","skills","spawns","strings","vendors"}) {

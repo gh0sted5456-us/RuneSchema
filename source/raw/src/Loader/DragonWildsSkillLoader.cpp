@@ -124,6 +124,7 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
     PS::SkillDefinitions::Registry::Get().Clear();
+    PS::SkillDefinitions::GameSkillRegistry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
     PS::SkillDefinitions::SpellXPRegistry::Get().Clear();
 }
@@ -143,16 +144,19 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
         try {
             const auto source = to_string(relative.generic_wstring());
             const auto skills = PS::SkillDefinitions::Parse(data, mod, source);
+            const auto gameSkills = PS::SkillDefinitions::ParseGameSkills(data, mod, source);
             const auto perks = PS::SkillDefinitions::ParsePerks(data, mod, source);
             const auto spellRules = PS::SkillDefinitions::ParseSpellXP(data, mod, source);
             PS::SkillDefinitions::Registry::Get().Add(skills);
+            PS::SkillDefinitions::GameSkillRegistry::Get().Add(gameSkills);
             PS::SkillDefinitions::PerkRegistry::Get().Add(perks);
             PS::SkillDefinitions::SpellXPRegistry::Get().Add(spellRules);
             std::size_t sources = 0, triggers = 0;
             for (const auto& skill : skills) sources += skill.XPSources.size();
+            for (const auto& skill : gameSkills) sources += skill.XPSources.size();
             for (const auto& perk : perks) triggers += perk.Triggers.size();
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
-                owner, relative.generic_wstring(), skills.size(), sources, perks.size(), triggers, spellRules.size());
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} game_skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
+                owner, relative.generic_wstring(), skills.size(), gameSkills.size(), sources, perks.size(), triggers, spellRules.size());
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(STR("[SKILLS][REJECTED] owner='{}' file='{}': {}. No skill from this file is declared.\n"),
                 owner, relative.generic_wstring(), PS::ToWideSafe(error.what()));
@@ -188,7 +192,10 @@ void DragonWildsSkillLoader::InstallXPSources() {
             });
     std::vector<FName> names;
     std::set<std::string> unique;
-    for (const auto& skill : PS::SkillDefinitions::Registry::Get().Snapshot())
+    // Mod skills and the game's own skills bind the same way; only mod skills are enrolled by the registrar.
+    auto declared = PS::SkillDefinitions::Registry::Get().Snapshot();
+    for (auto& skill : PS::SkillDefinitions::GameSkillRegistry::Get().Snapshot()) declared.push_back(std::move(skill));
+    for (const auto& skill : declared)
         for (const auto& source : skill.XPSources) {
             m_bindings[source.Function].push_back({skill, source});
             if (unique.insert(source.FunctionName()).second) names.emplace_back(PS::ToWideSafe(source.FunctionName()).c_str(), FNAME_Add);
@@ -258,7 +265,9 @@ void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void*
             auto* skill = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, PS::ToWideSafe(binding.Skill.Path).c_str(), false);
             if (!skill) { report(true, "not-loaded", "the cooked skill is not loaded"); continue; }
             const auto result = PS::CharacterNativeData::AwardSkillXP(controller, skill, rule.XP);
-            if (result.value("Applied", false))
+            if (!result.value("Applied", false) && result.value("Reason", std::string{}) == "The character has no record for this skill")
+                report(true, "no-record", "the player has no record for this skill; it is not registered in the game");
+            else if (result.value("Applied", false))
                 report(false, "applied", "first award applied (+" + std::to_string(rule.XP) + " XP, now " + std::to_string(result.value("XP", 0)) + "); later awards are not logged");
         } catch (const std::exception& error) {
             report(true, std::string("failed:") + error.what(), std::string("award failed: ") + error.what());

@@ -931,29 +931,37 @@ inline nlohmann::json LoaderSchemas() {
     {
         json source={{"type","object"},{"additionalProperties",false},{"required",{"Id","Function","XP"}},{"properties",{
             {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,96}$"}}},
-            {"Function",{{"type","string"},{"pattern","^/[^\\s:]+\\.[^\\s:]+:[A-Za-z0-9_-]{1,128}$"},{"maxLength",512},
+            {"Function",{{"type","string"},{"pattern","^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$"},{"not",{{"pattern","\\.\\."}}},{"maxLength",512},
                 {"description","Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions)."}}},
             {"XP",{{"type","integer"},{"minimum",1},{"maximum",1000000}}},
-            {"Subject",{{"type","string"},{"default","Self"},{"description","\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller."}}},
-            {"Where",{{"type","object"},{"maxProperties",8},{"additionalProperties",{{"type",{"boolean","integer","string"}}}},
+            {"Subject",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,128}$"},{"default","Self"},{"description","\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller."}}},
+            {"Where",{{"type","object"},{"maxProperties",8},{"propertyNames",{{"pattern","^[A-Za-z0-9_-]{1,128}$"}}},{"additionalProperties",{{"type",{"boolean","integer","string"}},{"maxLength",128}}},
                 {"description","Required parameter values: bool, integer (including enums) or name/string."}}},
             {"CooldownSeconds",{{"type","number"},{"minimum",0},{"maximum",3600}}},{"$Comment",text}}}};
+        const json identity={{"type","string"},{"pattern","^[!-~]{1,128}$"},{"description","Optional check against the cooked asset; a mismatch refuses the skill."}};
         json skill={{"type","object"},{"additionalProperties",false},{"properties",{
-            {"PersistenceID",{{"type","string"},{"minLength",1},{"maxLength",128},{"description","Optional check against the cooked asset."}}},
-            {"InternalName",{{"type","string"},{"minLength",1},{"maxLength",128},{"description","Optional check against the cooked asset."}}},
+            {"PersistenceID",identity},
+            {"InternalName",identity},
             {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"description","Optional override applied before enrollment."}}},
             {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},{"$Comment",text}}}};
+        const json gameSkill={{"type","object"},{"additionalProperties",false},{"required",{"XPSources"}},{"properties",{
+            {"XPSources",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",source}}},{"$Comment",text}}},
+            {"description","XP sources only. The game's skill is not enrolled or changed; MaxLevel and identity checks apply to the mod's own skills."}};
         const json objectPath={{"type","string"},{"pattern","^/[^\\s:]+\\.[^\\s:.]+$"},{"maxLength",1024}};
+        const json effectClass={{"type","string"},{"pattern","^/[^\\s:]+\\.[^\\s:.]+_C$"},{"maxLength",1024},{"description","DominionGameplayEffectData class path ending in _C."}};
         json action={{"type","object"},{"required",{"Type"}},{"oneOf",json::array({
-            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","ApplyEffect"}}},{"Effect",objectPath},{"EndOn",{{"type","array"},{"minItems",1},{"maxItems",2},{"uniqueItems",true},{"items",{{"enum",{"Attack","DamageTaken"}}}},{"description","Remove the applied effect when the target attacks or takes damage."}}}}}},
-            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","RemoveEffect"}}},{"Effect",objectPath}}}},
-            json{{"additionalProperties",false},{"required",{"Type","Item"}},{"properties",{{"Type",{{"const","GrantItem"}}},{"Item",objectPath},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}}}}},
-            json{{"additionalProperties",false},{"required",{"Type","Skill","XP"}},{"properties",{{"Type",{{"const","GrantXP"}}},{"Skill",objectPath},{"XP",{{"type","integer"},{"minimum",1},{"maximum",1000000}}}}}}})}};
+            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","ApplyEffect"}}},{"Effect",effectClass},{"$Comment",text},{"EndOn",{{"type","array"},{"minItems",1},{"maxItems",2},{"uniqueItems",true},{"items",{{"enum",{"Attack","DamageTaken"}}}},{"description","Remove the applied effect when the target attacks or takes damage."}}}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Effect"}},{"properties",{{"Type",{{"const","RemoveEffect"}}},{"Effect",effectClass},{"$Comment",text}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Item"}},{"properties",{{"Type",{{"const","GrantItem"}}},{"Item",objectPath},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}},{"$Comment",text}}}},
+            json{{"additionalProperties",false},{"required",{"Type","Skill","XP"}},{"properties",{{"Type",{{"const","GrantXP"}}},{"Skill",objectPath},{"XP",{{"type","integer"},{"minimum",1},{"maximum",1000000}}},{"$Comment",text}}}}})}};
         json trigger=source;trigger["required"]={"Id","Function","Action"};trigger["properties"].erase("XP");
         trigger["properties"]["Chance"]={{"type","number"},{"exclusiveMinimum",0},{"maximum",1},{"default",1}};
         trigger["properties"]["Targets"]={{"enum",{"Self","Nearby","Others"}},{"default","Self"}};
         trigger["properties"]["Radius"]={{"type","number"},{"exclusiveMinimum",0},{"maximum",100},{"description","Metres. Required for Targets Nearby or Others."}};
         trigger["properties"]["Action"]=action;
+        // Nearby and Others need a Radius; Self (the default) takes none.
+        trigger["anyOf"]=json::array({json{{"required",{"Targets","Radius"}},{"properties",{{"Targets",{{"enum",{"Nearby","Others"}}}}}}},
+            json{{"properties",{{"Targets",{{"const","Self"}}}}},{"not",{{"required",{"Radius"}}}}}});
         const json perk={{"type","object"},{"additionalProperties",false},{"properties",{
             {"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"$Comment",text}}}};
         const json spellXP={{"type","object"},{"additionalProperties",false},{"required",{"Id","WhileEquipped","XPEvent"}},{"properties",{
@@ -961,17 +969,21 @@ inline nlohmann::json LoaderSchemas() {
             {"WhileEquipped",{{"type","array"},{"minItems",1},{"maxItems",64},{"uniqueItems",true},{"items",objectPath},
                 {"description","Cooked items owned by this mod. While the player wears any one, their spell-damage XP uses XPEvent."}}},
             {"XPEvent",{{"type","object"},{"additionalProperties",false},{"required",{"DataTable","RowName"}},{"properties",{
-                {"DataTable",objectPath},{"RowName",{{"type","string"},{"minLength",1},{"maxLength",128}}}}},
+                {"DataTable",objectPath},{"RowName",{{"type","string"},{"pattern","^[!-~]{1,128}$"}}},{"$Comment",text}}},
                 {"description","A row in this mod's cooked XP-event table, with the same row type as the game's spell XP table. The row decides which skill earns the XP."}}},
             {"$Comment",text}}}};
-        result["skills"]={{"type","object"},{"additionalProperties",false},{"anyOf",json::array({json{{"required",{"Skills"}}},json{{"required",{"Perks"}}},json{{"required",{"SpellXP"}}}})},{"properties",{
-            {"Skills",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",skill}}},
+        result["skills"]={{"type","object"},{"additionalProperties",false},{"anyOf",json::array({json{{"required",{"Skills"}}},json{{"required",{"GameSkills"}}},json{{"required",{"Perks"}}},json{{"required",{"SpellXP"}}}})},{"properties",{
+            {"Skills",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",skill},
+                {"description","Cooked SkillData owned by this mod (/<Mod>/... or /Game/Mods/<Mod>/...), keyed by full object path. Enrolled at startup as new skills."}}},
+            {"GameSkills",{{"type","object"},{"minProperties",1},{"maxProperties",64},
+                {"propertyNames",{{"pattern","^/(?![Ss]cript/|[Ee]ngine/)[^\\r\\n\\t :]+\\.[^\\r\\n\\t :.]+$"},{"not",{{"pattern","/[Dd]eprecated[Ss]kills/"}}}}},{"additionalProperties",gameSkill},
+                {"description","The game's own registered skills (vanilla or add-on mounts such as /Fishing/), keyed by SkillData path, with extra XP sources. Retired DeprecatedSkills paths are refused."}}},
             {"Perks",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",perk},
                 {"description","Cooked SkillPerkData owned by this mod, keyed by full object path, with trigger rules. Triggers run only for players whose level meets the perk's PerkUnlockInfo."}}},
             {"SpellXP",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",spellXP},
                 {"description","Spell-damage XP switches to the mod's cooked XP-event row while the player wears one of the mod's items; the game's row returns otherwise."}}},
             {"$Comment",text}}},
-            {"description","Cooked SkillData owned by this mod, keyed by full object path, and the game functions that award XP to each. Enrolled at startup; restart to apply."}};
+            {"description","Skills document: the mod's own cooked SkillData (Skills), extra XP sources for the game's skills (GameSkills), perk triggers (Perks) and spell XP rules (SpellXP). Read at startup; restart to apply."}};
     }
     for(auto& [name,schema]:result.items()) {
         if(name=="registry") {

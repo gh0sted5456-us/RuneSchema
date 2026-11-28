@@ -7,6 +7,7 @@ promote_to: reference/loaders/skills.md
     This guide describes the experimental branch. For the current public package, see
     [stable downloads](../../../CURRENT-RELEASE.md). [Experimental overview](../../index.md).
     Tested on Game Pass with UE4SS v4.0.0. XP sources are new and need in-game testing per source.
+    `GameSkills` is new and not yet tested in game.
 
 # Skills loader
 
@@ -21,6 +22,17 @@ game's own add-on skills (Fishing, Agility):
 
 The game does not award XP to a new skill by itself. Each skill names the game
 functions that should award XP (its XP sources).
+
+## What JSON alone can do
+
+| Goal | JSON only? | How |
+| --- | --- | --- |
+| Add a new skill | No | Cook a `SkillData` into the mod's PAK, then list it under [`Skills`](#skills-file). |
+| Award XP to a new skill from game events | Yes, once the skill is cooked | `XPSources` under `Skills`. |
+| Award extra XP to one of the game's own skills | Yes | `XPSources` under [`GameSkills`](#edit-a-game-skill). |
+| Change a game skill's name, description, icon, max level or XP curve | No | Not supported by this loader. See [Limits](#limits). |
+| Add perks to a game skill | No | Cook a `SkillPerkData` whose `PerkUnlockInfo.AssociatedSkill` is the game skill (see [Perks and triggers](#perks-and-triggers)). |
+| Bring back Defence, Herblore or Thieving | No | Cook mod-owned copies; see the [example mod](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/docs/examples/RetiredSkills). |
 
 ## Step-by-step workflow
 
@@ -52,8 +64,8 @@ Cook a `/Script/Dominion.SkillData` asset for each skill.
 | `bSoftDeleted` | False, and no `MigrationDataAsset`. Retired or migrating assets are refused. |
 
 Values the game uses only for its own skills, such as `DamageXPEvent`,
-`MinorPerkConfigs` and `TrimmedCapeRecipe`, are optional. Perks are not part
-of this loader yet.
+`MinorPerkConfigs` and `TrimmedCapeRecipe`, are optional. Perks are separate
+cooked assets; see [Perks and triggers](#perks-and-triggers).
 
 ## Skills file
 
@@ -81,10 +93,23 @@ of this loader yet.
 
 The `Function` above is a placeholder. Use the function the probe finds.
 
+A file holds any combination of these sections; at least one is required.
+`$Comment` (a string) is allowed in every object.
+
+| Section | Meaning |
+| --- | --- |
+| `Skills` | The mod's own cooked skills, enrolled as new skills. Up to 256 per file. |
+| `GameSkills` | Extra XP sources for the game's own skills. 1 to 64 per file. See [Edit a game skill](#edit-a-game-skill). |
+| `Perks` | Trigger rules for the mod's own cooked perks. See [Perks and triggers](#perks-and-triggers). |
+| `SpellXP` | Spell-damage XP switches. See [Spell XP while an item is worn](#spell-xp-while-an-item-is-worn). |
+
+Each entry under `Skills` is keyed by a full cooked `SkillData` object path
+(`/Mount/Path/Asset.Asset`) inside the mod's own mount: `/<Mod>/...` or
+`/Game/Mods/<Mod>/...`.
+
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `Skills` | Yes | Map of full cooked `SkillData` object paths (`/Mount/Path/Asset.Asset`), up to 256 per file. |
-| `PersistenceID`, `InternalName` | No | Checks against the cooked asset. A mismatch refuses that skill. |
+| `PersistenceID`, `InternalName` | No | Checks against the cooked asset: 1–128 visible characters, no spaces. A mismatch refuses that skill. |
 | `MaxLevel` | No | 1–200. Overrides the cooked `MaxLevel` before enrollment. |
 | `XPSources` | No | Up to 32 sources per skill. |
 
@@ -92,15 +117,54 @@ Each XP source:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `Id` | Yes | Short name, unique within the skill. |
+| `Id` | Yes | 1–96 letters, digits, `_` or `-`; unique within the skill. |
 | `Function` | Yes | Full function path: `/Script/Pkg.Class:Function` or `/Game/.../Class_C:Function`. |
 | `XP` | Yes | 1–1,000,000 per award. |
 | `Subject` | No | `Self` (default): the object the function ran on. Or the name of an object parameter, such as `Instigator`. It must lead to a player. |
-| `Where` | No | Up to 8 parameter values that must match: `true`/`false`, an integer (also enum values), or a name/string. |
+| `Where` | No | Up to 8 parameter values that must match: `true`/`false`, an integer (also enum values), or a name/string of up to 128 characters. Parameter names are letters, digits, `_` or `-`. |
 | `CooldownSeconds` | No | 0–3600. Minimum time between awards from this source for one player. |
 
 A skill path, `PersistenceID` or `InternalName` can be declared only once
 across all enabled mods. A second declaration refuses that whole file.
+
+## Edit a game skill
+
+`GameSkills` adds XP sources to a skill the game already registers: the base
+skills and the add-on skills such as Fishing and Agility. It needs no PAK.
+
+```jsonc title="RuneSchema/mods/ArtisanRepairs/skills/10-artisan-repairs.jsonc"
+{
+  "GameSkills": {
+    "/Game/Gameplay/Character/Player/Skills/SKILL_Artisan.SKILL_Artisan": {
+      "$Comment": "Extra Artisan XP when a repair finishes",
+      "XPSources": [
+        {
+          "Id": "repair",
+          "Function": "/Script/Dominion.SomeRepairComponent:OnRepairFinished",
+          "XP": 20,
+          "CooldownSeconds": 2
+        }
+      ]
+    }
+  }
+}
+```
+
+The path and `Function` above are examples. Check the skill's path with the
+[skill probe](#find-the-function-for-an-xp-source) or the `[SKILLS][PERKLAYOUT]`
+dump, and use the function the probe finds.
+
+- Each entry takes only `XPSources` (1 to 32, the same fields as above).
+  `MaxLevel`, `PersistenceID` and `InternalName` are refused: the game's skill
+  is not enrolled again or changed.
+- The game's own XP for the skill is unchanged; these sources add to it, and
+  awards stop at the skill's max level as usual.
+- Paths in the mod's own mount belong under `Skills`. Retired skills under
+  `DeprecatedSkills/` are refused, because no character has a record for them.
+- Several mods can add sources to the same game skill. One mod lists a game
+  skill in only one file.
+- Removing the mod only removes the extra sources. Saved XP stays, since the
+  skill is still the game's.
 
 ### How an award works
 
@@ -162,7 +226,9 @@ game's modules don't cover, add trigger rules in the skills file under `Perks`:
 }
 ```
 
-A file may hold `Skills`, `Perks` or both.
+Perk paths must be the mod's own cooked `SkillPerkData`, up to 256 per file,
+each with up to 16 triggers. A perk's `PerkUnlockInfo.AssociatedSkill` may be
+one of the game's skills, so a cooked perk can extend a game skill.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -179,7 +245,7 @@ Actions:
 | `ApplyEffect` | `Effect`: a `DominionGameplayEffectData` class path ending in `_C`. Optional `EndOn`: `["Attack"]`, `["DamageTaken"]` or both | Applied through the game's own gameplay-effect component. Its duration, stacking and modifiers come from the effect. Use effects for damage multipliers, stealth or invisibility attributes, and shields. With `EndOn`, the effect is removed as soon as that player attacks or takes damage, for example to break stealth in combat. |
 | `RemoveEffect` | `Effect`: a class path ending in `_C` | Removes that effect from the targets, but only instances a trigger applied with `EndOn`. Effects from other sources are never removed. |
 | `GrantItem` | `Item`, `Count` (1–999, default 1) | Added to the player's inventory if there is room. |
-| `GrantXP` | `Skill`, `XP` | XP for that skill, capped at its max level. |
+| `GrantXP` | `Skill`, `XP` (1–1,000,000) | XP for that skill (the mod's or the game's), capped at its max level. |
 
 A trigger runs only on the host, and only for a player whose level in the
 perk's `PerkUnlockInfo.AssociatedSkill` has reached its `RequiredSkillLevel`.
@@ -217,8 +283,9 @@ player wears one of your mod's items:
   listed item on, their spell-damage XP uses your row; with none, the game's
   own row comes back. The game then awards the XP as usual, so level-ups and
   the Skills panel behave normally.
-- A rule lists 1 to 64 items, and a mod can have up to 32 rules. Several rules
-  may use the same XP event.
+- A rule lists 1 to 64 items, and a file can have up to 32 rules with unique
+  `Id`s. `RowName` is 1–128 visible characters, no spaces. Several rules may
+  use the same XP event.
 - The first rule with a worn item wins. It is decided on the host.
 - The log shows `[SKILLS][SPELL-XP] N rule(s) …` at startup and, once per
   rule, `SpellXP: <Mod>:<Id>: spell-damage XP uses … while … is worn`. A table
@@ -251,12 +318,13 @@ registry, but its own function finder lists nothing on UE4SS v4.
 
 | Line | Meaning |
 | --- | --- |
-| `[SKILLS][DECLARED] owner='<Mod>' file='…' skills=N xp_sources=M` | The file was read. |
+| `[SKILLS][DECLARED] owner='<Mod>' file='…' skills=N game_skills=G xp_sources=M …` | The file was read. |
 | `[SKILLS][REJECTED] owner='<Mod>' file='…': <reason>` | The file was refused as a whole. |
 | `[SKILLS][REJECTED] owner='<Mod>' skill='…': <reason>` | One skill was refused at enrollment, for example an unresolved path or an identity mismatch. |
 | `[SKILLS][ENROLLED] owner='<Mod>' skills=N of M declared` | Skills are in the game's skill registry. |
-| `[SKILLS][XP] Watching N game functions for M XP sources.` | XP sources are active. |
+| `[SKILLS][XP] Watching N game functions for M XP sources and K perk triggers.` | XP sources (including `GameSkills`) are active. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: first award applied (+XP, now X)` | The first award from that source worked. Later awards are not logged. |
+| `[SKILLS][XP] <Mod>:<skill>:<source>: the player has no record for this skill …` | The skill is not registered, so the award did nothing. Logged once. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: award failed: <reason>` | Logged once per reason. |
 | `[SKILLS][PERK-INDEX] added N perks (M new skills) …` | Mod perks were added to the game's per-skill perk list. |
 | `[SKILLS][PERK] perk index: mod perks are missing from the Skills panel: <reason>` | The list could not be updated, for example after a game update changed it. Triggers still work. |
@@ -284,6 +352,8 @@ the dropped XP so it returns with the skill.
 ## Limits
 
 - Perks: see [Perks and triggers](#perks-and-triggers).
+- A game skill's name, description, icon, max level and XP curve cannot be
+  changed from the skills file. `GameSkills` only adds XP sources.
 - The Skills menu order list is not part of the loader.
 - XP is added directly to the record, not through the game's XP events, so the
   game's own XP pop-ups or level-up effects may not play. Test this per skill.

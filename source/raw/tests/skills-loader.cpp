@@ -92,6 +92,44 @@ int main(int argc, char** argv) {
     assert(registry.Snapshot().size() == 3);
     registry.Clear();
 
+    // XP sources for the game's own skills: never enrolled, never in the mod-skill registry.
+    const auto artisan = "/Game/Gameplay/Character/Player/Skills/SKILL_Artisan.SKILL_Artisan";
+    const auto game = [&](const std::string& path, json body) { return json{{"GameSkills", {{path, body}}}}; };
+    const json gameDocument = {{"GameSkills", {
+        {artisan, {{"$Comment", "Artisan XP when a repair finishes"}, {"XPSources", json::array({good})}}},
+        {"/Fishing/Skills/SKILL_Fishing.SKILL_Fishing", {{"XPSources", json::array({good})}}}}}};
+    assert(Parse(gameDocument, "Tweaks", "g").empty()); // A GameSkills-only document declares no new skills.
+    const auto gameSkills = ParseGameSkills(gameDocument, "Tweaks", "g");
+    assert(gameSkills.size() == 2);
+    const auto& artisanEntry = gameSkills[0].Path == artisan ? gameSkills[0] : gameSkills[1];
+    assert(artisanEntry.Owner == "Tweaks" && artisanEntry.XPSources.size() == 1 && !artisanEntry.MaxLevel && !artisanEntry.PersistenceID);
+    assert(ParseGameSkills(document, "RetiredSkills", "x").empty());
+    // A document may combine new skills and game skills.
+    auto mixed = document; mixed["GameSkills"] = gameDocument["GameSkills"];
+    assert(Parse(mixed, "RetiredSkills", "x").size() == 2 && ParseGameSkills(mixed, "RetiredSkills", "x").size() == 2);
+    const json withGood = {{"XPSources", json::array({good})}};
+    Rejects([&] { ParseGameSkills(game("/Game/Gameplay/Character/Player/DeprecatedSkills/SKILL_Defence.SKILL_Defence", withGood), "Tweaks", "g"); }, "retired game skill");
+    Rejects([&] { ParseGameSkills(game("/Tweaks/Skills/SKILL_Mine.SKILL_Mine", withGood), "Tweaks", "g"); }, "own skill under GameSkills");
+    Rejects([&] { ParseGameSkills(game("/Script/Dominion.SkillData", withGood), "Tweaks", "g"); }, "script path");
+    Rejects([&] { ParseGameSkills(game("/Game/Skills/SKILL_Artisan", withGood), "Tweaks", "g"); }, "game skill without object name");
+    Rejects([&] { ParseGameSkills(game(artisan, json::object()), "Tweaks", "g"); }, "game skill without XPSources");
+    Rejects([&] { ParseGameSkills(game(artisan, {{"XPSources", json::array()}}), "Tweaks", "g"); }, "game skill with empty XPSources");
+    for (const auto* field : {"MaxLevel", "PersistenceID", "InternalName", "Icon"}) {
+        auto body = withGood; body[field] = field == std::string("MaxLevel") ? json(120) : json("x");
+        Rejects([&] { ParseGameSkills(game(artisan, body), "Tweaks", "g"); }, (std::string("game skill ") + field).c_str());
+    }
+    Rejects([&] { ParseGameSkills(game(artisan, {{"XPSources", json::array({good, good})}}), "Tweaks", "g"); }, "game skill duplicate source Id");
+    Rejects([&] { ParseGameSkills(json{{"GameSkills", json::object()}}, "Tweaks", "g"); }, "empty GameSkills");
+    Rejects([&] { ParseGameSkills(json{{"GameSkills", {{artisan, withGood}, {"/game/gameplay/character/player/skills/skill_artisan.skill_artisan", withGood}}}}, "Tweaks", "g"); }, "game skill listed twice");
+    auto& gameRegistry = GameSkillRegistry::Get();
+    gameRegistry.Clear();
+    gameRegistry.Add(gameSkills);
+    gameRegistry.Add(ParseGameSkills(game(artisan, withGood), "OtherTweaks", "g")); // Another mod may add sources to the same skill.
+    assert(gameRegistry.Snapshot().size() == 3);
+    Rejects([&] { gameRegistry.Add(ParseGameSkills(game(artisan, withGood), "Tweaks", "h")); }, "same game skill twice in one mod");
+    assert(Registry::Get().Snapshot().empty());
+    gameRegistry.Clear();
+
     // Perk triggers.
     const auto shield = "/RetiredSkills/Perks/Defence/PERK_ShieldOnBlock.PERK_ShieldOnBlock";
     const json perkDocument = {{"Perks", {{shield, {{"Triggers", json::array({
