@@ -144,7 +144,10 @@ inline Result Refresh() {
             if (present) continue;
             UECustom::FManagedValue element;
             perks.InitializeValue(element);
-            inner->SetObjectPropertyValue(element.GetData(), perk);
+            // UE4SS v4 has no SetObjectPropertyValue for soft properties on UE 5.6; import the path text instead.
+            const auto path = perk->GetPathName();
+            if (!inner->ImportText_Direct(path.c_str(), element.GetData(), nullptr, 0, nullptr))
+                throw std::runtime_error("soft perk reference was not accepted: " + RC::to_string(path));
             if (inner->GetObjectPropertyValue(element.GetData()) != perk) throw std::runtime_error("soft perk reference did not resolve");
             perks.Add(element);
             ++result.Added;
