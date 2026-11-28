@@ -171,6 +171,16 @@ int main(int argc, char** argv) {
         Rejects([&] { ParseSpellXP(json{{"SpellXP", json::array({bad})}}, "RetiredSkills", "s"); }, ("SpellXP " + field + " invalid").c_str());
     }
     Rejects([&] { ParseSpellXP(json{{"SpellXP", json::array({spellRule, spellRule})}}, "RetiredSkills", "s"); }, "duplicate SpellXP Id");
+    // Up to 64 worn items per rule; the 65th is refused.
+    auto manyItems = [&](std::size_t count) { auto rule = spellRule; rule["WhileEquipped"] = json::array();
+        for (std::size_t i = 0; i < count; ++i) rule["WhileEquipped"].push_back("/Game/Mods/RetiredSkills/Items/ITEM_" + std::to_string(i) + ".ITEM_" + std::to_string(i));
+        return json{{"SpellXP", json::array({rule})}}; };
+    assert(ParseSpellXP(manyItems(64), "RetiredSkills", "s")[0].WhileEquipped.size() == 64);
+    Rejects([&] { ParseSpellXP(manyItems(65), "RetiredSkills", "s"); }, "SpellXP WhileEquipped over 64");
+    // Two rules may share one XP event with different items.
+    auto staves = spellRule, grimoires = spellRule; grimoires["Id"] = "shadow-grimoires";
+    grimoires["WhileEquipped"] = json::array({"/Game/Mods/RetiredSkills/Items/ITEM_Grimoire.ITEM_Grimoire"});
+    assert(ParseSpellXP(json{{"SpellXP", json::array({staves, grimoires})}}, "RetiredSkills", "s").size() == 2);
     auto& spellRegistry = SpellXPRegistry::Get();
     spellRegistry.Clear();
     spellRegistry.Add(spellRules);

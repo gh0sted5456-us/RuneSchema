@@ -217,6 +217,8 @@ player wears one of your mod's items:
   listed item on, their spell-damage XP uses your row; with none, the game's
   own row comes back. The game then awards the XP as usual, so level-ups and
   the Skills panel behave normally.
+- A rule lists 1 to 64 items, and a mod can have up to 32 rules. Several rules
+  may use the same XP event.
 - The first rule with a worn item wins. It is decided on the host.
 - The log shows `[SKILLS][SPELL-XP] N rule(s) …` at startup and, once per
   rule, `SpellXP: <Mod>:<Id>: spell-damage XP uses … while … is worn`. A table

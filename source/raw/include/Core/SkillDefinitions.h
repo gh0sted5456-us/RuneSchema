@@ -322,7 +322,7 @@ struct SpellXPRule {
     std::string DataTable, RowName;
 };
 inline constexpr std::size_t MaxSpellXPRules = 32;
-inline constexpr std::size_t MaxEquippedPerRule = 16;
+inline constexpr std::size_t MaxEquippedPerRule = 64;
 
 inline std::vector<SpellXPRule> ParseSpellXP(const nlohmann::json& document, const std::string& owner, const std::string& source) {
     std::vector<SpellXPRule> result;
@@ -348,7 +348,7 @@ inline std::vector<SpellXPRule> ParseSpellXP(const nlohmann::json& document, con
         };
         const auto& items = body.contains("WhileEquipped") ? body["WhileEquipped"] : nlohmann::json();
         if (!items.is_array() || items.empty() || items.size() > MaxEquippedPerRule)
-            throw std::runtime_error(label + ": WhileEquipped must be an array of 1 to 16 cooked item paths");
+            throw std::runtime_error(label + ": WhileEquipped must be an array of 1 to 64 cooked item paths");
         std::set<std::string> seen;
         for (const auto& item : items) {
             auto path = owned(item, "WhileEquipped");

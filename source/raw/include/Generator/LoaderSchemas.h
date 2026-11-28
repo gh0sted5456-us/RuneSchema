@@ -958,7 +958,7 @@ inline nlohmann::json LoaderSchemas() {
             {"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"$Comment",text}}}};
         const json spellXP={{"type","object"},{"additionalProperties",false},{"required",{"Id","WhileEquipped","XPEvent"}},{"properties",{
             {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,96}$"}}},
-            {"WhileEquipped",{{"type","array"},{"minItems",1},{"maxItems",16},{"uniqueItems",true},{"items",objectPath},
+            {"WhileEquipped",{{"type","array"},{"minItems",1},{"maxItems",64},{"uniqueItems",true},{"items",objectPath},
                 {"description","Cooked items owned by this mod. While the player wears any one, their spell-damage XP uses XPEvent."}}},
             {"XPEvent",{{"type","object"},{"additionalProperties",false},{"required",{"DataTable","RowName"}},{"properties",{
                 {"DataTable",objectPath},{"RowName",{{"type","string"},{"minLength",1},{"maxLength",128}}}}},
