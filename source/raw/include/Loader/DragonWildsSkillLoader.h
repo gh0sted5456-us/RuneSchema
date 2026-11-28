@@ -40,6 +40,12 @@ private:
     void InstallFunctionWatch();
     std::map<std::string, int> m_watchCalls;
     PS::ProcessEventDispatch::Route m_watchRoute{};
+    // With skillFunctionWatch on: logs the reflected layout and live contents of the game's perk classes and
+    // what the native perk lookups return per skill, so the Skills panel's perk source can be identified.
+    void DumpPerkLayout(const std::string& reason);
+    PS::ProcessEventDispatch::Route m_layoutRoute{};
+    int m_layoutDumps = 0;
+    double m_layoutLast = 0;
     struct ActiveEffects; // Effects applied with EndOn or removable by RemoveEffect, per target pawn.
     std::unique_ptr<ActiveEffects> m_active;
 

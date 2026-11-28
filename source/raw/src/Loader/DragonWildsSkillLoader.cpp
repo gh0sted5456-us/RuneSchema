@@ -8,6 +8,9 @@
 #include "SDK/Structs/FSoftObjectPtr.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
+#include "SDK/Helper/PropertyHelper.h"
+#include "SDK/Structs/Custom/FScriptMapHelper.h"
+#include "Unreal/Property/FMapProperty.hpp"
 #include "Utility/JsonHelpers.h"
 #include "Utility/Logging.h"
 #include "Unreal/UClass.hpp"
@@ -112,6 +115,7 @@ DragonWildsSkillLoader::DragonWildsSkillLoader() : DragonWildsModLoaderBase("ski
 DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_route);
     PS::ProcessEventDispatch::Remove(m_watchRoute);
+    PS::ProcessEventDispatch::Remove(m_layoutRoute);
     PS::SkillDefinitions::Registry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
 }
@@ -399,6 +403,18 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
         }
     }
     if (words.empty()) return;
+    // Perk layout dump: at possession and on the next skill replications (at most 3 dumps, 5 s apart).
+    m_layoutRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post,
+        std::vector<FName>{FName(STR("HandlePossessedPawnChanged"), FNAME_Add), FName(STR("OnRep_Skills"), FNAME_Add)}, "RuneSchemaSkillPerkLayout",
+        [this](Hook::TCallbackIterationData<void>&, UObject*, UFunction* function, void*) {
+            if (!function || m_layoutDumps >= 3 || Now() - m_layoutLast < 5) return;
+            const auto path = to_string(function->GetPathName());
+            if (path != "/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged" && path != "/Script/Dominion.SkillComponent:OnRep_Skills") return;
+            ++m_layoutDumps;
+            m_layoutLast = Now();
+            try { DumpPerkLayout(path); }
+            catch (const std::exception& error) { PS::Log<LogLevel::Warning>(STR("[SKILLS][PERKLAYOUT] dump failed: {}\n"), PS::ToWideSafe(error.what())); }
+        });
     // The first matching word, or -1. Each word gets its own share of the limit, so one common word cannot use it all.
     const auto matchIndex = [&](const std::string& text) {
         for (std::size_t i = 0; i < words.size(); ++i) if (text.find(words[i]) != std::string::npos) return static_cast<int>(i);
@@ -455,5 +471,161 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
             PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] Called {} on {} (#{}) params={}\n"),
                 PS::ToWideSafe(path), source ? source->GetFullName() : StringType(STR("<none>")), count, PS::ToWideSafe(captured));
         });
+}
+
+namespace {
+constexpr auto DeadFlags = static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed);
+std::string TypeName(FProperty* property) {
+    try { return DragonWilds::PropertyHelper::GetPropertyTypeAsUTF8String(property); }
+    catch (...) { return to_string(property->GetClass().GetName()); }
+}
+std::string Short(UObject* object) { return object ? to_string(object->GetName()) : std::string("null"); }
+std::vector<UObject*> Live(UClass* type) {
+    std::vector<UObject*> live;
+    if (!type) return live;
+    TArray<UObject*> all;
+    UECustom::UObjectGlobals::GetObjectsOfClass(type, all, true);
+    for (auto* object : all) if (object && !object->HasAnyFlags(DeadFlags) && live.size() < 64) live.push_back(object);
+    return live;
+}
+std::string Value(FProperty* property, void* value, int depth);
+std::string Fields(UStruct* type, void* memory, int depth) {
+    std::string text = "{";
+    bool first = true;
+    for (auto* field : TFieldRange<FProperty>(type, EFieldIterationFlags::IncludeSuper)) {
+        text += (first ? "" : ", ") + to_string(field->GetName()) + "=" + Value(field, field->ContainerPtrToValuePtr<void>(memory), depth + 1);
+        first = false;
+    }
+    return text + "}";
+}
+// Compact summary of a value: object names, container sizes, and struct fields two levels deep.
+std::string Value(FProperty* property, void* value, int depth) {
+    if (auto* array = CastField<FArrayProperty>(property)) {
+        auto* items = static_cast<FScriptArray*>(value);
+        std::string text = "Num=" + std::to_string(items->Num());
+        if (depth > 2 || !items->Num()) return text;
+        auto* inner = array->GetInner();
+        text += " [";
+        for (int i = 0; i < items->Num() && i < 40; ++i)
+            text += (i ? "; " : "") + Value(inner, static_cast<uint8_t*>(items->GetData()) + std::size_t(i) * inner->GetSize(), depth + 1);
+        return text + "]";
+    }
+    if (auto* map = CastField<FMapProperty>(property)) {
+        UECustom::FScriptMapHelper helper(map, value);
+        int count = 0;
+        std::string entries;
+        helper.ForEachPair([&](void* pair, void* item) {
+            if (++count > 40 || depth > 2) return;
+            entries += (count > 1 ? "; " : "") + Value(map->GetKeyProp(), pair, depth + 1) + " -> " + Value(map->GetValueProp(), item, depth + 1);
+        });
+        return "Num=" + std::to_string(count) + (entries.empty() ? "" : " [" + entries + "]");
+    }
+    if (auto* object = CastField<FObjectPropertyBase>(property)) return Short(object->GetObjectPropertyValue(value));
+    if (auto* structure = CastField<FStructProperty>(property)) return depth > 2 || !structure->GetStruct() ? "{...}" : Fields(structure->GetStruct(), value, depth);
+    if (auto* number = CastField<FIntProperty>(property)) return std::to_string(*static_cast<int32_t*>(value));
+    if (auto* flag = CastField<FBoolProperty>(property)) return flag->GetPropertyValue(value) ? "true" : "false";
+    if (auto* label = CastField<FNameProperty>(property)) return to_string(static_cast<FName*>(value)->ToString());
+    return "<" + TypeName(property) + ">";
+}
+void Line(const std::string& text) { PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKLAYOUT] {}\n"), PS::ToWideSafe(text.size() > 6000 ? text.substr(0, 6000) + "..." : text)); }
+// Calls a native getter taking a SkillData (and optionally an int level) and summarises its array result.
+std::string CallGetter(UObject* self, UFunction* function, UObject* skill) {
+    if (!function->HasAnyFunctionFlags(FUNC_Native) || function->HasAnyFunctionFlags(FUNC_Net) || function->GetParmsSize() > 4096) return "not callable";
+    std::vector<uint8_t> bytes(std::max<int>(function->GetParmsSize(), 1));
+    std::vector<FProperty*> parameters;
+    for (auto* parameter : TFieldRange<FProperty>(function, EFieldIterationFlags::Default))
+        if (parameter->HasAnyPropertyFlags(CPF_Parm)) { parameter->InitializeValue_InContainer(bytes.data()); parameters.push_back(parameter); }
+    std::string result = "no array result";
+    bool skillSet = false;
+    for (auto* parameter : parameters) {
+        if (parameter->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm)) continue;
+        if (auto* object = CastField<FObjectProperty>(parameter); object && object->GetPropertyClass() && skill->IsA(object->GetPropertyClass().Get())) {
+            *object->ContainerPtrToValuePtr<UObject*>(bytes.data()) = skill;
+            skillSet = true;
+        } else if (auto* number = CastField<FIntProperty>(parameter)) *number->ContainerPtrToValuePtr<int32_t>(bytes.data()) = 99;
+    }
+    if (skillSet) {
+        self->ProcessEvent(function, bytes.data());
+        for (auto* parameter : parameters)
+            if (parameter->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm) && CastField<FArrayProperty>(parameter)) {
+                result = Value(parameter, parameter->ContainerPtrToValuePtr<void>(bytes.data()), 1);
+                break;
+            }
+    } else result = "no SkillData parameter";
+    for (auto it = parameters.rbegin(); it != parameters.rend(); ++it) (*it)->DestroyValue_InContainer(bytes.data());
+    return result;
+}
+} // namespace
+
+void DragonWildsSkillLoader::DumpPerkLayout(const std::string& reason) {
+    Line("dump " + std::to_string(m_layoutDumps) + "/3 after " + reason);
+    auto* functionType = FindClass(TEXT("/Script/CoreUObject.Function"));
+    auto* classType = FindClass(TEXT("/Script/CoreUObject.Class"));
+    auto* structType = FindClass(TEXT("/Script/CoreUObject.ScriptStruct"));
+    // Every Dominion class or struct whose name mentions skills or perks.
+    std::vector<UStruct*> types;
+    for (auto* meta : {classType, structType}) {
+        TArray<UObject*> all;
+        if (meta) UECustom::UObjectGlobals::GetObjectsOfClass(meta, all, false);
+        std::string names;
+        for (auto* object : all) {
+            if (!object) continue;
+            const auto path = to_string(object->GetPathName());
+            if (!path.starts_with("/Script/Dominion.")) continue;
+            const auto name = path.substr(17);
+            if (name.find("Perk") == std::string::npos && name.find("Skill") == std::string::npos) continue;
+            names += (names.empty() ? "" : ", ") + name;
+            if (types.size() < 80) types.push_back(static_cast<UStruct*>(object));
+        }
+        Line(std::string(meta == classType ? "classes: " : "structs: ") + names);
+    }
+    // Reflected layout and functions of each.
+    TArray<UObject*> functions;
+    if (functionType) UECustom::UObjectGlobals::GetObjectsOfClass(functionType, functions, true);
+    for (auto* type : types) {
+        std::string fields;
+        for (auto* field : TFieldRange<FProperty>(type, EFieldIterationFlags::None))
+            fields += (fields.empty() ? "" : ", ") + TypeName(field) + " " + to_string(field->GetName()) + "@" + std::to_string(field->GetOffset_Internal());
+        std::string calls;
+        for (auto* object : functions) {
+            if (!object || object->GetOuterPrivate() != type) continue;
+            auto* function = static_cast<UFunction*>(object);
+            std::string signature;
+            for (auto* parameter : TFieldRange<FProperty>(function, EFieldIterationFlags::Default))
+                if (parameter->HasAnyPropertyFlags(CPF_Parm))
+                    signature += (signature.empty() ? "" : ",") + std::string(parameter->HasAnyPropertyFlags(CPF_ReturnParm) ? "ret " : parameter->HasAnyPropertyFlags(CPF_OutParm) ? "out " : "") + TypeName(parameter);
+            calls += (calls.empty() ? "" : ", ") + to_string(function->GetName()) + "(" + signature + ")" + (function->HasAnyFunctionFlags(FUNC_Native) ? "" : "[bp]")
+                + (function->HasAnyFunctionFlags(FUNC_Net) ? "[net]" : "");
+        }
+        Line(to_string(type->GetName()) + " (" + std::to_string(type->GetPropertiesSize()) + " bytes) fields: " + fields + (calls.empty() ? "" : " | functions: " + calls));
+    }
+    // Live contents of the perk and skill subsystems, components and UI objects.
+    for (const auto* path : {TEXT("/Script/Dominion.SkillPerkSubsystem"), TEXT("/Script/Dominion.SkillSubsystem"), TEXT("/Script/Dominion.SkillPerkComponent"), TEXT("/Script/Dominion.SkillsUIAPI")}) {
+        auto* type = FindClass(path);
+        for (auto* object : Live(type)) {
+            std::string text = to_string(object->GetFullName()) + ":";
+            for (auto* field : TFieldRange<FProperty>(object->GetClassPrivate(), EFieldIterationFlags::IncludeSuper)) {
+                if (field->GetOffset_Internal() < 0 || field->GetOffset_Internal() + field->GetSize() > object->GetClassPrivate()->GetPropertiesSize()) continue;
+                if (!CastField<FArrayProperty>(field) && !CastField<FMapProperty>(field) && !CastField<FObjectPropertyBase>(field) && !CastField<FStructProperty>(field) && !CastField<FIntProperty>(field)) continue;
+                text += " " + to_string(field->GetName()) + "=" + Value(field, field->ContainerPtrToValuePtr<void>(object), 1);
+            }
+            Line(text);
+        }
+        if (!type) Line(to_string(StringType(path)) + ": class not found");
+    }
+    // What the native perk lookups return for each skill, vanilla and mod alike.
+    auto* skillType = FindClass(TEXT("/Script/Dominion.SkillData"));
+    auto* componentType = FindClass(TEXT("/Script/Dominion.SkillPerkComponent"));
+    const auto components = Live(componentType);
+    if (components.empty()) return;
+    for (const auto* name : {TEXT("/Script/Dominion.SkillPerkComponent:GetPerksForSkill"), TEXT("/Script/Dominion.SkillPerkComponent:GetPerksUnlockedAtLevelForSkill")}) {
+        auto* function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, name, false);
+        if (!function) { Line(to_string(StringType(name)) + ": not found"); continue; }
+        for (auto* skill : Live(skillType)) {
+            std::string result;
+            try { result = CallGetter(components.front(), function, skill); } catch (const std::exception& error) { result = std::string("failed: ") + error.what(); }
+            Line(to_string(function->GetName()) + "(" + Short(skill) + ") -> " + result);
+        }
+    }
 }
 }
