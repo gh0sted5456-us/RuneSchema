@@ -386,9 +386,10 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
         }
     }
     if (words.empty()) return;
-    const auto matches = [&](const std::string& text) {
-        for (const auto& word : words) if (text.find(word) != std::string::npos) return true;
-        return false;
+    // The first matching word, or -1. Each word gets its own share of the limit, so one common word cannot use it all.
+    const auto matchIndex = [&](const std::string& text) {
+        for (std::size_t i = 0; i < words.size(); ++i) if (text.find(words[i]) != std::string::npos) return static_cast<int>(i);
+        return -1;
     };
     auto* functionType = FindClass(TEXT("/Script/CoreUObject.Function"));
     if (!functionType) { PS::Log<LogLevel::Warning>(STR("[SKILLS][WATCH] UFunction class unavailable; skillFunctionWatch is off.\n")); return; }
@@ -398,22 +399,34 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
     std::vector<FName> names;
     std::set<std::string> uniqueNames;
     constexpr std::size_t Limit = 300;
+    const std::size_t perWord = std::max<std::size_t>(10, Limit / words.size());
+    std::vector<std::size_t> perWordCount(words.size(), 0);
     for (auto* object : functions) {
         if (!object || paths.size() >= Limit) continue;
         const auto path = to_string(object->GetPathName());
         const auto colon = path.rfind(':');
         if (colon == std::string::npos) continue;
         const auto owner = path.substr(0, colon), name = path.substr(colon + 1);
-        // Native game classes: match the function name. Blueprint classes: match the class or function name.
-        const bool native = owner.starts_with("/Script/Dominion.");
-        const bool blueprint = !owner.starts_with("/Script/") && (matches(owner.substr(owner.find_last_of("/.") + 1)) || matches(name));
-        if (!(native && matches(name)) && !blueprint) continue;
+        // Native game classes: match the function name. Game Blueprints: match the class or function name.
+        // Other mods' content (/Game/Mods/) is left out so it cannot crowd out the game's own functions.
+        if (owner.starts_with("/Game/Mods/")) continue;
+        int word = -1;
+        if (owner.starts_with("/Script/Dominion.")) {
+            // A word matching the class name (for example SkillPerkSubsystem) lists every function of that class.
+            word = matchIndex(owner.substr(owner.find_last_of('.') + 1));
+            if (word < 0) word = matchIndex(name);
+        } else if (!owner.starts_with("/Script/")) {
+            word = matchIndex(owner.substr(owner.find_last_of("/.") + 1));
+            if (word < 0) word = matchIndex(name);
+        }
+        if (word < 0 || perWordCount[word] >= perWord) continue;
         if (!paths.insert(path).second) continue;
+        ++perWordCount[word];
         if (uniqueNames.insert(name).second) names.emplace_back(PS::ToWideSafe(name).c_str(), FNAME_Add);
         PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] Watching {}\n"), PS::ToWideSafe(path));
     }
-    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] skillFunctionWatch: {} functions match {} words (limit {}). Calls through ProcessEvent are logged; C++-only calls are not visible.\n"),
-        paths.size(), words.size(), Limit);
+    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] skillFunctionWatch: {} functions match {} words (limit {}, {} per word; /Game/Mods/ excluded). Calls through ProcessEvent are logged; C++-only calls are not visible.\n"),
+        paths.size(), words.size(), Limit, perWord);
     if (names.empty()) return;
     m_watchRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillFunctionWatch",
         [this, paths](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
