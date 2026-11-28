@@ -759,7 +759,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         New-Item -ItemType Directory -Path $sisterPlugin -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.UE4SS.Bridge.dll') -Destination $sisterPlugin -Force
         # RSSaves (source/rssaves): plugin.json comes from source/plugins/RSSaves; the DLL, its Lua
-        # scripts under the names its loader requires, the Mod Menu 2 page and the author's license.
+        # scripts under the names its loader requires, and the author's license. Its options live in RuneSchema settings.ini [rssaves].
         $rssavesSource = Join-Path $SourceRoot 'rssaves'
         $rssaves = Join-Path $payload 'plugins/RSSaves'
         if (-not (Test-Path -LiteralPath (Join-Path $rssaves 'plugin.json') -PathType Leaf)) { throw 'The RSSaves plugin manifest is missing.' }
@@ -775,7 +775,6 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         )) {
             Copy-Item -LiteralPath (Join-Path $rssavesSource ('src/' + $script.From)) -Destination (Join-Path $rssaves ('scripts/' + $script.To)) -Force
         }
-        Copy-Item -LiteralPath (Join-Path $rssavesSource 'src/modmenu.json') -Destination (Join-Path $rssaves 'modmenu.json') -Force
         Copy-Item -LiteralPath (Join-Path $rssavesSource 'license-jonesing4space.txt') -Destination (Join-Path $rssaves 'license-jonesing4space.txt') -Force
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'plugins\RuneSchema.Helpy\dll')
         Copy-HudPlugin $HelpyDll (Join-Path $payload 'plugins\RuneSchema.HUD')
@@ -887,12 +886,12 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'persistence-mode-contract','preview-refresh-contract','logic-pak-bridge-contract'
             )
         }
-        # RSSaves (source/rssaves): the J4SSaves 1.3.2 test suite. The three Lua tests run on
+        # RSSaves (source/rssaves): the J4SSaves 1.3.2 test suite plus RSSaves' settings.ini test. The three Lua tests run on
         # rssaves-lua, which has no test of its own.
         $rssavesTests = @(
             'rssaves-native-load','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
             'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-portable-save','rssaves-embedded-receipt',
-            'rssaves-save-receipt','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
+            'rssaves-save-receipt','rssaves-runeschema-settings','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
         )
         $rssavesTargets = @($rssavesTests | Where-Object { $_ -notin @('rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro') }) + 'rssaves-lua'
         if (-not $PluginOnly) {

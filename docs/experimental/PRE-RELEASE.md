@@ -24,7 +24,9 @@ Built against UE4SS v4.0.0. Not yet tested in game.
   DLLs, which the Wine variant previously left compressed.
 - [RSSaves](RSSAVES.md), J4SSaves 1.3.2 bundled as a RuneSchema plugin. It keeps
   using `%LOCALAPPDATA%\J4SSaves` and the `"J4SSaves"` save section. If the
-  standalone J4SSaves is still installed, RSSaves stands down.
+  standalone J4SSaves is still installed, RSSaves stands down. Its options are
+  RuneSchema settings (`[rssaves]`, on the Saves tab in Settings Menu and Helpy).
+  J4SSaves' `settings.json` values are copied in once.
 
 **For mod authors**
 

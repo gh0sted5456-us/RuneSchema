@@ -31,6 +31,11 @@ end
 M.SettingsPath = settingsPath
 
 local function readSettings()
+    -- RSSaves: the value comes from RuneSchema's settings.ini [rssaves], in settings.json form.
+    if type(RSSavesSettingsJson) == "function" then
+        local ok, text = pcall(RSSavesSettingsJson)
+        if ok and type(text) == "string" then return text end
+    end
     local path = settingsPath(debug.getinfo(1, "S").source)
     if not path then return nil end
     local file = io.open(path, "rb")

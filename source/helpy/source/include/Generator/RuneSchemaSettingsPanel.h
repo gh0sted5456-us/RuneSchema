@@ -23,6 +23,7 @@
 #include <functional>
 #include <map>
 #include <vector>
+#include <array>
 #include <cctype>
 #include <algorithm>
 
@@ -37,7 +38,23 @@ inline char Filter[128]{};
 inline bool ModifiedOnly=false; // Show only fields that differ from the shipped defaults or have unsaved edits.
 inline std::map<std::string,std::string> ArrayText;
 inline std::map<std::string,bool> ArrayErrors;
+// The bundled RSSaves plugin's [rssaves] options, with J4SSaves' menu wording.
+struct NamedSetting { const char* Path; const char* Label; const char* Help; };
+inline constexpr std::array RSSavesSettings{
+    NamedSetting{"/rssaves/portableJson","Keep a shareable character JSON",
+        "Export character JSON to %LOCALAPPDATA%\\J4SSaves\\saves. Game Pass updates the copy after a successful load. Applies on the next character load or save."},
+    NamedSetting{"/rssaves/followSaveFolderLink","Allow a linked saves folder",
+        "Use a folder junction to store exports on another drive. Used only with a shareable character JSON."},
+    NamedSetting{"/rssaves/companionSections","Keep mod data in a companion save",
+        "Keep data written through the RSSaves (J4SSaves) API in a local companion save. Native inventory and progress stay in the character slot."},
+    NamedSetting{"/rssaves/skipNewCharacterIntro","Skip the opening cinematic on new characters",
+        "New characters go straight into the world. Existing characters are unaffected, and nothing is written to the save."}};
+inline const NamedSetting* Named(const std::string& path){
+    for(const auto& setting:RSSavesSettings)if(path==setting.Path)return &setting;
+    return nullptr;
+}
 inline std::string Label(std::string value){
+    if(value=="rssaves")return "RSSaves character saves";
     std::string result;for(size_t i=0;i<value.size();++i){const auto c=static_cast<unsigned char>(value[i]);
         if(i&&std::isupper(c)&&!std::isupper(static_cast<unsigned char>(value[i-1])))result+=' ';
         result+=i?static_cast<char>(std::tolower(c)):static_cast<char>(std::toupper(c));}return result;
@@ -339,7 +356,8 @@ inline void QuickSettings(){
     }HelpyMenu::EndBody();
 }
 inline void Field(const std::string& key,json& value,const std::string& path){
-    ImGui::PushID(path.c_str());const auto label=path=="/persistence/cleanupOnWorldEntry"?std::string("Apply cleanup changes at next world entry"):Label(key);bool changed=false;
+    const auto* named=Named(path);
+    ImGui::PushID(path.c_str());const auto label=path=="/persistence/cleanupOnWorldEntry"?std::string("Apply cleanup changes at next world entry"):named?std::string(named->Label):Label(key);bool changed=false;
     if(path=="/itemDeliveryMode"){
         constexpr std::array modes{"off","once","always"};
         constexpr std::array choices{"Off","Deliver Once","Always Deliver"};
@@ -381,6 +399,7 @@ inline void Field(const std::string& key,json& value,const std::string& path){
         ImGui::TextWrapped("This does not repair unreadable data. Back up the character; later game saves can persist incomplete progress.");
         ImGui::TextWrapped("Current session: %s",Snapshot.value("BypassStatus",std::string("Not reported")).c_str());
     }
+    if(named)ImGui::TextWrapped("%s",named->Help);
     if(path=="/defaultRecovery/enabled")ImGui::TextWrapped("Default recovery is separate from the validation bypass. Enabling bypass does not enable progress restoration.");
     if(path=="/persistence/blanketCleanup")ImGui::TextWrapped("Fallback across supported local saves. Off selects only the character/world being loaded. Neither choice authorizes preview cleanup. The setting persists until changed; verified backups remain mandatory.");
     if(path=="/persistence/cleanupOnWorldEntry")ImGui::TextWrapped("On: apply the saved cleanup policy at the next character/world entry. Off: retain the current session policy until the next game launch. This does not start a background scan.");
@@ -390,7 +409,7 @@ inline void Field(const std::string& key,json& value,const std::string& path){
 inline int ConfigSection=0;
 inline int ConfigGroup(const std::string& key){
     const auto name=Lower(key);
-    if(name=="persistence"||name=="quicklaunch"||name=="loadmode")return 1;
+    if(name=="persistence"||name=="quicklaunch"||name=="loadmode"||name=="rssaves")return 1;
     if(name=="itemdeliverymode")return 5;
     if(name.find("network")!=name.npos||name=="helpyauthority"||name.find("relay")!=name.npos)return 3;
     if(name.find("cache")!=name.npos||name.find("pak")!=name.npos||name.find("registry")!=name.npos||name=="autoupdatemappings")return 2;

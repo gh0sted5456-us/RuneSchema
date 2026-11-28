@@ -92,5 +92,11 @@ notified[M.WidgetClass](gone); assert(gone.VideoPlayer.sought==nil)
 -- No intro class in this build: reported, nothing installed.
 NotifyOnNewObject=function() error("class not found") end
 assert(not M.Install() and logs[#logs]:find("unavailable",1,true))
+-- RSSaves: RuneSchema's settings.ini [rssaves] value, supplied in settings.json form, decides.
+RSSavesSettingsJson=function() return '{"SkipNewCharacterIntro": false}' end
+assert(not M.Install() and logs[#logs]:find("off in settings",1,true))
+RSSavesSettingsJson=function() error("settings unavailable") end
+assert(not M.Install() and logs[#logs]:find("unavailable",1,true))
+RSSavesSettingsJson=nil
 print=function(message) io.stdout:write(message,"\n") end
 print("SkipIntro: setting, path, game switch, skip function, play-to-end and safe fallback passed")

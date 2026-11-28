@@ -15,6 +15,12 @@
 #include "Store.h"
 #include "J4SSaves.h"
 #include "RSSaves.h"
+#include "RuneSchemaSettings.h"
+
+// The save code reads its options from RuneSchema settings.ini [rssaves] (PortableExport.h).
+saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
+    return saves::runeschema::ToPortable(saves::runeschema::Current());
+}
 #include "SaveRuntime.h"
 #include "NativeLoad.h"
 #include "PortableExport.h"
@@ -348,33 +354,17 @@ std::filesystem::path FindStandaloneJ4SSaves() {
     return {};
 }
 
-// RSSaves keeps its menu settings in its own folder. When it has none yet, it copies J4SSaves'
-// settings.json once and confirms the copy byte for byte. The original stays where it is.
-void AdoptJ4SSavesSettings(const std::filesystem::path& j4ssavesRoot) {
+// RSSaves' options are RuneSchema settings ([rssaves] in settings.ini). Until that section
+// exists, J4SSaves' settings.json is copied into it once; the original stays where it is.
+void MigrateJ4SSavesSettings(const std::filesystem::path& j4ssavesRoot) {
     try {
-        const auto target = saves::native::PortableModRoot() / L"settings.json";
         const auto source = j4ssavesRoot / L"settings.json";
-        if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES ||
-            GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) return;
-        const auto read = [](const std::filesystem::path& path) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) throw std::runtime_error("cannot read " + Utf8(path));
-            std::string text{std::istreambuf_iterator<char>(input), {}};
-            if (text.size() > 64 * 1024) throw std::runtime_error("settings are too large: " + Utf8(path));
-            return text;
-        };
-        const auto bytes = read(source);
-        if (!CopyFileW(source.c_str(), target.c_str(), TRUE)) {
-            if (GetLastError() == ERROR_FILE_EXISTS) return;
-            throw std::runtime_error("cannot write " + Utf8(target));
-        }
-        if (read(target) != bytes) {
-            DeleteFileW(target.c_str());
-            throw std::runtime_error("copy did not read back identically");
-        }
-        HostLog(RS_LOG_INFO, "Copied J4SSaves settings from " + Utf8(source) + ". The original is unchanged.");
+        const auto result = saves::runeschema::MigrateJ4SSaves(saves::runeschema::SettingsFile(), source);
+        if (result == saves::runeschema::Migration::Copied)
+            HostLog(RS_LOG_INFO, "Copied J4SSaves settings from " + Utf8(source) +
+                " into RuneSchema settings.ini [rssaves]. The original is unchanged; settings.ini.before-rssaves is the previous file.");
     } catch (const std::exception& e) {
-        HostLog(RS_LOG_WARNING, std::string("J4SSaves settings were not copied: ") + e.what());
+        HostLog(RS_LOG_WARNING, std::string("J4SSaves settings were not copied into settings.ini: ") + e.what());
     }
 }
 
@@ -388,7 +378,7 @@ void Decide() {
         try { j4ssavesRoot = saves::native::PortableModRoot().parent_path().parent_path().parent_path().parent_path() / L"J4SSaves"; }
         catch (...) {}
         if (!standalone.empty()) j4ssavesRoot = standalone.parent_path().parent_path();
-        if (!j4ssavesRoot.empty()) AdoptJ4SSavesSettings(j4ssavesRoot);
+        if (!j4ssavesRoot.empty()) MigrateJ4SSavesSettings(j4ssavesRoot);
         if (standalone.empty()) return;
         standingDown = true;
         enabled = false;
@@ -459,8 +449,16 @@ void RegisterShared(const Lua& lua) {
     Register(lua, "RSSavesEmbeddedRevisionV1", "J4SSavesEmbeddedRevisionV1", LuaEmbeddedRevision);
 }
 
+// RuneSchema settings.ini [rssaves] as the settings.json text the cinematic-skip script reads.
+int LuaSettingsJson(const Lua& lua) {
+    const auto options = saves::runeschema::Current();
+    lua.set_string(std::string("{\"SkipNewCharacterIntro\": ") + (options.skipNewCharacterIntro ? "true" : "false") + "}");
+    return 1;
+}
+
 void RegisterOwn(const Lua& lua) {
     Register(lua, "RSSavesRuntimeLane", "J4SRuntimeLane", LuaRuntimeLane);
+    lua.register_function("RSSavesSettingsJson", LuaSettingsJson);
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
     if (SaveLane() == j4s::SaveRuntime::GamePass) {
         Register(lua, "RSSavesGamePassImportPending", "J4SGamePassImportPending", LuaGamePassImportPending);
@@ -496,8 +494,6 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
     if (!enabled) return RS_PLUGIN_OK;
     Decide();
     if (standingDown) return RS_PLUGIN_OK;
-    try { saves::native::MigratePortableSettings(saves::native::PortableModRoot()); }
-    catch (const std::exception& e) { std::fprintf(stderr,"[J4SSaves] Settings migration deferred; original retained: %s\n",e.what()); }
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
     if (SaveLane() == j4s::SaveRuntime::GamePass) StartGamePassCloudPreview(DatabasePath(false));
 #endif

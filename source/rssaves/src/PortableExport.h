@@ -92,10 +92,15 @@ inline void MigratePortableSettings(const fs::path& root) {
     catch (...) { if (GetFileAttributesW(settings.c_str())==INVALID_FILE_ATTRIBUTES) throw; }
 }
 
+#ifdef RSSAVES_RUNESCHEMA_SETTINGS
+// RSSaves: the options come from RuneSchema's settings.ini [rssaves] (RuneSchemaSettings.h).
+PortableSettings ReadPortableSettings() noexcept;
+#else
 inline PortableSettings ReadPortableSettings() noexcept {
     try { return ReadPortableSettingsFromMod(PortableModRoot()); }
     catch (...) { return {}; }
 }
+#endif
 
 inline void ExportPortable(const std::string& database, std::string_view bytes, const Document& current,
                            const PortableSettings& settings) {

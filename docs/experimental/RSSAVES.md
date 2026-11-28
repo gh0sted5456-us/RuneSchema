@@ -32,8 +32,6 @@ ue4ss/Mods/RuneSchema/
     plugin.json
     dll/RSSaves.dll
     scripts/            RSSaves' Lua scripts
-    settings.json       created by the menu; your settings
-    modmenu.json
     license-jonesing4space.txt
 ```
 
@@ -57,9 +55,8 @@ copied or renamed:
 Character saves keep their `"J4SSaves"` section. A character saved by RSSaves
 loads with J4SSaves 1.3.2, and the other way round.
 
-Your J4SSaves menu settings are in `ue4ss/Mods/J4SSaves/settings.json`. When
-RSSaves has no `settings.json` of its own, it copies that file once at startup.
-The original is left in place.
+Your J4SSaves options (in `ue4ss/Mods/J4SSaves/settings.json`) are copied into
+RuneSchema's settings once; see [Settings](#settings).
 
 ## If J4SSaves is still installed {#j4ssaves-installed}
 
@@ -78,16 +75,30 @@ J4SSaves keeps working as before. To switch to RSSaves, close the game, delete
 `ue4ss/Mods/J4SSaves` (or set `J4SSaves : 0` in `ue4ss/Mods/mods.txt`), and
 start the game. Your saves and `%LOCALAPPDATA%\J4SSaves` data are not touched.
 
-## Settings
+## Settings {#settings}
 
-Helpy's **Mod Menu 2** lists RSSaves with the same four options as J4SSaves:
-shareable character JSON, a linked saves folder, a companion save for mod data,
-and skipping the opening cinematic. Changes apply on the next character load or
-save. Without a menu, edit `settings.json` in the RSSaves folder, for example
-`{"PortableJson":true}`.
+RSSaves' options are RuneSchema settings. They have the same four options as J4SSaves:
 
-The F6 Settings Menu lists only folders directly in `ue4ss/Mods`, so it does not
-show RSSaves yet.
+| Option | `settings.ini` key | Default |
+| --- | --- | --- |
+| Keep a shareable character JSON | `portableJson` | `false` |
+| Allow a linked saves folder | `followSaveFolderLink` | `false` |
+| Keep mod data in a companion save | `companionSections` | `false` |
+| Skip the opening cinematic on new characters | `skipNewCharacterIntro` | `true` |
+
+Change them in any of these places:
+
+- **Settings Menu (F6) → RuneSchema → Saves**;
+- Helpy's RuneSchema settings, **Saves** tab, **RSSaves character saves**;
+- by hand in `RuneSchema/settings/settings.ini`, under `[rssaves]`.
+
+Changes apply on the next character load or save, with no restart.
+
+When `settings.ini` has no `[rssaves]` section yet and `ue4ss/Mods/J4SSaves/settings.json`
+exists, RSSaves copies its values into a new `[rssaves]` section once, at startup.
+It keeps the previous file as `settings/settings.ini.before-rssaves` and logs
+`Copied J4SSaves settings`. J4SSaves' own file is not changed, and later
+changes to it are not copied.
 
 ## For mod authors
 
