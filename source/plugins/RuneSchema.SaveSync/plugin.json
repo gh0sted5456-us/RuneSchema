@@ -1,0 +1,12 @@
+{
+  "SchemaVersion": 1,
+  "Id": "RuneSchema.SaveSync",
+  "Name": "Helpy Save Sync",
+  "Version": "0.9.0.9",
+  "BuiltForRuneSchema": "0.9.0.9",
+  "ApiVersion": 1,
+  "Host": "helpy",
+  "EntryPoint": "RuneSchema.SaveSync.dll",
+  "MountPaks": false,
+  "Capabilities": ["helpy.nav-tab", "helpy.save-sync"]
+}
