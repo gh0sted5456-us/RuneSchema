@@ -31,6 +31,8 @@ namespace DragonWilds {
             int SuccessfulDeletions = 0;
             int ErrorCount = 0;
             int Patched = 0;
+            // Rows added, edited or deleted, so composites built from this table can be refreshed.
+            std::vector<RC::Unreal::FName> Touched;
         };
 	public:
 		DragonWildsRawTableLoader();
@@ -61,6 +63,8 @@ namespace DragonWilds {
         std::map<std::pair<RC::StringType,RC::StringType>,RawApplication> m_rawApplications;
         bool m_rawTargetsReady=false;
         std::vector<RC::Unreal::UDataTable*> RawDestinations(RC::Unreal::UDataTable* table);
+        // Copies edited rows of a plain table into loaded composites that list it as a parent.
+        void SyncComposites(RC::Unreal::UDataTable* parent, const std::vector<RC::Unreal::FName>& rows);
         void ApplyDefinition(const RawDefinition* definition, const nlohmann::json& data,
             RC::Unreal::UDataTable* table, LoadResult& outResult);
         std::set<std::string> m_appliedExactTargets;

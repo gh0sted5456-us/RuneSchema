@@ -81,6 +81,7 @@ namespace DragonWilds {
                 datatable->GetName(), result.SuccessfulModifications, result.SuccessfulAdditions,
                 result.SuccessfulDeletions, result.ErrorCount, result.ErrorCount > 1 || result.ErrorCount == 0 ? STR("s") : STR(""));
             if (result.Patched) PS::RoutineLog("patches", STR("{} $Patch: {} updated.\n"), datatable->GetName(), result.Patched);
+            SyncComposites(destination,result.Touched);
             }
         }
     }
@@ -89,9 +90,55 @@ namespace DragonWilds {
         if(!table->IsA(UECustom::UCompositeDataTable::StaticClass()))return {table};
         auto parents=static_cast<UECustom::UCompositeDataTable*>(table)->GetParentTables();
         std::vector<std::string> names;for(auto& parent:parents)names.push_back(parent.Get()?RC::to_string(parent->GetName()):std::string{});
+        std::vector<size_t> common;
+        try{common=PS::RawTableTarget::CommonParents(names);}
+        catch(const std::exception& error){
+            std::string list;for(const auto& name:names)if(!name.empty())list+=(list.empty()?"":", ")+name;
+            throw std::runtime_error(std::string(error.what())+"; target one of its parent tables instead ("+list+"), and RuneSchema copies those rows into the composite");
+        }
         std::vector<UDataTable*> result;std::set<UDataTable*> seen;
-        for(const auto index:PS::RawTableTarget::CommonParents(names))if(seen.insert(parents[index].Get()).second)result.push_back(parents[index].Get());
+        for(const auto index:common)if(seen.insert(parents[index].Get()).second)result.push_back(parents[index].Get());
         return result;
+    }
+
+    void DragonWildsRawTableLoader::SyncComposites(UDataTable* parent,const std::vector<FName>& rows){
+        // A composite copies its parents' rows once, when it loads. A parent edited after that (the
+        // table loaded before RuneSchema's raw rules were ready, or a live reload) would otherwise
+        // never reach it, so copy the touched rows across using the composite's own precedence.
+        auto* compositeClass=UECustom::UCompositeDataTable::StaticClass();
+        if(rows.empty()||!parent||!compositeClass||parent->IsA(compositeClass))return;
+        std::vector<UObject*> objects;
+        UObjectGlobals::FindAllOf(STR("CompositeDataTable"),objects);
+        for(auto* object:objects)try{
+            // Composites still loading rebuild from their parents themselves.
+            if(!object||!object->IsA(compositeClass)||object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
+            auto* composite=static_cast<UECustom::UCompositeDataTable*>(object);
+            std::vector<UDataTable*> parents;bool listed=false;
+            for(auto& entry:composite->GetParentTables()){parents.push_back(entry.Get());listed=listed||entry.Get()==parent;}
+            if(!listed)continue;
+            auto* rowStruct=composite->GetRowStruct().Get();
+            if(!rowStruct||rowStruct!=parent->GetRowStruct().Get()){
+                PS::Log<LogLevel::Warning>(STR("[RAW][COMPOSITE] {} uses a different row struct from its parent {}; its rows were not refreshed.\n"),composite->GetName(),parent->GetName());
+                continue;
+            }
+            int copied=0,removed=0;
+            for(const auto& name:rows){
+                std::vector<bool> has;
+                for(auto* table:parents)has.push_back(table&&table->GetRowStruct().Get()==rowStruct&&table->FindRowUnchecked(name));
+                const auto source=PS::RawTableTarget::EffectiveParent(has);
+                auto* current=composite->FindRowUnchecked(name);
+                if(!source){if(current){composite->RemoveRow(name);++removed;}continue;}
+                auto* sourceRow=parents[*source]->FindRowUnchecked(name);
+                if(current==sourceRow)continue;
+                if(current)rowStruct->CopyScriptStruct(current,sourceRow);
+                else composite->AddRow(name,*reinterpret_cast<FTableRowBase*>(sourceRow));
+                ++copied;
+            }
+            if(copied||removed)PS::RoutineLog("raw",STR("{}: refreshed {} row{} from {} ({} removed).\n"),
+                composite->GetName(),copied,copied==1?STR(""):STR("s"),parent->GetName(),removed);
+        }catch(const std::exception& error){
+            PS::Log<LogLevel::Error>(STR("[RAW][COMPOSITE] Refreshing a composite of {} failed: {}; other composites continue.\n"),parent->GetName(),PS::ToWideSafe(error.what()));
+        }
     }
 
     void DragonWildsRawTableLoader::Apply(UECustom::UCompositeDataTable* compositeDatatable)
@@ -371,6 +418,7 @@ namespace DragonWilds {
                 definition.Source=source;
                 definition.OperationId=PS::StructuredDiagnosticB2::NewOperationId("raw-reload");
                 ApplyDefinition(&definition,value,datatable,result);
+                SyncComposites(datatable,result.Touched);
 
                 PS::RoutineLog("raw", STR("{}: {} rows updated, {} rows added, {} rows deleted, {} error{}.\n"),
                     name, result.SuccessfulModifications, result.SuccessfulAdditions,
@@ -830,13 +878,14 @@ namespace DragonWilds {
                 if (allRows)
                 {
                     outResult.SuccessfulDeletions += datatable->GetRowMap().Num();
+                    for (auto& [key, row] : datatable->GetRowMap()) outResult.Touched.push_back(key);
                     datatable->EmptyTable();
                 }
                 else
                 {
                     std::vector<FName> doomed;
                     for (auto& [key, row] : datatable->GetRowMap()) if (selected(key)) doomed.push_back(key);
-                    for (const auto& key : doomed) { datatable->RemoveRow(key); outResult.SuccessfulDeletions++; }
+                    for (const auto& key : doomed) { datatable->RemoveRow(key); outResult.SuccessfulDeletions++; outResult.Touched.push_back(key); }
                 }
             }
             else
@@ -858,6 +907,7 @@ namespace DragonWilds {
                             && ModifyRowProperties(datatable, key, row, data, outResult, definition))
                         {
                             outResult.SuccessfulModifications++;
+                            outResult.Touched.push_back(key);
                         }
                     }
                     catch (const std::exception& e)
@@ -889,6 +939,7 @@ namespace DragonWilds {
             {
                 datatable->AddRow(rowName, *reinterpret_cast<RC::Unreal::FTableRowBase*>(newRowData.GetData()));
                 outResult.SuccessfulAdditions++;
+                outResult.Touched.push_back(rowName);
             }
         }
         catch (const std::exception& e)
@@ -908,6 +959,7 @@ namespace DragonWilds {
             if (ModifyRowProperties(datatable, rowName, row, data, outResult, definition))
             {
                 outResult.SuccessfulModifications++;
+                outResult.Touched.push_back(rowName);
             }
         }
         catch (const std::exception& e)
@@ -925,6 +977,7 @@ namespace DragonWilds {
         if (!datatable->FindRowUnchecked(rowName)) return;
         datatable->RemoveRow(rowName);
         outResult.SuccessfulDeletions++;
+        outResult.Touched.push_back(rowName);
     }
 
     bool DragonWildsRawTableLoader::ModifyRowProperties(RC::Unreal::UDataTable* datatable, const FName& rowName, void* rowPtr, const nlohmann::json& data,

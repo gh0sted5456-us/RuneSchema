@@ -67,6 +67,15 @@ before callbacks, preventing a serialization/reentry callback from applying
 the same range twice. Short names retain legacy behavior; qualify custom or
 conflicting tables instead of depending on traversal order.
 
+A composite without a `_Common` parent is rejected (RS-RAW-002); target one
+of its parent tables instead. When a parent changes after a composite built
+from it has already loaded (the table loaded before RuneSchema's rules were
+ready, or a live reload), RuneSchema copies the added, edited and deleted rows
+into that composite, taking each row from the last parent that has it, as the
+composite itself does. Several mods can therefore add rows to the same parent,
+for example new player attributes in `DT_Attributes_Player`, without replacing
+`DT_Composite_Attributes_Player`.
+
 Do not guess nested layouts from a USMAP alone. RuneSchema compares the target
 against live reflection before committing a row.
 

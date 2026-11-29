@@ -6,6 +6,8 @@ int main(){
     assert(Qualified("/Game/Gameplay/Items/LootDropTables/DT_LootDropTable.DT_LootDropTable"));assert(!Qualified("DT_LootDropTable"));
     assert(CommonParents({"Platform","Loot_Common","Extra_Common"})==std::vector<size_t>({1,2}));
     assert(Rejects([&]{CommonParents({"Platform"});}));
+    assert(EffectiveParent({true,false,true})==2u&&EffectiveParent({true,false})==0u);
+    assert(!EffectiveParent({false,false})&&!EffectiveParent({}));
     Cursor cursor;std::vector<size_t> calls;
     cursor.Consume(2,[&](size_t i){calls.push_back(i);cursor.Consume(2,[&](size_t){assert(false);});});
     assert(calls==std::vector<size_t>({0,1}));
