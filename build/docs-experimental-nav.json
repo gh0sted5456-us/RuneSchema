@@ -76,6 +76,9 @@
         "Authoring & repair": "experimental/AUTHORING-AND-REPAIR.md"
       },
       {
+        "Replacing game effect classes": "experimental/EFFECT-CLASS-OVERRIDES.md"
+      },
+      {
         "UE4SS sister content": "experimental/UE4SS-SISTER-CONTENT.md"
       },
       {

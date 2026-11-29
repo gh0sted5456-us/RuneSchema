@@ -24,16 +24,75 @@
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "Core/JsonPatchDirective.h"
 #include "Core/RuntimeWidgetEvents.h"
+#include "Core/EffectReplacementCheck.h"
 #include "Loader/Spawn/RuntimeSupport.h"
 #include "Runtime/Storefront.h"
 #include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <Unreal/Property/FEnumProperty.hpp>
+#include "Unreal/Property/FTextProperty.hpp"
 
 using namespace RC;
 using namespace RC::Unreal;
 
 namespace DragonWilds {
     namespace {
+        // RS-BP-012: what the game reads from a gameplay effect class default (see Core/EffectReplacementCheck.h).
+        PS::EffectReplacementCheck::Facts ReadEffect(UClass* type) {
+            PS::EffectReplacementCheck::Facts facts;
+            if(!type)return facts;
+            UObject* defaults=type->GetClassDefaultObject();if(!defaults)return facts;
+            auto* data=CastField<FStructProperty>(PropertyHelper::GetPropertyByName(type,STR("Data")));
+            if(!data||!data->GetStruct())return facts;
+            auto* layout=data->GetStruct().Get();auto* value=data->ContainerPtrToValuePtr<void>(defaults);
+            auto* amount=CastField<FStructProperty>(PropertyHelper::GetPropertyByName(layout,STR("AmountToModify")));
+            auto* duration=PropertyHelper::GetPropertyByName(layout,STR("DurationType"));
+            if(!amount&&!duration)return facts;   // a Data struct, but not an effect's
+            facts.Effect=true;
+            const auto text=[](FProperty* property,void* container){
+                auto* field=CastField<FTextProperty>(property);
+                return field?RC::to_string(PropertyHelper::GetTextAsString(*field->ContainerPtrToValuePtr<FText>(container))):std::string{};
+            };
+            facts.Name=text(PropertyHelper::GetPropertyByName(type,STR("Name")),defaults);
+            facts.TooltipName=text(PropertyHelper::GetPropertyByName(layout,STR("OverrideTooltipStatName")),value);
+            if(amount&&amount->GetStruct())
+                if(auto* number=CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(amount->GetStruct().Get(),STR("Value")))){
+                    auto* address=number->ContainerPtrToValuePtr<void>(amount->ContainerPtrToValuePtr<void>(value));
+                    facts.Amount=number->IsInteger()?static_cast<double>(number->GetSignedIntPropertyValue(address)):number->GetFloatingPointPropertyValue(address);
+                }
+            UEnum* enumeration=nullptr;int64_t index=0;
+            if(auto* field=CastField<FEnumProperty>(duration);field&&field->GetUnderlyingProperty()){enumeration=field->GetEnum();index=field->GetUnderlyingProperty()->GetSignedIntPropertyValue(field->ContainerPtrToValuePtr<void>(value));}
+            else if(auto* field=CastField<FByteProperty>(duration)){enumeration=field->GetEnum().Get();index=static_cast<int64_t>(field->GetUnsignedIntPropertyValue(field->ContainerPtrToValuePtr<void>(value)));}
+            if(enumeration){auto name=RC::to_string(enumeration->GetNameByValue(index).ToString());const auto colon=name.rfind("::");facts.Duration=colon==name.npos?name:name.substr(colon+2);}
+            else if(duration)facts.Duration=std::to_string(index);
+            return facts;
+        }
+        UClass* ClassIn(UObject* container,FProperty* property) {
+            auto* field=CastField<FClassProperty>(property);
+            return field&&container?*field->ContainerPtrToValuePtr<UClass*>(container):nullptr;
+        }
+        // After a rule wrote a class into a game effect slot: warn (never block) when the replacement loses what
+        // the game reads from the original, or when another mod already replaced the same slot.
+        void CheckEffectReplacement(UObject* container,FProperty* property,UClass* before,const std::string& mod,
+            const std::string& file,const std::string& target,const std::string& operation,const std::string& field) {
+            try {
+                auto* after=ClassIn(container,property);if(!after||after==before)return;
+                const auto original=ReadEffect(before);if(!original.Effect)return;
+                auto problems=PS::EffectReplacementCheck::Differences(original,ReadEffect(after));
+                const auto slot=RC::to_string(container->GetPathName())+"."+RC::to_string(property->GetName());
+                if(const auto previous=PS::EffectReplacementCheck::SlotOwners::Get().Claim(slot,mod.empty()?file:mod);!previous.empty())
+                    problems.push_back("this slot was already replaced by "+previous+"; only the last mod loaded takes effect");
+                if(problems.empty())return;
+                std::string message="The game reads this slot's effect class for tooltips and timing, but "+RC::to_string(after->GetName())
+                    +" differs from "+RC::to_string(before->GetName())+": ";
+                for(std::size_t i=0;i<problems.size();++i)message+=(i?"; ":"")+problems[i];
+                message+=". The rule still applied. Copy the original effect and add your changes as a child group.";
+                const PS::StructuredDiagnosticB2::Provenance origin{mod,file,target,operation};
+                (void)PS::LogStructuredFallback<LogLevel::Warning>(
+                    PS::StructuredDiagnosticB2::Report("RS-BP-012","Warning","Succeeded","BlueprintLoader",
+                    "Game effect replacement differs from the original",message,origin,"Validation",field),
+                    TEXT("RS-BP-012 {}: {}\n"),RC::to_generic_string(field),RC::to_generic_string(message));
+            } catch(...) {}
+        }
         template<class Layout> void* ResolveLifecycle(uintptr_t** vtable,const Layout& layout,const TCHAR* name) {
             const auto slot=layout.find(name);
             if(!vtable || slot==layout.end() || slot->second%sizeof(void*) || slot->second>8192)
@@ -2097,7 +2156,10 @@ namespace DragonWilds {
                 }
                 else
                 {
+                    auto* before = ClassIn(object, property);
                     PropertyHelper::CopyJsonValueToContainer(object, property, propertyValue);
+                    CheckEffectReplacement(object, property, before, outcome ? outcome->ModId : std::string{}, outcome ? outcome->File : std::string{},
+                        outcome ? outcome->Target : std::string{}, outcome ? outcome->OperationId : std::string{}, fieldPath);
                     if(outcome) ++outcome->Completed;
                 }
             }
@@ -2240,7 +2302,10 @@ namespace DragonWilds {
                 continue;
             }
 
+            auto* before = ClassIn(component, componentProperty);
             PropertyHelper::CopyJsonValueToContainer(component, componentProperty, innerValue);
+            CheckEffectReplacement(component, componentProperty, before, outcome ? outcome->ModId : std::string{}, outcome ? outcome->File : std::string{},
+                outcome ? outcome->Target : std::string{}, outcome ? outcome->OperationId : std::string{}, fieldPath.empty() ? innerKey : fieldPath + "." + innerKey);
             if(outcome)++outcome->Completed;
         }
     }

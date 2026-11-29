@@ -145,6 +145,10 @@ If compiled consumers impose a closed enum, the alternative is a mod-owned
 progression component/UI with cooked rules and stable mod persistence. That is
 a different feature from a native skill registry and should be named as such.
 
+Mod skills and perks that replace a game effect class (for example an armour
+Class Bonus tier) must follow [Replacing game effect classes](EFFECT-CLASS-OVERRIDES.md),
+or the game's tooltips read empty values from the replacement.
+
 For now, use supported edits to existing native assets and tables, and existing
 [player/world hooks](COOKED-NATIVE-DATA-FAMILIES.md) for cooked behavior. These
 routes do not add a new skill or bypass the staged Skills/SkillPerks guard.

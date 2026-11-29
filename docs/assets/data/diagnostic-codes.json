@@ -1761,6 +1761,18 @@
       "troubleshooting": "Start with the original message and the listed mod, file, target or property. The first related failure and reported phase/outcome help narrow down the next step. If a reading is unavailable, collect the surrounding messages before changing paths or disabling a mod."
     },
     {
+      "code": "RS-BP-012",
+      "severity": "warning",
+      "title": "Game effect replacement differs from the original",
+      "producer": "src/Loader/DragonWildsBlueprintModLoader.cpp",
+      "legacyCollision": false,
+      "namespace": "structured",
+      "category": "Blueprints",
+      "anchor": "rs-bp-012",
+      "url": "https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-bp-012",
+      "troubleshooting": "A mod put its own class into a game effect slot that the game reads for tooltips or timing. Make the replacement a copy of the original effect (same Name, Data and duration type) with your extras as a child group, and let only one mod replace each slot. See Replacing game effect classes."
+    },
+    {
       "code": "RS-CMD-001",
       "severity": "warning",
       "title": "Mod console command unavailable",

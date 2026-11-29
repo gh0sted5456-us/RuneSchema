@@ -2,7 +2,8 @@
 #include <cassert>
 #include <string_view>
 using namespace PS;
-static_assert(StructuredDiagnosticRegistry::All.size()==228);
+static_assert(StructuredDiagnosticRegistry::All.size()==229);
+static_assert(StructuredDiagnosticRegistry::Find("RS-BP-012")->TypicalSeverity=="Warning");
 static_assert(StructuredDiagnosticRegistry::Find("RS-BLD-001")!=nullptr);
 static_assert(StructuredDiagnosticRegistry::Find("RS-BLD-001")->TypicalSeverity=="Error");
 static_assert(StructuredDiagnosticRegistry::Find("RS-BLD-022")->TypicalSeverity=="Warning");
@@ -25,5 +26,5 @@ int main(){
         collisions+=row.LegacyCollision;
         assert(StructuredDiagnosticRegistry::Find(row.Code)==&row);
     }
-    assert(errors==151&&warnings==76&&information==1&&collisions==3);
+    assert(errors==151&&warnings==77&&information==1&&collisions==3);
 }

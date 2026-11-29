@@ -4,7 +4,7 @@
 
 namespace PS::StructuredDiagnosticAdvice {
 struct Entry {std::string_view Code,Check;};
-inline constexpr std::array<Entry,43> Checks{{
+inline constexpr std::array<Entry,44> Checks{{
     {"RS-IMP-013", "Dry run succeeded without applying changes. Review the planned imports in the original report before turning off $ImpDry."},
     {"RS-IMP-014", "An import failed during application. An atomic batch leaves the destination unchanged; a non-atomic batch can retain earlier writes. Fix the reported source or allocation problem before retrying."},
     {"RS-BLD-023", "Check the exact cooked BuildingPieceData path, native PersistenceID/InternalName and optional assertions. Keep gameplay in the cooked asset; only AddTo and Unlock are enrollment metadata. World cleanup remains deferred for rejected content; unrelated character lanes can continue."},
@@ -23,6 +23,7 @@ inline constexpr std::array<Entry,43> Checks{{
     {"RS-ASSET-003", "The requested asset field could not be applied. Inspect the exact field path and original rejection; other fields may have succeeded."},
     {"RS-BP-002", "A required Blueprint lifecycle hook was unavailable. Review the reported hook and native build compatibility rather than assuming a property typo."},
     {"RS-BP-003", "This Blueprint change was deferred by the live-reload path. Restart the game to check whether it can apply during startup."},
+    {"RS-BP-012", "A mod put its own class into a game effect slot that the game reads for tooltips or timing. Make the replacement a copy of the original effect (same Name, Data and duration type) with your extras as a child group, and let only one mod replace each slot. See Replacing game effect classes."},
     {"RS-JSON-004", "The JSONC input exceeded the supported document-size limit. Split definitions into smaller independent files."},
     {"RS-JSON-005", "The section exceeded its supported file-count limit. Reduce the number of files in that section."},
     {"RS-RAW-002", "The resolved raw target was not a usable DataTable object. Confirm the current game class and expected target type."},

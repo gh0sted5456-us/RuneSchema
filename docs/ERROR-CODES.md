@@ -4,7 +4,7 @@ Find a code from your log to see what happened and what to try next. Use the mes
 
 Open Helpy's **Diagnostics** for an overview, grouped issues and Live Log. You can copy an entry or follow its reference link here. The viewer leaves the original logs unchanged; recent activity includes normal messages, while notifications focus on warnings and errors.
 
-This page contains **101 legacy reference entries**, **228 structured diagnostic entries** and **19 bridge reason codes**. RS-JRN-001, RS-JRN-002 and RS-SPAWN-001 each have an older and a structured meaning. Follow the link from your message, or check its source and namespace to choose the matching entry. Links between the two meanings are included.
+This page contains **101 legacy reference entries**, **229 structured diagnostic entries** and **19 bridge reason codes**. RS-JRN-001, RS-JRN-002 and RS-SPAWN-001 each have an older and a structured meaning. Follow the link from your message, or check its source and namespace to choose the matching entry. Links between the two meanings are included.
 
 Structured reports in `RSDiagLog.jsonl` include their source, context and outcome. Not every operation emits every code. `Unknown` means the cause has not been identified; use the severity in the actual message. `Partial` means some changes may have occurred, and `Deferred` points to later or restart handling. `Skipped` or `Blocked` can describe one step while the rest of the mod continues.
 
@@ -3721,6 +3721,26 @@ Start with the original message and the listed mod, file, target or property. Th
 Keep the exact source, mod, file, target/property, phase and outcome when supplied. Missing context or an unknown cause is not a zero reading or a confirmed diagnosis. Review personal identifiers and paths before sharing evidence.
 
 [Direct link to structured RS-BP-011](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-bp-011)
+
+</section>
+
+<section class="rs-code-card" data-rs-code="RS-BP-012" data-rs-namespace="structured" data-rs-severity="warning" markdown="1">
+
+### RS-BP-012: Game effect replacement differs from the original {#rs-bp-012}
+
+**Structured namespace · Typical level: warning**
+
+**Condition:** Game effect replacement differs from the original. Read the actual message and context for the precise rejected, deferred or partial operation.
+
+**Area:** Blueprints · **Producer:** `src/Loader/DragonWildsBlueprintModLoader.cpp`
+
+**What to check**
+
+A mod put its own class into a game effect slot that the game reads for tooltips or timing. Make the replacement a copy of the original effect (same Name, Data and duration type) with your extras as a child group, and let only one mod replace each slot. See Replacing game effect classes.
+
+Keep the exact source, mod, file, target/property, phase and outcome when supplied. Missing context or an unknown cause is not a zero reading or a confirmed diagnosis. Review personal identifiers and paths before sharing evidence.
+
+[Direct link to structured RS-BP-012](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-bp-012)
 
 </section>
 
