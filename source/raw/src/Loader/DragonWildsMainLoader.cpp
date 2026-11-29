@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "Core/HelpyCacheSources.h"
 #include "Core/AutoReloadScope.h"
+#include "Core/JsonDocument.h"
 #include "../../../shared/SaveBackupStore.h"
 #include "../../../shared/SaveWorldBackups.h"
 #include "Core/LoadProtectionNotice.h"
@@ -926,22 +927,14 @@ namespace
         fs::path FilePath;
         std::string FolderType;
         RC::StringType ModName;
+        fs::path ModsRoot;
+        std::chrono::steady_clock::time_point LastEvent;
     };
 
     std::mutex AutoReloadMutex;
     std::vector<PendingAutoReload> PendingAutoReloads;
     RC::Unreal::Hook::GlobalCallbackId AutoReloadCallbackId = RC::Unreal::Hook::ERROR_ID;
     std::atomic<bool> AutoReloadWorkPending{false};
-
-    bool IsReloadableJsonFile(const fs::path& filePath)
-    {
-        auto extension = filePath.extension().string();
-        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-
-        return extension == ".json" || extension == ".jsonc";
-    }
 }
 
 namespace DragonWilds {
@@ -1156,7 +1149,7 @@ namespace DragonWilds {
 
     void DragonWildsMainLoader::AutoReload(const std::filesystem::path& filePath)
     {
-        if (!IsReloadableJsonFile(filePath))
+        if (!PS::JsonHelpers::IsJsonDefinition(filePath) || PS::JsonHelpers::IsIgnoredDefinitionName(filePath))
         {
             return;
         }
@@ -1169,7 +1162,10 @@ namespace DragonWilds {
             return;
         }
 
-        std::advance(it, 2);
+        std::advance(it, 1);
+        fs::path modsRoot;
+        for (auto part = filePath.begin(); ; ++part) { modsRoot /= *part; if (part == it) break; }
+        std::advance(it, 1);
         auto modName = it->native();
 
         std::advance(it, 1);
@@ -1180,33 +1176,16 @@ namespace DragonWilds {
             });
         if (!supportedFolder) return;
 
-        std::ifstream f(filePath);
-        if (f.peek() == std::ifstream::traits_type::eof()) {
-            return;
-        }
-        f.close();
-
+        // Every event, even one for a still-empty file, restarts the quiet period; content is checked when it is due.
         {
             std::scoped_lock lock{AutoReloadMutex};
-
-            auto existing = std::find_if(PendingAutoReloads.begin(), PendingAutoReloads.end(),
-                [&](const PendingAutoReload& pendingAutoReload) {
-                    return pendingAutoReload.FolderType == folderType
-                        && PS::AutoReloadScope::Key(pendingAutoReload.FilePath,folderType)
-                            == PS::AutoReloadScope::Key(filePath,folderType);
+            PS::AutoReloadScope::Enqueue(PendingAutoReloads,
+                PendingAutoReload{ filePath, folderType, modName, modsRoot, std::chrono::steady_clock::now() },
+                [](const PendingAutoReload& queued, const PendingAutoReload& incoming) {
+                    return queued.FolderType == incoming.FolderType
+                        && PS::AutoReloadScope::Key(queued.FilePath, queued.FolderType, queued.ModsRoot)
+                            == PS::AutoReloadScope::Key(incoming.FilePath, incoming.FolderType, incoming.ModsRoot);
                 });
-
-            if (existing != PendingAutoReloads.end())
-            {
-                existing->FilePath = filePath;
-                existing->FolderType = folderType;
-                existing->ModName = modName;
-            }
-            else
-            {
-                PendingAutoReloads.push_back({ filePath, folderType, modName });
-            }
-
             AutoReloadWorkPending.store(true, std::memory_order_release);
         }
 
@@ -1730,11 +1709,13 @@ namespace DragonWilds {
 
         AutoReloadCallbackId = Hook::RegisterEngineTickPostCallback(
             [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
-                if (!AutoReloadWorkPending.exchange(false, std::memory_order_acq_rel)) return;
+                if (!AutoReloadWorkPending.load(std::memory_order_acquire)) return;
                 std::vector<PendingAutoReload> pendingAutoReloads;
                 {
+                    // Only entries quiet for the debounce period are taken; the rest wait for a later tick.
                     std::scoped_lock lock{AutoReloadMutex};
-                    pendingAutoReloads.swap(PendingAutoReloads);
+                    pendingAutoReloads = PS::AutoReloadScope::TakeReady(PendingAutoReloads, std::chrono::steady_clock::now());
+                    AutoReloadWorkPending.store(!PendingAutoReloads.empty(), std::memory_order_release);
                 }
 
                 for (const auto& pendingAutoReload : pendingAutoReloads)
@@ -1743,11 +1724,18 @@ namespace DragonWilds {
                     {
                         if (std::find(m_orderedMods.begin(), m_orderedMods.end(), pendingAutoReload.ModName) == m_orderedMods.end()) continue;
                         if (!PS::PSConfig::Get()->IsLoaderEnabled(pendingAutoReload.FolderType)) continue;
+                        {
+                            std::ifstream f(pendingAutoReload.FilePath);
+                            if (f.peek() == std::ifstream::traits_type::eof()) continue;
+                        }
+                        // Whole-folder loaders reread the section folder, however deep the edited file sits.
+                        auto sectionPath = PS::AutoReloadScope::SectionFolder(pendingAutoReload.FilePath, pendingAutoReload.ModsRoot);
+                        if (sectionPath.empty()) sectionPath = pendingAutoReload.FilePath.parent_path();
                         bool handled = false;
                         if (pendingAutoReload.FolderType == "players" && m_spawnLoader)
                         {
                             m_spawnLoader->LoadPlayerRules(
-                                pendingAutoReload.FilePath.parent_path(),
+                                sectionPath,
                                 pendingAutoReload.ModName, true);
                             m_spawnLoader->FinalizePlayerRules();
                             PS::Log<LogLevel::Normal>(
@@ -1757,9 +1745,9 @@ namespace DragonWilds {
                         }
                         if (pendingAutoReload.FolderType == "nameplates" && m_spawnLoader)
                         {
-                            const auto modPath = pendingAutoReload.FilePath.parent_path().parent_path();
+                            const auto modPath = sectionPath.parent_path();
                             m_spawnLoader->LoadNameplateDefinitions(
-                                pendingAutoReload.FilePath.parent_path(), pendingAutoReload.ModName, true);
+                                sectionPath, pendingAutoReload.ModName, true);
                             m_spawnLoader->FinalizeNameplateDefinitions();
                             const auto playersPath = PS::ModFolderLayout::ResolveLoaderDirectory(modPath,"players");
                             if (playersPath)
@@ -1813,7 +1801,8 @@ namespace DragonWilds {
         m_fileWatcher = std::make_unique<PS::FileWatchWrapper>(modsPath, [this](efsw::WatchID watchId, const std::string& dir,
             const std::string& filename, efsw::Action action,
             std::string oldFilename) {
-                if (action == efsw::Actions::Add || action == efsw::Actions::Modified)
+                // Atomic saves write a temp file and rename it over the target: a move counts as an add of the new name.
+                if (action == efsw::Actions::Add || action == efsw::Actions::Modified || action == efsw::Actions::Moved)
                 {
                     auto path = fs::path(dir) / filename;
                     AutoReload(path);

@@ -6,6 +6,11 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+#endif
 
 int main() {
     using namespace PS::JsonHelpers;
@@ -65,5 +70,46 @@ int main() {
     });
     check(visited==std::vector<int>({10,11,12,13,15,16,17,18,19,20,21}));
     check(failures==std::vector<std::string>({"14.json"}));
+    // One unparseable file must not skip the rest of its section: the good files load, then one summary names the bad one.
+    const auto section=folder/"section";
+    fs::create_directory(section);
+    std::ofstream(section/"1-good.json")<<R"({"order":1})";
+    std::ofstream(section/"2-broken.json")<<"{\"order\":";
+    std::ofstream(section/"3-good.json")<<R"({"order":3})";
+    std::ofstream(section/"4-good.json")<<R"({"order":4})";
+    visited.clear();int throws=0;std::string summary;
+    try{ParseJsonFilesInPathWithSource(section,[&](const auto& document,const auto&){visited.push_back(document.at("order").template get<int>());});}
+    catch(const std::exception& error){++throws;summary=error.what();}
+    check(visited==std::vector<int>({1,3,4}) && throws==1);
+    check(summary.find("1 of 4 files failed")!=std::string::npos && summary.find("2-broken.json")!=std::string::npos && summary.size()<=600);
+    // Callback failures are collected the same way.
+    visited.clear();throws=0;
+    try{ParseJsonFilesInPath(batch,[&](const auto& document){
+        const auto order=document.at("order").template get<int>();
+        if(order==14||order==17)throw std::runtime_error("fixture callback refused");
+        visited.push_back(order);
+    });}catch(const std::exception& error){++throws;summary=error.what();}
+    check(visited==std::vector<int>({10,11,12,13,15,16,18,19,20,21}) && throws==1);
+    check(summary.find("2 of 12 files failed: 14.json")!=std::string::npos && summary.find("17.json")!=std::string::npos);
+    // Extensions match case-insensitively; macOS "._" sidecars, dotfiles and Office "~$" locks are never definitions.
+    const auto junk=folder/"junk";
+    fs::create_directory(junk);
+    std::ofstream(junk/"Foo.JSON")<<R"({"order":1})";
+    std::ofstream(junk/"Bar.JsonC")<<R"({"order":2})";
+    std::ofstream(junk/"._x.json")<<"\x05\x16\x07 resource fork";
+    std::ofstream(junk/"~$y.json")<<"locked";
+    std::ofstream(junk/".hidden.json")<<"{";
+#ifdef _WIN32
+    std::ofstream(junk/"hidden.json")<<"{";
+    check(SetFileAttributesW((junk/"hidden.json").c_str(),FILE_ATTRIBUTE_HIDDEN));
+#endif
+    sources.clear();
+    ParseJsonFilesInPathWithSource(junk,[&](const auto&,const auto& source){sources.push_back(source.generic_string());});
+    check(sources==std::vector<std::string>({"Bar.JsonC","Foo.JSON"}));
+    check(IsJsonDefinition("a/Foo.JSON") && IsJsonDefinition("b.jsonc") && !IsJsonDefinition("c.json.bak") && !IsJsonDefinition("json"));
+    check(IsIgnoredDefinitionName("a/._x.json") && IsIgnoredDefinitionName("~$y.json") && !IsIgnoredDefinitionName("a/x~$.json"));
+    visited.clear();
+    ParseJsonFileInPath(junk/"Foo.JSON",[&](const auto& document){visited.push_back(document.at("order").template get<int>());});
+    check(visited==std::vector<int>({1}));
     std::cout<<"JSON document contracts passed\n";
 }

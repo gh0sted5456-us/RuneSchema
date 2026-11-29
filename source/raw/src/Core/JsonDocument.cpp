@@ -12,10 +12,42 @@
 #include <format>
 #include <stdexcept>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace PS::JsonHelpers {
+    bool IsJsonDefinition(const fs::path& path)
+    {
+        // A copy: extension() returns a temporary path, so a reference to its native() would dangle.
+        const auto extension=path.extension().native();
+        if(extension.size()!=5&&extension.size()!=6)return false;
+        std::string lower;
+        for(const auto c:extension){if(static_cast<unsigned long>(c)>127)return false;lower+=static_cast<char>(c>='A'&&c<='Z'?c-'A'+'a':c);}
+        return lower==".json"||lower==".jsonc";
+    }
+    bool IsIgnoredDefinitionName(const fs::path& path)
+    {
+        const auto name=path.filename().native();
+        return !name.empty()&&(name[0]=='.'||(name.size()>=2&&name[0]=='~'&&name[1]=='$'));
+    }
     namespace {
+        bool IsHiddenFile(const fs::path& path) noexcept
+        {
+#ifdef _WIN32
+            const auto attributes=GetFileAttributesW(path.c_str());
+            return attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_HIDDEN);
+#else
+            (void)path;return false;
+#endif
+        }
         std::atomic<DiagnosticReporter> diagnosticReporter{nullptr};
         thread_local const fs::path* activeSourceFile=nullptr;
         struct SourceScope {
@@ -47,8 +79,8 @@ namespace PS::JsonHelpers {
                     continue;
                 }
                 if (!entry.is_regular_file(error)) continue;
-                const auto extension = entry.path().extension();
-                if (extension != ".json" && extension != ".jsonc") continue;
+                // Junk is skipped silently: this core has no logger, and the files are never definitions.
+                if (!IsJsonDefinition(entry.path()) || IsIgnoredDefinitionName(entry.path()) || IsHiddenFile(entry.path())) continue;
                 const auto resolved = fs::weakly_canonical(entry.path(), error);
                 if (error) { error.clear(); continue; }
                 auto relative = resolved.lexically_relative(canonicalRoot);
@@ -202,7 +234,7 @@ namespace PS::JsonHelpers {
 
     void ParseJsonFileInPath(const std::filesystem::path& path, const std::function<void(const nlohmann::json&)>& callback)
     {
-        if (path.extension() != ".json" && path.extension() != ".jsonc")
+        if (!IsJsonDefinition(path))
         {
             return;
         }
@@ -218,6 +250,8 @@ namespace PS::JsonHelpers {
         const std::function<void(const nlohmann::json&, const std::filesystem::path&)>& callback)
     {
         const auto files=DiscoverJsonFiles(path);JsonPrefetch prefetch(files);
+        // One bad file must not hide the rest of the section: every failure is kept and summarised once at the end.
+        struct Failure{std::string File,Message;};std::vector<Failure> failures;
         for (size_t index=0;index<files.size();++index)
         {
             const auto& file=files[index];
@@ -227,11 +261,17 @@ namespace PS::JsonHelpers {
                 DeliverJson(file.Path,loaded,[&](const nlohmann::json& document) {callback(document, file.Relative);});
                 prefetch.Retire(std::move(loaded));
             }
-            catch (const std::exception& e)
-            {
-                throw std::runtime_error(std::format("Failed parsing mod file {} - {}.\n", file.Path.string(), e.what()));
-            }
+            catch (const std::exception& e) {failures.push_back({file.Key,e.what()});}
+            catch (...) {failures.push_back({file.Key,"unknown JSON or definition error"});}
         }
+        if(failures.empty())return;
+        constexpr size_t limit=512;
+        auto summary=std::format("{} of {} files failed: {}: {}",failures.size(),files.size(),failures[0].File,failures[0].Message);
+        if(summary.size()>limit){summary.resize(limit-3);summary+="...";}
+        for(size_t index=1;index<failures.size()&&summary.size()<limit;++index)
+            summary+=(index==1?"; also ":", ")+failures[index].File;
+        if(summary.size()>limit){summary.resize(limit-3);summary+="...";}
+        throw std::runtime_error(summary);
     }
     void ParseJsonFilesInPathIsolated(const std::filesystem::path& path,
         const std::function<void(const nlohmann::json&)>& callback,

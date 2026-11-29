@@ -20,7 +20,7 @@ int main() {
             || document.at("Records").at(0).value("Kind",std::string{})!="Recipe"
             || document.at("Records").at(0).value("InternalName",std::string{})!="REC_Test"
             || document.value("Authority",std::string{}).find("never consulted")==std::string::npos)
-            throw std::runtime_error("diagnostic persistence ledger contract failed");
+            throw std::runtime_error("diagnostic persistence ledger contract failed: "+document.dump().substr(0,1500));
         fs::remove_all(root);
         return 0;
     } catch(const std::exception& error) {
