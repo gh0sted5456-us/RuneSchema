@@ -57,7 +57,7 @@ Cook a `/Script/Dominion.SkillData` asset for each skill.
 | Object path | Inside the mod's mount: `/<Mod>/...` or `/Game/Mods/<Mod>/...`. The mod folder name must match. Paths under the game's own content are refused. |
 | `PersistenceID` | Unique and permanent. Saves store XP under it. |
 | `InternalName` | Unique, for example `skill_defence`. |
-| `SkillType` | An existing `ESkill` value. The enum ends at 16 and the game's compiled code reads it; a new skill should reuse a value no registered skill uses. |
+| `SkillType` | Any value. RuneSchema gives every mod skill its own `ESkill` value at startup (see [ESkill values](#eskill-values)), so mods do not need to coordinate numbers. |
 | `MaxLevel` | The level cap, for example 99. The skills file can override it. |
 | `Icon`, `BackgroundIcon`, `TagIcon`, `Symbol` | Soft references. They may point at the game's existing textures. |
 | `Name`, `FlavourText`, text fields | Shown in the Skills panel. |
@@ -111,6 +111,7 @@ Each entry under `Skills` is keyed by a full cooked `SkillData` object path
 | --- | --- | --- |
 | `PersistenceID`, `InternalName` | No | Checks against the cooked asset: 1–128 visible characters, no spaces. A mismatch refuses that skill. |
 | `MaxLevel` | No | 1–200. Overrides the cooked `MaxLevel` before enrollment. |
+| `SkillType` | No | 1–255. A fixed `ESkill` value for this skill. Leave it out unless something needs a known number; a value another skill already has refuses this skill. See [ESkill values](#eskill-values). |
 | `XPSources` | No | Up to 32 sources per skill. |
 
 Each XP source:
@@ -126,6 +127,36 @@ Each XP source:
 
 A skill path, `PersistenceID` or `InternalName` can be declared only once
 across all enabled mods. A second declaration refuses that whole file.
+
+<a id="eskill-values"></a>
+
+## ESkill values
+
+Every skill has a `SkillType` (`/Script/Dominion.ESkill`). The game looks a
+skill's perk list up by this value and takes the first skill that has it, so two
+skills that share a value show each other's perks. RuneSchema therefore gives
+each mod skill (from `Skills` and from `NativeRegistries.Skills`) its own value
+at startup, before any of them enrolls:
+
+1. a pinned `SkillType` from the skills file is used if no other skill has it;
+   otherwise that skill is refused;
+2. otherwise the cooked value is kept if it is not 0 and no game skill or
+   earlier mod skill has it (the RetiredSkills copies keep 6, 7 and 12);
+3. otherwise the skill gets the smallest free value from 17, the first past the
+   game's `ESkill_MAX`.
+
+Mods are taken in owner and `PersistenceID` order, so the same set of mods
+always gives the same values. Up to 239 mod skills fit (17–255). New values are
+also named in the enum (`ESkill::<asset name without SKILL_>`) and `ESkill_MAX`
+moves past them, so Blueprint and menu text shows a name.
+
+The value is not saved (saves keep XP under `PersistenceID`) and is not sent over
+the network, so it may differ between versions or mod sets without affecting
+saves. A game-logic check for one of the game's own skills (for example "is this
+a Mining tool") never matches a value of 17 or more. The evidence is in
+[Native skill registration investigation](../../SKILL-REGISTRY.md#eskill-audit).
+
+The enum loader still refuses `ESkill`; declare the skill here instead.
 
 ## Edit a game skill
 
@@ -326,6 +357,10 @@ registry, but its own function finder lists nothing on UE4SS v4.
 | `[SKILLS][DECLARED] owner='<Mod>' file='…' skills=N game_skills=G xp_sources=M …` | The file was read. |
 | `[SKILLS][REJECTED] owner='<Mod>' file='…': <reason>` | The file was refused as a whole. |
 | `[SKILLS][REJECTED] owner='<Mod>' skill='…': <reason>` | One skill was refused at enrollment, for example an unresolved path or an identity mismatch. |
+| `[SKILLS][SKILLTYPE] owner='<Mod>' skill='…' SkillType N (kept / assigned, cooked C / pinned)` | The skill's [ESkill value](#eskill-values). |
+| `[SKILLS][SKILLTYPE] N mod skill(s) have their own ESkill value; A name(s) added to ESkill, ESkill_MAX is M.` | Every mod skill has a value of its own. |
+| `[SKILLS][SKILLTYPE] owner='<Mod>' skill='…' refused: <reason>` | Its pinned value is taken (or no value is left); that skill is not enrolled. |
+| `[SKILLS][SKILLTYPE] ESkill values were not assigned: <reason>` | The game changed; skills keep their cooked values and enroll as before. |
 | `[SKILLS][ENROLLED] owner='<Mod>' skills=N of M declared` | Skills are in the game's skill registry. |
 | `[SKILLS][XP] Watching N game functions for M XP sources and K perk triggers.` | XP sources (including `GameSkills`) are active. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: first award applied (+XP, now X)` | The first award from that source worked. Later awards are not logged. |

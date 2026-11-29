@@ -7,6 +7,7 @@
 //     "/<Mod>/Skills/SKILL_X.SKILL_X": {
 //       "PersistenceID": "...", "InternalName": "...",   // optional checks against the cooked asset
 //       "MaxLevel": 99,                                   // optional override applied before enrollment
+//       "SkillType": 40,                                  // optional fixed ESkill value; normally assigned (SkillTypeAllocation.h)
 //       "XPSources": [ { "Id": "block", "Function": "/Script/Pkg.Class:Function", "XP": 12,
 //                        "Subject": "Self", "Where": { "bFlag": true }, "CooldownSeconds": 0.5 } ]
 //     }
@@ -49,6 +50,7 @@ struct Skill {
     std::optional<std::string> PersistenceID, InternalName;
     std::optional<int> MaxLevel;
     std::vector<XPSource> XPSources;
+    std::optional<int> SkillType;   // Pinned ESkill value (1-255); unset lets RuneSchema assign a free one.
 };
 
 namespace Detail {
@@ -154,8 +156,8 @@ inline std::vector<Skill> Parse(const nlohmann::json& document, const std::strin
             throw std::runtime_error("Skill '" + path + "' must be a full cooked object path owned by this mod (/" + owner + "/.../Asset.Asset)");
         if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(path)).second) throw std::runtime_error("Duplicate skill path: " + path);
         if (!body.is_object()) throw std::runtime_error("Skill '" + path + "' must map to an object");
-        Detail::Keys(body, {"PersistenceID", "InternalName", "MaxLevel", "XPSources"}, "Skill '" + path + "'");
-        Skill skill{owner, source, path, std::nullopt, std::nullopt, std::nullopt, {}};
+        Detail::Keys(body, {"PersistenceID", "InternalName", "MaxLevel", "SkillType", "XPSources"}, "Skill '" + path + "'");
+        Skill skill{owner, source, path, std::nullopt, std::nullopt, std::nullopt, {}, std::nullopt};
         for (const auto* field : {"PersistenceID", "InternalName"}) {
             if (!body.contains(field)) continue;
             if (!body[field].is_string() || !Detail::Identity(body[field].get<std::string>()))
@@ -163,6 +165,7 @@ inline std::vector<Skill> Parse(const nlohmann::json& document, const std::strin
             (std::string_view(field) == "PersistenceID" ? skill.PersistenceID : skill.InternalName) = body[field].get<std::string>();
         }
         if (body.contains("MaxLevel")) skill.MaxLevel = Detail::Integer(body["MaxLevel"], 1, MaxLevelLimit, "Skill '" + path + "': MaxLevel");
+        if (body.contains("SkillType")) skill.SkillType = Detail::Integer(body["SkillType"], 1, 255, "Skill '" + path + "': SkillType");
         if (body.contains("XPSources")) skill.XPSources = ParseSources(body["XPSources"], "Skill '" + path + "'", false);
         result.push_back(std::move(skill));
     }

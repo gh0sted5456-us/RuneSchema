@@ -45,6 +45,8 @@
 #include "Core/CharacterSaveEditor.h"
 #include "Core/CookedPakRegistryManifest.h"
 #include "Core/CookedEnumContract.h"
+#include "Core/SkillTypeAllocation.h"
+#include "Unreal/Property/FEnumProperty.hpp"
 #include "Core/HelpyCacheSources.h"
 #include "Core/RegistryEnrollment.h"
 #include "Core/NetworkIdentityPlan.h"
@@ -1432,9 +1434,15 @@ namespace DragonWilds {
     void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
+        // Every mod skill gets its own ESkill value before the first one enrolls.
+        if(skills)AssignSkillTypes();
+        const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
-            const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,lane.Paths);
+            auto paths=lane.Paths;
+            if(family==&PS::NativeDataFamilies::Skills)std::erase_if(paths,refused);
+            if(paths.empty())continue;
+            const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,paths);
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
         if(!skills)return;
@@ -1444,6 +1452,7 @@ namespace DragonWilds {
             auto& counts=owners[skill.Owner];++counts.second;
             const auto reportKey="skills-loader:"+skill.Owner+":"+skill.Path;
             try{
+                if(refused(skill.Path))throw std::runtime_error("it has no ESkill value of its own (see [SKILLS][SKILLTYPE])");
                 PrepareDeclaredSkill(skill);
             }catch(const std::exception& error){
                 PS::RegistryEnrollment::RecordDeclaration(skill.Owner,skill.Source,"Skills: "+std::string(error.what()));
@@ -1467,6 +1476,118 @@ namespace DragonWilds {
         const auto index=PS::SkillPerkIndex::Refresh();
         if(index.Applied&&index.Added)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
         else if(!index.Applied)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
+    }
+
+    void DragonWildsDataRegistrar::AssignSkillTypes()
+    {
+        if(m_skillTypesAssigned)return;
+        m_skillTypesAssigned=true;
+        namespace A=PS::SkillTypeAllocation;
+        const auto fold=[](const std::string& text){return PS::CookedPakRegistryManifest::Detail::Fold(text);};
+        try{
+            auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.DataClass));
+            if(!skillClass)throw std::runtime_error("SkillData class not found");
+            auto* field=CastField<FEnumProperty>(PropertyHelper::GetPropertyByName(skillClass,TEXT("SkillType")));
+            if(!field||field->GetArrayDim()!=1||field->GetSize()!=1||!CastField<FByteProperty>(field->GetUnderlyingProperty())
+                ||!ReflectedContract::Fits(field,skillClass->GetPropertiesSize()))throw std::runtime_error("SkillData.SkillType is no longer a one-byte enum");
+            auto* identity=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(skillClass,TEXT("PersistenceID")));
+            if(!identity||identity->GetArrayDim()!=1)throw std::runtime_error("SkillData.PersistenceID changed");
+            const auto typeOf=[&](UObject* object){return static_cast<int>(*field->ContainerPtrToValuePtr<std::uint8_t>(object));};
+            const auto idOf=[&](UObject* object){
+                const auto& chars=identity->GetPropertyValue(identity->ContainerPtrToValuePtr<void>(object)).GetCharArray();
+                return chars.Num()>1&&chars.GetData()?RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1)):std::string{};
+            };
+
+            // The mod skills: skills-loader declarations (which may pin a value) and NativeRegistries.Skills lanes.
+            std::vector<A::Request> requests;std::map<std::string,UObject*> objects;
+            const auto request=[&](const std::string& owner,const std::string& path,std::optional<int> pinned){
+                if(objects.contains(fold(path)))return;
+                auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(path));
+                if(!object||!object->IsA(skillClass))return; // Enrollment reports the unresolved asset.
+                objects[fold(path)]=object;
+                requests.push_back({path,owner,idOf(object),typeOf(object),pinned});
+            };
+            for(const auto& skill:PS::SkillDefinitions::Registry::Get().Snapshot())request(skill.Owner,skill.Path,skill.SkillType);
+            for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes)
+                if(PS::NativeDataFamilies::Gated(lane.Name,true)==&PS::NativeDataFamilies::Skills)for(const auto& path:lane.Paths)request(manifest.Owner,path,std::nullopt);
+            if(requests.empty())return;
+
+            // Values the game's registered skills already have, from SkillSubsystem's own persistence map.
+            std::map<int,std::string> taken;
+            auto* subsystemClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.Subsystem));
+            auto* ids=subsystemClass?CastField<FMapProperty>(subsystemClass->GetPropertyByNameInChain(STR("PersistenceIDToDataMap"))):nullptr;
+            auto* idValue=ids?CastField<FObjectPropertyBase>(ids->GetValueProp()):nullptr;
+            if(!idValue)throw std::runtime_error("SkillSubsystem.PersistenceIDToDataMap changed");
+            TArray<UObject*> subsystems;UECustom::UObjectGlobals::GetObjectsOfClass(subsystemClass,subsystems,true);
+            std::size_t registered=0;
+            for(auto* subsystem:subsystems){
+                if(!subsystem||subsystem->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
+                UECustom::FScriptMapHelper(ids,ids->ContainerPtrToValuePtr<void>(subsystem)).ForEachPair([&](void*,void* item){
+                    auto* skill=idValue->GetObjectPropertyValue(item);
+                    if(!skill||!skill->IsA(skillClass))return;
+                    ++registered;
+                    if(objects.contains(fold(RC::to_string(skill->GetPathName()))))return; // A mod skill from an earlier pass.
+                    taken.emplace(typeOf(skill),"the game's "+RC::to_string(skill->GetName()));
+                });
+            }
+            if(!registered)throw std::runtime_error("SkillSubsystem has no registered skills yet");
+            taken.emplace(0,"Invalid (the game skips it)");
+
+            const auto results=A::Allocate(taken,std::move(requests));
+            std::vector<std::pair<int,std::string>> named; // value -> asset name, for the enum
+            for(const auto& result:results){
+                auto* object=objects.at(fold(result.Path));
+                if(result.How==A::Decision::Refused){
+                    m_skillTypeRefused.insert(fold(result.Path));
+                    PS::Log<LogLevel::Warning>(STR("[SKILLS][SKILLTYPE] owner='{}' skill='{}' refused: {}.\n"),PS::ToWideSafe(result.Owner),PS::ToWideSafe(result.Path),PS::ToWideSafe(result.Problem));
+                    continue;
+                }
+                if(result.Changed())*field->ContainerPtrToValuePtr<std::uint8_t>(object)=static_cast<std::uint8_t>(result.Value);
+                if(typeOf(object)!=result.Value)throw std::runtime_error("SkillType of "+result.Path+" did not take the new value");
+                named.emplace_back(result.Value,RC::to_string(object->GetName()));
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SKILLTYPE] owner='{}' skill='{}' SkillType {} ({}{}).\n"),PS::ToWideSafe(result.Owner),
+                    PS::ToWideSafe(result.Path),result.Value,PS::ToWideSafe(A::Describe(result.How)),
+                    result.Changed()?PS::ToWideSafe(", cooked "+std::to_string(result.Cooked)):RC::StringType{});
+            }
+
+            // Host, clients and dedicated servers compute the same values from the same mods; the network identity
+            // fingerprint carries them, so a peer with a different mod set is reported like any other identity mismatch.
+            {
+                std::vector<std::string> rows;
+                for(const auto& result:results)rows.push_back(fold(result.Path)+"="+(result.How==A::Decision::Refused?std::string("refused"):std::to_string(result.Value)));
+                std::ranges::sort(rows);
+                PS::NetworkIdentityState::Publish("skills:SkillType",PS::NetworkIdentityPlan::Fingerprint(rows));
+            }
+            // Name the new values in the reflected enum and move ESkill_MAX past them, for Blueprint and menu text.
+            auto* skillEnum=UECustom::UObjectGlobals::StaticFindObject<UEnum*>(nullptr,nullptr,STR("/Script/Dominion.ESkill"),false);
+            if(!skillEnum)throw std::runtime_error("/Script/Dominion.ESkill not found");
+            const auto lower=[](std::string text){for(auto& c:text)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return text;};
+            std::set<std::string> names;std::set<std::int64_t> values;int maxIndex=-1;
+            const auto entries=skillEnum->GetEnumNames();
+            for(int32 i=0;i<entries.Num();++i){
+                const auto name=RC::to_string(entries[i].Key.ToString());
+                names.insert(lower(name));
+                if(name.ends_with("_MAX"))maxIndex=i;else values.insert(entries[i].Value);
+            }
+            if(maxIndex!=entries.Num()-1)throw std::runtime_error("ESkill_MAX is not the enum's last entry");
+            std::ranges::sort(named);
+            std::size_t added=0;
+            for(const auto& [value,asset]:named){
+                if(values.contains(value))continue;
+                const auto name=A::EnumeratorName(asset,value,names);
+                FEnumNamePair pair;pair.Key=FName(PS::ToWideSafe(name).c_str(),FNAME_Add);pair.Value=value;
+                if(skillEnum->InsertIntoNames(pair,skillEnum->NumEnums()-1,false)<0)throw std::runtime_error("could not add "+name+" to ESkill");
+                names.insert(lower(name));values.insert(value);++added;
+            }
+            const auto highest=values.empty()?0:*values.rbegin();
+            const auto last=skillEnum->NumEnums()-1;
+            if(skillEnum->GetEnumNames()[last].Value<=highest)skillEnum->EditValueAt(last,highest+1);
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SKILLTYPE] {} mod skill(s) have their own ESkill value; {} name(s) added to ESkill, ESkill_MAX is {}.\n"),
+                named.size(),added,skillEnum->GetEnumNames()[last].Value);
+        }catch(const std::exception& error){
+            // Values stay as cooked: skills still enroll, but two sharing a value show each other's perks.
+            PS::Log<LogLevel::Warning>(STR("[SKILLS][SKILLTYPE] ESkill values were not assigned: {}. Mod skills keep their cooked SkillType.\n"),PS::ToWideSafe(error.what()));
+        }
     }
 
     void DragonWildsDataRegistrar::PrepareDeclaredSkill(const PS::SkillDefinitions::Skill& skill)

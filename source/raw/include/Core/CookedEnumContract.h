@@ -18,6 +18,6 @@ inline std::string Fingerprint(const std::string& owner,const std::string& path,
 }
 inline void RequireLegacyAppendSafe(const std::string& enumPath){
     if(CookedPakRegistryManifest::Detail::Fold(enumPath)=="/script/dominion.eskill")
-        throw std::runtime_error("ESkill extension is disabled: compiled MAX, switch, array, UI and network consumers are not verified; do not borrow a native skill slot");
+        throw std::runtime_error("ESkill is managed by the skills loader: declare the skill there and RuneSchema gives it its own ESkill value (optionally pinned with \"SkillType\")");
 }
 }

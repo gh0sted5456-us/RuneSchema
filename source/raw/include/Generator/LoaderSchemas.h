@@ -943,6 +943,7 @@ inline nlohmann::json LoaderSchemas() {
             {"PersistenceID",identity},
             {"InternalName",identity},
             {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"description","Optional override applied before enrollment."}}},
+            {"SkillType",{{"type","integer"},{"minimum",1},{"maximum",255},{"description","Optional fixed ESkill value. Leave it out: RuneSchema keeps the cooked value when no other skill uses it, otherwise assigns a free one from 17. A pinned value another skill already uses refuses this skill."}}},
             {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},{"$Comment",text}}}};
         const json gameSkill={{"type","object"},{"additionalProperties",false},{"required",{"XPSources"}},{"properties",{
             {"XPSources",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",source}}},{"$Comment",text}}},

@@ -113,6 +113,11 @@ namespace DragonWilds {
             const PS::NativeDataFamilies::Family& family,const std::vector<std::string>& paths);
         // Checks a skills-loader declaration against its cooked asset and applies its MaxLevel override.
         void PrepareDeclaredSkill(const PS::SkillDefinitions::Skill& skill);
+        // Once, before any mod skill enrolls: gives each one an ESkill value no other registered skill uses, writes it
+        // into the loaded SkillData and names new values in /Script/Dominion.ESkill (Core/SkillTypeAllocation.h).
+        void AssignSkillTypes();
+        bool m_skillTypesAssigned = false;
+        std::set<std::string> m_skillTypeRefused; // Folded paths of skills refused for a conflicting pinned SkillType.
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();

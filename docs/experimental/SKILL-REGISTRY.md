@@ -32,8 +32,40 @@ Read from the current Game Pass mappings (5.6.1-261625) and a character save:
   containers. It has the same shape as the cooked native families RuneSchema
   already enrolls.
 
-So the closed enum mainly affects menu placement. Compiled consumers of
-`SkillType` are still unknown and must be probed.
+So the closed enum mainly affects menu placement. The compiled consumers of
+`SkillType` were audited on November 29 (below).
+
+<a id="eskill-audit"></a>
+
+## November 29 update: ESkill audit of the shipping executable
+
+Read from the Steam `RSDragonwilds-Win64-Shipping.exe` (228,354,280 bytes) with
+the Iced disassembler over all 707,447 `.pdata` functions, and Ghidra 12.2
+decompiles of every function found. The Game Pass executable cannot be read and
+is assumed to be the same build; the live test covers it.
+
+- `USkillData::GetSkillType` (RVA `0x17CA9F0`) is `movzx eax, byte [rcx+0B8h]`,
+  matching the reflected offset. It has 17 compiled call sites in 13 functions.
+- Every call site compares the value for equality with one game skill (Mining 9
+  and Woodcutting 13 for gathering tools and resource damage, Cooking 5,
+  Runecrafting 11, Artisan 2, Attack 3, Magic 8, Ranged 10), copies it (the
+  Blueprint thunk; the Skills menu row `FSkillListItemData.SkillType`), or
+  looks a skill's perk list up by it.
+- The perk-list lookup (`0x6635B10`, from `0x6834AE4`) walks SkillPerkSubsystem's
+  per-skill perk map (the map RuneSchema's perk index extends) and returns the
+  **first** skill whose `SkillType` equals the value; it skips 0. Two skills that
+  share a value therefore show each other's perks.
+- No `switch` jump table, array indexed by the value, or check against 16/17
+  (`ESkill_MAX`) exists among these calls or the 833 inlined byte reads at
+  `+0xB8`. The `ESkill` UEnum is used only by its own registration; no compiled
+  code converts or iterates it by reflection.
+- Cooked Blueprints (all of `/Gameplay/`) compare `GetSkillType` only for held
+  weapon types (Whetstone, Magic Focus, Enchant Weapon, Corruption Arrows, held
+  melee/ranged spell requirements).
+
+Result: a value above `ESkill_MAX` matches nothing it should not, and one unique
+value per skill is required. RuneSchema now assigns them; see
+[ESkill values](reference/loaders/skills.md#eskill-values).
 
 **Skills loader.** Mods now add skills through the
 [`skills` loader](reference/loaders/skills.md): cooked SkillData in the mod's own
@@ -121,9 +153,11 @@ NetIdToData and DataToNetIdMap would expose lookups. It would not establish:
 - perk startup caches, unlock requirements and feature-tag handling;
 - missing-mod save behavior and identical client/server skill IDs.
 
-Borrowing another native SkillType can silently redirect progression to that
-skill. Adding a reflected enum name does not rewrite compiled C++ consumers.
-Keep the explicit ESkill guard; do not advertise staged declarations as support.
+Sharing another skill's SkillType shows that skill's perk list (see the
+[ESkill audit](#eskill-audit)); XP and saves follow the SkillData. Adding a
+reflected enum name does not rewrite compiled C++ consumers, which is why the
+audit checked them. The enum loader keeps refusing `ESkill`; the skills loader
+assigns the values.
 
 ## Smallest implementation worth testing
 
@@ -131,7 +165,8 @@ Keep the explicit ESkill guard; do not advertise staged declarations as support.
    gameplay consumers. Use stable owned identities; keep behavior in the PAK.
 2. Capture native initialization for a game-owned plugin skill and reproduce its
    actual record/menu/attribute relationships. Verify the compiled enum boundary
-   on both executables before assigning any additional ESkill value.
+   on both executables before assigning any additional ESkill value (Steam done
+   November 29: [ESkill audit](#eskill-audit); Game Pass by live test).
 3. Only then add a dedicated skill adapter at GameInstance startup. Stage all
    identities, reject duplicate SkillType/aliases, retain native IDs, and publish
    forward/reverse network mappings with the existing authority transaction.
