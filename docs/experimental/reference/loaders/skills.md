@@ -168,6 +168,7 @@ must be letters, digits or `_` too, because both become part of the path.
 | --- | --- | --- |
 | `Name` | Yes | Shown in the Skills panel. Up to 64 characters. |
 | `Description` | No | The skill's flavour text. Up to 1024 characters. |
+| `HowToLevel` | No | The Skills panel line under the icon (for Magic: "Defeat enemies with magic to level this skill"). Up to 256 characters. Default: `Description`. The template's own texts are never kept. |
 | `MaxLevel` | No | 1–200, default 99. |
 | `Icons` | No | `Icon`, `Background`, `Tag`, `Symbol`: cooked texture object paths (the game's, or another mod's PAK). One that does not load keeps the template's, with a warning. |
 | `Template` | No | A cooked `SkillData` to copy. Default: the game's Magic. Sounds, text formats and the other fields the game reads start from it. Its perk bands, damage XP event, skillcape recipe and modifier attributes are not copied. |

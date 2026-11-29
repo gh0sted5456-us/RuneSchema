@@ -979,6 +979,7 @@ inline nlohmann::json LoaderSchemas() {
             {"NewSkills",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",{{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",{
                 {"Name",{{"type","string"},{"minLength",1},{"maxLength",64},{"description","Shown in the Skills panel."}}},
                 {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+                {"HowToLevel",{{"type","string"},{"minLength",1},{"maxLength",256},{"description","The Skills panel line under the icon. Default: Description."}}},
                 {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"default",99}}},
                 {"Icons",{{"type","object"},{"additionalProperties",false},{"properties",{{"Icon",{{"type","string"}}},{"Background",{{"type","string"}}},{"Tag",{{"type","string"}}},{"Symbol",{{"type","string"}}},{"$Comment",text}}},{"description","Cooked texture object paths; one that does not load keeps the template's icon."}}},
                 {"Template",{{"type","string"},{"description","A cooked SkillData the new skill starts as a copy of. Default: the game's Magic."}}},

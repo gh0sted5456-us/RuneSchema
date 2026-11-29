@@ -83,6 +83,9 @@ int main() {
     Check(sc.Declared.Path == "/Game/RuneSchema/SpiritMod/Skills/SKILL_Spiritcraft.SKILL_Spiritcraft", "runtime path");
     Check(sc.Declared.Owner == "SpiritMod" && sc.Declared.MaxLevel == 50 && sc.Name == "Spiritcraft" && sc.Description == "Bind spirits.", "fields");
     Check(sc.Template == S::DefaultNewSkillTemplate, "Magic template by default");
+    Check(sc.HowToLevel.empty(), "HowToLevel optional");
+    { auto withLine = spirit; withLine["NewSkills"]["Spiritcraft"]["HowToLevel"] = "Mine to level this skill.";
+      Check(S::ParseNewSkills(withLine, "SpiritMod", "t")[0].HowToLevel == "Mine to level this skill.", "HowToLevel parsed"); }
     Check(sc.Icons.size() == 1 && sc.Icons.at("Icon").ends_with("T_Notification_Skill_Magic"), "icon mapped to the Icon field");
     Check(sc.XPFromSkills.size() == 1 && sc.XPFromSkills[0].Skill == mining && sc.XPFromSkills[0].Share == 0.5, "XP share");
     // Derived identity: stable, mod-scoped, and different per skill.

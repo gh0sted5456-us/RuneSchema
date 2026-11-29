@@ -231,7 +231,7 @@ struct SkillShare {
 
 struct NewSkill {
     Skill Declared;                     // Path, identity, MaxLevel, XPSources and SkillType pin, as enrolled
-    std::string Id, Template, Name, Description;
+    std::string Id, Template, Name, Description, HowToLevel;
     std::map<std::string, std::string> Icons; // SkillData property (Icon, BackgroundIcon, TagIcon, Symbol) -> texture path
     std::vector<SkillShare> XPFromSkills;
 };
@@ -263,7 +263,7 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
             throw std::runtime_error(label + ": the name must be 1-48 letters, digits or '_'");
         if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(id)).second) throw std::runtime_error("Duplicate new skill: " + id);
         if (!body.is_object()) throw std::runtime_error(label + " must map to an object");
-        Detail::Keys(body, {"Name", "Description", "MaxLevel", "Icons", "Template", "PersistenceID", "InternalName", "SkillType", "XPSources", "XPFromSkills"}, label);
+        Detail::Keys(body, {"Name", "Description", "HowToLevel", "MaxLevel", "Icons", "Template", "PersistenceID", "InternalName", "SkillType", "XPSources", "XPFromSkills"}, label);
         NewSkill skill;
         skill.Id = id;
         skill.Declared = Skill{owner, source, NewSkillPath(owner, id), std::nullopt, std::nullopt, std::nullopt, {}, std::nullopt};
@@ -275,6 +275,8 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
         };
         skill.Name = text("Name", 64, true);
         skill.Description = text("Description", 1024, false);
+        // The Skills panel's line under the icon ("Defeat enemies with magic to level this skill" for Magic).
+        skill.HowToLevel = text("HowToLevel", 256, false);
         skill.Template = body.contains("Template") ? text("Template", 1024, false) : DefaultNewSkillTemplate;
         if (!Detail::ObjectPath(skill.Template) || IsNewSkillPath(skill.Template))
             throw std::runtime_error(label + ": Template must be a cooked SkillData object path (/Mount/Path/Asset.Asset)");

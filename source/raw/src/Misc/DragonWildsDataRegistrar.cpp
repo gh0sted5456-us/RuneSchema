@@ -1552,7 +1552,12 @@ namespace DragonWilds {
                     set(STR("InternalName"),*skill.Declared.InternalName);
                     set(STR("MaxLevel"),*skill.Declared.MaxLevel);
                     text(STR("Name"),skill.Name);
+                    // The template's texts describe the template (Magic: "Defeat enemies with magic..."): replace or clear them.
+                    for(const RC::StringType name:{STR("FlavourText"),STR("LevelUpDescriptionText"),STR("StaminaCostDescriptionText")})
+                        if(auto* property=PropertyHelper::GetPropertyByName(type,name.c_str());property&&ReflectedContract::Fits(property,type->GetPropertiesSize()))
+                            property->ClearValue(property->ContainerPtrToValuePtr<void>(object));
                     if(!skill.Description.empty())text(STR("FlavourText"),skill.Description);
+                    if(const auto& line=skill.HowToLevel.empty()?skill.Description:skill.HowToLevel;!line.empty())text(STR("LevelUpDescriptionText"),line);
                     // Each icon must load as a texture; one that does not keeps the template's.
                     for(const auto& [name,texture]:skill.Icons){
                         UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(PS::ToWideSafe(texture))};
