@@ -90,10 +90,12 @@ inline void InstallLua(const RC::LuaMadeSimple::Lua& lua) {
         return 2;
     });
 }
-inline void Start(){if(!Pending)return;
+inline RC::Unreal::Hook::GlobalCallbackId TickId=RC::Unreal::Hook::ERROR_ID;
+inline void Stop()noexcept{if(TickId!=RC::Unreal::Hook::ERROR_ID){RC::Unreal::Hook::UnregisterCallback(TickId);TickId=RC::Unreal::Hook::ERROR_ID;}}
+inline void Start(){if(!Pending||TickId!=RC::Unreal::Hook::ERROR_ID)return;
     RC::Unreal::Hook::FCallbackOptions options{};options.OwnerModName=STR("RuneSchema");options.HookName=STR("RuneSchemaAutoMapping");
-    RC::Unreal::Hook::RegisterEngineTickPostCallback([](auto& iteration,RC::Unreal::UEngine*,float delta,bool){
-        if(!Pending){iteration.RemoveSelf();return;}Elapsed=double(GetTickCount64()-Started)/1000.0;
+    TickId=RC::Unreal::Hook::RegisterEngineTickPostCallback([](auto& iteration,RC::Unreal::UEngine*,float delta,bool){
+        if(!Pending){TickId=RC::Unreal::Hook::ERROR_ID;iteration.RemoveSelf();return;}Elapsed=double(GetTickCount64()-Started)/1000.0;
         static double next=0;if(Elapsed<next)return;next=Elapsed+1;
         try{
             const fs::path resultFile=Request.wstring()+L".result";Safe(resultFile);
@@ -120,7 +122,7 @@ inline void Start(){if(!Pending)return;
             MappingBackbone::Activate(std::move(published));Pending=false;FinishRequest();Prune(nextReceipt);
             ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [MAPPINGS][UPDATED] Mapping validated and cached in this runtime; available now and reusable on the next launch. Native hook guards retained.\n"));
         }catch(const std::exception& error){Pending=false;FinishRequest();Log<RC::LogLevel::Warning>(STR("[MAPPINGS][DEFERRED] {}. Existing cache files retained; live reflection remains active.\n"),ToWideSafe(error.what()));}
-        if(!Pending)iteration.RemoveSelf();
+        if(!Pending){TickId=RC::Unreal::Hook::ERROR_ID;iteration.RemoveSelf();}
     },options);
 }
 }

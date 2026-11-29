@@ -50,6 +50,10 @@ namespace DragonWilds {
             return result;
         }
         void AbortStartup(const std::string& stage, const std::string& reason);
+        // Stops hooks, callbacks and loaders; idempotent, called before plugins unload.
+        // Unregisters hooks and callbacks (idempotent); loaders stay alive for plugins that shut down next.
+        void StopCallbacks() { StopAll(); }
+        void Shutdown();
         void SetFatalStartupHandler(std::function<void(std::string)> handler)
         { m_fatalStartupHandler = std::move(handler); }
 	private:
@@ -76,6 +80,7 @@ namespace DragonWilds {
         void SetupPostEngineInitLoaders();
 
         void SetupGameInstanceInitLoaders();
+        void SetupGameInstanceInitLoaderStages();
 
         void SetupGameInstanceInitLoadersOnce();
 
@@ -97,6 +102,7 @@ namespace DragonWilds {
 
         bool InitCore();
         void FailStartup(const std::string& reason);
+        void StopAll();
 
         void RegisterLoader(std::unique_ptr<DragonWildsModLoaderBase> newLoader);
 
@@ -129,6 +135,7 @@ namespace DragonWilds {
         std::uint32_t m_cleanupThread = 0;
         bool m_sessionBlanketCleanup = false;
         bool m_cleanupPrepared = false;
+        bool m_shutdownComplete = false;
         std::vector<RC::StringType> m_orderedMods;
 
         static inline std::vector<std::function<void(RC::Unreal::UDataTable*)>> DatatableSerializeCallbacks;

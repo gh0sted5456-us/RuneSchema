@@ -502,7 +502,7 @@ void CompatibilityNotice(const std::string& message) {
     else Log<RC::LogLevel::Verbose>(TEXT("Plugin compatibility: {}\n"),ToWideSafe(message.c_str()));
 }
 }
-struct PluginHost::State { std::vector<Loaded> LoadedPlugins;std::vector<std::string> Messages;std::unordered_set<std::string> SelectedIds;HelpyDesktop::Server Desktop,Automation;std::atomic<bool> UnrealReady=false;RC::Unreal::Hook::GlobalCallbackId OwnedInit=RC::Unreal::Hook::ERROR_ID; };
+struct PluginHost::State { std::vector<Loaded> LoadedPlugins;std::vector<std::string> Messages;std::unordered_set<std::string> SelectedIds;HelpyDesktop::Server Desktop,Automation;std::atomic<bool> UnrealReady=false;bool BootstrapStarted=false;RC::Unreal::Hook::GlobalCallbackId OwnedInit=RC::Unreal::Hook::ERROR_ID; };
 PluginHost::PluginHost():m_state(std::make_unique<State>()){}
 PluginHost::~PluginHost(){Shutdown();}
 void PluginHost::Load(const std::filesystem::path& root) {
@@ -698,16 +698,19 @@ void PluginHost::OnUnrealInit(){
         uint32_t ignored=0;CallService("RuneSchema.Core","helpy.tools.push",message.c_str(),nullptr,0,&ignored);
         if(DesktopBridgeReady)m_state->Desktop.Push(message);
     };
+    // Mod-owned plugins re-enter OnUnrealInit; the bootstrap push and local services start once per session.
+    if(!std::exchange(m_state->BootstrapStarted,true)){
     SpawnToolRequests::CatalogMap bootstrap;uint64_t bootstrapRevision=0;{
         std::lock_guard lock(SpawnToolRequests::Mutex);
         bootstrap=SpawnToolRequests::Result;
         bootstrapRevision=SpawnToolRequests::Revision;
     }SpawnToolRequests::PushUpdate("bootstrap",{{"Result",SpawnToolRequests::Expand(bootstrap)}},bootstrapRevision);
     ModLocalServices::Start();
+    }
     m_state->UnrealReady.store(true,std::memory_order_release);
 }
 void PluginHost::Shutdown() noexcept {
-    if(m_state)m_state->UnrealReady.store(false,std::memory_order_release);
+    if(m_state){m_state->UnrealReady.store(false,std::memory_order_release);m_state->BootstrapStarted=false;}
     if(m_state&&m_state->OwnedInit!=RC::Unreal::Hook::ERROR_ID){RC::Unreal::Hook::UnregisterCallback(m_state->OwnedInit);m_state->OwnedInit=RC::Unreal::Hook::ERROR_ID;}
     ModLocalServices::Stop();
     {std::scoped_lock lock(EventGate);EventDesktop=nullptr;EventBuckets.clear();}

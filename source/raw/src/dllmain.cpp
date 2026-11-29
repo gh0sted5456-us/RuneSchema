@@ -398,24 +398,43 @@ public:
     {
         m_buildingPolicy.Stop();
         PS::InventoryMarkInput.Reset();
-        m_consoleCommands.Shutdown();
-        PS::ModHealthService::Shutdown();
-        PS::QuickLoad::Shutdown();
-        PS::AdditionalLogging::Shutdown();
-        m_pluginHost.Shutdown();
-        m_networkRoleMonitor.Stop();
-        PS::RuntimeJobs::Shutdown();
+        StopRuntimeServices();
         if (m_apiExportCallbackId != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_apiExportCallbackId);
         if (m_toolsWorldCallbackId != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_toolsWorldCallbackId);
-        // Shared ProcessEvent callbacks; loaders still remove their own routes when destroyed.
+        m_apiExportCallbackId = Hook::ERROR_ID;
+        m_toolsWorldCallbackId = Hook::ERROR_ID;
+        PS::AutoMapping::Stop();
+        ShutdownLoadersThenPlugins();
+        // Shared ProcessEvent callbacks; loaders removed their own routes when destroyed.
         PS::ProcessEventDispatch::Shutdown();
         PS::PlayerTrace::Cancel();
         PS::AppearanceTrace::Cancel();
         PS::NiagaraTest::Unbind();
         PS::StructuredDiagnostics::Shutdown();
         PS::DiagnosticLog::Shutdown();
+    }
+
+    // Shared by the startup-failure handler, the on_unreal_init catch and the destructor; runs once.
+    void StopRuntimeServices()
+    {
+        if (m_runtimeServicesStopped.exchange(true, std::memory_order_acq_rel)) return;
+        m_consoleCommands.Shutdown();
+        PS::ModHealthService::Shutdown();
+        PS::QuickLoad::Shutdown();
+        PS::AdditionalLogging::Shutdown();
+        m_networkRoleMonitor.Stop();
+        PS::RuntimeJobs::Shutdown();
+    }
+
+    // MainLoader hooks and loader callbacks can call into plugins: stop them before FreeLibrary. Loaders are freed
+    // only after plugins shut down, because a plugin's shutdown may still call core services backed by a loader.
+    void ShutdownLoadersThenPlugins()
+    {
+        MainLoader.StopCallbacks();
+        m_pluginHost.Shutdown();
+        MainLoader.Shutdown();
     }
 
     auto on_ui_init() -> void override
@@ -878,13 +897,9 @@ public:
             PS::StartupTrace::Mark("UE4SS on_unreal_init begin");
             PS::UE4SSCompatibility::PrepareLuaPropertySizes();
             MainLoader.SetFatalStartupHandler([this](std::string) {
-                m_consoleCommands.Shutdown();
-                PS::ModHealthService::Shutdown();
+                // AbortStartup has already stopped MainLoader's hooks and callbacks.
                 m_startupFailed.store(true,std::memory_order_release);
-                PS::QuickLoad::Shutdown();
-                PS::AdditionalLogging::Shutdown();
-                m_networkRoleMonitor.Stop();
-                PS::RuntimeJobs::Shutdown();
+                StopRuntimeServices();
                 m_pluginHost.Shutdown();
             });
             MainLoader.SetModsReadyHandler([this]{
@@ -899,26 +914,20 @@ public:
             m_pluginHost.OnUnrealInit();
             PS::AutoMapping::Start();
             m_consoleCommands.Start(m_pluginHost);
-            PS::StartupTrace::Mark("UE4SS on_unreal_init complete");
-            m_unrealReady = true;
             if (!PS::Storefront::IsDedicatedServer()) {
                 m_networkRoleMonitor.Start();
                 PS::RuntimeJobs::Initialize();
             }
+            PS::StartupTrace::Mark("UE4SS on_unreal_init complete");
         } catch (const std::exception& error) {
             m_startupFailed.store(true,std::memory_order_release);
-            m_consoleCommands.Shutdown();
-            PS::ModHealthService::Shutdown();
-            PS::QuickLoad::Shutdown();
-            PS::AdditionalLogging::Shutdown();
+            // AbortStartup runs the fatal handler; StopRuntimeServices is then a no-op.
             MainLoader.AbortStartup("unreal-init",error.what());
+            StopRuntimeServices();
         } catch (...) {
             m_startupFailed.store(true,std::memory_order_release);
-            m_consoleCommands.Shutdown();
-            PS::ModHealthService::Shutdown();
-            PS::QuickLoad::Shutdown();
-            PS::AdditionalLogging::Shutdown();
             MainLoader.AbortStartup("unreal-init","unknown exception");
+            StopRuntimeServices();
         }
     }
 
@@ -931,25 +940,15 @@ public:
         options.OwnerModName = TEXT("RuneSchema");
         options.HookName = TEXT("AuthoringToolsWorldTeardown");
         m_toolsWorldCallbackId = Hook::RegisterInitGameStatePreCallback(
-            [this](Hook::TCallbackIterationData<void>&, AGameModeBase*) {
-                m_generateSchemas=false;
-                m_schemaBusy=false;
-                {std::lock_guard lock(m_schemaStatusMutex);m_schemaStatus.clear();}
+            [](Hook::TCallbackIterationData<void>&, AGameModeBase*) {
                 PS::InspectionTools::Reset();
                 PS::HelpyAuthoring::Bridge.WorldChanged();
             }, options);
         if (m_toolsWorldCallbackId == Hook::ERROR_ID) return;
         options.HookName = TEXT("ManualAuthoringTools");
         m_apiExportCallbackId = Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+            [](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
                 if(!PS::HelpyAuthoring::Bridge.TickActivation())return;
-                if (m_generateSchemas.exchange(false)) {
-                    std::string result;
-                    try {std::string name;{std::lock_guard lock(m_schemaStatusMutex);name=m_schemaExportName;}result="Exported: "+PS::JsonSchemaGenerator::GenerateSchemaFiles(m_includeLoadedTables.load(),name);}
-                    catch(const std::exception& error){result=std::string("Schema export failed: ")+error.what();}
-                    {std::lock_guard lock(m_schemaStatusMutex);m_schemaStatus=std::move(result);}
-                    m_schemaBusy=false;
-                }
                 PS::InspectionTools::Tick();
             }, options);
         if (m_apiExportCallbackId == Hook::ERROR_ID) {
@@ -965,14 +964,8 @@ private:
     PS::Buildings::Bridge m_buildingPolicy;
     PS::PluginHost m_pluginHost;
     PS::Console::Commands m_consoleCommands;
-    std::atomic<bool> m_generateSchemas = false;
-    std::atomic<bool> m_schemaBusy = false;
-    std::atomic<bool> m_includeLoadedTables = false;
-    std::mutex m_schemaStatusMutex;
-    std::string m_schemaStatus;
-    std::string m_schemaExportName;
-    std::atomic<bool> m_unrealReady = false;
     std::atomic<bool> m_startupFailed = false;
+    std::atomic<bool> m_runtimeServicesStopped = false;
     std::string m_packageDiscoveryBootstrap;
     Hook::GlobalCallbackId m_apiExportCallbackId = Hook::ERROR_ID;
         Hook::GlobalCallbackId m_toolsWorldCallbackId = Hook::ERROR_ID;

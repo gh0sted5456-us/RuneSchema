@@ -110,6 +110,17 @@ namespace {
     std::vector<PS::SisterContent::Root> PluginContentRoots;
     PS::CleanupNotice::WorldReceipt WorldCleanupReceipt;
     PS::WeakObjectHandle WorldCleanupReceiptWorld;
+    // Bounded save-retry ticks. A slot is cleared when its callback removes itself.
+    std::vector<std::shared_ptr<Hook::GlobalCallbackId>> WorldBuildingMenuRetryCallbacks;
+    void StopWorldBuildingMenuRetries()
+    {
+        for (auto& slot : WorldBuildingMenuRetryCallbacks)
+            if (slot && *slot != Hook::ERROR_ID) {
+                Hook::UnregisterCallback(*slot);
+                *slot = Hook::ERROR_ID;
+            }
+        WorldBuildingMenuRetryCallbacks.clear();
+    }
     // Each world is handled independently. The complete live building registry
     // is required before an unresolved type can be removed from any save.
     std::unordered_set<std::string> ReadValidatedLiveBuildingIds(
@@ -395,21 +406,23 @@ namespace {
         Hook::FCallbackOptions options{};
         options.OwnerModName = TEXT("RuneSchema");
         options.HookName = TEXT("WorldBuildingPreflightMenuRetry");
+        auto slot = std::make_shared<Hook::GlobalCallbackId>(Hook::ERROR_ID);
         const auto callback = Hook::RegisterEngineTickPostCallback(
-            [pending, logSuccess](Hook::TCallbackIterationData<void>& iteration,
+            [pending, logSuccess, slot](Hook::TCallbackIterationData<void>& iteration,
                 UEngine*, float, bool) {
+                const auto finish = [&] { *slot = Hook::ERROR_ID; iteration.RemoveSelf(); };
                 const auto now = std::chrono::steady_clock::now();
                 if(pending->Window&&!pending->Window->MayWrite(now)) {
                     PS::Log<LogLevel::Warning>(STR(
                         "[SAVE-CLEANUP][BUILDINGS][DEFERRED] A world started or the startup write window closed before cleanup could finish; save unchanged.\n"));
-                    iteration.RemoveSelf();return;
+                    finish();return;
                 }
                 if (now < pending->Next) return;
                 pending->Next = now + std::chrono::milliseconds(500);
                 if (now > pending->Deadline) {
                     PS::Log<LogLevel::Warning>(STR(
                         "[PERSISTENCE-PRUNER][BUILDINGS][SKIPPED] Save cleanup could not get a safe write window; the world save was not changed.\n"));
-                    iteration.RemoveSelf();
+                    finish();
                     return;
                 }
                 try {
@@ -423,7 +436,7 @@ namespace {
                         nullptr,
                         REPLACEFILE_WRITE_THROUGH, nullptr, nullptr)) {
                         logSuccess();
-                        iteration.RemoveSelf();
+                        finish();
                         return;
                     }
                     const auto winError = GetLastError();
@@ -434,11 +447,15 @@ namespace {
                     PS::Log<LogLevel::Warning>(STR(
                         "[PERSISTENCE-PRUNER][BUILDINGS][UNVERIFIED] World cleanup could not be certified: {}. Check the retained backup before loading this world.\n"),
                         PS::ToWideSafe(error.what()));
-                    iteration.RemoveSelf();
+                    finish();
                 }
             }, options);
         if (callback == Hook::ERROR_ID)
             throw std::runtime_error("save is locked and bounded menu retry could not be installed");
+        *slot = callback;
+        std::erase_if(WorldBuildingMenuRetryCallbacks,
+            [](const auto& entry) { return !entry || *entry == Hook::ERROR_ID; });
+        WorldBuildingMenuRetryCallbacks.push_back(std::move(slot));
         PS::Log<LogLevel::Verbose>(STR(
             "[PERSISTENCE-PRUNER][BUILDINGS][DEFERRED] Save locked at registry initialization; bounded menu retry armed.\n"));
     }
@@ -937,23 +954,52 @@ namespace DragonWilds {
 
     DragonWildsMainLoader::~DragonWildsMainLoader()
     {
-        // Stop the watcher before destroying its consumers.
+        Shutdown();
+    }
+
+    void DragonWildsMainLoader::Shutdown()
+    {
+        // Called early by the host so loader callbacks stop before plugins unload.
+        if (m_shutdownComplete) return;
+        m_shutdownComplete = true;
         PS::StartupTrace::Mark("shutdown begin");
-        if(m_selectedWorldLoadFunction&&m_selectedWorldLoadHookId)
+        StopAll();
+        // Loaders must die before their registry.
+        m_loaders.clear();
+        m_stringLoader = nullptr;
+        m_buildingLoader = nullptr;
+        m_spawnLoader = nullptr;
+        PS::StartupTrace::Mark("shutdown complete");
+    }
+
+    void DragonWildsMainLoader::StopAll()
+    {
+        // Idempotent: every step checks its handle and clears it.
+        if (m_selectedWorldLoadFunction && m_selectedWorldLoadHookId)
             m_selectedWorldLoadFunction->UnregisterHook(m_selectedWorldLoadHookId);
-        if(m_selectedWorldLoadFunction&&m_selectedWorldLoadPostHookId)
+        if (m_selectedWorldLoadFunction && m_selectedWorldLoadPostHookId)
             m_selectedWorldLoadFunction->UnregisterHook(m_selectedWorldLoadPostHookId);
-        if(m_cleanupLoadMapPreId!=Hook::ERROR_ID)Hook::UnregisterCallback(m_cleanupLoadMapPreId);
-        if(m_cleanupLoadMapPostId!=Hook::ERROR_ID)Hook::UnregisterCallback(m_cleanupLoadMapPostId);
-        PrepareNativeWorldCleanup={};FinishNativeWorldCleanup={};NativeWorldBuildingLoader=nullptr;
+        m_selectedWorldLoadHookId = 0;
+        m_selectedWorldLoadPostHookId = 0;
+        m_selectedWorldLoadFunction = nullptr;
+        if (m_cleanupLoadMapPreId != Hook::ERROR_ID) Hook::UnregisterCallback(m_cleanupLoadMapPreId);
+        if (m_cleanupLoadMapPostId != Hook::ERROR_ID) Hook::UnregisterCallback(m_cleanupLoadMapPostId);
+        m_cleanupLoadMapPreId = Hook::ERROR_ID;
+        m_cleanupLoadMapPostId = Hook::ERROR_ID;
+        StopWorldBuildingMenuRetries();
+        // Game Pass SPUD hooks: remove the slot hook before the archive hook.
+        NativeSpudLoadSlotReady = false;
+        NativeSpudLoadGameProbe = {};
+        NativeSpudDeserializeProbe = {};
+        PrepareNativeWorldCleanup = {};
+        FinishNativeWorldCleanup = {};
+        NativeWorldBuildingLoader = nullptr;
+        // Stop the watcher before destroying its consumers.
         m_fileWatcher.reset();
         m_logicPakBridge.Stop();
         DatatableSerialize_Hook = {};
-
         GameInstanceInit_Hook = {};
-
         GetPakFolders_Hook = {};
-
         DatatableSerializeCallbacks.clear();
         GameInstanceInitCallbacks.clear();
         PS::NetworkIdentityBootstrap::Stop();
@@ -964,26 +1010,22 @@ namespace DragonWilds {
         m_dataRegistrar.Shutdown();
         m_characterEntryRecovery.Shutdown();
 
+        // A callback that is running has swapped its id out; it removes itself.
         if (AutoReloadCallbackId != Hook::ERROR_ID)
-        {
             Hook::UnregisterCallback(AutoReloadCallbackId);
-        }
+        AutoReloadCallbackId = Hook::ERROR_ID;
         if (m_coreStartupCallbackId != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_coreStartupCallbackId);
+        m_coreStartupCallbackId = Hook::ERROR_ID;
         if (m_dedicatedServerReadyCallbackId != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_dedicatedServerReadyCallbackId);
+        m_dedicatedServerReadyCallbackId = Hook::ERROR_ID;
 
         AutoReloadWorkPending.store(false);
-        AutoReloadCallbackId = Hook::ERROR_ID;
-
         {
             std::scoped_lock lock{AutoReloadMutex};
             PendingAutoReloads.clear();
         }
-        // Loaders must die before their registry.
-        m_loaders.clear();
-        PS::StartupTrace::Mark("shutdown complete");
-
     }
 
     void DragonWildsMainLoader::PreInitialize(bool sisterContentEnabled)
@@ -1046,14 +1088,17 @@ namespace DragonWilds {
                 [this](Hook::TCallbackIterationData<void>& iteration,AGameModeBase* gameMode) {
                     if (!gameMode || !gameMode->GetWorld()) return;
                     m_dedicatedServerWorldReady.store(true,std::memory_order_release);
+                    // A failure below runs StopAll inside this callback; unregistering
+                    // a running callback waits on itself, so hide the id meanwhile.
+                    const auto running=std::exchange(m_dedicatedServerReadyCallbackId,Hook::ERROR_ID);
                     if (InitCore()) {
                         m_coreStartupComplete.store(true,std::memory_order_release);
                         SetupGameInstanceInitLoadersOnce();
-                        m_dedicatedServerReadyCallbackId=Hook::ERROR_ID;
                         iteration.RemoveSelf();
                     } else if (m_coreStartupFailed.load(std::memory_order_acquire)) {
-                        m_dedicatedServerReadyCallbackId=Hook::ERROR_ID;
                         iteration.RemoveSelf();
+                    } else {
+                        m_dedicatedServerReadyCallbackId=running;
                     }
                 },serverOptions);
             if (m_dedicatedServerReadyCallbackId==Hook::ERROR_ID) {
@@ -1078,6 +1123,9 @@ namespace DragonWilds {
         startupOptions.HookName=TEXT("CoreStartupFallback");
         m_coreStartupCallbackId=Hook::RegisterEngineTickPostCallback(
             [this](Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
+                // A failure below runs StopAll inside this callback; unregistering
+                // a running callback waits on itself, so hide the id meanwhile.
+                const auto running=std::exchange(m_coreStartupCallbackId,Hook::ERROR_ID);
                 if(m_coreStartupComplete.load(std::memory_order_acquire)
                     || InitCore()) {
                     m_coreStartupComplete.store(true,std::memory_order_release);
@@ -1090,11 +1138,11 @@ namespace DragonWilds {
                     if (!PS::Storefront::IsDedicatedServer()
                         || m_dedicatedServerWorldReady.load(std::memory_order_acquire))
                         SetupGameInstanceInitLoadersOnce();
-                    m_coreStartupCallbackId=Hook::ERROR_ID;
                     iteration.RemoveSelf();
                 } else if(m_coreStartupFailed.load(std::memory_order_acquire)) {
-                    m_coreStartupCallbackId=Hook::ERROR_ID;
                     iteration.RemoveSelf();
+                } else {
+                    m_coreStartupCallbackId=running;
                 }
             },startupOptions);
         if(m_coreStartupCallbackId==Hook::ERROR_ID)
@@ -1361,6 +1409,19 @@ namespace DragonWilds {
     }
 
     void DragonWildsMainLoader::SetupGameInstanceInitLoaders()
+    {
+        // Reached from the GameInstance::Init detour and engine callbacks; an
+        // exception must not cross into engine code.
+        try {
+            SetupGameInstanceInitLoaderStages();
+        } catch (const std::exception& error) {
+            AbortStartup("game-instance-init", error.what());
+        } catch (...) {
+            AbortStartup("game-instance-init", "unknown exception");
+        }
+    }
+
+    void DragonWildsMainLoader::SetupGameInstanceInitLoaderStages()
     {
         PS::StartupTrace::Mark("GameInstanceInit loaders begin");
         {
@@ -1854,19 +1915,7 @@ namespace DragonWilds {
     void DragonWildsMainLoader::AbortStartup(const std::string& stage, const std::string& reason)
     {
         if (m_coreStartupFailed.exchange(true,std::memory_order_acq_rel)) return;
-        m_fileWatcher.reset();
-        DatatableSerialize_Hook = {};
-        GameInstanceInit_Hook = {};
-        GetPakFolders_Hook = {};
-        DatatableSerializeCallbacks.clear();
-        GameInstanceInitCallbacks.clear();
-        PS::NetworkIdentityBootstrap::Stop();
-        PS::ServerFilterStartup::Stop();
-        m_worldComponents.Stop();
-        PS::PluginHost::SetServerTransport({});
-        m_registryBridge.Stop();
-        m_dataRegistrar.Shutdown();
-        m_characterEntryRecovery.Shutdown();
+        StopAll();
         m_loaders.clear();
         m_stringLoader = nullptr;
         m_buildingLoader = nullptr;
@@ -2275,7 +2324,9 @@ namespace DragonWilds {
     {
         GameInstanceInit_Hook.call(This);
 
-        for (auto& Callback : GameInstanceInitCallbacks)
+        // A startup abort clears the list while a callback is running; iterate a copy.
+        const auto callbacks = GameInstanceInitCallbacks;
+        for (auto& Callback : callbacks)
         {
             Callback(This);
         }
