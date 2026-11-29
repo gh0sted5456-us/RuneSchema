@@ -13,6 +13,13 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
 
 - Optional [local automation channel](AUTOMATION-CHANNEL.md) for your own tools on the same PC, such as an MCP server for your dedicated server. It is off unless `settings/automation.json` turns it on, accepts only same-user local connections and carries the same tool requests as Helpy's desktop window, without plugin services.
 
+- **World mods in Helpy.** While you're in a world whose host sent its RuneSchema mod list, Helpy's top bar shows **World mods match** or how many mods are mismatched. Home shows a banner when the host's mods and yours differ, are missing or disabled, because that can give you and the host different item and content IDs (wrong items, disconnects). The Mods page's **Server comparison** tab shows the count.
+- **One bad file no longer hides the rest.** A file that can't be read or parsed is reported, and every other file in that mod's folder still loads. `.JSON` in capitals now loads; macOS `._` files, `~$` temporary files and hidden files are skipped.
+- **Live reload:** editing a file in a subfolder reloads the right folder; editors that save through a temporary file trigger a reload, after a short pause so half-written files aren't read; editing one spawns file no longer drops the mod's other spawns.
+- **Raw tables:** a key such as `"Axe_*"` now edits only the rows it matches (`"*"` still means every row). Numbers that don't fit a field (2.5 into a whole number, 300 into a byte) are rejected with the field's name instead of being cut short. Misspelled nested keys are reported once.
+- **NPCs, quests and spawns:** a numeric `Id` rejects only that entry; ids with spaces are rejected at load, because they could never be found; hidden dialogue records no longer count against the 128-quest limit; conditional spawns no longer scan every actor each second.
+- **`[loaderLogging]`** in `settings.ini` turns on one loader's routine per-file, per-entry and per-hook lines. Every loader is off by default, so the log keeps summaries, warnings and errors. Skill hook and trigger lines are now only logged with `skills = true` there, and `skillFunctionWatch` logs one summary line instead of one line per function.
+
 Built against UE4SS v4.0.0. Not yet tested in game.
 
 **For players**

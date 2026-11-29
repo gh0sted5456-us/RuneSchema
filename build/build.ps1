@@ -853,6 +853,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'time-of-day-contract','registry-patch-plan','cooked-pak-registry-manifest','registry-manifest-summary','skills-loader','network-identity-plan','registry-bridge-lifecycle-contract',
                 'presentation-transport-contract','summoning-authority-contract','cooked-registry-discovery-contract',
                 'json-document','asset-patch-v2-contract','helpy-instant-open',
+                'auto-reload-scope','row-name-glob','json-value-checks','loader-pass','effect-replacement-check',
                 'plugin-catalog-compatibility','item-snapshot-contract','recipe-placement-contract',
                 'loader-folder-case','usmap-index','native-binding-resolution','identity-only-cleanup','rssaves-kept-records','persistence-diagnostic-ledger','native-persistence-policy','character-load-audit','quick-load-settings','quick-launch-contract','quick-launch-configuration','additional-logging',
                 'vendor-category-refresh-contract','storefront-lanes','state-storage-contract',
