@@ -24,6 +24,9 @@
 #include <chrono>
 #include <cstring>
 
+// [loaderLogging] skills: routine skill lines (declared files, hooks seen, triggers applied, spell XP switches).
+static bool SkillDetail() { const auto* config = PS::PSConfig::Get(); return config && config->IsLoaderLoggingEnabled("skills"); }
+
 using namespace RC;
 using namespace RC::Unreal;
 
@@ -187,7 +190,7 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
             for (const auto& skill : skills) sources += skill.XPSources.size();
             for (const auto& skill : gameSkills) sources += skill.XPSources.size();
             for (const auto& perk : perks) triggers += perk.Triggers.size();
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} game_skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
+            if (SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} game_skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
                 owner, relative.generic_wstring(), skills.size(), gameSkills.size(), sources, perks.size(), triggers, spellRules.size());
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(STR("[SKILLS][REJECTED] owner='{}' file='{}': {}. No skill from this file is declared.\n"),
@@ -238,7 +241,7 @@ void DragonWildsSkillLoader::InstallXPSources() {
             m_perkBindings[trigger.Hook.Function].push_back({perk, trigger});
             ++triggers;
             if (trigger.Action.Type == "ApplyEffect" && trigger.Action.EndOn.empty())
-                Report(perk.Owner + ":" + perk.Path + ":" + trigger.Hook.Id, true, "no-endon",
+                Report(perk.Owner + ":" + perk.Path + ":" + trigger.Hook.Id, false, "no-endon",
                     "ApplyEffect " + trigger.Action.Asset + " has no EndOn; the effect stays until the game removes it (RuneSchema removes it only through RemoveEffect or at shutdown)");
             if (unique.insert(trigger.Hook.FunctionName()).second) names.emplace_back(PS::ToWideSafe(trigger.Hook.FunctionName()).c_str(), FNAME_Add);
         }
@@ -268,6 +271,8 @@ void DragonWildsSkillLoader::InstallXPSources() {
 }
 
 void DragonWildsSkillLoader::Report(const std::string& label, bool warning, const std::string& key, const std::string& message) {
+    // Routine lines (hook seen, applied, switched) only with [loaderLogging] skills; warnings always.
+    if (!warning && !SkillDetail()) return;
     if (m_reported.size() >= 512 || !m_reported.insert(label + "|" + key).second) return;
     if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
     else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
@@ -283,7 +288,7 @@ void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void*
         const auto label = binding.Skill.Owner + ":" + binding.Skill.Path + ":" + rule.Id;
         // Each distinct key is logged once; the message may carry values that change between awards.
         const auto report = [&](bool warning, const std::string& key, const std::string& message) {
-            if (m_reported.size() < 512 && m_reported.insert(label + "|" + key).second) {
+            if ((warning || SkillDetail()) && m_reported.size() < 512 && m_reported.insert(label + "|" + key).second) {
                 if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
                 else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
             }
@@ -501,6 +506,7 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
     constexpr std::size_t Limit = 300;
     const std::size_t perWord = std::max<std::size_t>(10, Limit / words.size());
     std::vector<std::size_t> perWordCount(words.size(), 0);
+    std::vector<std::string> sample;
     for (auto* object : functions) {
         if (!object || paths.size() >= Limit) continue;
         const auto path = to_string(object->GetPathName());
@@ -523,10 +529,15 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
         if (!paths.insert(path).second) continue;
         ++perWordCount[word];
         if (uniqueNames.insert(name).second) names.emplace_back(PS::ToWideSafe(name).c_str(), FNAME_Add);
-        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] Watching {}\n"), PS::ToWideSafe(path));
+        // One line per function only at Verbose level; the normal log gets the summary below.
+        PS::Log<LogLevel::Verbose>(STR("[SKILLS][WATCH] Watching {}\n"), PS::ToWideSafe(path));
+        if (sample.size() < 5) sample.push_back(name);
     }
-    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] skillFunctionWatch: {} functions match {} words (limit {}, {} per word; /Game/Mods/ excluded). Calls through ProcessEvent are logged; C++-only calls are not visible.\n"),
-        paths.size(), words.size(), Limit, perWord);
+    std::string examples;
+    for (const auto& name : sample) examples += (examples.empty() ? "" : ", ") + name;
+    if (paths.size() > sample.size()) examples += ", ...";
+    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] skillFunctionWatch is on: watching {} functions for {} words ({}). The full list is logged at Verbose level; calls through ProcessEvent are logged, C++-only calls are not visible. Clear skillFunctionWatch in settings.ini to turn this off.\n"),
+        paths.size(), words.size(), PS::ToWideSafe(examples));
     if (names.empty()) return;
     m_watchRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillFunctionWatch",
         [this, paths](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {

@@ -22,6 +22,34 @@ namespace PS {
         bool deterministicFallback = true;
     };
 
+    // Detailed logging for one loader: its routine per-file, per-entry and per-hook lines. Off unless turned on, so
+    // ordinary logs keep only summaries, warnings and errors. Separate from [additionalLogging].
+    struct LoaderLoggingSettings {
+        bool assets = false;
+        bool blueprints = false;
+        bool buildings = false;
+        bool courses = false;
+        bool dialogue = false;
+        bool effects = false;
+        bool enums = false;
+        bool equipment = false;
+        bool events = false;
+        bool journal = false;
+        bool lore = false;
+        bool nameplates = false;
+        bool niagara = false;
+        bool npc = false;
+        bool players = false;
+        bool quests = false;
+        bool registry = false;
+        bool raw = false;
+        bool recipes = false;
+        bool skills = false;
+        bool spawns = false;
+        bool strings = false;
+        bool vendors = false;
+    };
+
     struct LoaderActivationSettings {
         bool assets = true;
         bool blueprints = true;
@@ -214,6 +242,7 @@ namespace PS {
         std::string skillFunctionWatch = "";
         LoadOrderSettings loadOrder{};
         LoaderActivationSettings loaders{};
+        LoaderLoggingSettings loaderLogging{};
         CombatFallbackSettings combatFallback{};
         SpawnBehaviorSettings spawnBehavior{};
         NpcDiagnosticSettings npcDiagnostics{};
@@ -244,6 +273,9 @@ namespace PS {
         const LoadOrderSettings& GetLoadOrderSettings();
 
         bool IsLoaderEnabled(const std::string& loaderName) const;
+
+        // [loaderLogging]: whether this loader's detailed lines are wanted (off by default).
+        bool IsLoaderLoggingEnabled(const std::string& loaderName) const;
 
         bool IsRoutineNotificationEnabled(std::string_view channel) const;
 

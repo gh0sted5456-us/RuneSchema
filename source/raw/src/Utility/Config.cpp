@@ -78,6 +78,35 @@ namespace PS {
         return true;
     }
 
+    bool PSConfig::IsLoaderLoggingEnabled(const std::string& name) const
+    {
+        const auto& v = m_settings.loaderLogging;
+        if (name == "assets") return v.assets;
+        if (name == "blueprints") return v.blueprints;
+        if (name == "buildings") return v.buildings;
+        if (name == "courses") return v.courses;
+        if (name == "dialogue") return v.dialogue;
+        if (name == "effects") return v.effects;
+        if (name == "enums") return v.enums;
+        if (name == "equipment") return v.equipment;
+        if (name == "events") return v.events;
+        if (name == "journal") return v.journal;
+        if (name == "lore") return v.lore;
+        if (name == "nameplates") return v.nameplates;
+        if (name == "niagara") return v.niagara;
+        if (name == "npc") return v.npc;
+        if (name == "players") return v.players;
+        if (name == "quests") return v.quests;
+        if (name == "registry") return v.registry;
+        if (name == "raw") return v.raw;
+        if (name == "recipes") return v.recipes;
+        if (name == "skills") return v.skills;
+        if (name == "spawns") return v.spawns;
+        if (name == "strings") return v.strings;
+        if (name == "vendors") return v.vendors;
+        return false;
+    }
+
     bool PSConfig::IsRoutineNotificationEnabled(std::string_view channel) const
     {
         // Clean/Debug controls output; saved channel settings remain compatible.

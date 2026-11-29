@@ -667,7 +667,32 @@ public:
                 &settings.loaders.spawns,
                 &settings.loaders.strings,
                 &settings.loaders.vendors};
+            bool* detailed[]{
+                &settings.loaderLogging.assets,
+                &settings.loaderLogging.blueprints,
+                &settings.loaderLogging.buildings,
+                &settings.loaderLogging.courses,
+                &settings.loaderLogging.dialogue,
+                &settings.loaderLogging.effects,
+                &settings.loaderLogging.enums,
+                &settings.loaderLogging.equipment,
+                &settings.loaderLogging.events,
+                &settings.loaderLogging.journal,
+                &settings.loaderLogging.lore,
+                &settings.loaderLogging.nameplates,
+                &settings.loaderLogging.niagara,
+                &settings.loaderLogging.npc,
+                &settings.loaderLogging.players,
+                &settings.loaderLogging.quests,
+                &settings.loaderLogging.raw,
+                &settings.loaderLogging.recipes,
+                &settings.loaderLogging.registry,
+                &settings.loaderLogging.skills,
+                &settings.loaderLogging.spawns,
+                &settings.loaderLogging.strings,
+                &settings.loaderLogging.vendors};
             static_assert(std::size(enabled)==PS::LoaderCapabilities.size());
+            static_assert(std::size(detailed)==PS::LoaderCapabilities.size());
             static_assert(std::size(loaderColors)==PS::LoaderCapabilities.size());
             static size_t selectedLoader{};
             ImGui::BeginChild("LoaderRail",ImVec2(150,0),true);
@@ -710,6 +735,8 @@ public:
                         ImGui::Text("loader");
                          ImGui::SeparatorText("Basic options");
                         ImGui::Checkbox("Enable loader (restart required)",enabled[i]);
+                        ImGui::Checkbox("Detailed logging (restart required)",detailed[i]);
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("Logs this loader's routine per-file, per-entry and per-hook lines. Off keeps only summaries, warnings and errors.");
                         const std::string_view loaderName=capability.Name;
                         if(ImGui::CollapsingHeader("Runtime options and capabilities",ImGuiTreeNodeFlags_DefaultOpen)) {
                             ImGui::TextWrapped("%s",capability.Purpose);

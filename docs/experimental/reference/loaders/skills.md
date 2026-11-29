@@ -301,8 +301,11 @@ example `Block,Parry,Stealth,Harvest,Loot,Brew,Consume`, and restart.
 - RuneSchema logs every game function whose name or native class name matches
   (a class name such as `SkillPerkSubsystem` lists all of its functions), plus every function
   of a Blueprint class whose name matches. Other mods' content under `/Game/Mods/` is
-  left out, and each word gets its own share of the 300-function limit:
-  `[SKILLS][WATCH] Watching /Script/Dominion.SomeComponent:SomeFunction`.
+  left out, and each word gets its own share of the 300-function limit. The normal
+  log gets one line with the count and a few names
+  (`[SKILLS][WATCH] skillFunctionWatch is on: watching 34 functions …`). The full list,
+  one `[SKILLS][WATCH] Watching /Script/Dominion.SomeComponent:SomeFunction` line per
+  function, is logged at Verbose level.
 - While you play, the first 20 calls of each are logged with their parameters:
   `[SKILLS][WATCH] Called … on … (#1) params={…}`. The parameters show which
   `Where` values tell a success from a failure.
