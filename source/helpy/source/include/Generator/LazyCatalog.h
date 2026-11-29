@@ -30,6 +30,8 @@ struct State {
     uint64_t PopulationDone=0,PopulationTotal=0;
     bool CacheHit=false,CheckingChanges=false,Refreshing=false,CachePreview=false;
     bool HasMore=true,Pending=false,Started=false,PreparingAlphabetical=false,StartupBrowse=false,Stopped=false;
+    // Rows matched locally from items already seen, shown until the game's first reply replaces them.
+    bool Provisional=false;
     uint64_t AppliedRevision=0,CancelGeneration=1,ActiveRequestId=0,RuntimeGeneration=0,LastResponseId=0;
     uint64_t CacheClock=0,RowsRevision=0;
     int FillTarget=0,StalledWindows=0;
@@ -68,8 +70,9 @@ inline uint64_t FirstOpenGeneration=0,FirstOpenPendingGeneration=0,NextRequestId
 // The game-thread push callback may only publish this scalar. Catalogue state
 // and JSON windows belong exclusively to the UI thread.
 inline std::atomic<uint64_t> BackendGeneration{0};
-inline constexpr int InitialRows=28;
-inline constexpr int MoreRows=24;
+// Larger windows mean fewer game round trips per page; the game accepts up to 128 rows per window.
+inline constexpr int InitialRows=64;
+inline constexpr int MoreRows=48;
 inline constexpr int MaxCachedQueries=16;
 inline constexpr size_t MaxCachedRows=8192,MaxRowsPerQuery=2048;
 inline std::function<bool(json)> RemoteSubmit;
@@ -118,7 +121,7 @@ inline void RebuildRandomSeen(State& state) {
 inline const char* BrowseMode(int category){return category==0?"Alphabetical":"Search";}
 inline std::string CacheKey(const State& state,int category){return std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&state.Query.empty()?"@alphabetical":state.Query);}
 inline void SaveCache(int category) {
-    auto& state=For(category);if(state.Refreshing||!state.Started||!state.RuntimeGeneration||!state.LastError.empty()
+    auto& state=For(category);if(state.Provisional||state.Refreshing||!state.Started||!state.RuntimeGeneration||!state.LastError.empty()
         ||(state.Rows.empty()&&(state.HasMore||state.Pending))||state.Rows.size()>MaxRowsPerQuery)return;
     const auto key=CacheKey(state,category);
     // Evict only the least recently used query, with both row and query caps.
@@ -133,7 +136,7 @@ inline bool RestoreCache(int category,const std::string& query,uint64_t generati
     auto& state=For(category);const auto key=std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&query.empty()?std::string("@alphabetical"):query);
     const auto found=state.Cache.find(key);if(found==state.Cache.end()||found->second.Generation!=generation)return false;
     found->second.LastUsed=++state.CacheClock;
-    state.Query=query;state.Rows=found->second.Rows;state.RowsRevision=++RowsClock;state.NextCursor=found->second.NextCursor;state.HasMore=found->second.HasMore;
+    state.Provisional=false;state.Query=query;state.Rows=found->second.Rows;state.RowsRevision=++RowsClock;state.NextCursor=found->second.NextCursor;state.HasMore=found->second.HasMore;
     state.Coverage=found->second.Coverage;
     state.CachePreview=found->second.CachePreview;
     state.CheckingChanges=found->second.Stale;
@@ -150,6 +153,7 @@ inline bool SubmitRequest(json request) {
 }
 inline bool Request(int category,const char* mode,const std::string& query,bool reset,int limit,const std::string& cursor={},int priority=2) {
     auto& state=For(category);if(state.Pending)return false;
+    if(reset&&state.Provisional){state.Rows=json::array();state.Provisional=false;}
     const auto generation=SpawnToolRequests::CurrentGeneration();
     const auto requestId=++NextRequestId;
     json request={{"Operation","CatalogWindow"},{"_Source","HelpyStandalone"},{"RequestId",requestId},{"Category",category},{"Mode",mode},
@@ -179,7 +183,24 @@ inline bool Search(int category,const std::string& query) {
         if(state.CheckingChanges)Request(category,BrowseMode(category),query,true,InitialRows,{},3);
         return true; // Last-good results remain browsable even if refresh cannot submit.
     }
-    return Request(category,BrowseMode(category),query,true,InitialRows,{},1);
+    if(!Request(category,BrowseMode(category),query,true,InitialRows,{},1))return false;
+    // A plain-text search shows matching items Helpy already knows straight away; the game's reply replaces them.
+    if(category==0&&!query.empty()&&query.size()<=128&&query.find_first_of("!:|")==std::string::npos&&!query.starts_with("__")&&state.Rows.empty()){
+        const auto needle=HelpyCacheSources::Lower(query);
+        json found=json::array();std::unordered_set<std::string> seen;
+        const auto contains=[&](const json& row,const char* key){const auto value=row.find(key);return value!=row.end()&&value->is_string()&&HelpyCacheSources::Lower(value->get<std::string>()).find(needle)!=std::string::npos;};
+        ForEachKnownItem(generation,[&](const json& rows){
+            if(!rows.is_array())return;
+            for(const auto& row:rows){
+                if(found.size()>=size_t(InitialRows))return;
+                if(!row.is_object()||!(contains(row,"Name")||contains(row,"DisplayName")||contains(row,"InternalName")))continue;
+                const auto path=row.value("Path",std::string{});if(path.empty()||!seen.insert(HelpyCacheSources::Lower(path)).second)continue;
+                found.push_back(row);
+            }
+        });
+        if(!found.empty()){state.Rows=std::move(found);state.Provisional=true;state.RowsRevision=++RowsClock;}
+    }
+    return true;
 }
 inline bool Retry(int category) {
     auto& state=For(category);const auto query=state.Query;
@@ -255,6 +276,7 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
     // Revalidation restarts at page one. Stage its small response slices until
     // they cover every previously visible row, rather than briefly shrinking
     // a multi-page list to the initial 28 results and jumping the current page.
+    if(state.Provisional){state.Rows=json::array();state.Provisional=false;}
     if(reset){if(state.Refreshing)state.RefreshRows=json::array();else state.Rows=json::array();state.RandomSeen.clear();state.StalledWindows=0;}
     auto& destination=state.Refreshing?state.RefreshRows:state.Rows;
     const auto before=destination.size();const auto previousCursor=state.NextCursor;

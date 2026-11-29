@@ -79,7 +79,6 @@ struct State {
 };
 inline ItemCart::Model SharedCart;
 inline ImTextureRef ModLogo{},ModLogoAccent{};
-inline bool SearchAsYouType=false;
 inline bool ResizeDivider(const char* id,bool horizontal,float& value,float minimum,float maximum,float unitsPerPixel=1.0f){
     const auto& theme=HelpyImGuiTheme::Current;ImGui::PushID(id);
     const float thickness=std::max(theme.Y(8),1.0f);
@@ -198,8 +197,14 @@ inline std::string ActiveProvider(const std::string& provider){
     return ModSeries::Expand(provider,SeriesGroups);
 }
 // Mods hidden from a normal search (personalization HideInSearch), as an exclusion filter: "!mods/a|mods/b".
+// Called every frame through BackendQuery, so it is rebuilt only when item marks or the mod list change.
 inline std::string HiddenProviders(){
+    static uint64_t marks=~uint64_t{},plan=~uint64_t{};static size_t names=~size_t{};static std::string cached;
+    const auto& snapshot=HelpySourceCache::Current;
+    const auto markRevision=HelpyPersonalization::Revision.load();const auto planRevision=snapshot.PlanRevision^(snapshot.ContentRevision<<1);const auto nameCount=snapshot.DisplayNames.size()+snapshot.Series.size();
+    if(markRevision==marks&&planRevision==plan&&nameCount==names)return cached;
     std::string out;for(const auto& provider:KnownModProviders())if(HelpyPersonalization::HiddenInSearch(HelpyPersonalization::ModKey(provider.substr(5)))){out+=out.empty()?"!":"|";out+=provider;}
+    marks=markRevision;plan=planRevision;names=nameCount;cached=out;
     return out;
 }
 inline size_t HiddenCount(){const auto hidden=HiddenProviders();return hidden.empty()?0:size_t(std::count(hidden.begin(),hidden.end(),'|'))+1;}
@@ -223,7 +228,14 @@ inline std::string EffectiveProvider(const State& state){
 inline std::string BackendProvider(const State& state){
     const auto provider=EffectiveProvider(state);return provider.starts_with("!")&&!HelpySourceCache::CoreSearchHide.load()?std::string{}:provider;
 }
-inline std::string BackendQuery(const State& state){const auto query=HelpyPersonalization::QueryUsesLabels(state.Query)?std::string{}:state.Query;return ItemSource::Query(state.SourceFilter,state.ActiveCategory,
+// QueryUsesLabels scans every item mark; remember its answer per query and mark revision.
+inline bool QueryUsesLabelsCached(const std::string& query){
+    static std::string last;static uint64_t revision=~uint64_t{};static bool answer=false;
+    const auto current=HelpyPersonalization::Revision.load();
+    if(query!=last||current!=revision){last=query;revision=current;answer=HelpyPersonalization::QueryUsesLabels(query);}
+    return answer;
+}
+inline std::string BackendQuery(const State& state){const auto query=QueryUsesLabelsCached(state.Query)?std::string{}:state.Query;return ItemSource::Query(state.SourceFilter,state.ActiveCategory,
     state.FamilyKey.empty()?query:"__helpyfamily:"+state.FamilyKey+(query.empty()?std::string{}:" "+query),BackendProvider(state));}
 inline std::string ProviderLabel(const std::string& provider){
     if(ModSeries::IsToken(provider)){const auto* group=ModSeries::Find(provider,SeriesGroups);return group?group->Label:provider.substr(ModSeries::Prefix.size());}
@@ -492,7 +504,7 @@ inline void LayoutControls() {
         HelpyPreviewHooks::ItemNamesSwitch=HelpyPreviewHooks::LastRect();
 #endif
         ImGui::TextWrapped("Off: display names or nicknames. On: exact internal names. Changes apply immediately to loaded items. A missing display name uses a readable fallback until learned; no game query is started by this switch.");
-        HelpyImGuiTheme::Toggle("Search as I type",&SearchAsYouType);
+        if(HelpyImGuiTheme::Toggle("Search as I type",&theme.itemSearchAsYouType))dirty=true;
         if(ImGui::RadioButton("Grid",theme.itemGridView)){theme.itemGridView=true;dirty=true;}ImGui::SameLine();
         if(ImGui::RadioButton("List",!theme.itemGridView)){theme.itemGridView=false;dirty=true;}
         if(ImGui::CollapsingHeader("Layout & advanced")){ImGui::SetNextItemWidth(theme.X(180.0f));
@@ -895,7 +907,7 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
     HelpyPreviewHooks::ItemSearchButton=HelpyPreviewHooks::LastRect();
 #endif
     if(state.SearchInput!=filter){state.SearchInput=filter;state.SearchDue=ImGui::GetTime()+(HelpyRuntimePreferences::CacheFirst.load()?0.1:0.4);}
-    if(!SearchAsYouType)state.SearchDue=0;
+    if(!HelpyImGuiTheme::Current.itemSearchAsYouType)state.SearchDue=0;
     if(enterSubmitted||searchSubmitted||(state.SearchDue>0&&ImGui::GetTime()>=state.SearchDue)){
         state.SearchDue=0;state.Query=ApplyTypedSource(state,catalog,revision,filter,!localCatalog);state.PageIndex=0;state.ResetScroll=true;
         if(!localCatalog)LazyCatalog::Search(0,BackendQuery(state));
@@ -1047,7 +1059,7 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
                     if(clicked&&fits){const bool additive=ImGui::GetIO().KeyCtrl||ImGui::GetIO().KeyShift||state.MultiSelect||check||(quickActions&&allowMulti&&ControllerConfirm());if(ApplySelection(state,path,selected,selectedCapacity,additive,allowMulti,&row,!(quickActions&&allowMulti&&additive))){out.Changed=true;}}
                     if(fits)DragItem(row,quickActions&&allowMulti?&state.SelectedPaths:nullptr);
                     ImGui::EndDisabled();const float pad=theme.X(4.0f);const ImVec2 iconMin(rowPos.x+pad+(quickActions&&allowMulti?ImGui::GetFrameHeight()+pad:0.f),rowPos.y+(itemHeight-iconSize)*0.5f),iconMax(iconMin.x+iconSize,iconMin.y+iconSize);
-                    if(!iconPath.empty())HelpyIconTrace::Event("render-row",iconPath,"name='"+name+"' row="+std::to_string(rowIndex));
+                    if(!iconPath.empty()&&HelpyIconTrace::Enabled())HelpyIconTrace::Event("render-row",iconPath,"name='"+name+"' row="+std::to_string(rowIndex));
                     if(iconPath.empty()||!ItemIconCache::Draw(iconPath,iconMin,iconMax,true))DrawPlaceholder(iconMin,iconMax,theme);
                     if(!iconPath.empty()&&ImGui::IsRectVisible(iconMin,iconMax))visibleIcons.insert(iconPath);
                     const float sourceWidth=SourceTagWidth(row,theme.X(112),theme.Y(20));

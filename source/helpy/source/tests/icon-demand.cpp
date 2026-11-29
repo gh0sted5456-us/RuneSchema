@@ -183,7 +183,7 @@ int Run() {
     }
     {
         ItemGridPicker::State picker;char filter[257]{},selected[1025]{};uint64_t revision=1;
-        const auto liveTyping=ItemGridPicker::SearchAsYouType;ItemGridPicker::SearchAsYouType=false;
+        const auto liveTyping=HelpyImGuiTheme::Current.itemSearchAsYouType;HelpyImGuiTheme::Current.itemSearchAsYouType=false;
         LazyCatalog::State local;local.Started=true;const nlohmann::json catalog={{"Items",nlohmann::json::array()}};
         const auto draw=[&](bool focus=false){begin();if(focus)ImGui::SetKeyboardFocusHere();
             ItemGridPicker::Render("typing-regression",catalog,filter,sizeof(filter),selected,sizeof(selected),picker,revision++,true,false,false,false,true,0,&local);end();};
@@ -193,7 +193,7 @@ int Run() {
         io.AddKeyEvent(ImGuiKey_Backspace,false);draw();io.AddInputCharacter('l');draw();assert(std::string(filter)=="fuel");
         for(int frame=0;frame<120;++frame){draw();assert(std::string(filter)=="fuel");}
         io.ClearInputKeys();io.ClearInputMouse();draw();assert(std::string(filter)=="fuel");
-        ItemGridPicker::SearchAsYouType=liveTyping;
+        HelpyImGuiTheme::Current.itemSearchAsYouType=liveTyping;
     }
     {namespace quick=RuneSchemaSettingsPanel;unsigned reads=0;
         quick::Remote=[&](const nlohmann::json&,nlohmann::json&){++reads;return false;};

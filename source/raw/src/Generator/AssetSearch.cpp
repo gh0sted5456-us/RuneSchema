@@ -206,6 +206,26 @@ std::string ItemIconPath(UObject* object) {
     static constexpr const char* fields[]={"Icon","ItemIcon","InventoryIcon","DisplayIcon","IconTexture","Thumbnail","CategoryIcon","Image","Brush","Portrait","PortraitTexture","JournalPortrait","CharacterPortrait"};
     const bool trace=PS::HelpyIconTrace::Enabled();
     auto* type=object->GetClassPrivate();const auto size=type->GetPropertiesSize();std::string candidates;std::string selectedField,selectedType,result;
+    if(!trace) {
+        // The icon-like fields of a class never change, so they are looked up once per class instead of
+        // 13 name lookups plus a 128-field scan for every item row.
+        struct Fields {PS::WeakObjectHandle Class;std::vector<FProperty*> Named,Fallback;};
+        static std::unordered_map<UClass*,Fields> byClass;
+        if(byClass.size()>4096)byClass.clear();
+        auto& entry=byClass[type];
+        if(entry.Class.Get()!=type) {
+            entry=Fields{PS::WeakObjectHandle(type),{},{}};
+            for(const auto* name:fields)if(auto* property=PropertyHelper::GetPropertyByName(type,to_wstring(name)))entry.Named.push_back(property);
+            std::size_t scanned=0;for(auto* property:TFieldRange<FProperty>(type,EFieldIterationFlags::Default)) {
+                if(++scanned>128)break;std::string lower=to_string(property->GetName());for(auto& c:lower)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if(lower.find("icon")!=std::string::npos||lower.find("thumbnail")!=std::string::npos||lower.find("image")!=std::string::npos||lower.find("brush")!=std::string::npos)entry.Fallback.push_back(property);
+            }
+        }
+        for(auto* property:entry.Named)if(result=IconReferenceValue(property,object,size);!result.empty())break;
+        if(result.empty())for(auto* property:entry.Fallback)if(result=IconReferenceValue(property,object,size);!result.empty())break;
+        if(!result.empty())PS::HelpyCacheSources::Reference(to_string(object->GetPathName()),result);
+        return result;
+    }
     for(const auto* name:fields)if(auto* p=PropertyHelper::GetPropertyByName(type,to_wstring(name))) {
         const auto propertyType=trace?PropertyType(p):std::string{};const auto path=IconReferenceValue(p,object,size);
         if(!candidates.empty())candidates+="; ";candidates+=std::string(name)+":"+propertyType+(path.empty()?"=<none>":"="+path);
