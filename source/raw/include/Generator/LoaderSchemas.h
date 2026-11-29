@@ -973,21 +973,26 @@ inline nlohmann::json LoaderSchemas() {
                 {"DataTable",objectPath},{"RowName",{{"type","string"},{"pattern","^[!-~]{1,128}$"}}},{"$Comment",text}}},
                 {"description","A row in this mod's cooked XP-event table, with the same row type as the game's spell XP table. The row decides which skill earns the XP."}}},
             {"$Comment",text}}}};
+        const json newPerk={{"type","object"},{"additionalProperties",false},{"required",{"Id","Level","Name"}},{"properties",{{"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},{"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},{"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},{"Icon",{{"type","string"}}},{"Effects",{{"type","array"},{"minItems",1},{"maxItems",8},{"items",{{"type","string"}}}}},{"Spell",{{"type","string"}}},{"Recipes",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",{{"type","string"}}}}},{"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"PersistenceID",identity},{"InternalName",identity},{"$Comment",text}}}};
+        const json newShare={{"type","object"},{"additionalProperties",false},{"required",{"Skill","Share"}},{"properties",{{"Skill",{{"type","string"}}},{"Share",{{"type","number"},{"exclusiveMinimum",0},{"maximum",100}}}}}};
+        const json newIcons={{"type","object"},{"additionalProperties",false},{"properties",{{"Icon",{{"type","string"}}},{"Background",{{"type","string"}}},{"Tag",{{"type","string"}}},{"Symbol",{{"type","string"}}},{"$Comment",text}}},{"description","Cooked texture object paths; one that does not load keeps the template's icon."}};
+        const json newSkill={{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64},{"description","Shown in the Skills panel."}}},
+            {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"HowToLevel",{{"type","string"},{"minLength",1},{"maxLength",256},{"description","The Skills panel line under the icon. Default: Description."}}},
+            {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"default",99}}},
+            {"Icons",newIcons},
+            {"Template",{{"type","string"},{"description","A cooked SkillData the new skill starts as a copy of. Default: the game's Magic."}}},
+            {"PersistenceID",identity},{"InternalName",identity},
+            {"SkillType",{{"type","integer"},{"minimum",1},{"maximum",255}}},
+            {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},
+            {"XPFromSkills",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",newShare},{"description","Gain Share x the XP the player gains in another (game or cooked) skill."}}},
+            {"Perks",{{"type","array"},{"minItems",1},{"maxItems",64},{"items",newPerk},{"description","Perks built at startup; each unlocks at Level of this skill. Effects are cooked gameplay effect classes applied while unlocked; Spell grants a cooked UtilitySpellData; Recipes unlocks cooked recipes; Triggers are RuneSchema perk triggers."}}},
+            {"$Comment",text}}}};
         result["skills"]={{"type","object"},{"additionalProperties",false},{"anyOf",json::array({json{{"required",{"Skills"}}},json{{"required",{"NewSkills"}}},json{{"required",{"GameSkills"}}},json{{"required",{"Perks"}}},json{{"required",{"SpellXP"}}}})},{"properties",{
             {"Skills",{{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"}}},{"additionalProperties",skill},
                 {"description","Cooked SkillData owned by this mod (/<Mod>/... or /Game/Mods/<Mod>/...), keyed by full object path. Enrolled at startup as new skills."}}},
-            {"NewSkills",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",{{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",{
-                {"Name",{{"type","string"},{"minLength",1},{"maxLength",64},{"description","Shown in the Skills panel."}}},
-                {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
-                {"HowToLevel",{{"type","string"},{"minLength",1},{"maxLength",256},{"description","The Skills panel line under the icon. Default: Description."}}},
-                {"MaxLevel",{{"type","integer"},{"minimum",1},{"maximum",200},{"default",99}}},
-                {"Icons",{{"type","object"},{"additionalProperties",false},{"properties",{{"Icon",{{"type","string"}}},{"Background",{{"type","string"}}},{"Tag",{{"type","string"}}},{"Symbol",{{"type","string"}}},{"$Comment",text}}},{"description","Cooked texture object paths; one that does not load keeps the template's icon."}}},
-                {"Template",{{"type","string"},{"description","A cooked SkillData the new skill starts as a copy of. Default: the game's Magic."}}},
-                {"PersistenceID",identity},{"InternalName",identity},
-                {"SkillType",{{"type","integer"},{"minimum",1},{"maximum",255}}},
-                {"XPSources",{{"type","array"},{"maxItems",32},{"items",source}}},
-                {"XPFromSkills",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",{{"type","object"},{"additionalProperties",false},{"required",{"Skill","Share"}},{"properties",{{"Skill",{{"type","string"}}},{"Share",{{"type","number"},{"exclusiveMinimum",0},{"maximum",100}}}}}}},{"description","Gain Share x the XP the player gains in another (game or cooked) skill."}}},
-                {"$Comment",text}}}}},
+            {"NewSkills",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",newSkill},
                 {"description","Skills made from JSON alone, keyed by a short name. RuneSchema builds each SkillData at startup as /Game/RuneSchema/<Mod>/Skills/SKILL_<Name> and enrolls it."}}},
             {"GameSkills",{{"type","object"},{"minProperties",1},{"maxProperties",64},
                 {"propertyNames",{{"pattern","^/(?![Ss]cript/|[Ee]ngine/)[^\\r\\n\\t :]+\\.[^\\r\\n\\t :.]+$"},{"not",{{"pattern","/[Dd]eprecated[Ss]kills/"}}}}},{"additionalProperties",gameSkill},

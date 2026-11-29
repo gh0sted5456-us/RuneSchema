@@ -194,10 +194,14 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
             auto skills = PS::SkillDefinitions::Parse(data, mod, source);
             const auto newSkills = PS::SkillDefinitions::ParseNewSkills(data, mod, source);
             const auto gameSkills = PS::SkillDefinitions::ParseGameSkills(data, mod, source);
-            const auto perks = PS::SkillDefinitions::ParsePerks(data, mod, source);
+            auto perks = PS::SkillDefinitions::ParsePerks(data, mod, source);
             const auto spellRules = PS::SkillDefinitions::ParseSpellXP(data, mod, source);
-            // JSON skills enroll and earn XP through the same Skill entries as cooked ones.
-            for (const auto& created : newSkills) skills.push_back(created.Declared);
+            // JSON skills enroll and earn XP through the same Skill entries as cooked ones; their perks' trigger rules
+            // run like those of cooked perks.
+            for (const auto& created : newSkills) {
+                skills.push_back(created.Declared);
+                for (const auto& perk : created.Perks) if (!perk.Triggers.Triggers.empty()) perks.push_back(perk.Triggers);
+            }
             PS::SkillDefinitions::Registry::Get().Add(skills);
             PS::SkillDefinitions::NewSkillRegistry::Get().Add(newSkills);
             PS::SkillDefinitions::GameSkillRegistry::Get().Add(gameSkills);

@@ -126,6 +126,39 @@ int main() {
     const auto ordered = S::NewSkillRegistry::Get().Snapshot();
     Check(ordered.size() == 3 && ordered[0].Id == "Mid" && ordered[1].Id == "Alpha" && ordered[2].Id == "Zeta", "stable build order");
     S::NewSkillRegistry::Get().Clear();
+    // Perks of a JSON skill.
+    {
+        const auto ge = "/Game/Gameplay/GameplayEffects/Skills/Ranged/GE_HuntersSense.GE_HuntersSense_C";
+        auto withPerks = spirit;
+        withPerks["NewSkills"]["Spiritcraft"]["Perks"] = nlohmann::json::array({
+            {{"Id", "SpiritSight"}, {"Level", 1}, {"Name", "Spirit Sight"}, {"Description", "See spirits."}, {"Effects", {ge}}},
+            {{"Id", "Echo"}, {"Level", 5}, {"Name", "Echo"}, {"PersistenceID", "ECHO1"},
+             {"Triggers", {{{"Id", "echo"}, {"Function", "/Script/Dominion.SkillComponent:BP_OnSkillXPChanged"}, {"Action", {{"Type", "ApplyEffect"}, {"Effect", ge}}}}}}}});
+        const auto parsed = S::ParseNewSkills(withPerks, "SpiritMod", "t")[0];
+        Check(parsed.Perks.size() == 2, "two perks");
+        const auto& sight = parsed.Perks[0];
+        Check(sight.Path == "/Game/RuneSchema/SpiritMod/Skills/PERK_Spiritcraft_SpiritSight.PERK_Spiritcraft_SpiritSight", "perk path");
+        Check(sight.Level == 1 && sight.Name == "Spirit Sight" && sight.Effects.size() == 1 && sight.Effects[0] == ge, "perk fields");
+        Check(sight.Icon == S::DefaultPerkIcon && sight.Spell.empty() && sight.Recipes.empty() && sight.Triggers.Triggers.empty(), "perk defaults");
+        Check(!sight.PersistenceID.empty() && sight.PersistenceID != *parsed.Declared.PersistenceID, "perk identity derived and distinct");
+        Check(sight.InternalName == "perk_spiritmod_spiritcraft_spiritsight", "perk internal name");
+        Check(parsed.Perks[1].PersistenceID == "ECHO1" && parsed.Perks[1].Triggers.Triggers.size() == 1 && parsed.Perks[1].Triggers.Path == parsed.Perks[1].Path, "perk triggers keep the perk path");
+        const auto badPerk = [&](nlohmann::json perk, const char* what) {
+            auto doc = spirit; doc["NewSkills"]["Spiritcraft"]["Perks"] = nlohmann::json::array({perk});
+            Reject([&] { S::ParseNewSkills(doc, "SpiritMod", "t"); }, what);
+        };
+        badPerk({{"Level", 1}, {"Name", "N"}}, "perk Id required");
+        badPerk({{"Id", "A"}, {"Name", "N"}}, "perk Level required");
+        badPerk({{"Id", "A"}, {"Level", 51}, {"Name", "N"}}, "perk Level above the skill's MaxLevel (50)");
+        badPerk({{"Id", "A"}, {"Level", 1}}, "perk Name required");
+        badPerk({{"Id", "A"}, {"Level", 1}, {"Name", "N"}, {"Effects", nlohmann::json::array()}}, "empty Effects");
+        badPerk({{"Id", "A"}, {"Level", 1}, {"Name", "N"}, {"Effects", {ge, ge}}}, "duplicate effect");
+        badPerk({{"Id", "A"}, {"Level", 1}, {"Name", "N"}, {"Spell", "NotAPath"}}, "bad spell path");
+        badPerk({{"Id", "A"}, {"Level", 1}, {"Name", "N"}, {"Bonus", 1}}, "unknown perk field");
+        auto twice = spirit; twice["NewSkills"]["Spiritcraft"]["Perks"] = nlohmann::json::array({{{"Id", "A"}, {"Level", 1}, {"Name", "N"}}, {{"Id", "a"}, {"Level", 2}, {"Name", "M"}}});
+        Reject([&] { S::ParseNewSkills(twice, "SpiritMod", "t"); }, "duplicate perk Id");
+    }
+
     // Refusals.
     const auto bad = [&](nlohmann::json body, const char* what) {
         Reject([&] { S::ParseNewSkills({{"NewSkills", {{"Spiritcraft", body}}}}, "SpiritMod", "t"); }, what);

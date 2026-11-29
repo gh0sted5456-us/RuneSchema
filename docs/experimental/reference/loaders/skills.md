@@ -178,8 +178,41 @@ must be letters, digits or `_` too, because both become part of the path.
 | `XPSources` | No | As for [`Skills`](#skills-file). |
 | `XPFromSkills` | No | Up to 16 `{ "Skill": <SkillData path>, "Share": <number> }`: when the player gains XP in that skill (a game or cooked skill), this one gains `Share` times as much, on the host. Fractions carry over to the next gain. |
 
+| `Perks` | No | Up to 64 perks; see below. |
+
 A `PersistenceID`, `InternalName` or path can be declared only once across all
 enabled mods, the same as cooked skills.
+
+### Perks of a JSON skill
+
+```jsonc
+"Perks": [
+  { "Id": "SpiritSight", "Level": 1, "Name": "Spirit Sight", "Description": "Sense the hidden.",
+    "Effects": [ "/Game/Gameplay/GameplayEffects/Skills/Ranged/GE_HuntersSense.GE_HuntersSense_C" ] },
+  { "Id": "Echo", "Level": 10, "Name": "Echo",
+    "Triggers": [ { "Id": "echo", "Function": "…", "Action": { "Type": "ApplyEffect", "Effect": "…_C" } } ] }
+]
+```
+
+Each perk is built at startup as a `SkillPerkData` at
+`/Game/RuneSchema/<Mod>/Skills/PERK_<Skill>_<Id>` and enrolled like a cooked
+perk: it shows in the skill's row of the Skills panel and unlocks at `Level`.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `Id` | Yes | 1–48 letters, digits or `_`, unique within the skill. |
+| `Level` | Yes | 1 to the skill's `MaxLevel`. |
+| `Name` | Yes | Up to 64 characters. |
+| `Description` | No | Up to 1024 characters. |
+| `Icon` | No | A cooked texture; default: the game's generic ability icon. One that does not load also falls back to it. |
+| `Effects` | No | Up to 8 cooked gameplay effect classes (`…_C`), applied while the perk is unlocked (the game's `SkillPerkModule_GameplayEffect`). |
+| `Spell` | No | A cooked `UtilitySpellData` the perk grants (`SkillPerkModule_Spell`). |
+| `Recipes` | No | Up to 16 cooked recipes the perk unlocks (`SkillPerkModule_Recipes`). |
+| `Triggers` | No | RuneSchema [perk triggers](#perks-and-triggers), as for cooked perks. |
+| `PersistenceID`, `InternalName` | No | Default: derived from the mod, skill and perk names. |
+
+A perk that cannot be built (for example an effect class that does not exist)
+is left out with a warning; the skill and its other perks still enroll.
 
 Host, clients and dedicated servers build the same skills from the same files,
 in mod and name order, so they agree on every skill's network ID and ESkill
@@ -195,8 +228,7 @@ What still needs a cooked asset:
   `XPSources` or `XPFromSkills` instead;
 - translations: names and descriptions are plain text.
 
-Perks for JSON skills, minor-perk bands and Skills panel placement are not part
-of this first version.
+Minor-perk bands and Skills panel placement are not supported yet.
 
 <a id="eskill-values"></a>
 
@@ -436,6 +468,9 @@ registry, but its own function finder lists nothing on UE4SS v4.
 | `[SKILLS][SKILLTYPE] ESkill values were not assigned: <reason>` | The game changed; skills keep their cooked values and enroll as before. |
 | `[SKILLS][NEW] owner='<Mod>' skill='…' built from <template> (PersistenceID …)` | A `NewSkills` skill was built; it enrolls next. |
 | `[SKILLS][NEW] N of M JSON skill(s) built.` | Summary of `NewSkills`. |
+| `[SKILLS][NEW] perk '…' built (level L, effects E, spell S, recipes R, triggers T).` | A JSON perk was built. |
+| `[SKILLS][NEW] owner='<Mod>' skill='…' perk '…' was not built: <reason>` | That perk is left out. |
+| `[SKILLS][PERKS-ENROLLED] owner='<Mod>' JSON perks=N of M built` | JSON perks are in the game's perk registry. |
 | `[SKILLS][NEW] owner='<Mod>' skill='…' was not built: <reason>` | That JSON skill is not enrolled. |
 | `[SKILLS][NEW] … Icon '…' is not a loaded texture; the template's icon is kept.` | Check the texture path. |
 | `[SKILLS][ENROLLED] owner='<Mod>' skills=N of M declared` | Skills are in the game's skill registry. |

@@ -122,7 +122,11 @@ namespace DragonWilds {
         // /Game/RuneSchema/<Mod>/Skills/SKILL_<Id> (rooted), so it enrolls like a cooked mod skill.
         void CreateDeclaredNewSkills();
         bool m_newSkillsCreated = false;
-        std::set<RC::Unreal::UObject*> m_createdSkills; // Built here; enrolled without RF_WasLoaded.
+        std::set<RC::Unreal::UObject*> m_createdSkills; // Skills and perks built here; enrolled without RF_WasLoaded.
+        // NewSkills perks built here, per owner: the declaring file and the perk paths, enrolled after every skill.
+        std::map<std::string, std::pair<std::string, std::vector<std::string>>> m_newPerkPaths;
+        // Builds one perk of a built NewSkills skill; throws on a problem (the skill stays).
+        void CreateNewSkillPerk(const PS::SkillDefinitions::NewSkill& skill, const PS::SkillDefinitions::NewPerk& perk);
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();

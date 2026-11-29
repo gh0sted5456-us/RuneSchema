@@ -1476,10 +1476,108 @@ namespace DragonWilds {
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
         }
+        // Perks of NewSkills skills, built by CreateDeclaredNewSkills.
+        for(const auto& [owner,entry]:m_newPerkPaths){
+            const auto enrolled=EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second);
+            if(m_registryStatusReported.insert("newskills:"+owner+":SkillPerks:summary").second)
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' JSON perks={} of {} built; they unlock by skill level through PerkUnlockInfo.\n"),
+                    PS::ToWideSafe(owner),enrolled,entry.second.size());
+        }
         // The game lists perks per skill once, before mod perks enroll; add them so the Skills panel and perk unlocks see them.
         const auto index=PS::SkillPerkIndex::Refresh();
         if(index.Applied&&index.Added)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
         else if(!index.Applied)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
+    }
+
+    void DragonWildsDataRegistrar::CreateNewSkillPerk(const PS::SkillDefinitions::NewSkill& skill,const PS::SkillDefinitions::NewPerk& perk)
+    {
+        const auto find=[](const TCHAR* path){return UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,path,false);};
+        auto* perkClass=find(TEXT("/Script/Dominion.SkillPerkData"));
+        auto* packageClass=find(TEXT("/Script/CoreUObject.Package"));
+        auto* textureClass=find(TEXT("/Script/Engine.Texture2D"));
+        if(!perkClass||!packageClass)throw std::runtime_error("SkillPerkData or Package class not found");
+        const auto wide=PS::ToWideSafe(perk.Path);
+        if(auto* existing=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,wide.c_str(),false)){
+            if(!m_createdSkills.contains(existing))throw std::runtime_error("its path is already used by another object");
+            return;
+        }
+        const auto dot=wide.rfind(TEXT('.'));
+        const auto packagePath=wide.substr(0,dot),objectName=wide.substr(dot+1);
+        auto* package=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,packagePath.c_str(),false);
+        if(package&&!package->IsA(packageClass))throw std::runtime_error("its package path is used by a non-package object");
+        if(!package){
+            FStaticConstructObjectParameters packageParams(packageClass,nullptr);
+            packageParams.Name=FName(packagePath,FNAME_Add);
+            packageParams.SetFlags=static_cast<EObjectFlags>(RF_Public|RF_Standalone|RF_Transactional);
+            package=UObjectGlobals::StaticConstructObject<UObject*>(packageParams);
+            if(!package)throw std::runtime_error("its package could not be created");
+            package->SetRootSet();
+        }
+        FStaticConstructObjectParameters params(perkClass,package);
+        params.Name=FName(objectName,FNAME_Add);
+        params.SetFlags=static_cast<EObjectFlags>(RF_Public|RF_Standalone|RF_Transactional);
+        auto* object=UObjectGlobals::StaticConstructObject<UObject*>(params);
+        if(!object||object->GetClassPrivate()!=perkClass||object->GetOuterPrivate()!=package)throw std::runtime_error("the SkillPerkData could not be constructed");
+        object->SetRootSet();
+        m_createdSkills.insert(object);
+        try{
+            auto* type=object->GetClassPrivate();
+            const auto field=[&](UClass* owner,const RC::StringType& name){
+                auto* property=PropertyHelper::GetPropertyByName(owner,name.c_str());
+                if(!property||property->GetArrayDim()!=1||!ReflectedContract::Fits(property,owner->GetPropertiesSize()))
+                    throw std::runtime_error(RC::to_string(owner->GetName())+"."+RC::to_string(name)+" changed");
+                return property;
+            };
+            const auto set=[&](UObject* target,const RC::StringType& name,const nlohmann::json& value){
+                PropertyHelper::CopyJsonValueToContainer(target,field(target->GetClassPrivate(),name),value);
+            };
+            const auto text=[&](const RC::StringType& name,const std::string& value){
+                auto* property=CastField<FTextProperty>(field(type,name));
+                if(!property)throw std::runtime_error("SkillPerkData."+RC::to_string(name)+" is no longer text");
+                DragonWilds::VendorCategoryText::Write(object,property,value);
+            };
+            set(object,STR("PersistenceID"),perk.PersistenceID);
+            set(object,STR("InternalName"),perk.InternalName);
+            text(STR("PerkName"),perk.Name);
+            if(!perk.Description.empty())text(STR("PerkDescription"),perk.Description);
+            // Unlocks at Level of the JSON skill, like a cooked perk's PerkUnlockInfo.
+            set(object,STR("PerkUnlockInfo"),nlohmann::json{{"AssociatedSkill",skill.Declared.Path},{"RequiredSkillLevel",perk.Level}});
+            {
+                auto icon=perk.Icon;
+                UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(PS::ToWideSafe(icon))};
+                auto* loaded=UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+                if(!loaded||(textureClass&&!loaded->IsA(textureClass))){
+                    PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] perk '{}': Icon '{}' is not a loaded texture; the default perk icon is used.\n"),wide,PS::ToWideSafe(icon));
+                    icon=PS::SkillDefinitions::DefaultPerkIcon;
+                }
+                set(object,STR("SkillPerkImage"),icon);
+            }
+            // One module per kind, owned by the perk (as the game's instanced modules are).
+            std::vector<std::string> modules;
+            const auto module=[&](const TCHAR* classPath,const RC::StringType& property,const nlohmann::json& value){
+                auto* moduleClass=find(classPath);
+                if(!moduleClass)throw std::runtime_error("perk module class "+RC::to_string(classPath)+" not found");
+                FStaticConstructObjectParameters moduleParams(moduleClass,object);
+                moduleParams.SetFlags=static_cast<EObjectFlags>(RF_Public|RF_Transactional);
+                auto* instance=UObjectGlobals::StaticConstructObject<UObject*>(moduleParams);
+                if(!instance||instance->GetOuterPrivate()!=object)throw std::runtime_error("perk module "+RC::to_string(classPath)+" could not be constructed");
+                set(instance,property,value);
+                modules.push_back(RC::to_string(instance->GetPathName()));
+            };
+            if(!perk.Effects.empty())module(TEXT("/Script/Dominion.SkillPerkModule_GameplayEffect"),STR("GameplayEffectsToApply"),perk.Effects);
+            if(!perk.Spell.empty())module(TEXT("/Script/Dominion.SkillPerkModule_Spell"),STR("SpellData"),perk.Spell);
+            if(!perk.Recipes.empty())module(TEXT("/Script/Dominion.SkillPerkModule_Recipes"),STR("RecipesToUnlock"),perk.Recipes);
+            if(!modules.empty())set(object,STR("PerkModules"),modules);
+            // Every effect class and the spell must have resolved: a missing one would leave an empty slot.
+            auto* list=CastField<FArrayProperty>(field(type,STR("PerkModules")));
+            if(!list||static_cast<FScriptArray*>(list->ContainerPtrToValuePtr<void>(object))->Num()!=static_cast<int32>(modules.size()))
+                throw std::runtime_error("its modules could not be attached");
+        }catch(...){
+            m_createdSkills.erase(object);object->ClearRootSet();
+            throw;
+        }
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] perk '{}' built (level {}, effects {}, spell {}, recipes {}, triggers {}).\n"),
+            wide,perk.Level,perk.Effects.size(),perk.Spell.empty()?0:1,perk.Recipes.size(),perk.Triggers.Triggers.size());
     }
 
     void DragonWildsDataRegistrar::CreateDeclaredNewSkills()
@@ -1577,6 +1675,24 @@ namespace DragonWilds {
                 ++built;
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}' built from {} (PersistenceID {}).\n"),
                     PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(skill.Template),PS::ToWideSafe(*skill.Declared.PersistenceID));
+                // Its perks: each on its own, so one bad perk leaves the skill and the other perks.
+                std::size_t perks=0;
+                for(const auto& perk:skill.Perks){
+                    try{
+                        CreateNewSkillPerk(skill,perk);
+                        auto& entry=m_newPerkPaths[skill.Declared.Owner];
+                        if(entry.first.empty())entry.first=skill.Declared.Source;
+                        entry.second.push_back(perk.Path);
+                        rows.push_back(fold(perk.Path)+"|"+perk.PersistenceID+"|"+perk.InternalName+"|"+std::to_string(perk.Level));
+                        ++perks;
+                    }catch(const std::exception& error){
+                        PS::RegistryEnrollment::RecordDeclaration(skill.Declared.Owner,skill.Declared.Source,"NewSkills perk "+perk.Id+": "+error.what());
+                        PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] owner='{}' skill='{}' perk '{}' was not built: {}.\n"),
+                            PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(perk.Id),PS::ToWideSafe(error.what()));
+                    }
+                }
+                if(!skill.Perks.empty())PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}': {} of {} perk(s) built.\n"),
+                    PS::ToWideSafe(skill.Declared.Owner),wide,perks,skill.Perks.size());
             }catch(const std::exception& error){
                 PS::RegistryEnrollment::RecordDeclaration(skill.Declared.Owner,skill.Declared.Source,"NewSkills: "+std::string(error.what()));
                 PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] owner='{}' skill='{}' was not built: {}; it is not enrolled.\n"),
