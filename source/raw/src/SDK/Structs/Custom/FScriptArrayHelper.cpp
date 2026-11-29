@@ -1,4 +1,5 @@
 #include "SDK/Structs/Custom/FScriptArrayHelper.h"
+#include "SDK/Structs/Custom/FPropertyCopy.h"
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -27,8 +28,9 @@ namespace UECustom {
         void* NewElementPtr = DataPtr + FirstIndex * ElementSize;
         InnerProperty->InitializeValue(NewElementPtr);
         // Reflected array elements may own strings, soft references, or nested
-        // containers. A byte copy aliases that storage and can double-free it.
-        InnerProperty->CopySingleValue(NewElementPtr, Value);
+        // containers. A byte copy aliases that storage and can double-free it;
+        // CopyValue byte-copies only plain-old-data (enum, numeric) elements.
+        CopyValue(InnerProperty, NewElementPtr, Value);
     }
 
     void FScriptArrayHelper::Add(UECustom::FManagedValue& ValuePtr)

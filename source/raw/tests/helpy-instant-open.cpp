@@ -19,8 +19,9 @@ int main(int argc,char** argv){
     const auto storefront=Read(argv[6]);
     const auto catalog=Read(argv[7]);
     Check(Has(plugin,"HelpyStandaloneWindow")&&Has(plugin,"QuerySubmit"),"standalone Helpy uses a bounded query service");
-    Check(Has(plugin,"state->ToolsCatalog=nlohmann::json::object()"),"initialization does not copy an eager full catalogue");
-    Check(Has(plugin,"for(auto it=payload.begin();it!=payload.end();++it)state->ToolsCatalog[it.key()]=it.value()"),"core catalogue updates are merged");
+    // The catalogue is kept as shared pieces (CatalogPieces): a session starts empty and each push merges its pieces.
+    Check(Has(plugin,"state->ToolsCatalog.clear()"),"initialization does not copy an eager full catalogue");
+    Check(Has(plugin,"for(auto& [key,value]:fields)state->ToolsCatalog[key].swap(value)"),"core catalogue updates are merged");
     const auto begin=window.find("bool HelpyStandaloneWindow::OpenPopup(bool desktop)");
     const auto end=window.find("void HelpyStandaloneWindow::ClosePopup()",begin);
     Check(begin!=std::string::npos&&end!=std::string::npos,"desktop open implementation bounded");

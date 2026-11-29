@@ -1,4 +1,5 @@
 #include "SDK/Structs/Custom/FScriptMapHelper.h"
+#include "SDK/Structs/Custom/FPropertyCopy.h"
 #include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <algorithm>
 #include <cstdint>
@@ -38,7 +39,7 @@ namespace UECustom {
         const auto construct = [](FProperty* property, const void* source,
                                    void* destination) {
             property->InitializeValue(destination);
-            property->CopySingleValue(destination, source);
+            CopyValue(property, destination, source);
         };
         const auto destruct = [](FProperty* property, void* value) {
             property->DestroyValue(value);
@@ -57,7 +58,7 @@ namespace UECustom {
                 construct(ValueProperty, ValuePtrToAdd, destination);
             },
             [this, ValuePtrToAdd](void* destination) {
-                ValueProperty->CopySingleValue(destination, ValuePtrToAdd);
+                CopyValue(ValueProperty, destination, ValuePtrToAdd);
             },
             [this, destruct](void* value) { destruct(KeyProperty, value); },
             [this, destruct](void* value) { destruct(ValueProperty, value); });
@@ -79,7 +80,7 @@ namespace UECustom {
 
         void* value = FindValue(PairPtrToUpdate);
         if (!value) return false;
-        ValueProperty->CopySingleValue(value,
+        CopyValue(ValueProperty, value,
             static_cast<uint8*>(PairPtrToUpdate) + MapLayout.ValueOffset);
         return true;
     }

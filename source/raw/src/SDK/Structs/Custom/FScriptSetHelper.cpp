@@ -1,4 +1,5 @@
 #include "SDK/Structs/Custom/FScriptSetHelper.h"
+#include "SDK/Structs/Custom/FPropertyCopy.h"
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -53,7 +54,7 @@ namespace UECustom {
 
         ElementProp->InitializeValue(ElementPtr);
 
-        ElementProp->CopySingleValue(ElementPtr, ElementToAdd);
+        CopyValue(ElementProp, ElementPtr, ElementToAdd);
 
         ScriptSet->Rehash(SetLayout, [this](const void* Src) {
             return ElementProp->GetValueTypeHash(Src);

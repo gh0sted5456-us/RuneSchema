@@ -89,7 +89,9 @@ int main(int argc, char** argv)
         "dedicated server executable detection is explicit");
     Check(entrypoint.find("[SERVER][SAFE-MODE]") != std::string::npos
         && entrypoint.find("Desktop Helpy is allowed; other client plugins remain suppressed") != std::string::npos
-        && host.find("if(Storefront::IsDedicatedServer()&&manifest.Id!=\"RuneSchema.Helpy\")continue;") != std::string::npos
+        // Dedicated servers load Helpy's desktop bridge, RSNetworking and plugins that declare ServerCompatible for a mod.
+        && host.find("if(Storefront::IsDedicatedServer()&&manifest.Id!=\"RuneSchema.Helpy\"&&manifest.Id!=\"RSNetworking\"") != std::string::npos
+        && host.find("&&!(manifest.ServerCompatible&&(!manifest.ModOwner.empty()||!manifest.GameEntryPoint.empty())))continue;") != std::string::npos
         && entrypoint.find("if (m_startupFailed.load(std::memory_order_acquire)) return;") != std::string::npos
         && entrypoint.find("if (!PS::Storefront::IsDedicatedServer())") != std::string::npos
         && entrypoint.find("m_pluginHost.OnUiInit();") != std::string::npos

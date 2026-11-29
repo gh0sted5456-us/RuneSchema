@@ -12,10 +12,14 @@ try{
     . ([scriptblock]::Create($helpers[0].Extent.Text))
     $compiled=Join-Path $fixture 'compiled';[IO.Directory]::CreateDirectory($compiled)|Out-Null
     $ui=Join-Path $compiled 'RuneSchema.Helpy.dll';[IO.File]::WriteAllText($ui,'tested UI')
+    # The bridge ships with its matching desktop app, controller runtime and opt-in Vulkan selector, and nothing else.
+    $companions=@('Helpy.exe','SDL3.dll','RuneSchema.Helpy.Vulkan.dll')
+    foreach($name in $companions){[IO.File]::WriteAllText((Join-Path $compiled $name),"tested $name")}
+    [IO.File]::WriteAllText((Join-Path $compiled 'Unrelated.dll'),'not packaged')
     $destination=Join-Path $fixture 'packaged/dll'
     Copy-HelpyDlls $ui $destination
-    if((Get-FileHash -LiteralPath $ui).Hash -ne (Get-FileHash -LiteralPath (Join-Path $destination 'RuneSchema.Helpy.dll')).Hash){throw 'Helpy package DLL differs from build'}
-    if(@(Get-ChildItem -LiteralPath $destination -File).Count -ne 1){throw 'Unexpected Helpy companion DLL shipped'}
+    foreach($name in @('RuneSchema.Helpy.dll')+$companions){if((Get-FileHash -LiteralPath (Join-Path $compiled $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $destination $name)).Hash){throw "Helpy package $name differs from build"}}
+    if(@(Get-ChildItem -LiteralPath $destination -File).Count -ne 4){throw 'Unexpected Helpy companion DLL shipped'}
     $manifest=Get-Content -LiteralPath (Join-Path $repo 'resources/helpy-ui/v1/manifest.json') -Raw|ConvertFrom-Json
     $optional=@($manifest.Files|ForEach-Object {'assets/'+$_.Name})+@('assets/portraits/portrait-player.svg','assets/portraits/portrait-tree.svg','assets/portraits/portrait-stone.svg','assets/portraits/portrait-enemy.svg','assets/backgrounds/Dragonwilds.png','assets/backgrounds/RuneSchema.png')
     foreach($file in $optional){FixtureFile $file|Out-Null}
