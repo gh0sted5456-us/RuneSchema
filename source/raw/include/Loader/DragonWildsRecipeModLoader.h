@@ -75,6 +75,7 @@ namespace DragonWilds {
         void OnFinalizeLoad(const EEngineLifecyclePhase& engineLifecyclePhase) override final;
 
         virtual bool CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase) override final;
+        bool WantsPhase(const EEngineLifecyclePhase& engineLifecyclePhase) const override final;
         virtual bool OnInitialize() override final;
 
         virtual void OnDatatableSerialized(RC::Unreal::UDataTable* datatable) override final;

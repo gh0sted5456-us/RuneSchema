@@ -248,5 +248,26 @@ int main(){
         size_t other=0;ForEachKnownItem(11,[&](const json& rows){other+=rows.size();});assert(other==0);
         resetFixture();
     }
+    {   // Pages that only append keep an append chain, so copies of earlier revisions stay valid prefixes.
+        resetFixture();auto& state=For(0);state.Started=true;state.RuntimeGeneration=10;state.Query="ore";
+        const auto page=[&](std::initializer_list<const char*> paths,bool reset=false){json rows=json::array();for(const auto* path:paths)rows.push_back({{"Path",path},{"Name",path}});
+            ApplyWindow({{"Category",0},{"CancelGeneration",state.CancelGeneration},{"RuntimeGeneration",10},{"Reset",reset},{"HasMore",true},{"NextCursor","next"},{"Rows",rows}},1);};
+        page({"/Game/A","/Game/B"},true);const auto first=state.RowsRevision;const auto firstCount=state.Rows.size();
+        assert(!AppendedSince(state,first-1,0)); // a reset is never an append
+        page({"/Game/C"});const auto second=state.RowsRevision;assert(AppendedSince(state,first,firstCount)&&AppendedSince(state,second,3));
+        page({"/Game/D","/Game/E"});assert(AppendedSince(state,first,firstCount)&&AppendedSince(state,second,3)&&state.Rows.size()==5);
+        assert(!AppendedSince(state,first,6)&&!AppendedSince(state,0,0));
+        // The cached copy of this query grows by appending, and still equals the rows.
+        const auto cached=std::find_if(state.Cache.begin(),state.Cache.end(),[](const auto& entry){return entry.first.ends_with(":ore");});
+        assert(cached!=state.Cache.end()&&cached->second.Rows==state.Rows&&cached->second.RowsRevision==state.RowsRevision);
+        // Merging a duplicate path changes an existing row: the chain breaks.
+        page({"/Game/B"});assert(!AppendedSince(state,first,firstCount)&&!AppendedSince(state,state.RowsRevision-1,5));
+        page({"/Game/F"});const auto merged=state.RowsRevision;assert(!AppendedSince(state,first,firstCount));
+        page({"/Game/G"});assert(AppendedSince(state,merged,6)&&cached->second.Rows==state.Rows);
+        // Any other row change (here a native icon update) breaks it too.
+        RecordNativeIcon("/Game/A","/Game/Icons/A.A");assert(!AppendedSince(state,merged,6));
+        page({"/Game/H"});assert(cached->second.Rows==state.Rows&&state.Rows[0].at("Icon")=="/Game/Icons/A.A");
+        NativeIcons.clear();resetFixture();
+    }
     ClearRemote();
 }

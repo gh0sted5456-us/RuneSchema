@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <atomic>
@@ -50,6 +51,16 @@ inline json CachedSlotRows(const std::string& slot,const std::string& query,uint
     LazyCatalog::ForEachKnownItem(generation,append);return result;
 }
 inline void DrawItemBadges(const json& row,const ImVec2& min,const ImVec2& max,const HelpyImGuiTheme::Theme& theme,float badgeSize=28.0f,bool masterwork=true);
+using SortKey=std::pair<std::string,std::string>;
+// Per-row search data, computed on first use and kept while the catalogue row is unchanged, so
+// a rebuild (new query, filter or appended page) never refolds the same row's text again.
+struct RowSearch {
+    bool Labels=false,Folded=false,HasCategory=false,HasKey=false;
+    json Labelled;            // the row with personalization labels joined to Tags; null when it has none
+    std::string RowCategory;  // ItemCategory::Resolve(row), for the category dropdown
+    std::string Category,Text;// the query's category and case-folded text (ItemCatalogFilter::Searchable)
+    SortKey Key;              // A-Z order key
+};
 struct State {
     std::string Query,SelectedPath,ActiveCategory{"All"};
     ItemSource::Kind SourceFilter=ItemSource::Kind::All;
@@ -76,6 +87,12 @@ struct State {
     uint64_t ViewPreferenceRevision=0;
     std::set<std::string> VisibleProgressIcons;
     int ProgressPage=-1;
+    // Incremental rebuilds (Refresh). The owner sets these: catalogue revisions AppendedFrom..AppendedRevision
+    // only appended rows, and TrackedRevisions promises one catalogue per revision number.
+    uint64_t AppendedFrom=~uint64_t{},AppendedRevision=~uint64_t{};bool TrackedRevisions=false;
+    size_t IndexedRows=0;std::string MatchSignature;
+    std::vector<std::pair<SortKey,size_t>> Ordered; // Matches with their sort keys, same order
+    std::vector<RowSearch> Search;uint64_t SearchRevision=~uint64_t{},SearchPersonal=~uint64_t{};
 };
 inline ItemCart::Model SharedCart;
 inline ImTextureRef ModLogo{},ModLogoAccent{};
@@ -385,26 +402,94 @@ inline json BuildActionItems(const json& catalog,const State& state,const std::s
     if(useSelection)for(const auto& target:state.SelectedPaths)append(target);else append(clickedPath);
     return items;
 }
-inline void Rebuild(const json& catalog,State& state,uint64_t revision) {
-    state.Matches.clear();state.CatalogRevision=revision;
-    if(!catalog.contains("Items")||!catalog["Items"].is_array())return;
-    const ItemCatalogFilter::Query query(state.Query);const auto& items=catalog["Items"];state.Matches.reserve(items.size());const auto provider=EffectiveProvider(state);
-    for(size_t i=0;i<items.size();++i) {
-        const auto& row=items[i];
+// The row the search sees: personalization nicknames and tags join its Tags (copied once per row).
+inline const json& SearchSubject(const json& row,RowSearch& cache){
+    if(!cache.Labels){cache.Labels=true;const auto labels=HelpyPersonalization::SearchText(row);
+        if(!labels.empty()){cache.Labelled=row;cache.Labelled["Tags"]=ItemPresentation::Text(row,"Tags")+" "+labels;}}
+    return cache.Labelled.is_null()?row:cache.Labelled;
+}
+inline const std::string& RowCategory(const json& row,RowSearch& cache){if(!cache.HasCategory){cache.HasCategory=true;cache.RowCategory=ItemCategory::Resolve(row);}return cache.RowCategory;}
+inline const SortKey& RowKey(const json& row,RowSearch& cache){if(!cache.HasKey){cache.HasKey=true;cache.Key=ItemNameOrder::Key(ItemPresentation::Name(row),ItemPresentation::Text(row,"Path"));}return cache.Key;}
+// Same result as query(SearchSubject(row)) (ItemCatalogFilter::Query::operator()), but the
+// category and case-folded text are computed once per row instead of on every rebuild.
+inline bool QueryMatches(const ItemCatalogFilter::Query& query,const json& row,RowSearch& cache){
+    const auto& subject=SearchSubject(row,cache);
+    if(!subject.is_object())return false;
+    if(!query.Slot.empty()&&!LoadoutEligibility::Matches(subject,query.Slot))return false;
+    if((!query.Category.empty()||!query.Words.empty()||query.Boolean())&&!cache.Folded){
+        cache.Folded=true;cache.Category=ItemCategory::Resolve(subject);cache.Text=ItemCatalogFilter::Searchable(subject,cache.Category);
+    }
+    if(((query.Source!=ItemSource::Kind::All||!query.Provider.empty())&&!ItemSource::Matches(query.Source,ItemSource::Row(subject),query.Provider))
+        ||(!query.Category.empty()&&HelpyCacheSources::Lower(cache.Category)!=query.Category)||!ItemFamily::MatchesRow(query.Family,subject))return false;
+    if(query.Boolean())return query.Text.Matches(cache.Text);
+    for(const auto& word:query.Words)if(cache.Text.find(word)==std::string::npos)return false;
+    return true;
+}
+// Everything a row's membership depends on besides the row itself. A change forces a full rebuild.
+inline std::string FilterSignature(const State& state,const std::string& provider){
+    return state.Query+'\x1f'+state.ActiveCategory+'\x1f'+std::to_string(static_cast<int>(state.SourceFilter))+'\x1f'+provider+'\x1f'+state.FamilyKey
+        +'\x1f'+(state.FavoritesOnly?"1":"0")+'\x1f'+state.PersonalTag+'\x1f'+std::to_string(HelpyPersonalization::Revision.load())
+        +'\x1f'+(HelpyImGuiTheme::Current.itemShowPlaceholders?"1":"0");
+}
+// True when the owner reported that catalogue revision `from` is a prefix of revision `to`.
+inline bool AppendedRevisions(const State& state,uint64_t from,uint64_t to){return from&&to==state.AppendedRevision&&from>=state.AppendedFrom&&from<=to;}
+// Keep per-row search data while rows are unchanged (same or appended revision, same personalization).
+inline void PrepareSearch(State& state,const json& items,uint64_t revision){
+    const auto personal=HelpyPersonalization::Revision.load();
+    const bool reuse=state.TrackedRevisions&&state.SearchPersonal==personal&&state.Search.size()<=items.size()
+        &&(state.SearchRevision==revision||AppendedRevisions(state,state.SearchRevision,revision));
+    if(!reuse)state.Search.clear();
+    state.Search.resize(items.size());state.SearchRevision=revision;state.SearchPersonal=personal;
+}
+// Matches among items[first..], in row order, with their sort keys.
+inline std::vector<std::pair<SortKey,size_t>> CollectMatches(const json& items,State& state,size_t first,const std::string& provider){
+    const ItemCatalogFilter::Query query(state.Query);std::vector<std::pair<SortKey,size_t>> found;
+    for(size_t i=first;i<items.size();++i) {
+        const auto& row=items[i];auto& cache=state.Search[i];
         if(!row.is_object())continue;
         if(!HelpyImGuiTheme::Current.itemShowPlaceholders&&ItemPresentation::Placeholder(row))continue;
         if(!ItemSource::Matches(state.SourceFilter,ItemSource::Row(row),provider)||!ItemFamily::MatchesRow(state.FamilyKey,row)||!PersonalizationPanel::Matches(row,state.FavoritesOnly,state.PersonalTag))continue;
-        if(state.ActiveCategory!="All"&&ItemCategory::Resolve(row)!=state.ActiveCategory)continue;
-        const auto labels=HelpyPersonalization::SearchText(row);if(labels.empty()){if(query(row))state.Matches.push_back(i);}else{auto searchable=row;searchable["Tags"]=ItemPresentation::Text(row,"Tags")+" "+labels;if(query(searchable))state.Matches.push_back(i);}
+        if(state.ActiveCategory!="All"&&RowCategory(row,cache)!=state.ActiveCategory)continue;
+        if(QueryMatches(query,row,cache))found.emplace_back(RowKey(row,cache),i);
     }
+    return found;
+}
+// Merge newly appended matches into an already sorted list. Identical to one stable sort over all
+// matches: appended rows have higher indices, so on equal keys they follow the existing ones.
+inline void MergeAppended(std::vector<std::pair<SortKey,size_t>>& ordered,std::vector<std::pair<SortKey,size_t>> appended){
+    const auto byKey=[](const auto& a,const auto& b){return a.first<b.first;};
+    std::stable_sort(appended.begin(),appended.end(),byKey);
+    const auto middle=static_cast<std::ptrdiff_t>(ordered.size());
+    ordered.insert(ordered.end(),std::make_move_iterator(appended.begin()),std::make_move_iterator(appended.end()));
+    std::inplace_merge(ordered.begin(),ordered.begin()+middle,ordered.end(),byKey);
+}
+inline void PublishMatches(State& state){state.Matches.resize(state.Ordered.size());for(size_t i=0;i<state.Ordered.size();++i)state.Matches[i]=state.Ordered[i].second;}
+inline void Rebuild(const json& catalog,State& state,uint64_t revision) {
+    state.Matches.clear();state.Ordered.clear();state.IndexedRows=0;state.MatchSignature.clear();state.CatalogRevision=revision;
+    if(!catalog.contains("Items")||!catalog["Items"].is_array())return;
+    const auto& items=catalog["Items"];const auto provider=EffectiveProvider(state);
+    PrepareSearch(state,items,revision);
     // Legacy/full snapshots and imported UI fixtures use the same A-Z order
-    // as native paged browsing. Cache each key once rather than constructing
-    // display strings on every comparison or every rendered frame.
-    using Key=std::pair<std::string,std::string>;
-    std::vector<std::pair<Key,size_t>> ordered;ordered.reserve(state.Matches.size());
-    for(const auto index:state.Matches)ordered.push_back({ItemNameOrder::Key(ItemPresentation::Name(items[index]),ItemPresentation::Text(items[index],"Path")),index});
-    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.first<b.first;});
-    for(size_t i=0;i<ordered.size();++i)state.Matches[i]=ordered[i].second;
+    // as native paged browsing. Each key is cached per row rather than built
+    // on every comparison or every rendered frame.
+    state.Ordered=CollectMatches(items,state,0,provider);
+    std::stable_sort(state.Ordered.begin(),state.Ordered.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+    PublishMatches(state);state.IndexedRows=items.size();state.MatchSignature=FilterSignature(state,provider);
+}
+// Bring Matches up to `revision`: when the owner reports that rows were only appended since the last
+// rebuild and no filter changed, filter just the new rows and merge them; otherwise rebuild fully.
+inline void Refresh(const json& catalog,State& state,uint64_t revision){
+    const auto items=catalog.is_object()?catalog.find("Items"):catalog.end();
+    if(state.CatalogRevision&&state.CatalogRevision!=revision&&AppendedRevisions(state,state.CatalogRevision,revision)&&!state.MatchSignature.empty()
+        &&items!=catalog.end()&&items->is_array()&&state.IndexedRows<=items->size()&&state.Ordered.size()==state.Matches.size()){
+        const auto provider=EffectiveProvider(state);
+        if(FilterSignature(state,provider)==state.MatchSignature){
+            PrepareSearch(state,*items,revision);
+            MergeAppended(state.Ordered,CollectMatches(*items,state,state.IndexedRows,provider));
+            PublishMatches(state);state.IndexedRows=items->size();state.CatalogRevision=revision;return;
+        }
+    }
+    Rebuild(catalog,state,revision);
 }
 inline bool IsSelected(const State& state,const std::string& path){return std::find(state.SelectedPaths.begin(),state.SelectedPaths.end(),path)!=state.SelectedPaths.end();}
 inline void SyncLegacySelection(State& state,const char* selected) {
@@ -889,7 +974,7 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
     const auto& theme=HelpyImGuiTheme::Current;
     if(state.ShowPlaceholders!=theme.itemShowPlaceholders||state.InternalNames!=theme.itemInternalNames){state.ShowPlaceholders=theme.itemShowPlaceholders;state.InternalNames=theme.itemInternalNames;state.PageIndex=0;state.ResetScroll=true;Rebuild(catalog,state,revision);}
     if(state.PageSize!=theme.itemPageSize){state.PageIndex=ItemPaging::Resize(state.PageIndex,state.PageSize,theme.itemPageSize);state.PageSize=ItemPaging::Size(theme.itemPageSize);state.ResetScroll=true;}
-    if(state.CatalogRevision!=revision)Rebuild(catalog,state,revision);out.MatchCount=state.Matches.size();
+    if(state.CatalogRevision!=revision)Refresh(catalog,state,revision);out.MatchCount=state.Matches.size();
     const float spacing=ImGui::GetStyle().ItemSpacing.x;
     const float width=ImGui::GetContentRegionAvail().x;
     if(showControls){
@@ -1121,8 +1206,13 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
 #endif
     }
     if(state.SelectedRevision!=revision||state.SelectedPath!=selected) {
-        state.SelectedRevision=revision;state.SelectedPath=selected;state.SelectedIndex=static_cast<size_t>(-1);
-        if(catalog.contains("Items")&&catalog["Items"].is_array()){const auto& items=catalog["Items"];for(size_t i=0;i<items.size();++i)if(items[i].value("Path",std::string{})==selected){state.SelectedIndex=i;break;}}
+        // Appended rows never move an already found selection; otherwise look it up again in place.
+        const bool kept=state.SelectedPath==selected&&state.SelectedIndex!=static_cast<size_t>(-1)&&AppendedRevisions(state,state.SelectedRevision,revision);
+        state.SelectedRevision=revision;state.SelectedPath=selected;
+        if(!kept){state.SelectedIndex=static_cast<size_t>(-1);
+            if(catalog.contains("Items")&&catalog["Items"].is_array()){const auto& items=catalog["Items"];const std::string_view wanted(selected);
+                for(size_t i=0;i<items.size();++i){if(!items[i].is_object())continue;const auto path=items[i].find("Path");
+                    if(path==items[i].end()?wanted.empty():path->is_string()&&path->get_ref<const std::string&>()==wanted){state.SelectedIndex=i;break;}}}}
     }
     if(catalog.contains("Items")&&catalog["Items"].is_array()&&state.SelectedIndex<catalog["Items"].size())out.SelectedRow=&catalog["Items"][state.SelectedIndex];
     out.SelectedTitle=out.SelectedRow?ItemPresentation::Name(*out.SelectedRow,theme.itemInternalNames):selected;out.SelectedPaths=state.SelectedPaths;out.SelectedCount=state.SelectedPaths.size();
@@ -1134,6 +1224,7 @@ struct SharedBay {
     State Picker;
     char Filter[257]{},Selected[1025]{};
     json Catalog=json::object();uint64_t Generation=0,SnapshotRevision=~uint64_t{},RowsRevision=~uint64_t{},Revision=0;
+    size_t OverlaidRows=static_cast<size_t>(-1); // Catalog["Items"] is a copy of the item window's rows at RowsRevision with this many rows
     uint64_t DetailsRevision=~uint64_t{};
     json DetailsRow=json::object();bool DetailsExpanded=true,DetailsOpenRequested=false,Expanded=false;
 };
@@ -1185,16 +1276,41 @@ inline void RenderSelectedDetails(){
 }
 inline Result RenderShared(const json& catalog,uint64_t revision,bool fillSpace=true){
     const auto sameRow=[&](float width){if(ImGui::GetItemRectMax().x+ImGui::GetStyle().ItemSpacing.x+width<=ImGui::GetWindowPos().x+ImGui::GetWindowContentRegionMax().x)ImGui::SameLine();};
-    const auto generation=SpawnToolRequests::CurrentGeneration();if(Bay.Generation!=generation){Bay.Generation=generation;Bay.Catalog=json::object();Bay.SnapshotRevision=Bay.RowsRevision=~uint64_t{};Bay.DetailsRow=json::object();Bay.Selected[0]=0;Bay.Picker.SelectedPaths.clear();Bay.Picker.SelectedRows=json::object();Bay.Picker.SelectedPath.clear();}
+    const auto generation=SpawnToolRequests::CurrentGeneration();if(Bay.Generation!=generation){Bay.Generation=generation;Bay.Catalog=json::object();Bay.SnapshotRevision=Bay.RowsRevision=~uint64_t{};Bay.OverlaidRows=static_cast<size_t>(-1);Bay.DetailsRow=json::object();Bay.Selected[0]=0;Bay.Picker.SelectedPaths.clear();Bay.Picker.SelectedRows=json::object();Bay.Picker.SelectedPath.clear();}
     // Spawn pages request definition windows; the bay still owns the same item
     // window as Item Service, rather than treating resource definitions as items.
-    const auto rowsRevision=LazyCatalog::For(0).RowsRevision;
+    const auto& window=LazyCatalog::For(0);const auto rowsRevision=window.RowsRevision;
+    Bay.Picker.TrackedRevisions=true; // each Bay.Revision names one catalogue
     if(Bay.SnapshotRevision!=revision||Bay.RowsRevision!=rowsRevision){
-        auto previous=Bay.Catalog.contains("Items")?std::move(Bay.Catalog["Items"]):json::array();Bay.Catalog=catalog;
-        if(!Bay.Catalog.contains("Items")&&!previous.empty())Bay.Catalog["Items"]=std::move(previous);
-        LazyCatalog::Overlay(Bay.Catalog,0);Bay.SnapshotRevision=revision;
-        if(Bay.RowsRevision!=rowsRevision||!Bay.Catalog.contains("_CatalogRowsRevision"))++Bay.Revision;
-        Bay.RowsRevision=rowsRevision;
+        bool kept=false;
+        // While the window has rows, Overlay replaces the snapshot's Items with them. If the copy
+        // already held is still a prefix of those rows, keep it and copy only the appended rows,
+        // rather than copying the snapshot and then every row again on each new page.
+        if(!window.Rows.empty()&&catalog.is_object()&&Bay.Catalog.is_object()&&Bay.OverlaidRows!=static_cast<size_t>(-1)
+            &&(Bay.RowsRevision==rowsRevision||LazyCatalog::AppendedSince(window,Bay.RowsRevision,Bay.OverlaidRows))){
+            const auto found=Bay.Catalog.find("Items");
+            if(found!=Bay.Catalog.end()&&found->is_array()&&found->size()==Bay.OverlaidRows&&Bay.OverlaidRows<=window.Rows.size()){
+                json items=std::move(*found);
+                for(size_t i=items.size();i<window.Rows.size();++i)items.push_back(window.Rows[i]);
+                if(Bay.SnapshotRevision!=revision){Bay.Catalog=json::object();for(auto it=catalog.begin();it!=catalog.end();++it)if(it.key()!="Items")Bay.Catalog[it.key()]=*it;}
+                Bay.Catalog["Items"]=std::move(items);Bay.Catalog["_CatalogRowsRevision"]=rowsRevision;
+                Bay.OverlaidRows=window.Rows.size();Bay.SnapshotRevision=revision;
+                if(Bay.RowsRevision!=rowsRevision){
+                    // Tell the picker this revision only appended rows, so it merges instead of rebuilding.
+                    if(Bay.Picker.AppendedRevision!=Bay.Revision)Bay.Picker.AppendedFrom=Bay.Revision;
+                    ++Bay.Revision;Bay.Picker.AppendedRevision=Bay.Revision;
+                }
+                Bay.RowsRevision=rowsRevision;kept=true;
+            }
+        }
+        if(!kept){
+            auto previous=Bay.Catalog.contains("Items")?std::move(Bay.Catalog["Items"]):json::array();Bay.Catalog=catalog;
+            if(!Bay.Catalog.contains("Items")&&!previous.empty())Bay.Catalog["Items"]=std::move(previous);
+            LazyCatalog::Overlay(Bay.Catalog,0);Bay.SnapshotRevision=revision;
+            if(Bay.RowsRevision!=rowsRevision||!Bay.Catalog.contains("_CatalogRowsRevision"))++Bay.Revision;
+            Bay.RowsRevision=rowsRevision;
+            Bay.OverlaidRows=Bay.Catalog.is_object()&&Bay.Catalog.contains("_CatalogRowsRevision")?window.Rows.size():static_cast<size_t>(-1);
+        }
     }
     if(!RenderingDetachedBay&&DetachedBay){ImGui::TextDisabled("Item Bay is in its separate window.");HelpyMenu::NextControl("Dock back");if(ImGui::SmallButton("Dock back"))DetachedBay=false;}
     if((DockedBay||DetachedBay)&&!RenderingDetachedBay){Result result;result.SelectedPaths=Bay.Picker.SelectedPaths;result.SelectedCount=result.SelectedPaths.size();result.SelectedRow=Find(Bay.Catalog,Bay.Selected);result.SelectedTitle=result.SelectedRow?ItemPresentation::Name(*result.SelectedRow):std::string(Bay.Selected);return result;}

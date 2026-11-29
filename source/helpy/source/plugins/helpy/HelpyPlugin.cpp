@@ -6,6 +6,12 @@
 #include <map>
 #include <mutex>
 #include <deque>
+#include <condition_variable>
+#include <functional>
+#include <future>
+#include <thread>
+#include <type_traits>
+#include <vector>
 #include "Runtime/RuneSchemaPluginApi.h"
 #include "Core/ProcessExitFuture.h"
 #include "Runtime/PluginRuntimeServices.h"
@@ -41,11 +47,48 @@ CatalogPieces ShareCatalog(const SharedSnapshot& snapshot){
         fields.emplace(it.key(),SharedSnapshot(snapshot,&it.value()));
     return fields;
 }
+// One persistent thread runs icon and catalog submits in posting order, so a
+// busy icon grid no longer starts a thread per core call. Started on first
+// use; Stop() discards queued work and joins after the current call.
+class SubmitWorker {
+    std::mutex m_mutex;std::condition_variable m_wake;std::deque<std::function<void()>> m_tasks;bool m_stop=false;std::thread m_thread;
+    void Run(){
+        for(;;){
+            std::function<void()> task;
+            {std::unique_lock lock(m_mutex);m_wake.wait(lock,[this]{return m_stop||!m_tasks.empty();});if(m_stop)return;
+                task=std::move(m_tasks.front());m_tasks.pop_front();}
+            task();
+        }
+    }
+public:
+    SubmitWorker()=default;SubmitWorker(const SubmitWorker&)=delete;SubmitWorker& operator=(const SubmitWorker&)=delete;
+    // After Stop() the returned future is ready with a broken promise.
+    template<class F> std::future<std::invoke_result_t<F&>> Post(F task){
+        using Result=std::invoke_result_t<F&>;
+        auto packaged=std::make_shared<std::packaged_task<Result()>>(std::move(task));auto future=packaged->get_future();
+        {std::lock_guard lock(m_mutex);if(m_stop)return future;
+            if(!m_thread.joinable())m_thread=std::thread([this]{Run();});
+            m_tasks.emplace_back([packaged]{(*packaged)();});}
+        m_wake.notify_one();return future;
+    }
+    void Stop(){
+        std::deque<std::function<void()>> dropped;
+        {std::lock_guard lock(m_mutex);m_stop=true;dropped.swap(m_tasks);}
+        m_wake.notify_all();dropped.clear();
+        // Windows has already stopped worker threads during process exit.
+        if(m_thread.joinable()){if(PS::ProcessExitInProgress.load())m_thread.detach();else m_thread.join();}
+    }
+    ~SubmitWorker(){Stop();}
+};
 struct State {const RuneSchemaHostApi* Host{};std::unique_ptr<PS::HelpyStandaloneWindow> Window;
     struct CatalogReply {nlohmann::json Request;bool Accepted=false;uint64_t Connection=0,Generation=0;};
     PS::ProcessExitFuture<CatalogReply> CatalogSubmit;std::deque<nlohmann::json> CatalogQueue;
-    struct IconRequest {std::string Icon;uint64_t Connection,Generation;};
-    PS::ProcessExitFuture<nlohmann::json> IconSubmit;std::deque<IconRequest> IconQueue;
+    struct IconRequest {std::string Icon;uint64_t Connection,Generation;unsigned Retries=0;};
+    // Retry: refused because the game mailbox was full. Failed: rejected outright.
+    // Legacy: the core predates batched IconSubmit; everything is resent singly.
+    struct IconReply {std::vector<IconRequest> Retry,Failed;bool Legacy=false;};
+    PS::ProcessExitFuture<IconReply> IconSubmit;std::deque<IconRequest> IconQueue;
+    bool IconBatches=true;std::chrono::steady_clock::time_point NextIconSubmit{};
     // Only the pending host read owns this buffer, across successive workers.
     std::vector<char> HostReadBuffer;
     PS::ProcessExitFuture<nlohmann::json> HostRead;bool ReadingMetadata=false;uint64_t ReadingRevision=0,ReadingConnection=0;
@@ -55,7 +98,9 @@ struct State {const RuneSchemaHostApi* Host{};std::unique_ptr<PS::HelpyStandalon
     std::mutex ToolsMutex;uint64_t ToolsRevision=0; SharedSnapshot ToolsResult;CatalogPieces ToolsCatalog;nlohmann::json Players=nlohmann::json::array();std::deque<nlohmann::json> IconResults;
     std::map<uint64_t,nlohmann::json> Completed;std::map<uint64_t,std::string> IconDictionary;std::deque<nlohmann::json> QueryResults;uint64_t HostRevision=0;std::chrono::steady_clock::time_point NextHostRead{};
     nlohmann::json MapGroundReply=nlohmann::json::object();std::chrono::steady_clock::time_point NextMetadataRead{};
-    bool LoggedQuery=false,LoggedRows=false,LoggedIcon=false;std::atomic<bool> InventoryReady=false;};
+    bool LoggedQuery=false,LoggedRows=false,LoggedIcon=false;std::atomic<bool> InventoryReady=false;
+    // Last member: destroyed (joined) first, while everything its tasks touch is alive.
+    SubmitWorker Submits;};
 bool CallCore(State* state,const nlohmann::json& request,nlohmann::json& response,
               std::vector<char>* readBuffer=nullptr) {
     try {
@@ -211,27 +256,61 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
         PS::LazyCatalog::BackendSignal(generation);*size=0;return RS_PLUGIN_OK;
     }catch(...){return RS_PLUGIN_FAILED;}
 }
+// Icons per IconSubmit call, mailbox-full retries before an icon reports an
+// error to ItemIconCache (which then applies its own retry policy), and the
+// pause after a full mailbox so a busy game thread is not polled every frame.
+constexpr std::size_t IconBatchSize=8;constexpr unsigned IconMailboxRetries=40;
+constexpr auto IconMailboxBackoff=std::chrono::milliseconds(25);
+// Worker thread. Batch form: {Icons:[{Icon},...]} -> {Results:[{Accepted,Retry},...]} in order.
+State::IconReply SubmitIcons(State* state,std::vector<State::IconRequest> batch,bool batched){
+    State::IconReply out;
+    if(batch.empty()||batch.front().Connection!=state->ConnectionEpoch.load()||batch.front().Generation!=state->ToolsGeneration.load())return out;
+    nlohmann::json reply;
+    if(!batched){
+        for(auto& item:batch)if(!(CallCore(state,{{"Action","IconSubmit"},{"Icon",item.Icon}},reply)&&reply.value("Accepted",false)))out.Failed.push_back(std::move(item));
+        return out;
+    }
+    auto icons=nlohmann::json::array();for(const auto& item:batch)icons.push_back({{"Icon",item.Icon}});
+    if(!CallCore(state,{{"Action","IconSubmit"},{"Icons",std::move(icons)}},reply)){out.Failed=std::move(batch);return out;}
+    const auto results=reply.find("Results");
+    if(results==reply.end()||!results->is_array()){out.Legacy=true;out.Retry=std::move(batch);return out;}
+    for(std::size_t i=0;i<batch.size();++i){
+        const auto* row=i<results->size()&&(*results)[i].is_object()?&(*results)[i]:nullptr;
+        if(row&&row->value("Accepted",false))continue;
+        if(!row||row->value("Retry",false))out.Retry.push_back(std::move(batch[i]));else out.Failed.push_back(std::move(batch[i]));
+    }
+    return out;
+}
 void PumpIcons(State* state){
+    const auto connection=state->ConnectionEpoch.load(),generation=state->ToolsGeneration.load();
+    const auto now=std::chrono::steady_clock::now();
     if(state->IconSubmit.valid()){
         if(state->IconSubmit.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
-        auto failure=state->IconSubmit.get();if(!failure.empty()&&failure.value("_Connection",uint64_t{})==state->ConnectionEpoch.load()&&failure.value("_Generation",uint64_t{})==state->ToolsGeneration.load()){
-            failure.erase("_Connection");failure.erase("_Generation");std::lock_guard lock(state->ToolsMutex);state->IconResults.push_back(std::move(failure));}
+        State::IconReply reply;try{reply=state->IconSubmit.get();}catch(...){}
+        if(reply.Legacy)state->IconBatches=false;
+        // Partially accepted batches: refused icons go back to the front in order.
+        for(auto it=reply.Retry.rbegin();it!=reply.Retry.rend();++it){
+            if(!reply.Legacy&&++it->Retries>IconMailboxRetries){reply.Failed.push_back(std::move(*it));continue;}
+            state->IconQueue.push_front(std::move(*it));
+        }
+        if(!reply.Retry.empty()&&!reply.Legacy)state->NextIconSubmit=now+IconMailboxBackoff;
+        if(!reply.Failed.empty()){std::lock_guard lock(state->ToolsMutex);
+            for(auto& item:reply.Failed)if(item.Connection==connection&&item.Generation==generation)
+                state->IconResults.push_back({{"Icon",std::move(item.Icon)},{"Status","Error"},{"Error","Native icon request was not accepted."}});}
     }
-    std::erase_if(state->IconQueue,[&](const auto& item){return item.Connection!=state->ConnectionEpoch.load()||item.Generation!=state->ToolsGeneration.load();});
-    if(state->IconQueue.empty())return;
-    auto item=std::move(state->IconQueue.front());state->IconQueue.pop_front();auto icon=std::move(item.Icon);const auto connection=item.Connection,generation=item.Generation;
-    state->IconSubmit=std::async(std::launch::async,[state,icon=std::move(icon),connection,generation]{
-        nlohmann::json reply;if(connection!=state->ConnectionEpoch.load()||generation!=state->ToolsGeneration.load())return nlohmann::json::object();
-        if(CallCore(state,{{"Action","IconSubmit"},{"Icon",icon}},reply)&&reply.value("Accepted",false))return nlohmann::json::object();
-        return nlohmann::json{{"Icon",icon},{"Status","Error"},{"Error","Native icon request was not accepted."},{"_Connection",connection},{"_Generation",generation}};
-    });
+    std::erase_if(state->IconQueue,[&](const auto& item){return item.Connection!=connection||item.Generation!=generation;});
+    if(state->IconQueue.empty()||now<state->NextIconSubmit)return;
+    const bool batched=state->IconBatches;
+    std::vector<State::IconRequest> batch;const auto count=batched?std::min(IconBatchSize,state->IconQueue.size()):std::size_t{1};
+    for(std::size_t i=0;i<count;++i){batch.push_back(std::move(state->IconQueue.front()));state->IconQueue.pop_front();}
+    state->IconSubmit=state->Submits.Post([state,batch=std::move(batch),batched]()mutable{return SubmitIcons(state,std::move(batch),batched);});
 }
 bool ItemInspection(const nlohmann::json& request){return request.value("Action",std::string{})=="InspectClone"&&request.value("InspectDetails",false)&&request.value("_Source",std::string{})=="HelpyHover";}
 void PumpCatalog(State* state){
     PumpIcons(state);
     if(state->CatalogSubmit.valid()){
         if(state->CatalogSubmit.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
-        auto result=state->CatalogSubmit.get();
+        State::CatalogReply result;try{result=state->CatalogSubmit.get();}catch(...){return;} // Worker stopped.
         if(result.Connection!=state->ConnectionEpoch.load()||result.Generation!=state->ToolsGeneration.load())result.Accepted=true;
         if(!result.Accepted&&ItemInspection(result.Request)){
             auto receipt=BuildReceipt({{"_RequestId",result.Request.at("_RequestId")},{"Status","Native details are unavailable; retry when the runtime is ready."}});
@@ -248,7 +327,7 @@ void PumpCatalog(State* state){
         if(!inspect&&(request.value("ClientGeneration",uint64_t{})!=state->ToolsGeneration.load()||request.value("CancelGeneration",uint64_t{})!=PS::LazyCatalog::For(category).CancelGeneration))continue;
         request.erase("_Connection");request.erase("_Generation");
         const auto connection=state->ConnectionEpoch.load(),generation=state->ToolsGeneration.load();
-        state->CatalogSubmit=std::async(std::launch::async,[state,request=std::move(request),connection,generation,inspect]()mutable{
+        state->CatalogSubmit=state->Submits.Post([state,request=std::move(request),connection,generation,inspect]()mutable{
             nlohmann::json reply;const bool accepted=connection!=state->ConnectionEpoch.load()||generation!=state->ToolsGeneration.load()||
                 (CallCore(state,{{"Action",inspect?"Submit":"QuerySubmit"},{"Request",request}},reply)&&reply.value("Accepted",false));
             return State::CatalogReply{std::move(request),accepted,connection,generation};
@@ -437,7 +516,9 @@ extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(v
     PS::RuneSchemaProfile::Shutdown();
     if(state->Window)state->Window->Shutdown();
     state->CatalogQueue.clear();state->IconQueue.clear();
-    if(!PS::ProcessExitInProgress.load()){if(state->CatalogSubmit.valid())state->CatalogSubmit.wait();if(state->IconSubmit.valid())state->IconSubmit.wait();if(state->HostRead.valid())state->HostRead.wait();}
+    // Joins after the in-flight core call (detaches during process exit); queued submits are dropped.
+    state->Submits.Stop();
+    if(!PS::ProcessExitInProgress.load()){if(state->HostRead.valid())state->HostRead.wait();}
     PS::HelpyUpdates::Shutdown();
     PS::HelpyDownloads::Shutdown();
     PS::HelpyMapCache::Shutdown();

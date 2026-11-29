@@ -333,6 +333,10 @@ void DragonWildsRegistryLoader::LoadDocument(const json& input,const std::string
     PS::RegistryEnrollment::RecordDeclaration(owner,source,rejection);
 }
 
+bool DragonWildsRegistryLoader::WantsPhase(const EEngineLifecyclePhase& phase) const {
+    return phase==EEngineLifecyclePhase::PostEngineInit;
+}
+
 void DragonWildsRegistryLoader::OnLoad(const std::filesystem::path& path,const RC::StringType& mod,
     const EEngineLifecyclePhase& phase) {
     if(phase!=EEngineLifecyclePhase::PostEngineInit)return;

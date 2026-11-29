@@ -21,6 +21,7 @@
 #include "Runtime/HostServices.h"
 #include "Utility/JsonHelpers.h"
 #include "Loader/DragonWildsRawTableLoader.h"
+#include "Loader/LoaderBootCache.h"
 #include "Loader/CharacterCustomizationPlan.h"
 #include "Core/JsonPatchDirective.h"
 #include "Loader/WildcardFilter/WildcardFilters.h"
@@ -330,6 +331,7 @@ namespace DragonWilds {
         try{for(const auto& definition:PS::CookedPakRegistryManifest::Definitions("DataTables"))
             m_cookedTables.push_back({definition.Owner,definition.Path,definition.Body.at("Target").get<std::string>()});
         }catch(const std::exception& error){m_cookedTables.clear();PS::Log<LogLevel::Warning>(STR("[RS-RAW-004] [COOKED-TABLE][REJECTED] {}; loose JSON table edits continue.\n"),PS::ToWideSafe(error.what()));}
+        AddTargetNames();
         ApplyCookedTableExtensions();
         m_rawTargetsReady=true;
         LoadAndApplyRawTargets();
@@ -337,11 +339,14 @@ namespace DragonWilds {
         try {
             m_registryPlan=RegistryPatch::BuildPlan(m_registryDocuments);
             registryPlanBuilt=true;
+            IndexRegistryPlan();
+            AddTargetNames();
             if(!m_registryPlan.empty())PS::Log<LogLevel::Normal>(STR("[REGISTRY-PATCH][READY] {} operation{} planned with ownership, dependency, and capability validation.\n"),
                 m_registryPlan.size(),m_registryPlan.size()==1?STR(""):STR("s"));
             LoadAndApplyRegistryTargets();
         } catch(const std::exception& error) {
             m_registryPlan.clear();
+            IndexRegistryPlan();
             // A failure after BuildPlan must not be misreported as a plan rejection:
             // target application may already have performed some changes.
             bool structured=false;
@@ -433,6 +438,11 @@ namespace DragonWilds {
                     result.SuccessfulDeletions, result.ErrorCount, result.ErrorCount > 1 || result.ErrorCount == 0 ? STR("s") : STR(""));
             if (result.Patched) PS::RoutineLog("patches", STR("{} $Patch: {} updated.\n"), datatable->GetName(), result.Patched);
             }
+    }
+
+    bool DragonWildsRawTableLoader::WantsPhase(const EEngineLifecyclePhase& engineLifecyclePhase) const
+    {
+        return engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit;
     }
 
     bool DragonWildsRawTableLoader::CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase)
@@ -575,11 +585,15 @@ namespace DragonWilds {
     void DragonWildsRawTableLoader::OnDatatableSerialized(RC::Unreal::UDataTable* datatable)
     {
         if (!datatable) return;
+        const bool composite = datatable->GetClassPrivate() == UECustom::UCompositeDataTable::StaticClass();
+        if(composite&&m_compositesKnown&&m_composites.size()<4096)m_composites.emplace_back(datatable);
+        // No rule applies before finalization, and afterwards only to listed
+        // target names; every other table returns before any string is built.
+        if(!m_targetNamesReady||!m_targetNames.contains(datatable->GetNamePrivate()))return;
         ApplyCookedTableExtensions(datatable);
 
-        if (datatable->GetClassPrivate() == UECustom::UCompositeDataTable::StaticClass())
+        if (composite)
         {
-            if(m_compositesKnown&&m_composites.size()<4096)m_composites.emplace_back(datatable);
             auto compositeDatatable = static_cast<UECustom::UCompositeDataTable*>(datatable);
             Apply(compositeDatatable);
         }
@@ -587,10 +601,36 @@ namespace DragonWilds {
         {
             Apply(datatable->GetName(), datatable);
         }
-        const auto path=RC::to_string(datatable->GetPathName());
-        if(m_tableDataMap.contains(RC::to_generic_string(path)))
-            Apply(RC::to_generic_string(path),datatable);
+        const RC::StringType path=datatable->GetPathName();
+        if(m_tableDataMap.contains(path))
+            Apply(path,datatable);
         ApplyRegistryPatches(datatable);
+    }
+
+    void DragonWildsRawTableLoader::AddTargetNames()
+    {
+        using View=std::basic_string_view<RC::StringType::value_type>;
+        const auto add=[this](View target) {
+            const auto name=LoaderBootCache::ObjectName(target);
+            if(!name.empty())m_targetNames.insert(FName(RC::StringType(name).c_str(),FNAME_Add));
+        };
+        for(const auto& [target,unused]:m_tableDataMap)add(target);
+        for(const auto& definition:m_cookedTables)add(RC::to_generic_string(definition.Target));
+        for(const auto& patch:m_registryPlan)if(patch.TargetSpec.Kind==RegistryPatch::TargetKind::DataTable)
+            add(RC::to_generic_string(!patch.TargetSpec.ObjectPath.empty()?patch.TargetSpec.ObjectPath:patch.TargetSpec.ShortName));
+        m_targetNamesReady=true;
+    }
+
+    void DragonWildsRawTableLoader::IndexRegistryPlan()
+    {
+        m_registryPatchesByPath.clear();m_registryPatchesByName.clear();
+        for(std::size_t index=0;index<m_registryPlan.size();++index){
+            const auto& target=m_registryPlan[index].TargetSpec;
+            if(target.Kind!=RegistryPatch::TargetKind::DataTable)continue;
+            // Mirrors ApplyRegistryPatches: an object path, when given, is the only match.
+            if(!target.ObjectPath.empty())m_registryPatchesByPath[target.ObjectPath].push_back(index);
+            else m_registryPatchesByName[target.ShortName].push_back(index);
+        }
     }
 
     void DragonWildsRawTableLoader::ApplyCookedTableExtensions(UDataTable* only)
@@ -821,13 +861,24 @@ namespace DragonWilds {
     void DragonWildsRawTableLoader::ApplyRegistryPatches(UDataTable* datatable)
     {
         if(!datatable||m_registryPlan.empty())return;const auto tablePath=RC::to_string(datatable->GetPathName());const auto tableName=RC::to_string(datatable->GetName());
+        // Only the patches indexed under this table's path or name can match.
+        std::vector<std::size_t> indices;
+        if(const auto found=m_registryPatchesByPath.find(tablePath);found!=m_registryPatchesByPath.end())indices.insert(indices.end(),found->second.begin(),found->second.end());
+        if(const auto found=m_registryPatchesByName.find(tableName);found!=m_registryPatchesByName.end())indices.insert(indices.end(),found->second.begin(),found->second.end());
+        if(indices.empty())return;
+        std::ranges::sort(indices);
+        // One registry lookup per short name for this table, however many patches share it.
+        std::unordered_map<std::string,std::vector<UDataTable*>> tablesByName;
         std::map<std::string,std::vector<const RegistryPatch::Patch*>> transactions;
-        for(const auto& patch:m_registryPlan) {
+        for(const auto index:indices) {
+            const auto& patch=m_registryPlan[index];
             if(m_appliedRegistryPatches.contains(patch.CanonicalId)||patch.TargetSpec.Kind!=RegistryPatch::TargetKind::DataTable)continue;
             bool matches=!patch.TargetSpec.ObjectPath.empty()?patch.TargetSpec.ObjectPath==tablePath:patch.TargetSpec.ShortName==tableName;
             if(!matches)continue;
             if(!patch.TargetSpec.ShortName.empty()) {
-                auto candidates=GetDatatablesByName(patch.TargetSpec.ShortName);std::erase_if(candidates,[&](auto* item){const auto path=RC::to_string(item->GetPathName());
+                auto named=tablesByName.find(patch.TargetSpec.ShortName);
+                if(named==tablesByName.end())named=tablesByName.emplace(patch.TargetSpec.ShortName,GetDatatablesByName(patch.TargetSpec.ShortName)).first;
+                auto candidates=named->second;std::erase_if(candidates,[&](auto* item){const auto path=RC::to_string(item->GetPathName());
                     if(!patch.TargetSpec.ExpectedRowStruct.empty()&&RC::to_string(item->GetRowStruct()->GetPathName())!=patch.TargetSpec.ExpectedRowStruct)return true;
                     return !patch.TargetSpec.SearchRoots.empty()&&std::ranges::none_of(patch.TargetSpec.SearchRoots,[&](const auto& root){return path.starts_with(root);});});
                 if(candidates.size()!=1){PS::Log<LogLevel::Error>(STR("[REGISTRY-PATCH][AMBIGUOUS] '{}': {} matching DataTables; use objectPath.\n"),RC::to_generic_string(patch.TargetSpec.ShortName),candidates.size());continue;}

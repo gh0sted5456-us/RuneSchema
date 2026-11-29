@@ -58,6 +58,10 @@ namespace DragonWilds {
 
         virtual bool CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase) = 0;
 
+        // False when OnLoad ignores this phase; an initialized loader then
+        // skips folder discovery for every mod in it. Defaults to true.
+        virtual bool WantsPhase(const EEngineLifecyclePhase& engineLifecyclePhase) const;
+
         virtual bool OnInitialize() = 0;
 
 

@@ -41,6 +41,25 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
   - A HUD plugin that registers late, or a renderer that takes over a minute to appear, no longer turns the HUD off for the session.
   - Grand Exchange and other companions get 60 s for a cold start, are started again once if they quit while opening, and don't report "stopped drawing" when you return to their page.
 - **Faster loading:** the merged registry is parsed once instead of four times; journal and lore registration looks up its subsystem once per lane; composite tables are found with one object scan.
+  - Loaders skip boot phases they don't use, before looking for their mod folders.
+  - Each mod's `ID.txt` and `mod.json` are read once per boot instead of once per phase.
+  - Raw tables ignore data tables that no mod targets before doing any string work, and registry patches are indexed by table.
+  - Registration shares one class scan per pass, and recipe ingredient items and placement tables join the startup prefetch.
+- **Helpy item lists while they fill:**
+  - Each new page is merged into the list instead of copying, filtering and sorting every row again.
+  - Each row's search text is folded once.
+  - Saved item caches only append new rows.
+- **Helpy icons:**
+  - The game takes up to 8 icon requests per call (`IconSubmit {Icons:[...]}`); older cores fall back to one at a time.
+  - Icon and item requests share one background thread instead of starting a thread per call.
+  - Saved icons load in batches of 32 on one reader thread, and stay queued for 0.5 s while scrolling.
+  - Icon files' timestamps are touched once per session.
+- **Game-side item queries** reuse the source plan, plugin roots, scope strings and per-class item facts between pages, and skip repeated path and object lookups for items already seen.
+- **HUD and plugin pages:**
+  - A plugin page opened while Helpy is still starting opens once its window exists.
+  - Companions bind to the window of the process Helpy started, falling back to class and title. They receive `--helpy-session <pid>.<nonce>`.
+  - HUD input handles as many events as fit in 4 ms per tick (was 8), and a failing handler's error goes only to its own mod.
+  - The mod menu checks for open requests every 250 ms, and allows 15 s of silence before reporting itself inactive.
 - **`[loaderLogging]`** in `settings.ini` turns on one loader's routine per-file, per-entry and per-hook lines. Every loader is off by default, so the log keeps summaries, warnings and errors. Skill hook and trigger lines are now only logged with `skills = true` there, and `skillFunctionWatch` logs one summary line instead of one line per function.
 
 Built against UE4SS v4.0.0. Not yet tested in game.

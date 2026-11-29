@@ -79,6 +79,17 @@ class Surface {
         if(focused)for(const auto character:io.InputQueueCharacters){if(character<=0xffff)push({HudFrames::InputKind::Character,uint32_t(character)});else{const auto code=uint32_t(character)-0x10000;push({HudFrames::InputKind::Character,0xd800+(code>>10)});push({HudFrames::InputKind::Character,0xdc00+(code&1023)});}}
         const auto pad=focused?HelpyControllerInput::PhysicalPad:XINPUT_GAMEPAD{};InterlockedIncrement(&Page->PadSequence);std::memcpy(Page->Pad.data(),&pad,sizeof(pad));MemoryBarrier();InterlockedIncrement(&Page->PadSequence);
     }
+    // The companion window to bind: when Helpy launched the companion, only a window of its class owned by that
+    // process (another copy with the same title is not Helpy's). Class + title only when Helpy didn't launch it.
+    HWND FindCompanion(const RuneSchemaCompanionV1& app)const {
+        if(const DWORD pid=Launch?GetProcessId(Launch):0) {
+            struct Search{DWORD Pid;const wchar_t* Class;HWND Found;} search{pid,app.WindowClass,nullptr};
+            EnumWindows([](HWND window,LPARAM value){auto& search=*reinterpret_cast<Search*>(value);DWORD owner=0;GetWindowThreadProcessId(window,&owner);
+                wchar_t name[256]{};if(owner!=search.Pid||!GetClassNameW(window,name,256)||wcscmp(name,search.Class)!=0)return TRUE;search.Found=window;return FALSE;},reinterpret_cast<LPARAM>(&search));
+            return search.Found;
+        }
+        return FindWindowW(app.WindowClass,app.WindowTitle);
+    }
 public:
     ~Surface(){Reset();}
     bool Interactive()const{return Page&&View&&Completed&&Shown;}
@@ -110,10 +121,12 @@ public:
         // The first picture waits for a frame at the size asked for, so a frame from GE's own window size never shows.
         if(View&&Completed&&!Shown&&Page&&LONG(Page->Width)==wantWidth&&LONG(Page->Height)==wantHeight)Shown=true;
         if(View&&Completed&&Shown){const auto at=ImGui::GetCursorScreenPos();ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(View.Get())),size);Input(at,size);return RS_PLUGIN_OK;}
-        if(!Bound&&now-LastBind>=250){LastBind=now;const auto window=FindWindowW(app.WindowClass,app.WindowTitle);
+        if(!Bound&&now-LastBind>=250){LastBind=now;const auto window=FindCompanion(app);
             if(window){Wire::BindRequest request;request.HostPid=GetCurrentProcessId();strcpy_s(request.Nonce,Nonce.c_str());COPYDATASTRUCT data{Wire::BindMessage,sizeof(request),&request};DWORD_PTR result{};
                 if(!SendMessageTimeoutW(window,WM_COPYDATA,reinterpret_cast<WPARAM>(Current.Window),reinterpret_cast<LPARAM>(&data),SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&result)||!result)throw std::runtime_error("The companion needs a matching build with Helpy workspace support");Bound=true;BoundAt=now;++Binds;}
-            else if(!Launched){if(!std::filesystem::is_regular_file(app.Executable))throw std::runtime_error("Grand Exchange companion is missing; repair this plugin");const auto arguments=L"--no-handoff --helpy-workspace --helpy-host "+std::to_wstring(GetCurrentProcessId());
+            else if(!Launched){if(!std::filesystem::is_regular_file(app.Executable))throw std::runtime_error("Grand Exchange companion is missing; repair this plugin");// --helpy-session <Helpy PID>.<nonce> names this session so the companion can identify its host
+                // (a companion that doesn't know the option ignores it).
+                const auto arguments=L"--no-handoff --helpy-workspace --helpy-host "+std::to_wstring(GetCurrentProcessId())+L" --helpy-session "+std::to_wstring(GetCurrentProcessId())+L"."+std::wstring(Nonce.begin(),Nonce.end());
                 const auto directory=std::filesystem::path(app.Executable).parent_path().wstring();
                 SHELLEXECUTEINFOW start{sizeof(start)};start.fMask=SEE_MASK_NOCLOSEPROCESS;start.hwnd=Current.Window;start.lpVerb=L"open";start.lpFile=app.Executable;start.lpParameters=arguments.c_str();start.lpDirectory=directory.c_str();start.nShow=SW_HIDE;
                 if(!ShellExecuteExW(&start))throw std::runtime_error("Cannot start Grand Exchange");

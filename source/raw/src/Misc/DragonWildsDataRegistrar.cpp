@@ -58,6 +58,7 @@
 #include "Core/SaveCleanup.h"
 #include "Core/RSSavesKeptRecords.h"
 #include "Runtime/PluginHost.h"
+#include "Loader/BootClassSnapshot.h"
 #include "Core/WorldCleanupPolicy.h"
 #include "Core/LoadProtectionNotice.h"
 #include "Core/SaveRegistrySnapshot.h"
@@ -1492,6 +1493,10 @@ namespace DragonWilds {
     {
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
         BootstrapCombatRegistries();
+        // Registration below neither loads nor creates subsystems or data
+        // assets, so each class is scanned once per pass. The scope ends with
+        // this pass: the confirmation pass observes the live objects again.
+        BootClassSnapshot::Scope classSnapshot;
 
         PS::SaveCleanup::RegistrySnapshot snapshot;
         bool itemsReady = false;
@@ -1514,9 +1519,7 @@ namespace DragonWilds {
             const bool itemBinding = dataClass->GetPathName()
                 == ItemDataClassPath;
             RegistrationStats registrationStats{};
-            TArray<UObject*> subsystems;
-            UECustom::UObjectGlobals::GetObjectsOfClass(
-                subsystemClass, subsystems, true);
+            const auto subsystems = BootClassSnapshot::Objects(subsystemClass);
             bool foundSubsystem = false;
             bool bindingVerified = true;
             bool foundIdentityMap = false;
@@ -1697,15 +1700,15 @@ namespace DragonWilds {
 
         // Enroll dependent cooked families only after the established item/recipe/spell passes.
         RegisterDeclaredNativeFamilies();
+        // Family enrollment may load cooked assets; later lookups scan afresh.
+        BootClassSnapshot::Invalidate();
         snapshot.ItemsComplete=itemsReady;snapshot.RecipesComplete=recipesReady;
         snapshot.QuestsComplete = questsReady && !snapshot.Quests.empty();
         snapshot.QuestCompletedState=QuestRegistry::NativeRegistry::CompletedState();
         if (auto* journalClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
                 nullptr, nullptr, JournalSubsystemClassPath, false))
         {
-            TArray<UObject*> journalSubsystems;
-            UECustom::UObjectGlobals::GetObjectsOfClass(
-                journalClass, journalSubsystems, true);
+            const auto journalSubsystems = BootClassSnapshot::Objects(journalClass);
             for (auto* journalSubsystem : journalSubsystems)
             {
                 if (!journalSubsystem || journalSubsystem->HasAnyFlags(
@@ -1734,7 +1737,7 @@ namespace DragonWilds {
         }
         // Saved skills are keyed by PersistenceID. Read the live SkillSubsystem after skill enrollment above.
         if(auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.Subsystem))){
-            TArray<UObject*> skillSubsystems;UECustom::UObjectGlobals::GetObjectsOfClass(skillClass,skillSubsystems,true);
+            const auto skillSubsystems=BootClassSnapshot::Objects(skillClass);
             for(auto* skillSubsystem:skillSubsystems){
                 if(!skillSubsystem||skillSubsystem->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
                 auto* skillMap=CastField<FMapProperty>(PropertyHelper::GetPropertyByName(skillSubsystem->GetClassPrivate(),TEXT("PersistenceIDToDataMap")));
@@ -2242,8 +2245,8 @@ namespace DragonWilds {
             syncLane.PrefixCount = baselineAudit.Count;
             syncLane.PrefixFingerprint = baselineAudit.Fingerprint;
         }
-        TArray<UObject*> discovered;
-        UECustom::UObjectGlobals::GetObjectsOfClass(dataClass, discovered, true);
+        // Shared with the other subsystems of this binding within one RegisterAll pass.
+        const auto discovered = BootClassSnapshot::Objects(dataClass);
         struct CandidateRecord {
             UObject* Object{};
             FString PersistenceId;
@@ -2251,7 +2254,7 @@ namespace DragonWilds {
             std::string AssetPath;
         };
         std::vector<CandidateRecord> records;
-        records.reserve(static_cast<std::size_t>(std::max(0, discovered.Num())));
+        records.reserve(discovered.size());
         for (auto* candidate : discovered)
         {
             if (!candidate || candidate->HasAnyFlags(static_cast<EObjectFlags>(

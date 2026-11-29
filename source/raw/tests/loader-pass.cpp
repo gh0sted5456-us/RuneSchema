@@ -1,5 +1,6 @@
 #include "Loader/LoaderPass.h"
 #include "Loader/DialogueDefinition.h"
+#include "Loader/LoaderBootCache.h"
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -14,6 +15,40 @@ template<class F> static bool Rejects(F fn){try{fn();}catch(const std::exception
 struct Spawn {std::string Mod,File,Id;};
 static std::vector<std::string> Ids(const std::vector<Spawn>& spawns){std::vector<std::string> r;for(const auto& s:spawns)r.push_back(s.Id);return r;}
 int main() {
+    { // Boot caches: raw-table target names are matched by object name before any path string is built.
+        namespace Boot=DragonWilds::LoaderBootCache;
+        Check(Boot::ObjectName("/Game/Data/DT_Items.DT_Items")=="DT_Items","an object path gives its object name");
+        Check(Boot::ObjectName(L"/Game/Data/Pkg.Pkg:DT_Sub")==L"DT_Sub","a subobject path gives the subobject name");
+        Check(Boot::ObjectName("DT_Items")=="DT_Items"&&Boot::ObjectName("")=="","a short name is unchanged");
+        Check(Boot::ObjectName("/Game/Data/DT_Items")=="DT_Items","a package path gives its last segment");
+        Check(Boot::ObjectName("relative.name")=="relative.name","only full paths are split");
+    }
+    { // Boot caches: one scan per key until invalidated; a throwing scan stores nothing.
+        DragonWilds::LoaderBootCache::Snapshot<std::string,int> cache;
+        int scans=0;
+        const auto scan=[&]{return ++scans;};
+        Check(cache.Get("a",scan)==1&&cache.Get("a",scan)==1&&scans==1,"a cached key is scanned once");
+        Check(cache.Get("b",scan)==2&&cache.Size()==2&&cache.Scans()==2,"each key has its own result");
+        Check(Rejects([&]{cache.Get("c",[]()->int{throw std::runtime_error("unreadable");});})&&!cache.Contains("c"),"a failed scan is not kept");
+        Check(cache.Get("c",scan)==3,"a failed key is scanned again");
+        cache.Erase("a");Check(!cache.Contains("a")&&cache.Contains("b"),"erase drops one key");
+        const auto before=cache.Generation();cache.Invalidate();
+        Check(cache.Size()==0&&cache.Generation()==before+1,"invalidate drops every key");
+        Check(cache.Get("b",scan)==4,"an invalidated key is scanned again");
+        // A result computed across an invalidation is returned but not kept.
+        const auto racing=cache.Get("d",[&]{cache.Invalidate();return 7;});
+        Check(racing==7&&!cache.Contains("d"),"a scan that outlived its generation is not cached");
+    }
+    { // Boot caches: exact recipe item paths join the prefetch plan; identities and bad rows do not.
+        namespace Boot=DragonWilds::LoaderBootCache;
+        const auto paths=[](const Json& body){std::vector<std::string> r;Boot::ForEachRecipeItemPath(body,[&](const std::string& p){r.push_back(p);});return r;};
+        const Json flat={{"ItemsConsumed",Json::array({{{"ItemData","/Game/Items/Log.Log"},{"Count",2}},{{"ItemData","stable-item-id"}},{{"ItemData",5}},"bare",{{"Count",1}}})},
+            {"ItemsCreated",Json::array({{{"ItemData","/Mod/Items/Plank.Plank"}}})},{"Unrelated",Json::array({{{"ItemData","/Game/X.X"}}})}};
+        Check(paths(flat)==std::vector<std::string>{"/Game/Items/Log.Log","/Mod/Items/Plank.Plank"},"consumed and created item paths are listed in order");
+        const Json nested={{"Properties",{{"ItemsCreated",Json::array({{{"ItemData","/Mod/Items/Nail.Nail"}}})}}},{"ItemsConsumed",Json::array({{{"ItemData","/Game/Ignored.Ignored"}}})}};
+        Check(paths(nested)==std::vector<std::string>{"/Mod/Items/Nail.Nail"},"an object Properties block is where the loader reads fields");
+        Check(paths(Json::array())==std::vector<std::string>{}&&paths(Json{{"ItemsConsumed","x"}})==std::vector<std::string>{}&&paths(Json{{"ItemsCreated",Json::array({{{"ItemData","/Game/NoObject"}}})}}).empty(),"malformed bodies and package-only paths list nothing");
+    }
     { // Reload survivors: only the changed file's old entries are replaced, and only on success.
         const std::vector<Spawn> loaded{{"A","a.json","a1"},{"A","b.json","b1"},{"B","a.json","x1"},{"A","a.json","a2"},{"A","","merged"}};
         const auto fromA=[](const Spawn& s){return s.Mod=="A"&&s.File=="a.json";};

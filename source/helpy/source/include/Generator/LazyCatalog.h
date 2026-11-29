@@ -20,7 +20,9 @@
 
 namespace PS::LazyCatalog {
 using json=nlohmann::json;
-struct CachedWindow {json Rows=json::array();std::string NextCursor;bool HasMore=true;uint64_t Generation=0,LastUsed=0;std::string Coverage;bool CachePreview=false,Stale=false;};
+struct CachedWindow {json Rows=json::array();std::string NextCursor;bool HasMore=true;uint64_t Generation=0,LastUsed=0;std::string Coverage;bool CachePreview=false,Stale=false;
+    uint64_t RowsRevision=0; // the window's RowsRevision when Rows was copied (0: unknown)
+};
 struct State {
     json Rows=json::array();
     json RefreshRows=json::array(),BrowsePreview=json::array();
@@ -34,6 +36,10 @@ struct State {
     bool Provisional=false;
     uint64_t AppliedRevision=0,CancelGeneration=1,ActiveRequestId=0,RuntimeGeneration=0,LastResponseId=0;
     uint64_t CacheClock=0,RowsRevision=0;
+    // Append-only history: while PrefixHead==RowsRevision, every RowsRevision in [PrefixBase, PrefixHead]
+    // only appended rows, so a copy taken at any of them is a prefix of Rows. Any other change to
+    // RowsRevision breaks the chain without touching these fields (see AppendedSince).
+    uint64_t PrefixBase=0,PrefixHead=~uint64_t{};
     int FillTarget=0,StalledWindows=0;
     std::chrono::steady_clock::time_point RequestedAt{};
     std::chrono::steady_clock::time_point ResumeAt{};
@@ -93,6 +99,11 @@ inline void ConfigureRemote(std::function<bool(json)> submit,std::function<void(
 inline void ClearRemote(){DrainCancellations();if(LocalShutdown)LocalShutdown();LocalSubmit={};LocalPoll={};LocalShutdown={};LocalWaiting={};IgnoreResponse={};RemoteSubmit={};RemoteCancel={};}
 
 inline State& For(int category){return Windows[static_cast<size_t>(std::clamp(category,0,2))];}
+// True when a copy of state.Rows taken at `revision`, holding `count` rows, is still exactly the
+// first `count` of today's Rows: every change since then only appended rows.
+inline bool AppendedSince(const State& state,uint64_t revision,size_t count){
+    return revision&&state.PrefixHead==state.RowsRevision&&revision>=state.PrefixBase&&revision<=state.RowsRevision&&count<=state.Rows.size();
+}
 inline const json& BrowseRows(){
     const auto& state=For(0);
     return state.Query.empty()&&!state.Rows.empty()?state.Rows:state.BrowsePreview;
@@ -130,7 +141,16 @@ inline void SaveCache(int category) {
         auto oldest=state.Cache.end();for(auto it=state.Cache.begin();it!=state.Cache.end();++it)if(it->first!=key&&(oldest==state.Cache.end()||it->second.LastUsed<oldest->second.LastUsed))oldest=it;
         if(oldest==state.Cache.end())break;state.Cache.erase(oldest);
     }
-    state.Cache[key]={state.Rows,state.NextCursor,state.HasMore,state.RuntimeGeneration,++state.CacheClock,state.Coverage,state.CachePreview,state.CheckingChanges};
+    // Saved after every page: when only rows were appended since this query was last saved,
+    // copy just the new rows instead of the whole list again.
+    if(const auto existing=state.Cache.find(key);existing!=state.Cache.end()&&existing->second.Rows.is_array()&&AppendedSince(state,existing->second.RowsRevision,existing->second.Rows.size())){
+        auto& entry=existing->second;
+        for(size_t i=entry.Rows.size();i<state.Rows.size();++i)entry.Rows.push_back(state.Rows[i]);
+        entry.NextCursor=state.NextCursor;entry.HasMore=state.HasMore;entry.Generation=state.RuntimeGeneration;entry.LastUsed=++state.CacheClock;
+        entry.Coverage=state.Coverage;entry.CachePreview=state.CachePreview;entry.Stale=state.CheckingChanges;entry.RowsRevision=state.RowsRevision;
+        return;
+    }
+    state.Cache[key]={state.Rows,state.NextCursor,state.HasMore,state.RuntimeGeneration,++state.CacheClock,state.Coverage,state.CachePreview,state.CheckingChanges,state.RowsRevision};
 }
 inline bool RestoreCache(int category,const std::string& query,uint64_t generation) {
     auto& state=For(category);const auto key=std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&query.empty()?std::string("@alphabetical"):query);
@@ -267,6 +287,9 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
     state.LastResponseId=requestId;
     state.AppliedRevision=revision;state.RuntimeGeneration=generation;
     const bool reset=window.value("Reset",false);const bool randomItems=category==0&&window.value("Mode",std::string{})=="Random";
+    const auto previousRevision=state.RowsRevision;
+    // Stays true while this window only appends to Rows; consumers then copy just the new rows.
+    bool appendOnly=!state.Refreshing&&!state.Provisional&&!reset;
     if(!state.Refreshing)state.RowsRevision=++RowsClock;
     state.PreparingAlphabetical=category==0&&window.contains("AlphabeticalReady")&&!window.value("AlphabeticalReady",false);
     state.PopulationStage=window.value("PopulationStage",state.PreparingAlphabetical?std::string("discovering-items"):std::string("items-ready"));
@@ -286,7 +309,7 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
         const auto key=itemKey(destination[index]);if(key.empty()){++index;continue;}
         const auto [found,inserted]=itemRows.emplace(key,index);
         if(inserted){++index;continue;}
-        destination[found->second].update(destination[index]);destination.erase(destination.begin()+index);
+        destination[found->second].update(destination[index]);destination.erase(destination.begin()+index);appendOnly=false;
     }
     if(window.contains("Rows")&&window["Rows"].is_array())for(const auto& row:window["Rows"]) {
         if(!row.is_object())continue;
@@ -295,7 +318,7 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
         if(category==0){const auto key=itemKey(current);if(!key.empty()){
             const auto [found,inserted]=itemRows.emplace(key,destination.size());
             // Source badges and newly discovered fields update one asset row; names never define identity.
-            if(!inserted){destination[found->second]=ItemName::Merge(destination[found->second],current);continue;}
+            if(!inserted){destination[found->second]=ItemName::Merge(destination[found->second],current);appendOnly=false;continue;}
         }}
         destination.push_back(std::move(current));
     }
@@ -304,6 +327,12 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
         &&(state.RefreshRows.size()>=state.RefreshRequired||!window.value("HasMore",false))){
         if(state.Rows!=state.RefreshRows){state.Rows=std::move(state.RefreshRows);state.RowsRevision=++RowsClock;}
         state.RefreshRows=json::array();state.RefreshRequired=0;state.Refreshing=false;
+    }
+    if(appendOnly&&state.RowsRevision!=previousRevision){
+        // Extend the chain, or start one at the revision these rows were appended to (never at 0,
+        // which a freshly reset State shares with unrelated earlier copies).
+        if(state.PrefixHead!=previousRevision||!previousRevision)state.PrefixBase=previousRevision?previousRevision:state.RowsRevision;
+        state.PrefixHead=state.RowsRevision;
     }
     state.NextCursor=window.value("NextCursor",std::string{});state.HasMore=window.value("HasMore",false);state.Pending=false;state.ActiveRequestId=0;state.LastError=window.value("Error",std::string{});
     const bool cacheWait=state.PreparingAlphabetical||state.PopulationStage=="checking-cache"||state.PopulationStage=="reading-catalogue";

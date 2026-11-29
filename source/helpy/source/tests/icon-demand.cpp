@@ -113,6 +113,29 @@ int Run() {
         window.Rows[0]["Name"]="Updated row";window.RowsRevision=++LazyCatalog::RowsClock;drawBay(2);
         assert(ItemGridPicker::Bay.DetailsRow["Name"]=="Updated row");
         ItemGridPicker::Bay=previousBay;LazyCatalog::For(0)=previousWindow;HelpyImGuiTheme::Current=previousTheme;LazyCatalog::NativeIcons.erase("/Game/UIFixture/Row.Row");}
+    {   // Appended matches merge into the sorted list in the order one stable sort over all rows gives.
+        using Entry=std::pair<ItemGridPicker::SortKey,size_t>;
+        const auto entry=[](const char* key,size_t index){return Entry{ItemGridPicker::SortKey{key,""},index};};
+        std::vector<Entry> merged{entry("b",0),entry("d",1)};
+        ItemGridPicker::MergeAppended(merged,std::vector<Entry>{entry("c",2),entry("a",3),entry("b",4)});
+        std::vector<size_t> order;for(const auto& entry:merged)order.push_back(entry.second);
+        assert((order==std::vector<size_t>{3,0,4,2,1}));
+        nlohmann::json catalog={{"Items",nlohmann::json::array()}};
+        const auto add=[&](const std::string& name){catalog["Items"].push_back({{"Path","/Game/Merge/"+name+"."+name},{"Name",name}});};
+        for(const auto* name:{"Fizz","Plain","Buzz"})add(name);
+        ItemGridPicker::State picker;picker.TrackedRevisions=true;picker.Query="zz";
+        ItemGridPicker::Refresh(catalog,picker,1);assert((picker.Matches==std::vector<size_t>{2,0})&&picker.IndexedRows==3&&picker.Search[0].Folded);
+        for(const auto* name:{"Jazz","Other","Azz"})add(name);
+        // An incremental refresh reads only the appended rows: this edit to an earlier row is not re-read.
+        catalog["Items"][1]["Name"]="Plainzz";
+        picker.AppendedFrom=1;picker.AppendedRevision=2;ItemGridPicker::Refresh(catalog,picker,2);
+        assert((picker.Matches==std::vector<size_t>{5,2,0,3})&&picker.CatalogRevision==2&&picker.IndexedRows==6&&picker.Search.size()==6);
+        ItemGridPicker::State full;full.Query="zz";ItemGridPicker::Rebuild(catalog,full,2);
+        assert((full.Matches==std::vector<size_t>{5,2,0,3,1}));
+        // Without an append report, or after a filter change, it rebuilds from every row.
+        ItemGridPicker::Refresh(catalog,picker,3);assert(picker.Matches==full.Matches);
+        picker.Query="fi";picker.AppendedFrom=3;picker.AppendedRevision=4;ItemGridPicker::Refresh(catalog,picker,4);assert((picker.Matches==std::vector<size_t>{0}));
+    }
     {
         const auto savedBay=ItemGridPicker::Bay;
         auto& window=LazyCatalog::For(0);
@@ -337,10 +360,10 @@ int Run() {
     while(std::any_of(pageIcons.begin(),pageIcons.end(),[&](const auto& icon){return !state.Textures.contains(icon);})){
         assert(++pageFrames<=12);begin();for(const auto& icon:pageIcons)icons::Queue(icon,true);
         const auto before=state.Textures.size();icons::Update();assert(state.Textures.size()<=before+icons::detail::MaxDiskBatch);end();
-        if(state.DiskWorker.valid())assert(state.DiskWorker.wait_for(std::chrono::seconds(5))==std::future_status::ready);
+        assert(icons::detail::WaitDiskIdle(std::chrono::seconds(5)));
     }
     std::cout<<"Cached page: 40 pictures in "<<pageFrames<<" UI frames / "<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-pageStarted).count()<<" ms; native submissions="<<submissions-requestsBeforeDiskHit<<".\n";
-    begin();for(const auto& icon:pageIcons)icons::Queue(icon,true);icons::Update();assert(!state.DiskWorker.valid()&&state.DiskQueue.empty());
+    begin();for(const auto& icon:pageIcons)icons::Queue(icon,true);icons::Update();assert(state.DiskActive.empty()&&state.DiskQueue.empty());
     icons::Update();assert(submissions==requestsBeforeDiskHit&&state.Pending.empty()&&state.Queued.empty());
     const std::string provisionalMissing="/Game/Art/Test/T_ProvisionalMiss.T_ProvisionalMiss";
     icons::Queue(provisionalMissing,true);state.NextSubmit={};icons::Update();
@@ -374,7 +397,7 @@ int Run() {
     assert(!icons::detail::Install("/Game/Art/Test/T_Wrong.T_Wrong",file));
     state.NextSubmit={};icons::Queue("/NotRegistered/Art/T_Stale.T_Stale",true);icons::Update();
     assert(submissions==requestsAfterSourceChecks&&state.Pending.empty()&&state.Failed.empty());
-    icons::Queue("/Game/Art/Test/T_NotCached.T_NotCached",true);icons::Update();until([&]{return !state.DiskWorker.valid()&&state.DiskQueue.empty();});
+    icons::Queue("/Game/Art/Test/T_NotCached.T_NotCached",true);icons::Update();until([&]{return state.DiskActive.empty()&&state.DiskQueue.empty()&&state.DiskReady.empty();});
     assert(submissions==requestsAfterSourceChecks&&state.Pending.empty()&&state.Queued.empty()&&state.Failed.empty());
     end();
     unsigned accountingResets=0;icons::RemoteResetAccounting=[&]{++accountingResets;};
@@ -399,8 +422,9 @@ int Run() {
             ImGui::CreateContext();ImGui::GetIO().IniFilename=nullptr;
             auto* texture=IM_NEW(ImTextureData)();texture->Create(ImTextureFormat_RGBA32,16,16);texture->RefCount=1;texture->SetStatus(ImTextureStatus_OK);
             texture->BackendUserData=&allocations;ImGui::RegisterUserTexture(texture);state.Textures["fixture"]=texture;state.Failed.insert("old miss");state.WantedFrame["old row"]=1;
-            state.DiskWorker=std::async(std::launch::async,[]{std::vector<icons::detail::DiskRead> result(1);result[0].Pixels.resize(1024*1024);return result;});
-            icons::Shutdown();assert(!state.DiskWorker.valid()&&state.Textures.empty());
+            // A read left with the persistent reader thread: Shutdown stops and joins it and drops the request.
+            {icons::detail::DiskBatch read;read.Reads.push_back({"in-flight","",{},state.DiskEpoch});state.DiskActive.insert("in-flight");assert(icons::detail::SubmitRead(read));}
+            icons::Shutdown();assert(state.DiskActive.empty()&&!icons::detail::Reader().Worker.joinable()&&icons::detail::Reader().Jobs.empty()&&icons::detail::Reader().Done.empty()&&state.Textures.empty());
             icons::ReleaseTextures();assert(state.RetiredTextures.size()==1); // GPU ownership must be released first.
             texture->BackendUserData=nullptr;texture->SetStatus(ImTextureStatus_Destroyed);
             icons::ReleaseTextures();assert(state.RetiredTextures.empty()&&state.Failed.empty()&&state.WantedFrame.empty());

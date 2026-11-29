@@ -313,5 +313,27 @@ int main(int argc,char** argv)try{namespace fs=std::filesystem;using namespace P
         PS::HelpyCacheSources::SetDisplayName("First","First mod","4");assert(!Poll(scoped));assert(Current.Versions.at("first")=="2");
         Poll(scoped);assert(Worker.valid()&&RefreshingFiles);Worker.wait();assert(Poll(scoped)&&Current.Versions.at("first")=="4");Shutdown();
     }
+    // Per-window catalogue callers share one item plan and plugin-root set until a source really changes.
+    {
+        using Index=PS::HelpyCacheSources::Plan::AssetOwnerMap;
+        const auto first=SharedItemPlan();assert(first==SharedItemPlan());
+        {const auto copy=ItemPlan();assert(first->Owners==copy.Owners&&first->Revision==copy.Revision&&first->ContainerAssets==copy.ContainerAssets);}
+        PS::HelpyCacheSources::SetSeries("First","Shared plan probe");
+        const auto registered=SharedItemPlan();assert(registered!=first&&registered->Series==ItemPlan().Series&&registered==SharedItemPlan());
+        auto replaced=Current;replaced.Owners["game"].insert("shared-plan-owner");
+        replaced.ContainerAssets=std::make_shared<Index>(Index{{"/game/shared",{"mods/shared"}}});
+        Current=std::move(replaced);++PlanGeneration; // What Poll/AcceptRemote do on every assignment.
+        const auto assigned=SharedItemPlan();
+        assert(assigned!=registered&&assigned->Owners.at("game").contains("shared-plan-owner")&&assigned->ContainerAssets==Current.ContainerAssets);
+        // A swapped index pointer refreshes the shared plan even without a generation bump.
+        Current.ContainerFiles=std::make_shared<Index>(Index{{"/game/shared",{"content/paks/shared.pak"}}});
+        const auto swapped=SharedItemPlan();assert(swapped!=assigned&&swapped->ContainerFiles==Current.ContainerFiles&&swapped==SharedItemPlan());
+        PS::HelpyCacheSources::SetSeries("First","");assert(SharedItemPlan()!=swapped&&!SharedItemPlan()->Series.contains("first"));
+        {std::lock_guard lock(PublishedMutex);Published["NativePlugins"]=nlohmann::json::array({"umbralsands"});++PublishedGeneration;}
+        const auto roots=SharedNativePluginRoots();assert(*roots==NativePluginRoots()&&roots->contains("umbralsands")&&roots==SharedNativePluginRoots());
+        {std::lock_guard lock(PublishedMutex);Published["NativePlugins"]=nlohmann::json::array({"umbralsands","otherplugin"});++PublishedGeneration;}
+        const auto grown=SharedNativePluginRoots();
+        assert(grown!=roots&&grown->contains("otherplugin")&&*grown==NativePluginRoots()&&roots->size()==1&&grown==SharedNativePluginRoots());
+    }
     fs::remove_all(NativePath(base));
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

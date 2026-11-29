@@ -53,6 +53,7 @@
 #include <chrono>
 #include <atomic>
 #include <sstream>
+#include <tuple>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -387,6 +388,31 @@ json Search(const std::string& query,const std::string& loader) {
     return rows;
 }
 
+namespace {
+// Reflection facts that hold for a class's lifetime, gathered once per UClass instead of for every item row.
+struct ClassFacts {WeakObjectHandle Class;std::string Ancestors24,Ancestors64,FoldedAncestors64;FProperty* Slot=nullptr;};
+const ClassFacts& FactsFor(UClass* type){
+    static std::unordered_map<UClass*,ClassFacts> byClass;
+    if(byClass.size()>4096)byClass.clear();
+    auto& entry=byClass[type];
+    if(entry.Class.Get()!=type){
+        entry=ClassFacts{};entry.Class.Assign(type);std::size_t depth=0;
+        for(UStruct* ancestor=type;ancestor&&depth++<64;ancestor=ancestor->GetSuperStruct()){
+            const auto name=" "+to_string(ancestor->GetName());entry.Ancestors64+=name;if(depth<=24)entry.Ancestors24+=name;}
+        entry.FoldedAncestors64=QuickDecorations::Fold(entry.Ancestors64);
+        entry.Slot=PropertyHelper::GetPropertyByName(type,TEXT("Slot"));
+    }
+    return entry;
+}
+UClass* MagicAmmoClass(){
+    // A native script class; only a successful lookup is kept, so a later module load is still observed.
+    static WeakObjectHandle cached;
+    if(auto* found=cached.Get())return static_cast<UClass*>(found);
+    auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.MagicAmmoData"),false);
+    if(type)cached.Assign(type);
+    return type;
+}
+}
 json NativeItemBadges(UObject* object,const std::string& tags) {
     return {{"PowerLevel",Read(object,"PowerLevel")},
         {"Masterwork",QuickDecorations::Token(tags,"masterwork")||ItemBool(object,{"bIsMasterworkItem","bIsMasterwork","IsMasterwork","bMasterwork","Masterwork"})},
@@ -396,9 +422,9 @@ json NativeItemBadges(UObject* object,const std::string& tags) {
 json NativeLoadoutFields(UObject* object){
     // Runes have their own native ItemData subtype; they are not wearable
     // equipment and need not expose EquipmentData.Slot.
-    auto* magicAmmo=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.MagicAmmoData"),false);
+    auto* magicAmmo=MagicAmmoClass();
     if(magicAmmo&&object->IsA(magicAmmo))return {{"NativeSlotVerified",true},{"NativeMagicAmmo",true}};
-    auto row=json::object();auto* field=PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("Slot"));
+    auto row=json::object();auto* field=FactsFor(object->GetClassPrivate()).Slot;
     if(!ReflectedContract::Fits(field,object->GetClassPrivate()->GetPropertiesSize())||field->GetArrayDim()!=1)return row;
     UEnum* enumeration=nullptr;int64_t value=0;
     if(auto* p=CastField<FEnumProperty>(field);p&&p->GetUnderlyingProperty()){enumeration=p->GetEnum();value=p->GetUnderlyingProperty()->GetSignedIntPropertyValue(p->ContainerPtrToValuePtr<void>(object));}
@@ -423,9 +449,7 @@ json DescribeItemWithSource(UObject* object,const ItemSource::Info* knownSource)
         provenance.is_object()&&provenance.value("Registered",false),QuickDecorations::ModPath(path),
         AssetMetadata::HasInstalledDefinition(object),false,cloneReason);
     const auto tags=ItemTags(object);
-    std::string classes;std::size_t depth=0;
-    for(UStruct* ancestor=object->GetClassPrivate();ancestor&&depth++<64;ancestor=ancestor->GetSuperStruct())classes+=" "+to_string(ancestor->GetName());
-    const auto classText=QuickDecorations::Fold(classes);
+    const auto classText=FactsFor(object->GetClassPrivate()).FoldedAncestors64;
     const bool consumable=QuickDecorations::Token(tags,"consumable")||classText.find("consumable")!=std::string::npos;
     const bool quest=QuickDecorations::Token(tags,"quest")||ItemBool(object,{"bIsQuestItem","IsQuestItem","bQuestItem"});
     // Do not infer quality from PowerLevel or a user-editable display name.
@@ -442,7 +466,7 @@ json DescribeItemWithSource(UObject* object,const ItemSource::Info* knownSource)
         {"Class",to_string(object->GetClassPrivate()->GetPathName())},
         {"Cooked",CookedAssets::VerifiedLoadedObject(object)},{"AppearanceGroup",ItemAppearanceMetadata::Group(object)}};
     row.update(NativeItemBadges(object,tags));row.update(NativeLoadoutFields(object));
-    auto source=knownSource?*knownSource:ItemSource::Describe(path,HelpySourceCache::ItemPlan(),HelpySourceCache::NativePluginRoots(),
+    auto source=knownSource?*knownSource:ItemSource::Describe(path,*HelpySourceCache::SharedItemPlan(),*HelpySourceCache::SharedNativePluginRoots(),
         runtimeClone?provenance.value("CreatingMod",std::string{}):std::string{},
         runtimeClone||declared.modded.value_or(false),!runtimeClone&&AssetMetadata::IsManaged(object),AssetMetadata::Owner(object));
     if((source.Group==ItemSource::Kind::Vanilla||source.Group==ItemSource::Kind::Expansion)&&!object->HasAnyFlags(RF_WasLoaded))source.Group=ItemSource::Kind::Unknown;
@@ -485,7 +509,7 @@ json LoadoutWindow(const std::string& slot,const std::string& query,std::size_t 
 
 namespace {
 std::string HelpyBroadItemCategory(UObject* object,const std::string& path,const std::string& name,const std::string& internal,const std::string& tags) {
-    std::string classes;std::size_t depth=0;for(UStruct* ancestor=object&&object->GetClassPrivate()?object->GetClassPrivate():nullptr;ancestor&&depth++<24;ancestor=ancestor->GetSuperStruct())classes+=" "+to_string(ancestor->GetName());
+    const auto classes=object&&object->GetClassPrivate()?FactsFor(object->GetClassPrivate()).Ancestors24:std::string{};
     const auto category=ItemCategory::Classify(path,name,internal,tags,classes);
     return category.empty()?"Misc":category;
 }
@@ -538,12 +562,27 @@ std::string PresentationName(UObject* object){
 namespace {
 LearnedItemCatalog::Store LearnedItems;
 LearnedItemCatalog::IndexRefresh LearnedIndexRefresh;
-const std::vector<std::string>& PriorityItemPaths(){
-    static uint64_t revision=0,generation=0;static std::vector<std::string> paths;
+struct PriorityItems {std::vector<std::string> Paths;std::unordered_set<std::string> Set;};
+// The lookup set is rebuilt with the list, not on every catalogue window.
+const PriorityItems& PriorityItemRoster(){
+    static uint64_t revision=0,generation=0;static PriorityItems items;
     const auto current=SpawnToolRequests::Generation.load();
-    if(revision!=AssetProvenance::Revision()||generation!=current){paths=AssetProvenance::LivePaths();revision=AssetProvenance::Revision();generation=current;}
-    return paths;
+    if(revision!=AssetProvenance::Revision()||generation!=current){
+        items.Paths=AssetProvenance::LivePaths();items.Set=std::unordered_set<std::string>(items.Paths.begin(),items.Paths.end());
+        revision=AssetProvenance::Revision();generation=current;}
+    return items;
 }
+const std::vector<std::string>& PriorityItemPaths(){return PriorityItemRoster().Paths;}
+// A json::array(values).dump() scope string, re-serialised only when one of its values changes.
+template<class... Values> class ScopeText {
+public:
+    const std::string& Get(const Values&... values){
+        if(!m_ready||m_values!=std::tie(values...)){m_values=std::tuple<Values...>(values...);m_text=json::array({json(values)...}).dump();m_ready=true;}
+        return m_text;
+    }
+private:
+    bool m_ready=false;std::tuple<Values...> m_values;std::string m_text;
+};
 const std::vector<F2Catalog::Candidate>& ContainerItemMetadata(){
     static std::string key;static std::vector<F2Catalog::Candidate> items;
     const auto& snapshot=HelpySourceCache::Current;
@@ -568,7 +607,13 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     json rows=json::array();ItemSearchExpression::Expression queryTokens;std::string categoryFilter,searchQuery=query;
     const auto sourceFilter=ItemSource::TakeFilter(searchQuery);
     const auto providerFilter=ItemSource::TakeProvider(searchQuery);
-    const auto sourcePlan=HelpySourceCache::ItemPlan();const auto nativePlugins=HelpySourceCache::NativePluginRoots();
+    // Shared immutable copies: rebuilt only when the plan or the published manifest changes, not per window.
+    const auto sharedPlan=HelpySourceCache::SharedItemPlan();const auto sharedPlugins=HelpySourceCache::SharedNativePluginRoots();
+    const auto& sourcePlan=*sharedPlan;const auto& nativePlugins=*sharedPlugins;
+    // Mounted rows cache their source decision for one plan/manifest pair. The previous pair is
+    // held, so a new pair can never reuse an old address and alias a stale epoch.
+    static std::shared_ptr<const HelpyCacheSources::Plan> epochPlan;static std::shared_ptr<const std::set<std::string>> epochPlugins;static std::uint64_t sourceEpoch=0;
+    if(epochPlan!=sharedPlan||epochPlugins!=sharedPlugins){epochPlan=sharedPlan;epochPlugins=sharedPlugins;++sourceEpoch;}
     constexpr std::string_view categoryPrefix="__helpycat:";
     if(searchQuery.starts_with(categoryPrefix)){const auto split=searchQuery.find(' ');categoryFilter=AssetTemplate::Fold(searchQuery.substr(categoryPrefix.size(),split==std::string::npos?std::string::npos:split-categoryPrefix.size()));searchQuery=split==std::string::npos?std::string{}:searchQuery.substr(split+1);}
     const auto familyFilter=ItemFamily::TakeFilter(searchQuery);
@@ -580,7 +625,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     const auto objectCount=FUObjectArray::GetNumElements();
     if(objectCount<0||objectCount>4'000'000)throw std::runtime_error("Global object roster exceeds the safe catalog bound.");
     static std::string mountedScope;static bool mountedReady=false;static std::vector<CookedAssets::Record> mountedItems;
-    struct MountedHint {std::string Name,Search;};
+    struct MountedHint {std::string Name,Search;ItemSource::Info Source;std::uint64_t SourceEpoch=0;WeakObjectHandle Object;};
     static std::vector<std::optional<MountedHint>> mountedHints;
     static std::chrono::steady_clock::time_point nextMetadataRefresh{};
     const auto now=std::chrono::steady_clock::now();
@@ -588,7 +633,8 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     // A verified content census change may reflect a newly mounted package.
     // Re-query live ItemData metadata once for that scope, not on every poll or
     // thumbnail update. This observes mounts; it does not mount/re-register them.
-    const auto metadataScope=json::array({generation,HelpySourceCache::PublishedCatalogKey(),HelpySourceCache::Current.Authoritative,HelpySourceCache::Current.Provisional}).dump();
+    static ScopeText<std::uint64_t,std::string,bool,bool> metadataScopeText;
+    const auto& metadataScope=metadataScopeText.Get(generation,HelpySourceCache::PublishedCatalogKey(),HelpySourceCache::Current.Authoritative,HelpySourceCache::Current.Provisional);
     if(mountedScope!=metadataScope||((refreshMounted||!mountedReady)&&now>=nextMetadataRefresh)) {
         nextMetadataRefresh=now+(mountedReady?std::chrono::seconds(30):std::chrono::seconds(2));
         if(mountedScope!=metadataScope){mountedScope=metadataScope;mountedReady=false;mountedItems.clear();}
@@ -629,18 +675,21 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     }
     const bool mountedFirst=!queryTokens.Empty()||!familyFilter.empty()||!providerFilter.empty();
     static const std::vector<std::string> noPriority;
-    const auto& priorityPaths=mountedFirst?noPriority:PriorityItemPaths();
-    const std::unordered_set<std::string> prioritySet(priorityPaths.begin(),priorityPaths.end());
+    static const std::unordered_set<std::string> noPrioritySet;
+    const auto* priorityRoster=mountedFirst?nullptr:&PriorityItemRoster();
+    const auto& priorityPaths=priorityRoster?priorityRoster->Paths:noPriority;
+    const auto& prioritySet=priorityRoster?priorityRoster->Set:noPrioritySet;
     static std::string indexedScope;static std::vector<WeakObjectHandle> indexedItems;
     // Each indexed item's search row, worked out on first use and kept for the scope. The scope already covers the
     // content generation, catalogue key and provenance revision, so path, names, tags, category and source hold.
-    struct LoadedHint {std::string Path,Internal,Name,Tags,Category,FoldedCategory,Search;ItemSource::Info Source;};
+    struct LoadedHint {std::string Path,Internal,Name,Tags,Category,FoldedCategory,Search;ItemSource::Info Source;WeakObjectHandle Object;};
     static std::vector<std::optional<LoadedHint>> indexedHints;
     static std::unordered_map<std::string,WeakObjectHandle> indexedPaths;
     static std::chrono::steady_clock::time_point nextLoadedRefresh{};
     const bool useClassIndex=classIndex&&FUObjectHashTables::IsAvailable();
     if(useClassIndex){
-        const auto scope=json::array({generation,HelpySourceCache::Current.CatalogKey,AssetProvenance::Revision(),mountedFirst}).dump();
+        static ScopeText<std::uint64_t,std::string,std::uint64_t,bool> indexedScopeText;
+        const auto& scope=indexedScopeText.Get(generation,HelpySourceCache::Current.CatalogKey,AssetProvenance::Revision(),mountedFirst);
         if(scope!=indexedScope||(mountedFirst&&offset==0&&now>=nextLoadedRefresh)){
             nextLoadedRefresh=now+std::chrono::seconds(2);
             TArray<UObject*> items;UECustom::UObjectGlobals::GetObjectsOfClass(itemType,items,true);
@@ -685,25 +734,36 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         if(segment==2) {
             const auto& record=mountedItems[localIndex];
             auto& cachedHint=mountedHints[localIndex];
-            if(mountedFirst){
-                if(!cachedHint){
-                    auto name=QuickDecorations::ReadableAssetName(record.path);
-                    auto searchable=AssetTemplate::Fold(record.path+" "+name);
-                    cachedHint=MountedHint{std::move(name),std::move(searchable)};
-                }
-                if(!matchesFolded(cachedHint->Search)||!ItemFamily::Matches(familyFilter,cachedHint->Name))continue;
-                if(!ItemSource::Matches(sourceFilter,ItemSource::Describe(record.path,sourcePlan,nativePlugins),providerFilter))continue;
+            // Name and search text depend only on the path; the source decision on the plan/manifest epoch.
+            if(!cachedHint){
+                auto name=QuickDecorations::ReadableAssetName(record.path);
+                auto searchable=AssetTemplate::Fold(record.path+" "+name);
+                cachedHint.emplace();cachedHint->Name=std::move(name);cachedHint->Search=std::move(searchable);
             }
-            object=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,RC::to_generic_string(record.path).c_str(),false);
+            const auto mountedSource=[&]()->const ItemSource::Info&{
+                if(cachedHint->SourceEpoch!=sourceEpoch){cachedHint->Source=ItemSource::Describe(record.path,sourcePlan,nativePlugins);cachedHint->SourceEpoch=sourceEpoch;}
+                return cachedHint->Source;
+            };
+            if(mountedFirst){
+                if(!matchesFolded(cachedHint->Search)||!ItemFamily::Matches(familyFilter,cachedHint->Name))continue;
+                if(!ItemSource::Matches(sourceFilter,mountedSource(),providerFilter))continue;
+            }
+            // A live object found earlier is reused while its weak handle still resolves and it stays usable;
+            // otherwise (never found, unloaded, destroyed) the path is looked up again, as every slice did before.
+            object=cachedHint->Object.Get();
+            if(!Usable(object)){
+                object=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,RC::to_generic_string(record.path).c_str(),false);
+                if(Usable(object))cachedHint->Object.Assign(object);else cachedHint->Object.Reset();
+            }
             if(Usable(object)){
                 const auto captured=indexedPaths.find(record.path);
                 // Loading after the class snapshot must not make an item disappear from both slices.
                 if(!mountedFirst&&(prioritySet.contains(record.path)||!useClassIndex||(captured!=indexedPaths.end()&&captured->second.Get()==object)))continue;
             }else{
-            const auto name=cachedHint?cachedHint->Name:QuickDecorations::ReadableAssetName(record.path);
+            const auto& name=cachedHint->Name;
             const auto category=HelpyBroadItemCategory(nullptr,record.path,name,{},record.type);
             if(!categoryFilter.empty()&&AssetTemplate::Fold(category)!=categoryFilter)continue;
-            const auto source=ItemSource::Describe(record.path,sourcePlan,nativePlugins);
+            const auto& source=mountedSource();
             if(!ItemSource::Matches(sourceFilter,source,providerFilter)||!ItemFamily::Matches(familyFilter,name))continue;
             auto entry=json{{"StableId",HelpyStableId(record.path)},{"Path",record.path},{"Name",name},{"Class",record.type},{"Category",category},
                 {"Cooked",true},{"Mounted",true},{"Loaded",false},{"Available",true},{"Reason","Mounted ItemData candidate; native fields and inventory compatibility are checked when loaded"}};
@@ -715,10 +775,20 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         else if(segment==1){if(useClassIndex)object=indexedItems[localIndex].Get();
             else{auto* slot=FUObjectArray::IndexToObject(static_cast<int32>(localIndex));object=slot?slot->GetUObject():nullptr;}}
         if(!Usable(object)||!object->IsA(itemType))continue;
-        const auto path=to_string(object->GetPathName());if(path.empty())continue;
+        // An indexed row's hint is keyed by the weak handle of the object it described, so a
+        // cached row needs no path rebuild; a reused slot or replaced object misses and is described again.
+        std::optional<LoadedHint>* slot=nullptr;const LoadedHint* cached=nullptr;
+        if(segment==1&&useClassIndex){
+            if(indexedHints.size()!=indexedItems.size())indexedHints.assign(indexedItems.size(),std::nullopt);
+            slot=&indexedHints[localIndex];
+            if(*slot&&(*slot)->Object.Get()==object)cached=&**slot;
+        }
+        std::string freshPath;
+        if(!cached){freshPath=to_string(object->GetPathName());if(freshPath.empty())continue;}
+        const auto& path=cached?cached->Path:freshPath;
         if(segment==1&&prioritySet.contains(path))continue;
         const auto describe=[&](LoadedHint& hint){
-            hint.Path=path;hint.Internal=CheapText(object,"InternalName");hint.Name=CachedItemName(object);hint.Tags=ItemTags(object);
+            hint.Object.Assign(object);hint.Path=path;hint.Internal=CheapText(object,"InternalName");hint.Name=CachedItemName(object);hint.Tags=ItemTags(object);
             hint.Category=HelpyBroadItemCategory(object,path,hint.Name,hint.Internal,hint.Tags);hint.FoldedCategory=AssetTemplate::Fold(hint.Category);
             hint.Search=AssetTemplate::Fold(path+" "+hint.Internal+" "+hint.Name+" "+hint.Tags+" "+hint.Category+" "+to_string(object->GetClassPrivate()->GetName()));
             const auto provenance=AssetProvenance::Lookup(object);const auto declared=AssetMetadata::Lookup(object);
@@ -728,13 +798,11 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
                 declared.modded.value_or(false)||runtimeClone,!runtimeClone&&AssetMetadata::IsManaged(object),AssetMetadata::Owner(object));
             if((hint.Source.Group==ItemSource::Kind::Vanilla||hint.Source.Group==ItemSource::Kind::Expansion)&&!object->HasAnyFlags(RF_WasLoaded))hint.Source.Group=ItemSource::Kind::Unknown;
         };
-        LoadedHint computed;const LoadedHint* hint=&computed;
-        if(segment==1&&useClassIndex){
-            if(indexedHints.size()!=indexedItems.size())indexedHints.assign(indexedItems.size(),std::nullopt);
-            auto& slot=indexedHints[localIndex];
-            if(!slot||slot->Path!=path){slot.emplace();describe(*slot);}
-            hint=&*slot;
-        }else describe(computed);
+        LoadedHint computed;const LoadedHint* hint=cached;
+        if(!hint){
+            if(slot){LoadedHint fresh;describe(fresh);*slot=std::move(fresh);hint=&**slot;}
+            else{describe(computed);hint=&computed;}
+        }
         const auto& internal=hint->Internal;const auto& name=hint->Name;const auto& tags=hint->Tags;const auto& broadCategory=hint->Category;
         if(!categoryFilter.empty()&&hint->FoldedCategory!=categoryFilter)continue;
         if(!queryTokens.Empty()&&!matchesFolded(hint->Search))continue;
@@ -838,13 +906,15 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
     // UObject counts (which change constantly while a menu is open).
     const ItemCatalogFilter::Query filter(query);
     static std::string pathScope,pathDigest;static std::vector<std::string> paths;
-    const auto rosterScope=json::array({SpawnToolRequests::Generation.load(),AssetProvenance::Revision(),HelpySourceCache::Current.CatalogKey,HelpySourceCache::Current.Provisional}).dump();
+    static ScopeText<std::uint64_t,std::uint64_t,std::string,bool> rosterScopeText;
+    const auto& rosterScope=rosterScopeText.Get(SpawnToolRequests::Generation.load(),AssetProvenance::Revision(),HelpySourceCache::Current.CatalogKey,HelpySourceCache::Current.Provisional);
     if(pathScope!=rosterScope){paths=PriorityItemPaths();for(const auto& candidate:ContainerItemMetadata())paths.push_back(candidate.path);
         std::sort(paths.begin(),paths.end());paths.erase(std::unique(paths.begin(),paths.end()),paths.end());pathDigest=CacheBundleIO::Hash(json(paths).dump());pathScope=rosterScope;}
     const auto published=HelpySourceCache::ForClient();
-    const auto pageProviders=HelpySourceCache::NativePluginRoots();
+    const auto sharedProviders=HelpySourceCache::SharedNativePluginRoots();const auto& pageProviders=*sharedProviders;
     const auto fingerprint=fieldSet=="BasicRow"?published.value("CatalogKey",std::string{}):HelpySourceCache::PublishedFingerprint();
-    const auto scope=json::array({SpawnToolRequests::Generation.load(),fingerprint,pathDigest,fieldSet,policy.CacheFirst}).dump();
+    static ScopeText<std::uint64_t,std::string,std::string,std::string,bool> windowScopeText;
+    const auto scope=windowScopeText.Get(SpawnToolRequests::Generation.load(),fingerprint,pathDigest,fieldSet,policy.CacheFirst);
     static FocusedItemQuery::Misses cacheMisses;
     wchar_t localeName[LOCALE_NAME_MAX_LENGTH]{};GetUserDefaultLocaleName(localeName,LOCALE_NAME_MAX_LENGTH);
     const auto language=to_string(RC::StringType(localeName));
@@ -857,10 +927,10 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
     }
     const auto awaitingBundle=[&](){return json{{"Rows",json::array()},{"HasMore",true},{"NextCursor",cursor},{"AlphabeticalReady",false},{"PopulationStage","filtering-cache"},{"Coverage","Searching imported references on a file worker; existing results remain visible"}};};
     const auto decorateSaved=[](json page){
-        const auto plan=HelpySourceCache::ItemPlan();const auto nativePlugins=HelpySourceCache::NativePluginRoots();
+        const auto plan=HelpySourceCache::SharedItemPlan();const auto nativePlugins=HelpySourceCache::SharedNativePluginRoots();
         for(auto& row:page["Rows"]){
             if(!row.is_object()||row.value("RuntimeClone",false))continue;
-            const auto source=ItemSource::Reattribute(row,plan,nativePlugins);
+            const auto source=ItemSource::Reattribute(row,*plan,*nativePlugins);
             row.update(ItemSource::Fields(source));
         }return page;
     };
@@ -897,10 +967,11 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
             if(!ItemRefreshPumping&&!page->value("AlphabeticalReady",false))
                 if(auto preview=ItemPreviewPages.Preview(manifest,language,query,cursor,limit,pageProviders))return decorateSaved(std::move(*preview));
             (*page)["CheckingChanges"]=published.value("CheckingChanges",false);
-            const auto plan=HelpySourceCache::ItemPlan();const auto nativePlugins=HelpySourceCache::NativePluginRoots();
+            // Shared immutable copies; the captured pointers keep them alive for a deferred repair.
+            const auto plan=HelpySourceCache::SharedItemPlan();const auto nativePlugins=HelpySourceCache::SharedNativePluginRoots();
             const auto repair=[plan,nativePlugins](json& row){
                 if(!row.is_object()||row.value("RuntimeClone",false))return false;
-                const auto info=ItemSource::Reattribute(row,plan,nativePlugins);
+                const auto info=ItemSource::Reattribute(row,*plan,*nativePlugins);
                 const auto fields=ItemSource::Fields(info);bool changed=false;
                 for(const auto& [key,value]:fields.items())if(!row.contains(key)||row[key]!=value){row[key]=value;changed=true;}return changed;
             };

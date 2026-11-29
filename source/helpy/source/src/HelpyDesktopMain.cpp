@@ -52,12 +52,25 @@ void Notify(const char* service,const Json& value){
 }
 void Connection(uint32_t pid){if(pid==ConnectedPid)return;ConnectedPid=pid;Notify("helpy.desktop.connection",{{"Pid",pid}});Log(RS_LOG_INFO,"RuneSchema.Helpy",pid?("Attached to game PID "+std::to_string(pid)).c_str():"Game disconnected; cached browsing remains available.");}
 std::atomic<HANDLE> ActivateEvent{nullptr};
+// Open requests (plugin routes, second launches) stay queued until Helpy's window exists: plugins load and run
+// OnUiInit before it is created. The route waits in HelpyPluginNavigation; this flag waits for the window.
+std::atomic<bool> OpenQueued=false;
+void QueueOpen(){OpenQueued=true;if(const auto activate=ActivateEvent.load())SetEvent(activate);}
+HWND HelpyWindow(){
+    HWND found{};EnumWindows([](HWND window,LPARAM out){DWORD pid=0;GetWindowThreadProcessId(window,&pid);wchar_t name[128]{};GetClassNameW(window,name,128);
+        if(pid==GetCurrentProcessId()&&std::wstring_view(name)==L"RuneSchema.Helpy.Window"){*reinterpret_cast<HWND*>(out)=window;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+// Opens the same way as the tray's Open: in the game's HUD when attached, otherwise Helpy's window.
+void DeliverQueuedOpen(){
+    if(!OpenQueued.load())return;
+    if(const auto window=HelpyWindow();window&&PostMessageW(window,WM_COMMAND,PS::HelpyTrayIcon::Open,0))OpenQueued=false;
+}
 // Owned plugin events go only to the owner's "<Id>.events" service; Open selects only its own route.
 void DeliverPluginEvent(const Json& event){
     if(!PS::PluginEvents::Deliverable(event))return;
     const auto owner=event["Owner"].get<std::string>();
-    if(event.contains("Open")&&PS::HelpyPluginNavigation::RequestOpen(owner,event["Open"].get<std::string>())==RS_PLUGIN_OK)
-        if(const auto activate=ActivateEvent.load())SetEvent(activate);
+    if(event.contains("Open")&&PS::HelpyPluginNavigation::RequestOpen(owner,event["Open"].get<std::string>())==RS_PLUGIN_OK)QueueOpen();
     Service target;{std::lock_guard lock(ServicesMutex);const auto found=Services.find(PS::PluginEvents::EventsService(owner));if(found==Services.end()||found->second.Owner!=owner)return;target=found->second;}
     auto forward=event;forward.erase("Kind");const auto text=forward.dump();uint32_t ignored=0;
     try{target.Callback(target.Context,text.c_str(),nullptr,0,&ignored);}catch(...){}
@@ -114,7 +127,7 @@ int32_t RS_PLUGIN_CALL Call(const char* caller,const char* service,const char* i
             if(!request.is_object()||!request.contains("Route")||!request["Route"].is_string())return RS_PLUGIN_INVALID_ARGUMENT;
             const auto opened=PS::HelpyPluginNavigation::RequestOpen(caller,request["Route"].get<std::string>());
             if(opened!=RS_PLUGIN_OK)return opened;
-            if(const auto activate=ActivateEvent.load())SetEvent(activate);
+            QueueOpen();
             return Reply({{"Opened",true}},response,capacity,size);
         }
         if(std::string_view(service)!="runeschema.tools"){
@@ -273,8 +286,9 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             game.Observe(Bridge.Pid.load());
             if(game.Exited()&&PS::HelpySettings::ExitWhenGameCloses()){Log(RS_LOG_INFO,"RuneSchema.Helpy","Attached game process ended; exiting Helpy by preference.");requestQuit();}
             const HANDLE wake[]{activate,game.WaitHandle()};
-            if(WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250)==WAIT_OBJECT_0)EnumWindows([](HWND window,LPARAM){DWORD pid=0;GetWindowThreadProcessId(window,&pid);wchar_t name[128]{};GetClassNameW(window,name,128);if(pid==GetCurrentProcessId()&&std::wstring_view(name)==L"RuneSchema.Helpy.Window")PostMessageW(window,WM_COMMAND,PS::HelpyTrayIcon::Open,0);return TRUE;},0);
-            // Opens the same way as the tray's Open: in the game's HUD when attached, otherwise Helpy's window.
+            if(WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250)==WAIT_OBJECT_0)OpenQueued=true;
+            // A request made before the window existed (or while it was being created) is retried every pass.
+            DeliverQueuedOpen();
         }
         worker.request_stop();worker.join();shutdown(instance);instance=nullptr;FrontendPlugins.Shutdown();Bridge.Disconnect();module=nullptr;ActivateEvent.store(nullptr);CloseHandle(activate);CloseHandle(singleton);return 0;
     }catch(const std::exception& error){

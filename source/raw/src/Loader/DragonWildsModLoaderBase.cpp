@@ -47,6 +47,9 @@ namespace DragonWilds {
 
     bool DragonWildsModLoaderBase::Load(const fs::path& modPath, const RC::StringType& modName, const EEngineLifecyclePhase& engineLifecyclePhase)
     {
+        // OnLoad would return at once; skip the per-mod folder discovery too.
+        // An uninitialized loader keeps the checks below, which decide PARTIAL.
+        if (HasInitialized() && !WantsPhase(engineLifecyclePhase)) return true;
         fs::path loaderPath;
         try {
             const auto resolved=PS::ModFolderLayout::ResolveLoaderDirectory(modPath,m_modFolderType);
@@ -179,6 +182,8 @@ namespace DragonWilds {
     }
 
     void DragonWildsModLoaderBase::OnSetup() {}
+
+    bool DragonWildsModLoaderBase::WantsPhase(const EEngineLifecyclePhase&) const { return true; }
 
     void DragonWildsModLoaderBase::OnLoad(const std::filesystem::path& loaderPath, const RC::StringType& modName, const EEngineLifecyclePhase& engineLifecyclePhase) {}
 

@@ -71,9 +71,12 @@ int main(int argc,char** argv){
         Check(companion.contains("if(Owner!=route||!Session||Base!=Current.Device)Create(route);"),"A new Helpy device gets a new companion session");
         Check(companion.contains("if(Bound&&!Completed&&now-BoundAt>3000){")&&companion.contains("if(Binds>=8)throw"),"A silent companion is bound again, a bounded number of times");
         Check(companion.contains("--helpy-host \"+std::to_wstring(GetCurrentProcessId())"),"Helpy tells the companion its process for open requests");
+        Check(companion.contains("L\" --helpy-session \"+std::to_wstring(GetCurrentProcessId())+L\".\"+std::wstring(Nonce.begin(),Nonce.end())"),"Helpy names its session on the companion command line");
+        Check(companion.contains("if(const DWORD pid=Launch?GetProcessId(Launch):0)")&&companion.contains("const auto window=FindCompanion(app);")&&companion.contains("return FindWindowW(app.WindowClass,app.WindowTitle);"),"A companion Helpy launched is bound by its process; class + title only otherwise");
         const auto desktop=Read(root/"helpy/source/src/HelpyDesktopMain.cpp");
         Check(desktop.contains("std::string_view(service)==PS::HelpyPluginNavigation::OpenService")&&desktop.contains("PS::HelpyPluginNavigation::RequestOpen(caller,request[\"Route\"].get<std::string>())")
             &&desktop.contains("||std::string_view(name)==PS::HelpyPluginNavigation::OpenService)return RS_PLUGIN_DUPLICATE;"),"helpy.open opens only the caller's own route and can't be registered by a plugin");
+        Check(desktop.contains("if(opened!=RS_PLUGIN_OK)return opened;")&&desktop.contains("QueueOpen();")&&desktop.contains("==WAIT_OBJECT_0)OpenQueued=true;")&&desktop.contains("DeliverQueuedOpen();"),"Open requests made before Helpy's window exists wait for it");
         std::cout<<"Helpy web pane contract passed: modes, capture, drag follow, top navigation, browser lifecycle, companion opacity and hosting.\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}
 }

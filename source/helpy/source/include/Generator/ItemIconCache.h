@@ -10,6 +10,7 @@
 #include "Runtime/HostServices.h"
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -18,7 +19,9 @@
 #include <fstream>
 #include <future>
 #include <format>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -33,7 +36,9 @@ inline void ConfigureRemote(std::function<bool(const std::string&)> submit,std::
 inline void ClearRemote();
 namespace detail {
     constexpr std::size_t MaxActiveRemote=4;
-    constexpr std::size_t MaxDiskBatch=8;
+    constexpr std::size_t MaxDiskBatch=8;      // cached pictures uploaded per UI frame
+    constexpr std::size_t MaxDiskReadBatch=32; // files per disk reader job
+    constexpr double DiskWantedSeconds=0.5;    // a disk read stays wanted this long after its icon was last drawn
     constexpr std::size_t MaxQueued=32;
     constexpr std::size_t MaxResidentTextures=256;
     constexpr int ProtectRecentFrames=8;
@@ -50,12 +55,25 @@ namespace detail {
         std::uint64_t Generation=0;
         int CacheMode=-1;
         std::chrono::steady_clock::time_point NextSubmit{};
-        PS::ProcessExitFuture<std::vector<DiskRead>> DiskWorker;
         std::deque<DiskRead> DiskQueue,DiskReady;
+        // DiskActive: handed to the reader thread, result not yet collected.
         std::unordered_set<std::string> DiskQueued,DiskActive;
         uint64_t DiskEpoch=0;
+        // (frame, ImGui time) of recent frames, to keep disk reads wanted for DiskWantedSeconds.
+        std::deque<std::pair<int,double>> FrameTimes;
     };
     inline CacheState& State(){static auto* state=new CacheState();return *state;}
+    // One persistent reader thread for cached .rsicon files. It never touches ImGui or CacheState;
+    // the UI thread hands it batches and collects results under Mutex. Started on first use and
+    // stopped by ClearRemote/Shutdown/CleanDiskCache (restarted lazily afterwards).
+    struct DiskBatch {std::vector<DiskRead> Reads;std::filesystem::path Cache;bool Persistent=false;};
+    struct DiskReader {
+        std::mutex Mutex;std::condition_variable Wake;
+        std::deque<DiskBatch> Jobs;std::vector<DiskRead> Done;
+        std::thread Worker;bool Stop=false,Busy=false;
+        std::unordered_set<std::string> Touched; // reader thread only: files whose LRU stamp was refreshed this session
+    };
+    inline DiskReader& Reader(){static auto* reader=new DiskReader();return *reader;}
     inline bool BackendSupportsTextures(){return ImGui::GetCurrentContext()!=nullptr;}
     inline std::uint64_t HashPath(const std::string& value){std::uint64_t hash=1469598103934665603ull;for(unsigned char byte:value){hash^=byte;hash*=1099511628211ull;}return hash;}
     inline std::filesystem::path DiskFile(const std::string& iconPath){const bool liveOnly=HelpyRuntimePreferences::IconCacheLimitMB.load()==0;
@@ -97,12 +115,15 @@ namespace detail {
             if(last<oldest){oldest=last;victim=it;}
         }
         if(victim==state.Textures.end()) {
-            HelpyIconTrace::Event("gpu-evict-skip",incoming,"reason='all-recent-or-pending' resident="+std::to_string(state.Textures.size()));return false;
+            if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("gpu-evict-skip",incoming,"reason='all-recent-or-pending' resident="+std::to_string(state.Textures.size()));return false;
         }
         const auto key=victim->first;auto* texture=victim->second;state.Textures.erase(victim);state.TextureSourceKeys.erase(key);state.ReadyTraced.erase(key);state.DiskChecked.erase(key);
         if(texture){texture->SetStatus(ImTextureStatus_WantDestroy);state.RetiredTextures.push_back(texture);}
-        HelpyIconTrace::Event("gpu-evict",key,"for='"+incoming+"' resident="+std::to_string(state.Textures.size()));
-        HelpyIconTrace::Event("gpu-count",incoming,"resident="+std::to_string(state.Textures.size())+" retired="+std::to_string(state.RetiredTextures.size()));return true;
+        if(HelpyIconTrace::Enabled()){
+            HelpyIconTrace::Event("gpu-evict",key,"for='"+incoming+"' resident="+std::to_string(state.Textures.size()));
+            HelpyIconTrace::Event("gpu-count",incoming,"resident="+std::to_string(state.Textures.size())+" retired="+std::to_string(state.RetiredTextures.size()));
+        }
+        return true;
     }
     inline bool InstallPixels(DiskRead& result) {
         const auto& iconPath=result.Icon;const auto& file=result.File;
@@ -110,15 +131,18 @@ namespace detail {
         const auto expected=DiskFile(iconPath);if(!result.Presentation&&(expected.empty()||file.lexically_normal()!=expected.lexically_normal()))return false;
         if(!result.Valid||result.Epoch!=state.DiskEpoch||(!result.Presentation&&result.Source!=HelpySourceCache::Fingerprint(iconPath)))return false;
         ReapRetired(state);
-        if(state.Textures.size()>=MaxResidentTextures&&!EvictOne(state,iconPath)){HelpyIconTrace::Event("ui-install-fail",iconPath,"reason='resident-busy'");return false;}
+        if(state.Textures.size()>=MaxResidentTextures&&!EvictOne(state,iconPath)){if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("ui-install-fail",iconPath,"reason='resident-busy'");return false;}
         const auto width=result.Width,height=result.Height;const auto& pixels=result.Pixels;
-        if(!BackendSupportsTextures()){HelpyIconTrace::Event("ui-install-fail",iconPath,"reason='no-imgui-context'");return false;}
+        if(!BackendSupportsTextures()){if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("ui-install-fail",iconPath,"reason='no-imgui-context'");return false;}
         auto* texture=IM_NEW(ImTextureData)();texture->Create(ImTextureFormat_RGBA32,width,height);std::memcpy(texture->GetPixels(),pixels.data(),pixels.size());
         texture->UseColors=true;texture->RefCount=1;texture->SetStatus(ImTextureStatus_WantCreate);ImGui::RegisterUserTexture(texture);state.Textures.emplace(iconPath,texture);
         state.TextureSourceKeys[iconPath]=result.Presentation?"presentation":HelpySourceCache::Fingerprint(iconPath);
         state.RequestSourceKeys.erase(iconPath);
-        HelpyIconTrace::Event("ui-install",iconPath,"file='"+file.string()+"' size="+std::to_string(width)+"x"+std::to_string(height));
-        HelpyIconTrace::Event("gpu-count",iconPath,"resident="+std::to_string(state.Textures.size())+" retired="+std::to_string(state.RetiredTextures.size()));return true;
+        if(HelpyIconTrace::Enabled()){
+            HelpyIconTrace::Event("ui-install",iconPath,"file='"+file.string()+"' size="+std::to_string(width)+"x"+std::to_string(height));
+            HelpyIconTrace::Event("gpu-count",iconPath,"resident="+std::to_string(state.Textures.size())+" retired="+std::to_string(state.RetiredTextures.size()));
+        }
+        return true;
     }
     inline bool Install(const std::string& iconPath,const std::filesystem::path& file) {
         auto& state=State();const auto expected=DiskFile(iconPath);
@@ -133,11 +157,85 @@ namespace detail {
         if(!state.DiskChecked.contains(iconPath))Install(iconPath,DiskFile(iconPath));
         return false;
     }
-    inline void PollDisk(CacheState& state){
-        if(state.DiskWorker.valid()&&state.DiskWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
-            auto results=state.DiskWorker.get();state.DiskActive.clear();
-            for(auto& result:results)state.DiskReady.push_back(std::move(result));
+    // Runs on the reader thread (or inline if it could not start). No ImGui, no CacheState.
+    inline void ReadBatch(DiskReader& reader,DiskBatch& batch){
+        for(auto& result:batch.Reads){
+            try{if(!result.File.empty()){HelpyIconPack::Safe(result.File);result.Valid=ReadThumbnail(result.File,result.Width,result.Height,result.Pixels);}
+                if(result.Valid){HelpyIconPack::Index(result.File,result.Icon);
+                    // The LRU stamp only needs refreshing once per file per session, not on every read.
+                    if(reader.Touched.size()>65536)reader.Touched.clear();
+                    if(reader.Touched.insert(result.File.string()).second){std::error_code ec;std::filesystem::last_write_time(result.File,std::filesystem::file_time_type::clock::now(),ec);}
+                }
+                else if(batch.Persistent){const auto file=HelpyPresentationCache::IconFile(batch.Cache,result.Icon);if(!file.empty()){
+                    const auto bytes=HelpyIconPack::Read(file,16+256*256*4);HelpyIconPack::Pixels(bytes);
+                    if(HelpyIconPack::Hash(bytes)!=file.stem().string())throw std::runtime_error("[RS-CACHE-004] Cached picture checksum mismatch.");
+                    result.File=file;result.Presentation=true;result.Valid=ReadThumbnail(file,result.Width,result.Height,result.Pixels);
+                }}
+            }catch(...){result.Valid=false;}
         }
+    }
+    inline void ReaderLoop(DiskReader& reader){
+        std::unique_lock lock(reader.Mutex);
+        for(;;){
+            reader.Wake.wait(lock,[&]{return reader.Stop||!reader.Jobs.empty();});
+            if(reader.Stop)return;
+            auto batch=std::move(reader.Jobs.front());reader.Jobs.pop_front();reader.Busy=true;
+            lock.unlock();ReadBatch(reader,batch);lock.lock();
+            reader.Busy=false;
+            if(!reader.Stop)for(auto& result:batch.Reads)reader.Done.push_back(std::move(result));
+            reader.Wake.notify_all();
+        }
+    }
+    // Queue a batch for the reader (moved from only on success), starting it on first use.
+    // False when no thread could start.
+    inline bool SubmitRead(DiskBatch& batch){
+        auto& reader=Reader();
+        {std::lock_guard lock(reader.Mutex);
+            if(!reader.Worker.joinable()){
+                reader.Stop=false;
+                try{reader.Worker=std::thread([&reader]{ReaderLoop(reader);});}catch(...){return false;}
+            }
+            reader.Jobs.push_back(std::move(batch));
+        }
+        reader.Wake.notify_all();return true;
+    }
+    // Drop reads not yet started; reads in progress come back stale and are discarded by epoch.
+    inline void ResetDisk(CacheState& state){
+        ++state.DiskEpoch;state.DiskQueue.clear();state.DiskQueued.clear();state.DiskReady.clear();
+        auto& reader=Reader();if(ProcessExitInProgress.load())return;
+        std::lock_guard lock(reader.Mutex);
+        for(const auto& job:reader.Jobs)for(const auto& read:job.Reads)state.DiskActive.erase(read.Icon);
+        for(const auto& read:reader.Done)state.DiskActive.erase(read.Icon);
+        reader.Jobs.clear();reader.Done.clear();
+    }
+    // Stop and join the reader (it restarts lazily). During process exit Windows has already
+    // stopped worker threads, so never wait or lock then.
+    inline void StopReader(CacheState& state){
+        auto& reader=Reader();
+        if(ProcessExitInProgress.load()){if(reader.Worker.joinable())reader.Worker.detach();state.DiskActive.clear();return;}
+        {std::lock_guard lock(reader.Mutex);reader.Stop=true;reader.Jobs.clear();reader.Done.clear();}
+        reader.Wake.notify_all();
+        if(reader.Worker.joinable()){if(reader.Worker.get_id()==std::this_thread::get_id())reader.Worker.detach();else reader.Worker.join();}
+        {std::lock_guard lock(reader.Mutex);reader.Stop=false;reader.Busy=false;}
+        state.DiskActive.clear();
+    }
+    // Test and shutdown helper: wait until every submitted batch has been read.
+    inline bool WaitDiskIdle(std::chrono::milliseconds timeout){
+        auto& reader=Reader();std::unique_lock lock(reader.Mutex);
+        return reader.Wake.wait_for(lock,timeout,[&]{return reader.Jobs.empty()&&!reader.Busy;});
+    }
+    inline void PollDisk(CacheState& state){
+        {auto& reader=Reader();std::lock_guard lock(reader.Mutex);
+            for(auto& result:reader.Done){state.DiskActive.erase(result.Icon);state.DiskReady.push_back(std::move(result));}
+            reader.Done.clear();}
+        // Remember recent frame times so a read stays wanted for DiskWantedSeconds, not one frame.
+        const bool context=ImGui::GetCurrentContext()!=nullptr;const int frame=context?ImGui::GetFrameCount():0;
+        if(context){const double now=ImGui::GetTime();
+            if(!state.FrameTimes.empty()&&(state.FrameTimes.back().first>frame||state.FrameTimes.back().second>now))state.FrameTimes.clear(); // new ImGui context
+            if(state.FrameTimes.empty()||state.FrameTimes.back().first!=frame)state.FrameTimes.emplace_back(frame,now);
+            while(state.FrameTimes.size()>1&&(now-state.FrameTimes.front().second>DiskWantedSeconds||state.FrameTimes.size()>4096))state.FrameTimes.pop_front();
+        }
+        const int recentFrame=context?std::min(frame-1,state.FrameTimes.front().first):0;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
         for(size_t uploaded=0;uploaded<MaxDiskBatch&&!state.DiskReady.empty();++uploaded){
             auto result=std::move(state.DiskReady.front());state.DiskReady.pop_front();
@@ -148,28 +246,21 @@ namespace detail {
             }
             if(std::chrono::steady_clock::now()>=deadline)break;
         }
-        if(state.DiskWorker.valid()||!state.DiskReady.empty())return;
-        std::vector<DiskRead> batch;
-        while(batch.size()<MaxDiskBatch&&!state.DiskQueue.empty()){
+        // Keep the reader fed while earlier results upload; bound what waits in memory.
+        if(state.DiskQueue.empty()||state.DiskActive.size()>=2*MaxDiskReadBatch||state.DiskReady.size()>=2*MaxDiskReadBatch)return;
+        DiskBatch batch;
+        while(batch.Reads.size()<MaxDiskReadBatch&&!state.DiskQueue.empty()){
             auto request=std::move(state.DiskQueue.front());state.DiskQueue.pop_front();state.DiskQueued.erase(request.Icon);
             const auto wanted=state.WantedFrame.find(request.Icon);
-            if(request.Epoch!=state.DiskEpoch||wanted==state.WantedFrame.end()||ImGui::GetFrameCount()-wanted->second>1)continue;
-            state.DiskActive.insert(request.Icon);batch.push_back(std::move(request));
+            if(request.Epoch!=state.DiskEpoch||(context&&(wanted==state.WantedFrame.end()||wanted->second<recentFrame)))continue;
+            state.DiskActive.insert(request.Icon);batch.Reads.push_back(std::move(request));
         }
-        if(!batch.empty()){
-            const auto cache=HelpySourceCache::Directory(false);const bool persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
-            state.DiskWorker=std::async(std::launch::async,[batch=std::move(batch),cache,persistent]()mutable{
-                for(auto& result:batch){
-                try{if(!result.File.empty()){HelpyIconPack::Safe(result.File);result.Valid=ReadThumbnail(result.File,result.Width,result.Height,result.Pixels);}
-                    if(result.Valid){HelpyIconPack::Index(result.File,result.Icon);std::error_code ec;std::filesystem::last_write_time(result.File,std::filesystem::file_time_type::clock::now(),ec);}
-                    else if(persistent){const auto file=HelpyPresentationCache::IconFile(cache,result.Icon);if(!file.empty()){
-                        const auto bytes=HelpyIconPack::Read(file,16+256*256*4);HelpyIconPack::Pixels(bytes);
-                        if(HelpyIconPack::Hash(bytes)!=file.stem().string())throw std::runtime_error("[RS-CACHE-004] Cached picture checksum mismatch.");
-                        result.File=file;result.Presentation=true;result.Valid=ReadThumbnail(file,result.Width,result.Height,result.Pixels);
-                    }}
-                }catch(...){result.Valid=false;}}
-                return batch;
-            });
+        if(batch.Reads.empty())return;
+        batch.Cache=HelpySourceCache::Directory(false);batch.Persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
+        if(!SubmitRead(batch)){
+            // No reader thread available: read inline so cached pictures still appear.
+            ReadBatch(Reader(),batch);
+            for(auto& result:batch.Reads){state.DiskActive.erase(result.Icon);state.DiskReady.push_back(std::move(result));}
         }
     }
     inline void DropStaleQueued(CacheState& state) {
@@ -195,18 +286,18 @@ namespace detail {
         if(status=="Ready") {
             if(result.contains("SourceKey")&&result.value("SourceKey",std::string{})!=HelpySourceCache::Fingerprint(icon)){state.Pending.erase(icon);if(state.Queued.insert(icon).second)state.High.push_back(icon);state.NextSubmit=std::chrono::steady_clock::now()+std::chrono::milliseconds(500);return;}
             state.Pending.erase(icon);state.Attempts.erase(icon);state.RetryAt.erase(icon);const auto file=result.value("File",std::string{});
-            HelpyIconTrace::Event("plugin-result",icon,"status='Ready' file='"+file+"' cacheHit="+(result.value("CacheHit",false)?std::string("true"):std::string("false")));
+            if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("plugin-result",icon,"status='Ready' file='"+file+"' cacheHit="+(result.value("CacheHit",false)?std::string("true"):std::string("false")));
             state.DiskChecked.erase(icon);if(file.empty()||!Install(icon,std::filesystem::path(file)))state.Failed.insert(icon);
         }
         else if(status=="Error") {
             state.Pending.erase(icon);const int attempt=++state.Attempts[icon];const auto error=result.value("Error",std::string{});
             const bool blank=error.find("blank item icon")!=std::string::npos||error.find("blank-payload")!=std::string::npos;
             const int maxAttempts=blank?3:3;
-            HelpyIconTrace::Event("plugin-result-error",icon,"attempt="+std::to_string(attempt)+" error='"+error+"'");
+            if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("plugin-result-error",icon,"attempt="+std::to_string(attempt)+" error='"+error+"'");
             if(attempt>=maxAttempts){state.Failed.insert(icon);}
             else {
                 const int delayMs=blank?(60*attempt*attempt):(90*attempt);
-                if(blank)HelpyIconTrace::Event("defer-warm",icon,"attempt="+std::to_string(attempt)+" delayMs="+std::to_string(delayMs));
+                if(blank&&HelpyIconTrace::Enabled())HelpyIconTrace::Event("defer-warm",icon,"attempt="+std::to_string(attempt)+" delayMs="+std::to_string(delayMs));
                 state.Queued.insert(icon);state.High.push_back(icon);state.NextSubmit=std::chrono::steady_clock::now()+std::chrono::milliseconds(delayMs);
             }
         }
@@ -215,7 +306,7 @@ namespace detail {
 
 inline void InvalidateIcons(const std::vector<std::string>& icons){
     auto& state=detail::State();
-    ++state.DiskEpoch;state.DiskQueue.clear();state.DiskQueued.clear();state.DiskReady.clear();
+    detail::ResetDisk(state);
     for(const auto& icon:icons){
         const auto found=state.Textures.find(icon);
         if(found!=state.Textures.end()){
@@ -228,7 +319,7 @@ inline void InvalidateIcons(const std::vector<std::string>& icons){
 }
 inline void InvalidateSource(bool preserveUnchanged=false){
     auto& state=detail::State();
-    ++state.DiskEpoch;state.DiskQueue.clear();state.DiskQueued.clear();state.DiskReady.clear();
+    detail::ResetDisk(state);
     for(auto it=state.Textures.begin();it!=state.Textures.end();){
         const auto fingerprint=HelpySourceCache::Fingerprint(it->first);
         const auto saved=state.TextureSourceKeys.find(it->first);
@@ -259,14 +350,14 @@ inline void InvalidateSource(bool preserveUnchanged=false){
 inline void Update() {
     auto& state=detail::State();detail::ReapRetired(state);
     const int cacheMode=HelpyRuntimePreferences::IconCacheLimitMB.load()==0?0:1;
-    if(state.CacheMode!=cacheMode){state.CacheMode=cacheMode;state.DiskChecked.clear();++state.DiskEpoch;state.DiskQueue.clear();state.DiskQueued.clear();state.DiskReady.clear();HelpyIconTrace::Event("cache-mode","",std::string("persistent=")+(cacheMode?"true":"false"));}
+    if(state.CacheMode!=cacheMode){state.CacheMode=cacheMode;state.DiskChecked.clear();detail::ResetDisk(state);if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("cache-mode","",std::string("persistent=")+(cacheMode?"true":"false"));}
     const auto generation=SpawnToolRequests::CurrentGeneration();
     if(state.Generation!=generation) {
         state.Generation=generation;state.Pending.clear();state.High.clear();state.Normal.clear();state.Queued.clear();state.Failed.clear();state.WantedFrame.clear();state.Attempts.clear();state.RetryAt.clear();state.RequestSourceKeys.clear();state.NextSubmit={};
     }
-    detail::PollDisk(state); // Bounded cache batches; file workers never touch ImGui.
+    detail::PollDisk(state); // Bounded uploads; the disk reader thread never touches ImGui.
     for(auto& [icon,texture]:state.Textures)if(texture&&texture->Status==ImTextureStatus_OK){
-        if(state.ReadyTraced.insert(icon).second)HelpyIconTrace::Event("texture-ready",icon);
+        if(HelpyIconTrace::Enabled()&&state.ReadyTraced.insert(icon).second)HelpyIconTrace::Event("texture-ready",icon);
         if(texture->Pixels)texture->DestroyPixels();
     }
     if(RemoteRead) {
@@ -299,11 +390,12 @@ inline void Update() {
         if(HelpySourceCache::Current.Provisional){state.Queued.insert(next);state.High.push_front(std::move(next));state.NextSubmit=now+std::chrono::milliseconds(250);return;}
         state.RequestSourceKeys[next]=HelpySourceCache::Fingerprint(next);
         const bool accepted=RemoteSubmit?RemoteSubmit(next):ItemIconRequests::TrySubmit({{"Icon",next}});
-        if(!accepted){HelpyIconTrace::Event("submit-rejected",next);state.Queued.insert(next);state.High.push_front(std::move(next));state.NextSubmit=now+std::chrono::milliseconds(16);return;}
-        HelpyIconTrace::Event("submit",next,"accepted=true");state.Pending.insert(std::move(next));
+        if(!accepted){if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("submit-rejected",next);state.Queued.insert(next);state.High.push_front(std::move(next));state.NextSubmit=now+std::chrono::milliseconds(16);return;}
+        if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("submit",next,"accepted=true");state.Pending.insert(std::move(next));
     }
 }
-inline void ClearRemote(){auto& state=detail::State();++state.DiskEpoch;state.DiskQueue.clear();state.DiskQueued.clear();state.DiskReady.clear();if(state.DiskWorker.valid())try{(void)state.DiskWorker.get();}catch(...){}state.DiskActive.clear();RemoteSubmit={};RemoteRead={};}
+// Also stops the disk reader thread; the plugin and the standalone window call this before unloading.
+inline void ClearRemote(){auto& state=detail::State();detail::ResetDisk(state);detail::StopReader(state);RemoteSubmit={};RemoteRead={};}
 inline void Shutdown(){ClearRemote();InvalidateSource();}
 // After renderer shutdown, while its ImGui context can still unregister user textures.
 inline void ReleaseTextures(){
@@ -323,7 +415,7 @@ inline bool PromoteQueued(detail::CacheState& state,const std::string& iconPath)
     const auto normalIt=std::find(state.Normal.begin(),state.Normal.end(),iconPath);
     if(normalIt!=state.Normal.end())state.Normal.erase(normalIt);
     state.High.push_front(iconPath);
-    HelpyIconTrace::Event("queue-promote",iconPath,"priority='high'");
+    if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("queue-promote",iconPath,"priority='high'");
     return true;
 }
 inline bool MakeRoomForVisible(detail::CacheState& state,const std::string& iconPath) {
@@ -331,7 +423,7 @@ inline bool MakeRoomForVisible(detail::CacheState& state,const std::string& icon
     while(!state.Normal.empty()) {
         auto victim=std::move(state.Normal.back());state.Normal.pop_back();
         if(!state.Queued.erase(victim))continue;
-        HelpyIconTrace::Event("queue-evict-prefetch",victim,"for='"+iconPath+"'");
+        if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("queue-evict-prefetch",victim,"for='"+iconPath+"'");
         return true;
     }
     return false;
@@ -339,28 +431,30 @@ inline bool MakeRoomForVisible(detail::CacheState& state,const std::string& icon
 inline void Queue(const std::string& iconPath,bool highPriority=false) {
     if(iconPath.empty()||!detail::BackendSupportsTextures())return;
     auto& state=detail::State();state.WantedFrame[iconPath]=ImGui::GetFrameCount();
-    HelpyIconTrace::Event("icon-demand",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"' resident="+std::to_string(state.Textures.size()));
-    if(state.Textures.contains(iconPath)){HelpyIconTrace::Event("icon-gate",iconPath,"reason='resident'");return;}
+    const bool trace=HelpyIconTrace::Enabled();
+    if(trace)HelpyIconTrace::Event("icon-demand",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"' resident="+std::to_string(state.Textures.size()));
+    if(state.Textures.contains(iconPath)){if(trace)HelpyIconTrace::Event("icon-gate",iconPath,"reason='resident'");return;}
     if(detail::TryInstallDisk(iconPath))return;
     if(!HelpyEnvironment::NativeIconCaptureAvailable)return;
     state.RequestSourceKeys[iconPath]=HelpySourceCache::Fingerprint(iconPath);
-    if(state.Failed.contains(iconPath)){HelpyIconTrace::Event("icon-gate",iconPath,"reason='failed'");return;}
-    if(state.Pending.contains(iconPath)){HelpyIconTrace::Event("icon-gate",iconPath,"reason='pending'");return;}
+    if(state.Failed.contains(iconPath)){if(trace)HelpyIconTrace::Event("icon-gate",iconPath,"reason='failed'");return;}
+    if(state.Pending.contains(iconPath)){if(trace)HelpyIconTrace::Event("icon-gate",iconPath,"reason='pending'");return;}
     if(state.Queued.contains(iconPath)){if(highPriority)PromoteQueued(state,iconPath);return;}
-    if(state.Queued.size()>=detail::MaxQueued&&(!highPriority||!MakeRoomForVisible(state,iconPath))){HelpyIconTrace::Event("queue-drop",iconPath,std::string("reason='queue-cap' priority='")+(highPriority?"high":"normal")+"'");return;}
-    HelpyIconTrace::Event("queue",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"'");
+    if(state.Queued.size()>=detail::MaxQueued&&(!highPriority||!MakeRoomForVisible(state,iconPath))){if(trace)HelpyIconTrace::Event("queue-drop",iconPath,std::string("reason='queue-cap' priority='")+(highPriority?"high":"normal")+"'");return;}
+    if(trace)HelpyIconTrace::Event("queue",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"'");
     state.Queued.insert(iconPath);(highPriority?state.High:state.Normal).push_back(iconPath);
 }
 inline bool Draw(const std::string& iconPath,const ImVec2& minimum,const ImVec2& maximum,bool highPriority=false) {
     if(!ImGui::IsRectVisible(minimum,maximum))return false;
-    if(!iconPath.empty())HelpyIconTrace::Event("visible-request",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"'");
+    const bool trace=HelpyIconTrace::Enabled();
+    if(trace&&!iconPath.empty())HelpyIconTrace::Event("visible-request",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"'");
     if(auto* texture=Get(iconPath)){
         auto& state=detail::State();state.WantedFrame[iconPath]=ImGui::GetFrameCount();
         if(texture->Status==ImTextureStatus_OK){
-            if(state.ReadyTraced.insert(iconPath).second)HelpyIconTrace::Event("texture-ready",iconPath);
+            if(trace&&state.ReadyTraced.insert(iconPath).second)HelpyIconTrace::Event("texture-ready",iconPath);
             ImGui::GetWindowDrawList()->AddImage(texture->GetTexRef(),minimum,maximum);return true;
         }
-        HelpyIconTrace::Event("texture-wait",iconPath,"status="+std::to_string(static_cast<int>(texture->Status)));
+        if(trace)HelpyIconTrace::Event("texture-wait",iconPath,"status="+std::to_string(static_cast<int>(texture->Status)));
         return false;
     }
     Queue(iconPath,highPriority);return false;
@@ -388,7 +482,7 @@ inline bool RemoveDiskFolder(const std::filesystem::path& folder){
     }
     if(ec)return false;std::filesystem::remove_all(target,ec);return !ec;
 }
-inline bool CleanDiskCache(){auto& state=detail::State();++state.DiskEpoch;state.DiskQueue.clear();state.DiskQueued.clear();state.DiskReady.clear();if(state.DiskWorker.valid())try{(void)state.DiskWorker.get();}catch(...){}state.DiskActive.clear();const bool persistent=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons");const bool live=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons-live");
+inline bool CleanDiskCache(){auto& state=detail::State();detail::ResetDisk(state);detail::StopReader(state);const bool persistent=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons");const bool live=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons-live");
     InvalidateSource();HelpyRuntimePreferences::IconCacheEpoch.fetch_add(1);if(RemoteResetAccounting)RemoteResetAccounting();return persistent&&live;}
 inline size_t Count(){return detail::State().Textures.size();}
 inline size_t QueuedCount(){auto& state=detail::State();return state.Queued.size()+state.Pending.size();}

@@ -13,6 +13,7 @@ public:
 
 protected:
     bool CanInitialize(const EEngineLifecyclePhase& phase) override;
+    bool WantsPhase(const EEngineLifecyclePhase& phase) const override;
     bool OnInitialize() override;
     void OnLoad(const std::filesystem::path& path,const RC::StringType& mod,
         const EEngineLifecyclePhase& phase) override;

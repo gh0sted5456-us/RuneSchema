@@ -6,7 +6,7 @@ ModRef={GetSharedVariable=function(_,key)return shared[key] end,SetSharedVariabl
 for _,name in ipairs({"RegisterHook","RegisterKeyBind","NotifyOnNewObject","StaticFindObject","FindAllOf"}) do _G[name]=function()error("Mod Menu 2 must not install or open the original game menu")end end
 ExecuteInGameThread=function()error("unexpected thread hop")end
 ExecuteWithDelay=function()error("unsafe async timer")end
-ExecuteInGameThreadWithDelay=function(delay,fn)assert(delay==100 or delay==1000);scheduled[#scheduled+1]=fn;return #scheduled end
+ExecuteInGameThreadWithDelay=function(delay,fn)assert(delay==100 or delay==250 or delay==1000);scheduled[#scheduled+1]=fn;return #scheduled end
 local schema=[[{"schema":99,"id":"Example","name":"Example editor","helpy":{"layout":"character","tabs":[{"name":"Shape","keys":["Shape","Enabled"]},{"name":"Other","keys":["Caption"]}],"preview":{"channelVariable":"Example.preview"}},"settings":[{"key":"Enabled","type":"toggle","default":true},{"key":"Shape","type":"slider","min":0,"max":100,"default":10},{"key":"ServerLimit","type":"slider","min":0,"max":100,"default":10,"runsOn":"host"},{"key":"Style","type":"choice","options":["A","B"],"default":"A"},{"key":"Caption","type":"text","default":"A quote: \""},{"key":"OpenKey","type":"key","default":"F8"},{"type":"button","label":"Reset pose","action":"reset-pose"}]}]]
 local config="; keep this comment\r\nEnabled = true\r\nShape = 10 ; shape comment\r\nUnknown = preserved\r\n"
 local written=0

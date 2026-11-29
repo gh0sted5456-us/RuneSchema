@@ -15,6 +15,8 @@
 #include <memory>
 #include <map>
 #include <chrono>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace RC::Unreal {
     class UDataTable;
@@ -52,6 +54,7 @@ namespace DragonWilds {
         void OnFinalizeLoad(const EEngineLifecyclePhase& engineLifecyclePhase) override final;
 
         virtual bool CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase) override final;
+        bool WantsPhase(const EEngineLifecyclePhase& engineLifecyclePhase) const override final;
         virtual bool OnInitialize() override final;
         virtual void OnDatatableSerialized(RC::Unreal::UDataTable* datatable) override final;
     private:
@@ -84,6 +87,18 @@ namespace DragonWilds {
         std::vector<RegistryPatch::Patch> m_registryPlan;
         std::unordered_map<std::string, std::pair<std::string,std::string>> m_ownedRows;
         std::set<std::string> m_appliedRegistryPatches;
+        // Object names of every raw, cooked-extension and registry DataTable
+        // target, built at finalization. A serialized table whose name is not
+        // listed cannot match any rule, so it is skipped before any path or
+        // string is built. FName comparison ignores case, so this is a
+        // superset of the exact matches checked afterwards.
+        std::unordered_set<RC::Unreal::FName> m_targetNames;
+        bool m_targetNamesReady=false;
+        void AddTargetNames();
+        // Plan indices of DataTable registry patches, by exact object path and
+        // (for patches without one) by short name, in plan order.
+        std::unordered_map<std::string,std::vector<std::size_t>> m_registryPatchesByPath,m_registryPatchesByName;
+        void IndexRegistryPlan();
         RC::Unreal::Hook::GlobalCallbackId m_traceJobCallbackId = RC::Unreal::Hook::ERROR_ID;
         struct TraceJob {
             std::string Id;

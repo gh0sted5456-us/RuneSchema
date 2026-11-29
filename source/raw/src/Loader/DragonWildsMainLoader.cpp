@@ -98,6 +98,8 @@
 #include "Loader/DragonWildsMainLoader.h"
 #include "Loader/ModLoadOrder.h"
 #include "Loader/NativeAssetPrefetch.h"
+#include "Loader/LoaderBootCache.h"
+#include <optional>
 #include "Misc/FileWatchWrapper.h"
 
 using namespace RC;
@@ -918,6 +920,31 @@ namespace {
         const auto file=root/"ID.txt";if(!fs::exists(file))return result;
         return PS::ModIdentity::Parse(PS::ConfigFiles::Read(file,64*1024),result.Id);
     }
+
+    // ID.txt and mod.json are read once per boot rather than once per
+    // lifecycle phase; a processed auto-reload drops both caches. A failed
+    // identity read is not kept, so it is retried and reported every phase.
+    DragonWilds::LoaderBootCache::Snapshot<fs::path::string_type,ModIdentity>& ModIdentityCache() {
+        static DragonWilds::LoaderBootCache::Snapshot<fs::path::string_type,ModIdentity> cache;
+        return cache;
+    }
+    DragonWilds::LoaderBootCache::Snapshot<fs::path::string_type,std::optional<nlohmann::json>>& ModMetadataCache() {
+        static DragonWilds::LoaderBootCache::Snapshot<fs::path::string_type,std::optional<nlohmann::json>> cache;
+        return cache;
+    }
+    ModIdentity CachedModIdentity(const fs::path& root,const RC::StringType& folder) {
+        auto key=root.native();key.push_back(L'|');key.append(folder);
+        return ModIdentityCache().Get(key,[&]{return ReadModIdentity(root,folder);});
+    }
+    // Throws when the metadata could not be read, like PS::ModManager::Metadata.
+    nlohmann::json CachedModMetadata(const fs::path& root) {
+        auto cached=ModMetadataCache().Get(root.native(),[&]()->std::optional<nlohmann::json> {
+            try {return PS::ModManager::Metadata(root);} catch(...) {return std::nullopt;}
+        });
+        if(!cached)throw std::runtime_error("mod metadata is unavailable");
+        return std::move(*cached);
+    }
+    void ForgetModMetadata() {ModIdentityCache().Invalidate();ModMetadataCache().Invalidate();}
 }
 
 namespace
@@ -1211,7 +1238,7 @@ namespace DragonWilds {
             visit([&](const fs::path& path, const RC::StringType& folder) {
                 const auto id=RC::to_string(folder);std::string name=id,version,website,modId;
                 try{
-                    const auto metadata=PS::ModManager::Metadata(path);
+                    const auto metadata=CachedModMetadata(path);
                     if(metadata.contains("name")&&PS::ServerModList::Text(metadata["name"],256)&&metadata["name"]!="")name=metadata["name"].get<std::string>();
                     if(metadata.contains("version")&&PS::ServerModList::Text(metadata["version"],64))version=metadata["version"].get<std::string>();
                     if(metadata.contains("modId")&&PS::ServerModList::Text(metadata["modId"],128)&&metadata["modId"]!="")modId=metadata["modId"].get<std::string>();
@@ -1717,6 +1744,8 @@ namespace DragonWilds {
                     pendingAutoReloads = PS::AutoReloadScope::TakeReady(PendingAutoReloads, std::chrono::steady_clock::now());
                     AutoReloadWorkPending.store(!PendingAutoReloads.empty(), std::memory_order_release);
                 }
+                // A live edit may sit beside ID.txt/mod.json; the next read sees current files.
+                if (!pendingAutoReloads.empty()) ForgetModMetadata();
 
                 for (const auto& pendingAutoReload : pendingAutoReloads)
                 {
@@ -2028,10 +2057,10 @@ namespace DragonWilds {
         {
             try
             {
-                const auto identity=ReadModIdentity(modPath,modName);
+                const auto identity=CachedModIdentity(modPath,modName);
                 auto sourceName=identity.Nickname.empty()?identity.Name:identity.Nickname;
                 auto sourceVersion=identity.Version;auto sourceSeries=identity.Series;
-                try{const auto metadata=PS::ModManager::Metadata(modPath);sourceName=metadata.value("nickname",std::string{});if(sourceName.empty())sourceName=metadata.value("name",identity.Name);sourceVersion=metadata.value("version",sourceVersion);sourceSeries=metadata.value("series",sourceSeries);}catch(...){}
+                try{const auto metadata=CachedModMetadata(modPath);sourceName=metadata.value("nickname",std::string{});if(sourceName.empty())sourceName=metadata.value("name",identity.Name);sourceVersion=metadata.value("version",sourceVersion);sourceSeries=metadata.value("series",sourceSeries);}catch(...){}
                 PS::HelpyCacheSources::SetDisplayName(RC::to_string(modName),sourceName,sourceVersion);
                 PS::HelpyCacheSources::SetSeries(RC::to_string(modName),sourceSeries);
                 PS::SaveBackups::ObserveMod(RC::to_string(modName),sourceName,sourceVersion);

@@ -8,19 +8,28 @@ local function stop()
     generation=generation+1
     if timer~=nil then pcall(CancelDelayedAction,timer);timer=nil end
 end
+-- Drain queued input for up to TickBudget seconds of CPU time (TickCap rows at most) per tick.
+local TickBudget,TickCap=0.004,256
+local function dispatch(owner,id,control,kind,text,full)
+    local row=handlers[full]
+    if not(row and row[control]) then return end
+    local value=kind=="slider" and tonumber(text) or kind=="toggle" and text=="true" or text
+    if kind=="toggle" then value=text=="true" elseif kind=="button" then value=nil end
+    local key=full.."/"..control;local serial=published[key]
+    local ok,result=pcall(row[control],value)
+    if ok and result~=false and kind~="button" and published[key]==serial then checked(RuneSchemaHUDSet(owner,id,control,tostring(value))) end
+    if not ok or result==false then RuneSchemaHUDError(owner,id,not ok and tostring(result) or "The mod rejected this change.") end
+end
 function api.Tick()
-    for _=1,8 do
+    -- Without a clock, fall back to the old fixed bound of 8 rows.
+    local clock=type(os)=="table" and os.clock;local deadline=clock and clock()+TickBudget
+    for _=1,clock and TickCap or 8 do
         local owner,id,control,kind,text,full=RuneSchemaHUDNext()
         if owner=="" then return end
-        local row=handlers[full]
-        if row and row[control] then
-            local value=kind=="slider" and tonumber(text) or kind=="toggle" and text=="true" or text
-            if kind=="toggle" then value=text=="true" elseif kind=="button" then value=nil end
-            local key=full.."/"..control;local serial=published[key]
-            local ok,result=pcall(row[control],value)
-            if ok and result~=false and kind~="button" and published[key]==serial then checked(RuneSchemaHUDSet(owner,id,control,tostring(value))) end
-            if not ok or result==false then RuneSchemaHUDError(owner,id,not ok and tostring(result) or "The mod rejected this change.") end
-        end
+        -- A failure while handling one row belongs to that row's owner only.
+        local ok,issue=pcall(dispatch,owner,id,control,kind,text,full)
+        if not ok then pcall(RuneSchemaHUDError,owner,id,tostring(issue)) end
+        if clock and clock()>=deadline then return end
     end
 end
 local function schedule()
@@ -30,7 +39,7 @@ local function schedule()
     local ok,handle=pcall(LoopInGameThreadWithDelay,100,function()
         if generation~=current then return end
         local ran,issue=pcall(api.Tick)
-        if not ran then for full in pairs(handlers) do local owner,id=full:match("^(.*)/([^/]+)$");RuneSchemaHUDError(owner,id,tostring(issue)) end end
+        if not ran then for full in pairs(handlers) do local owner,id=full:match("^(.*)/([^/]+)$");pcall(RuneSchemaHUDError,owner,id,"HUD input queue failed: "..tostring(issue)) end end
     end)
     assert(ok,"HUD scheduling failed: "..tostring(handle));timer=handle
 end

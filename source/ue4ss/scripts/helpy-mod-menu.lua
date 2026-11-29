@@ -800,7 +800,7 @@ end
 step=function()
     if not running then return end
     local ok,issue=pcall(tick);if not ok then lastStatus=tostring(issue);pcall(publish) end
-    if running then schedule(sent["ModMenu.page"]~="" and 100 or 1000) end
+    if running then schedule(sent["ModMenu.page"]~="" and 100 or 250) end
 end
 refresh();share("ModMenu.version",VERSION);share("ModMenu.page","");share("ModMenu.rect","");share("ModMenu.quick","");publish()
 schedule(1000)

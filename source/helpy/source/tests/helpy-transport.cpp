@@ -21,6 +21,8 @@ std::atomic<bool> ThrowHost=false;
 std::mutex HostMutex;std::atomic<int> BlockAction=0;std::atomic<bool> BlockEntered=false;std::shared_future<void> HostRelease;
 unsigned SettingsWrites=0;std::map<std::string,unsigned> HostCalls;
 unsigned IconManifestReads=0;
+// Batched IconSubmit fixture: room left in the simulated game mailbox, and an older core without Results.
+int IconMailboxRoom=1000;bool IconLegacyHost=false;unsigned IconBatchCalls=0;json LastIconBatch;
 unsigned CrashOptionReads=0;
 std::map<std::string,unsigned> GuardedCalls;
 json SettingsDoc={{"advancedLogging",false},{"persistence",{{"allowCorruptCharacterEntry",false}}},{"future",std::string(10000,'x')}};
@@ -62,6 +64,17 @@ int32_t RS_PLUGIN_CALL HostCall(const char*,const char* service,const char* inpu
         ++IconManifestReads;
         reply={{"Version",4},{"Ready",true},{"Authoritative",true},{"PlanRevision",1},{"ContentRevision",1},
             {"Key","0123456789abcdef"},{"Sources",{{"game","abcdef0123456789"}}},{"Padding",std::string(20000,'x')}};
+    }
+    else if(action=="IconSubmit"&&request.contains("Icons")){
+        ++IconBatchCalls;LastIconBatch=request["Icons"];
+        if(IconLegacyHost)reply={{"Accepted",false}};
+        else{json results=json::array();
+            for(const auto& entry:request["Icons"]){
+                if(entry.value("Icon",std::string{}).empty())results.push_back({{"Accepted",false},{"Retry",false}});
+                else if(IconMailboxRoom>0){--IconMailboxRoom;results.push_back({{"Accepted",true},{"Retry",false}});}
+                else results.push_back({{"Accepted",false},{"Retry",true}});
+            }
+            reply={{"Accepted",false},{"Results",std::move(results)}};}
     }
     else if(request["Action"]=="AuthoringSnapshot")reply=AuthoringHost.Snapshot(request.value("Revision",uint64_t{}));
     else if(request["Action"]=="AuthoringSubmit")reply=AuthoringHost.Submit(request.at("Request"));
@@ -646,6 +659,29 @@ int main(){
         auto icon=std::async(std::launch::async,[]{return PS::ItemIconCache::RemoteSubmit("/Game/UI/Async.Async");});
         const bool responsive=icon.wait_for(std::chrono::milliseconds(100))==std::future_status::ready;
         release.set_value();assert(icon.get()&&responsive);if(state.IconSubmit.valid())state.IconSubmit.wait();PumpIcons(&state);BlockAction=0;assert(BlockEntered);
+    }
+    {   // Batched IconSubmit: one worker call carries up to 8 icons; mailbox-full entries are re-queued in
+        // order behind a short backoff, invalid ones report an error, and an older core falls back to singles.
+        const auto drain=[&]{while(state.IconSubmit.valid()||!state.IconQueue.empty()){if(state.IconSubmit.valid())state.IconSubmit.wait();state.NextIconSubmit={};PumpIcons(&state);}};
+        drain();{std::lock_guard lock(state.ToolsMutex);state.IconResults.clear();}
+        const auto connection=state.ConnectionEpoch.load(),generation=state.ToolsGeneration.load();
+        state.IconBatches=true;IconBatchCalls=0;IconMailboxRoom=3;
+        for(int i=0;i<5;++i)state.IconQueue.push_back({"/Game/UI/Batch"+std::to_string(i),connection,generation});
+        state.IconQueue.push_back({"",connection,generation});
+        for(int i=0;i<3;++i)state.IconQueue.push_back({"/Game/UI/Later"+std::to_string(i),connection,generation});
+        PumpIcons(&state);assert(state.IconSubmit.valid()&&state.IconQueue.size()==1);state.IconSubmit.wait();
+        assert(IconBatchCalls==1&&LastIconBatch.size()==8&&LastIconBatch[0].at("Icon")=="/Game/UI/Batch0");
+        PumpIcons(&state); // 3 accepted, 4 retried ahead of Later2, 1 invalid.
+        assert(!state.IconSubmit.valid()&&state.IconQueue.size()==5&&state.IconQueue.front().Icon=="/Game/UI/Batch3"&&state.IconQueue.front().Retries==1);
+        assert(state.IconQueue[2].Icon=="/Game/UI/Later0"&&state.IconQueue[3].Retries==1&&state.IconQueue.back().Icon=="/Game/UI/Later2"&&state.IconQueue.back().Retries==0);
+        {std::lock_guard lock(state.ToolsMutex);assert(state.IconResults.size()==1&&state.IconResults.front().at("Status")=="Error"&&state.IconResults.front().at("Icon")=="");state.IconResults.clear();}
+        IconMailboxRoom=1000;drain();assert(IconBatchCalls==2&&LastIconBatch.size()==5);
+        IconLegacyHost=true;const auto singles=HostCalls["IconSubmit"];
+        state.IconQueue.push_back({"/Game/UI/Legacy.A",connection,generation});state.IconQueue.push_back({"/Game/UI/Legacy.B",connection,generation});
+        PumpIcons(&state);state.IconSubmit.wait();PumpIcons(&state);assert(!state.IconBatches&&IconBatchCalls==3);
+        drain();assert(HostCalls["IconSubmit"]==singles+3&&IconBatchCalls==3);
+        {std::lock_guard lock(state.ToolsMutex);assert(state.IconResults.empty());}
+        IconLegacyHost=false;state.IconBatches=true;
     }
     {
         std::promise<void> release;HostRelease=release.get_future().share();BlockEntered=false;BlockAction=4;

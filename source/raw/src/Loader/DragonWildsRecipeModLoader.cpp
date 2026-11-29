@@ -35,6 +35,7 @@
 #include "Utility/Logging.h"
 #include "Utility/StructuredDiagnosticB3.h"
 #include "Loader/DragonWildsRecipeModLoader.h"
+#include "Loader/LoaderBootCache.h"
 #include "Loader/DragonWildsAssetModLoader.h"
 #include "Loader/QuestBoardCancellation.h"
 #include "Core/QuestPresentationCatalog.h"
@@ -767,6 +768,12 @@ namespace DragonWilds {
         ApplyUnlocksToAllProgressComponents();
     }
 
+    bool DragonWildsRecipeModLoader::WantsPhase(const EEngineLifecyclePhase& engineLifecyclePhase) const
+    {
+        // GameInstanceInit work waits for finalization, after every mod's assets pass.
+        return engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit;
+    }
+
     bool DragonWildsRecipeModLoader::CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase)
     {
         return engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit;
@@ -996,6 +1003,13 @@ namespace DragonWilds {
     {
         std::vector<RC::StringType> paths;
         for(const auto& def:m_recipeDefs)if(def.Key.starts_with(TEXT("/")))paths.push_back(def.Key);
+        // Finalization also loads exact ingredient/output items and placement
+        // tables. Listed after every recipe so the bounded prefetch serves
+        // recipes first; the consumers still load and validate each one.
+        for(const auto& def:m_recipeDefs)LoaderBootCache::ForEachRecipeItemPath(def.Body,
+            [&](const std::string& path){paths.push_back(RC::to_generic_string(path));});
+        for(const auto& def:m_recipeDefs)for(const auto& placement:def.Placements)
+            if(placement.DataTable.starts_with('/'))paths.push_back(RC::to_generic_string(placement.DataTable));
         return paths;
     }
 

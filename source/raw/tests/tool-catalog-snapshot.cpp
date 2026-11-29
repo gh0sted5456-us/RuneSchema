@@ -1,4 +1,5 @@
 #include "Generator/ToolRequest.h"
+#include "Generator/IconSubmitBatch.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -9,6 +10,23 @@ using PS::SpawnToolRequests;using nlohmann::json;using Clock=std::chrono::steady
 static json Catalog(int items){json rows=json::array();for(int i=0;i<items;++i)rows.push_back({{"Path","/Game/Items/DA_Item_"+std::to_string(i)+".DA_Item_"+std::to_string(i)},{"Name","Item "+std::to_string(i)},
     {"Category","Weapons"},{"Icon","/Game/UI/Icons/T_"+std::to_string(i)},{"Stack",20},{"Tags",json::array({"a","b","c"})},{"Value",i*3}});return rows;}
 int main(){
+    {   // IconSubmit: the single form keeps its {Accepted} reply; the batch form applies the
+        // 12-icon mailbox cap per icon and reports overflow as Retry, in request order.
+        using PS::ItemIconRequests;namespace B=PS::IconSubmitBatch;ItemIconRequests::Clear();
+        const auto single=B::Reply({{"Icon","/Game/UI/Single"}});assert(single.size()==1&&single.at("Accepted")==true);
+        const auto empty=B::Reply({{"Icon",""}});assert(empty.size()==1&&empty.at("Accepted")==false);
+        json icons=json::array({json{{"Icon",""}},"/Game/UI/Single"}); // Invalid, then already queued (accepted).
+        for(int i=0;i<14;++i)icons.push_back({{"Icon","/Game/UI/Batch"+std::to_string(i)}});
+        const auto reply=B::Reply({{"Icons",icons}});const auto& rows=reply.at("Results");
+        assert(rows.size()==16&&reply.at("Accepted")==false&&reply.at("AcceptedCount")==12);
+        assert(rows[0].at("Accepted")==false&&rows[0].at("Retry")==false&&rows[1].at("Accepted")==true);
+        for(int i=0;i<14;++i)assert(rows[2+i].at("Accepted")==(i<11)&&rows[2+i].at("Retry")==(i>=11));
+        int taken=0;while(ItemIconRequests::Take())++taken;assert(taken==12);
+        const auto retry=B::Reply({{"Icons",json::array({json{{"Icon","/Game/UI/Batch11"}}})}});
+        assert(retry.at("Accepted")==true&&retry.at("Results").size()==1&&retry.at("Results")[0].at("Accepted")==true);
+        assert(B::Reply({{"Icons",json::array()}}).at("Accepted")==false);
+        ItemIconRequests::Clear();
+    }
     SpawnToolRequests::Available=true;SpawnToolRequests::Clear();
     SpawnToolRequests::CatalogProgress({{"Items",Catalog(3)},{"Definitions",json::array({{{"Type","AI"},{"Key","a"}},{{"Type","Resource"},{"Key","r"}},{{"Type","NPC"},{"Key","n"}}})},
         {"ServerMods",json::array({"m"})},{"CatalogReady",true},{"IndexDone",5}});

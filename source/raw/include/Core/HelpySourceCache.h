@@ -19,6 +19,8 @@
 #include <fstream>
 #include <future>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <windows.h>
@@ -185,6 +187,20 @@ inline Snapshot Inspect(const std::filesystem::path& root,const HelpyCacheSource
 inline Snapshot Current;
 inline HelpyCacheSources::Plan ItemPlan(){auto plan=HelpyCacheSources::Snapshot();plan.AuthoredAssets=Current.AuthoredAssets;plan.ContainerAssets=Current.ContainerAssets;plan.ContainerFiles=Current.ContainerFiles;
     for(const auto& [source,owners]:Current.Owners)plan.Owners[source].insert(owners.begin(),owners.end());return plan;}
+// Bumped with every assignment of Current, so a shared item plan cannot outlive the owners/indexes it merged.
+inline uint64_t PlanGeneration=0;
+inline std::mutex ItemPlanMutex;
+inline std::shared_ptr<const HelpyCacheSources::Plan> ItemPlanMemo;
+inline uint64_t ItemPlanMemoSources=0,ItemPlanMemoGeneration=0;
+// ItemPlan() copies every owner map. Per-window callers share one immutable copy until the
+// registration plan revision, Current's generation or one of its index pointers changes.
+inline std::shared_ptr<const HelpyCacheSources::Plan> SharedItemPlan(){
+    std::lock_guard lock(ItemPlanMutex);const auto sources=HelpyCacheSources::CurrentRevision();
+    if(ItemPlanMemo&&ItemPlanMemoSources==sources&&ItemPlanMemoGeneration==PlanGeneration&&ItemPlanMemo->AuthoredAssets==Current.AuthoredAssets
+        &&ItemPlanMemo->ContainerAssets==Current.ContainerAssets&&ItemPlanMemo->ContainerFiles==Current.ContainerFiles)return ItemPlanMemo;
+    auto plan=std::make_shared<const HelpyCacheSources::Plan>(ItemPlan());
+    ItemPlanMemoSources=plan->Revision;ItemPlanMemoGeneration=PlanGeneration;ItemPlanMemo=std::move(plan);return ItemPlanMemo;
+}
 inline PS::ProcessExitFuture<Snapshot> Worker;
 inline PS::ProcessExitFuture<nlohmann::json> CachedSourcesWorker;
 inline bool CachedSourcesAttempted=false;
@@ -222,11 +238,22 @@ inline Snapshot OwnershipSnapshot(){
     result.AssetOwners=plan.AssetOwners;result.AuthoredAssets=PublishedAuthoredAssets;
     result.ContainerAssets=PublishedContainerAssets;result.ContainerFiles=PublishedContainerFiles;return result;
 }
-inline std::set<std::string> NativePluginRoots(){
-    std::lock_guard lock(PublishedMutex);std::set<std::string> result;
+// Caller holds PublishedMutex.
+inline std::set<std::string> ReadNativePluginRoots(){
+    std::set<std::string> result;
     if(const auto values=Published.find("NativePlugins");values!=Published.end()&&values->is_array()&&values->size()<=512)
         for(const auto& value:*values)if(value.is_string())result.insert(value.get<std::string>());
     return result;
+}
+inline std::set<std::string> NativePluginRoots(){std::lock_guard lock(PublishedMutex);return ReadNativePluginRoots();}
+inline std::shared_ptr<const std::set<std::string>> NativePluginRootsMemo;
+inline uint64_t NativePluginRootsMemoGeneration=0;
+// Same set as NativePluginRoots(), rebuilt only when Published changes (every write bumps PublishedGeneration).
+inline std::shared_ptr<const std::set<std::string>> SharedNativePluginRoots(){
+    std::lock_guard lock(PublishedMutex);
+    if(!NativePluginRootsMemo||NativePluginRootsMemoGeneration!=PublishedGeneration){
+        NativePluginRootsMemo=std::make_shared<const std::set<std::string>>(ReadNativePluginRoots());NativePluginRootsMemoGeneration=PublishedGeneration;}
+    return NativePluginRootsMemo;
 }
 inline std::string PublishedFingerprint(){std::lock_guard lock(PublishedMutex);return Published.value("Key",std::string{})+"|"+std::to_string(Published.value("PlanRevision",uint64_t{}));}
 inline std::atomic<bool> Requested{false};
@@ -324,7 +351,7 @@ inline bool AcceptRemote(const nlohmann::json& value){
     }
     bool removed=false;for(const auto& [group,key]:Current.SourceKeys)if(!next.SourceKeys.contains(group)){removed=true;break;}
     const bool invalidate=InvalidatesCatalog(Current,next);
-    Current=std::move(next);++Revision;if(removed)RemovalRevision=Revision;if(invalidate)CatalogInvalidationRevision=Revision;return true;
+    Current=std::move(next);++Revision;++PlanGeneration;if(removed)RemovalRevision=Revision;if(invalidate)CatalogInvalidationRevision=Revision;return true;
 }
 inline std::filesystem::path Directory(bool liveOnly);
 // Compare/free duplicate trees on the discovery worker, retaining the published
@@ -380,8 +407,8 @@ inline bool Poll(const std::filesystem::path& root){
         }
         if(result.Key!=Current.Key||Current.Provisional||result.Versions!=Current.Versions){bool removed=false;for(const auto& path:Current.Files)if(!result.Files.contains(path)){removed=true;break;}
             const bool invalidate=InvalidatesCatalog(Current,result);
-            Current=std::move(result);++Revision;if(removed)RemovalRevision=Revision;if(invalidate)CatalogInvalidationRevision=Revision;changed=true;}
-        else Current=std::move(result); // A metadata-only revision still completes live source verification.
+            Current=std::move(result);++Revision;++PlanGeneration;if(removed)RemovalRevision=Revision;if(invalidate)CatalogInvalidationRevision=Revision;changed=true;}
+        else{Current=std::move(result);++PlanGeneration;} // A metadata-only revision still completes live source verification.
         Error.clear();
         {std::lock_guard lock(PublishedMutex);Published=Document(Current);++PublishedGeneration;PublishedAuthoredAssets=Current.AuthoredAssets;PublishedContainerAssets=Current.ContainerAssets;PublishedContainerFiles=Current.ContainerFiles;}
     }catch(const std::exception& error){Error=error.what();}if(RefreshingFiles||!Error.empty())Next=now+std::chrono::seconds(Error.empty()?60:5);}
