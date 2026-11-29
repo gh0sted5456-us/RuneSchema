@@ -69,7 +69,7 @@ int main(int argc,char** argv){
         // Companions stay inside Helpy: a new Helpy device gets a new session (with its GPU), a bound companion that
         // sends no picture is asked again, and a plugin's app can ask Helpy to open its own route.
         Check(companion.contains("if(Owner!=route||!Session||Base!=Current.Device)Create(route);"),"A new Helpy device gets a new companion session");
-        Check(companion.contains("if(Bound&&!Completed&&now-BoundAt>3000){")&&companion.contains("if(Binds>=4)throw"),"A silent companion is bound again, a bounded number of times");
+        Check(companion.contains("if(Bound&&!Completed&&now-BoundAt>3000){")&&companion.contains("if(Binds>=8)throw"),"A silent companion is bound again, a bounded number of times");
         Check(companion.contains("--helpy-host \"+std::to_wstring(GetCurrentProcessId())"),"Helpy tells the companion its process for open requests");
         const auto desktop=Read(root/"helpy/source/src/HelpyDesktopMain.cpp");
         Check(desktop.contains("std::string_view(service)==PS::HelpyPluginNavigation::OpenService")&&desktop.contains("PS::HelpyPluginNavigation::RequestOpen(caller,request[\"Route\"].get<std::string>())")

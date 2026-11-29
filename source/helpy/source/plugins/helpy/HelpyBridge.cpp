@@ -53,7 +53,8 @@ int32_t RS_PLUGIN_CALL NativeOverlay(void* context,const char* request,char* out
         auto* state=static_cast<State*>(context);if(!state||!state->Host)return RS_PLUGIN_INVALID_ARGUMENT;
         char reply[8192]{};uint32_t bytes=0;const auto input=payload.dump();
         const auto code=state->Host->CallService(Descriptor.Id,"hud.helpy",input.c_str(),reply,sizeof(reply),&bytes);
-        if(code!=RS_PLUGIN_OK)result={{"Ready",false},{"Failed",true},{"Error","RuneSchema.HUD plugin is unavailable; install and enable the matching HUD plugin"}};
+        // Retryable: while the game is still starting, the HUD plugin may simply not have registered yet.
+        if(code!=RS_PLUGIN_OK)result={{"Ready",false},{"Failed",true},{"Retryable",true},{"Error","RuneSchema.HUD plugin is unavailable; install and enable the matching HUD plugin"}};
         else result=nlohmann::json::parse(reply);
         if(auto* state=static_cast<State*>(context);state&&payload.value("Action",std::string{})!="DesktopInput"&&(result.value("Ready",false)||result.value("Failed",false))){
             const bool failed=result.value("Failed",false);const auto key=failed?result.value("Error",std::string{}):result.value("Api",std::string{})+(result.value("Presented",false)&&result.value("Visible",false)?" visible":result.value("Attached",false)?" attached":" ready");

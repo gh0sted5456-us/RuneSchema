@@ -25,6 +25,7 @@ class Surface {
     ComPtr<ID3D11Fence> Ready,Done;
     std::string Nonce,FrameNonce,Owner,Status;uint32_t AppPid{};uint64_t Completed{},Started{},LastBind{},FrameAt{},BoundAt{};
     ID3D11Device* Base{};int Binds=0;   // the Helpy device the session was made for, and binds sent for it
+    uint64_t LastDraw{};HANDLE Launch{};int Launches=0; // last Draw call; the companion process Helpy started
     bool Launched=false,Bound=false,Shown=false;std::array<bool,256> Keys{};std::array<bool,5> Buttons{};
     void CloseFrame() {
         if(Page){InterlockedExchange(&Page->Visible,0);InterlockedExchange(&Page->Bound,0);UnmapViewOfFile(Page);Page=nullptr;}
@@ -35,6 +36,7 @@ class Surface {
     void Reset() {
         CloseFrame();if(Session){InterlockedExchange(&Session->Visible,0);UnmapViewOfFile(Session);Session=nullptr;}
         if(Mapping){CloseHandle(Mapping);Mapping=nullptr;}Device.Reset();Context.Reset();Owner.clear();Nonce.clear();Status.clear();Launched=Bound=Shown=false;Base=nullptr;Binds=0;BoundAt=0;
+        if(Launch){CloseHandle(Launch);Launch=nullptr;}Launches=0;LastDraw=0;
     }
     void Create(const std::string& route) {
         Reset();Owner=route;Base=Current.Device;Started=FrameAt=GetTickCount64();
@@ -80,6 +82,8 @@ class Surface {
 public:
     ~Surface(){Reset();}
     bool Interactive()const{return Page&&View&&Completed&&Shown;}
+    // Helpy left the companion's page or closed: tell the companion it is hidden (it may stop drawing).
+    void Suspend(){if(Session)InterlockedExchange(&Session->Visible,0);}
     const std::string& Route()const{return Owner;}
     int32_t Draw(const std::string& route,const RuneSchemaCompanionV1& app) {
         if(!Current.Window||!Current.Device||!Current.Context)return RS_PLUGIN_FAILED;
@@ -87,6 +91,8 @@ public:
         // names the old adapter, and the companion must draw on the GPU Helpy reads from.
         if(Owner!=route||!Session||Base!=Current.Device)Create(route);
         if(HudFrames::Read(Session->ReturnRequested)){Reset();Current.ReturnHome=true;return RS_PLUGIN_OK;}
+        // Coming back after the page was hidden: the companion paused while hidden, so restart the stall clocks.
+        if(const auto tick=GetTickCount64();LastDraw&&tick-LastDraw>1000){FrameAt=tick;LastBind=0;if(Bound&&!Completed)BoundAt=tick;LastDraw=tick;}else LastDraw=tick;
         const auto size=ImGui::GetContentRegionAvail();const LONG wantWidth=std::clamp(LONG(size.x),160L,LONG(HudFrames::MaxWidth)),wantHeight=std::clamp(LONG(size.y),120L,LONG(HudFrames::MaxHeight));
         InterlockedExchange(&Session->RequestedWidth,wantWidth);InterlockedExchange(&Session->RequestedHeight,wantHeight);InterlockedExchange(&Session->Visible,1);InterlockedExchange64(&Session->HostHeartbeat,LONG64(GetTickCount64()));
         Wire::Frame frame;if(Wire::ReadFrame(*Session,frame)) {
@@ -96,7 +102,11 @@ public:
             if(slot>=0){HudGpu::Need(Context->Wait(Ready.Get(),uint64_t(HudFrames::Read(Page->Ready[slot]))),"Companion frame wait failed");Context->CopyResource(Copy.Get(),Pictures[slot].Get());HudGpu::Need(Context->Signal(Done.Get(),++Completed),"Companion completion failed");Context->Flush();HudFrames::Presented(*Page,slot,Completed);FrameAt=GetTickCount64();}
         }
         const auto now=GetTickCount64();
-        if(now-FrameAt>20000)throw std::runtime_error("The companion stopped drawing; return to Helpy and reopen it");
+        // A cold start (first launch, shader caches) gets 60 s for its first picture; afterwards 20 s without frames is a stall.
+        if(now-FrameAt>(Completed?20000u:60000u))throw std::runtime_error("The companion stopped drawing; return to Helpy and reopen it");
+        // The companion Helpy started quit before it bound: start it again, once.
+        if(Launch&&!Bound&&WaitForSingleObject(Launch,0)==WAIT_OBJECT_0){CloseHandle(Launch);Launch=nullptr;
+            if(Launches>=2)throw std::runtime_error("Grand Exchange closed while opening. Return to Helpy and reopen it.");Launched=false;}
         // The first picture waits for a frame at the size asked for, so a frame from GE's own window size never shows.
         if(View&&Completed&&!Shown&&Page&&LONG(Page->Width)==wantWidth&&LONG(Page->Height)==wantHeight)Shown=true;
         if(View&&Completed&&Shown){const auto at=ImGui::GetCursorScreenPos();ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(View.Get())),size);Input(at,size);return RS_PLUGIN_OK;}
@@ -104,10 +114,13 @@ public:
             if(window){Wire::BindRequest request;request.HostPid=GetCurrentProcessId();strcpy_s(request.Nonce,Nonce.c_str());COPYDATASTRUCT data{Wire::BindMessage,sizeof(request),&request};DWORD_PTR result{};
                 if(!SendMessageTimeoutW(window,WM_COPYDATA,reinterpret_cast<WPARAM>(Current.Window),reinterpret_cast<LPARAM>(&data),SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&result)||!result)throw std::runtime_error("The companion needs a matching build with Helpy workspace support");Bound=true;BoundAt=now;++Binds;}
             else if(!Launched){if(!std::filesystem::is_regular_file(app.Executable))throw std::runtime_error("Grand Exchange companion is missing; repair this plugin");const auto arguments=L"--no-handoff --helpy-workspace --helpy-host "+std::to_wstring(GetCurrentProcessId());
-                const auto result=ShellExecuteW(Current.Window,L"open",app.Executable,arguments.c_str(),std::filesystem::path(app.Executable).parent_path().c_str(),SW_HIDE);if(reinterpret_cast<INT_PTR>(result)<=32)throw std::runtime_error("Cannot start Grand Exchange");Launched=true;}}
+                const auto directory=std::filesystem::path(app.Executable).parent_path().wstring();
+                SHELLEXECUTEINFOW start{sizeof(start)};start.fMask=SEE_MASK_NOCLOSEPROCESS;start.hwnd=Current.Window;start.lpVerb=L"open";start.lpFile=app.Executable;start.lpParameters=arguments.c_str();start.lpDirectory=directory.c_str();start.nShow=SW_HIDE;
+                if(!ShellExecuteExW(&start))throw std::runtime_error("Cannot start Grand Exchange");
+                if(Launch)CloseHandle(Launch);Launch=start.hProcess;++Launches;Launched=true;}}
         // A bound companion that sends no picture failed to attach (for example while changing GPU): ask again.
         if(Bound&&!Completed&&now-BoundAt>3000){
-            if(Binds>=4)throw std::runtime_error("Grand Exchange didn't open inside Helpy. Update Grand Exchange, then return to Helpy and reopen it.");
+            if(Binds>=8)throw std::runtime_error("Grand Exchange didn't open inside Helpy. Update Grand Exchange, then return to Helpy and reopen it.");
             Bound=false;LastBind=0;
         }
         ImGui::TextWrapped("Opening Grand Exchange...");return RS_PLUGIN_BUFFER_TOO_SMALL;

@@ -15,6 +15,7 @@
 #include "Runtime/HelpyPaths.h"
 #include "HelpyDesktopLaunch.h"
 #include "HelpyDesktopShortcut.h"
+#include "Core/HelpyTrayIcon.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <map>
@@ -272,7 +273,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             game.Observe(Bridge.Pid.load());
             if(game.Exited()&&PS::HelpySettings::ExitWhenGameCloses()){Log(RS_LOG_INFO,"RuneSchema.Helpy","Attached game process ended; exiting Helpy by preference.");requestQuit();}
             const HANDLE wake[]{activate,game.WaitHandle()};
-            if(WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250)==WAIT_OBJECT_0)EnumWindows([](HWND window,LPARAM){DWORD pid=0;GetWindowThreadProcessId(window,&pid);wchar_t name[128]{};GetClassNameW(window,name,128);if(pid==GetCurrentProcessId()&&std::wstring_view(name)==L"RuneSchema.Helpy.Window"){ShowWindowAsync(window,SW_RESTORE);SetForegroundWindow(window);}return TRUE;},0);
+            if(WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250)==WAIT_OBJECT_0)EnumWindows([](HWND window,LPARAM){DWORD pid=0;GetWindowThreadProcessId(window,&pid);wchar_t name[128]{};GetClassNameW(window,name,128);if(pid==GetCurrentProcessId()&&std::wstring_view(name)==L"RuneSchema.Helpy.Window")PostMessageW(window,WM_COMMAND,PS::HelpyTrayIcon::Open,0);return TRUE;},0);
+            // Opens the same way as the tray's Open: in the game's HUD when attached, otherwise Helpy's window.
         }
         worker.request_stop();worker.join();shutdown(instance);instance=nullptr;FrontendPlugins.Shutdown();Bridge.Disconnect();module=nullptr;ActivateEvent.store(nullptr);CloseHandle(activate);CloseHandle(singleton);return 0;
     }catch(const std::exception& error){

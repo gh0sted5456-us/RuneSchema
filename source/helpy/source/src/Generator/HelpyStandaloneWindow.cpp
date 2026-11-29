@@ -2328,6 +2328,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
         if(HelpyCompanionSurface::Current.ReturnHome){HelpyCompanionSurface::Current.ReturnHome=false;CurrentPluginRoute.clear();HelpyCompanionSurface::ActiveRoute.clear();}
         return;
     }
+    if(!HelpyCompanionSurface::ActiveRoute.empty()&&HelpyCompanionSurface::Active)HelpyCompanionSurface::Active->Suspend();
     HelpyCompanionSurface::ActiveRoute.clear();
     ItemGridPicker::ItemAction=[](const ItemGridPicker::Result& action){
         SpawnToolsPanel::RefreshSnapshot(SpawnToolsPanel::UiCategory);
@@ -2651,7 +2652,15 @@ bool HelpyStandaloneWindow::OpenPopup(bool desktop) {
     const auto game=GetForegroundWindow();if(!PluginRuntimeServices::ExternalDesktop&&!HelpyEnvironment::Server()&&!GameWindow(game))return false;
     m_desktopWindow=desktop;
     m_gameWindow=GameWindow(game)?game:m_gameWindow;
-    if(!desktop&&PluginRuntimeServices::GameProcessId.load()&&PluginRuntimeServices::ExternalDesktop&&HelpyImGuiTheme::Current.gameOverlay&&HelpyImGuiTheme::Current.nativeOverlay&&!HelpyEnvironment::Server()){
+    const bool hudWanted=!desktop&&PluginRuntimeServices::ExternalDesktop&&HelpyImGuiTheme::Current.gameOverlay&&HelpyImGuiTheme::Current.nativeOverlay&&!HelpyEnvironment::Server();
+    // The game is running but Helpy hasn't attached yet (it retries every 2 s): wait up to 5 s so the
+    // page opens in the HUD instead of in Helpy's desktop window. With no game running it opens at once.
+    if(hudWanted&&!PluginRuntimeServices::GameProcessId.load()&&GameWindow(m_gameWindow)){
+        if(m_hudOpenWait==std::chrono::steady_clock::time_point{}){m_hudOpenWait=std::chrono::steady_clock::now()+std::chrono::seconds(5);return true;}
+        if(std::chrono::steady_clock::now()<m_hudOpenWait)return true;
+    }
+    m_hudOpenWait={};
+    if(hudWanted&&PluginRuntimeServices::GameProcessId.load()){
         if(GameWindow(m_gameWindow)&&GetForegroundWindow()!=m_gameWindow)SetForegroundWindow(m_gameWindow);
         m_gameOverlay.Restore(m_hwnd);ShowWindow(m_hwnd,SW_HIDE);m_nativeOverlay.Show();m_visible=true;
         if(m_bayWindow)ShowWindow(m_bayWindow,SW_HIDE);if(m_cacheWindow)ShowWindow(m_cacheWindow,SW_HIDE);for(auto& panel:m_workspaces)if(panel.Window)ShowWindow(panel.Window,SW_HIDE);
@@ -2679,6 +2688,7 @@ void HelpyStandaloneWindow::ClosePopup(){
 #endif
     HudExtensionsPanel::PanelId.clear();HudExtensionsPanel::OpenRequested=false;HudExtensionsPanel::CloseRequested=true;
     ModMenu2Panel::Visibility(false);
+    if(HelpyCompanionSurface::Active)HelpyCompanionSurface::Active->Suspend();
     m_nativeOverlay.Hide();
     HelpyControllerInput::Suspend();
     HelpyTextInput::Clear();
@@ -2890,6 +2900,8 @@ void HelpyStandaloneWindow::ThreadMain() {
         ModMenu2Panel::Poll(m_visible.load()&&CurrentPage==Page::ModMenu2);
         HudExtensionsPanel::Poll(m_visible.load()&&CurrentPage==Page::Tools&&CurrentTool==HelpyNavigation::ToolSection::Extensions);
         for(const auto& [id,action]:HelpyBindingActions::Extensions)if(HelpyBindingActions::KeyPressed(id.c_str(),action.Keyboard,bindingsAllowed)&&HelpyBindingActions::Conflict(id,action.Keyboard,action.Controller).empty())HudExtensionsPanel::Activate(id.substr(4),true,!m_visible.load());
+        // A HUD open that waited for the game: open now that it attached, or on the desktop after 5 s.
+        if(m_hudOpenWait!=std::chrono::steady_clock::time_point{}&&(PluginRuntimeServices::GameProcessId.load()||std::chrono::steady_clock::now()>=m_hudOpenWait))OpenPopup();
         if(HudExtensionsPanel::OpenRequested&&!m_visible.load())OpenPopup();
         if(HudExtensionsPanel::ShowRequested&&controllerAllowed()){HudExtensionsPanel::ShowRequested=false;SplashEntered=true;CurrentPage=Page::Tools;CurrentTool=HelpyNavigation::ToolSection::Extensions;OpenPopup();}
         if(ModMenu2Panel::OpenRequested){ModMenu2Panel::OpenRequested=false;SplashEntered=true;CurrentPage=Page::ModMenu2;OpenPopup();}

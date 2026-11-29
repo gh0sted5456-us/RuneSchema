@@ -70,7 +70,9 @@ public:
         m_remote=std::move(remote);
         if(pid!=m_pid){const bool opening=m_wanted&&enabled;Hide();m_surface.Reset();m_bound=false;m_game=nullptr;m_failed=false;m_changeAdapter=false;m_recoveredDevice=false;m_attempts=0;m_status=Json::object();m_requestPid=0;m_pid=pid;m_next={};if(opening)Show();}
         if(m_request.valid()&&m_request.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
-            try{auto result=m_request.get();if(pid&&m_requestPid==pid){m_status=std::move(result);Status=m_status.value("Error",std::string{});m_failed=m_status.value("Failed",false);
+            try{auto result=m_request.get();if(pid&&m_requestPid==pid){m_status=std::move(result);Status=m_status.value("Error",std::string{});m_failed=m_status.value("Failed",false)&&!m_status.value("Retryable",false);
+                // A retryable failure (HUD not registered yet) keeps the Prepare retries going instead of giving up.
+                if(m_status.value("Retryable",false))m_status=Json::object();
                 if(Status.empty())Status=m_status.value("Pending",false)?m_status.value("Status",std::string("Waiting for previous overlay frames to finish")):m_status.value("Ready",false)?"Native "+m_status.value("Api",std::string("game"))+" presentation is ready":"Detecting the game's active renderer";
                 if(m_action=="Open"){m_bound=m_status.value("Ready",false)&&!m_status.value("Pending",false);m_seenBound=false;m_next=std::chrono::steady_clock::now()+(m_status.value("Busy",false)?std::chrono::milliseconds(500):m_status.value("Pending",false)?std::chrono::milliseconds(50):std::chrono::milliseconds(5000));}
             }}catch(const std::exception& error){Status=error.what();m_status=Json::object();m_failed=true;}
@@ -93,8 +95,14 @@ public:
             return;
         }
         if(!m_status.value("Ready",false)){
-            if(!m_failed&&m_attempts<30&&!m_request.valid()&&now>=m_next){++m_attempts;Request({{"Action","Prepare"}});m_next=now+std::chrono::seconds(2);}
-            else if(m_attempts>=30&&!m_request.valid()){Hide();Request({{"Action","Suspend"}});m_failed=true;Status="Native presentation was not detected. Open Helpy from the tray. Vulkan needs its startup adapter enabled before game launch; unsupported drivers can use Desktop presentation.";}return;
+            // Every 2 s for the first minute, then every 10 s while the game runs: a slow start or a late HUD plugin
+            // still ends in the HUD instead of a permanent fallback to Helpy's desktop window.
+            if(!m_failed&&!m_request.valid()&&now>=m_next){
+                ++m_attempts;
+                if(m_attempts==31)Status="Native presentation was not detected yet; still trying. Vulkan needs its startup adapter enabled before game launch; unsupported drivers can use Desktop presentation.";
+                Request({{"Action","Prepare"}});m_next=now+std::chrono::seconds(m_attempts<=30?2:10);
+            }
+            return;
         }
         if(m_request.valid()||m_failed||(!m_wanted&&!m_notifications))return;
         // Visibility alone cannot promote a passive surface to an input owner.
