@@ -118,6 +118,44 @@
           "help": "A verified Settings Menu server PIN unlock also saves this character in RuneSchema’s authorized-player list. The server executes and validates each Helpy request."
         }
       ]
+    },
+    {
+      "title": "Saves",
+      "section": "rssaves",
+      "intro": "RSSaves character saves (J4SSaves). Changes apply on the next character load or save.",
+      "settings": [
+        {
+          "key": "portableJson",
+          "type": "toggle",
+          "label": "Keep a shareable character JSON",
+          "default": false,
+          "help": "Export character JSON to %LOCALAPPDATA%\\J4SSaves\\saves. Game Pass updates the copy after a successful load."
+        },
+        {
+          "key": "followSaveFolderLink",
+          "type": "toggle",
+          "label": "Allow a linked saves folder",
+          "default": false,
+          "help": "Use a folder junction to store exports on another drive.",
+          "showIf": {
+            "portableJson": true
+          }
+        },
+        {
+          "key": "companionSections",
+          "type": "toggle",
+          "label": "Keep mod data in a companion save",
+          "default": false,
+          "help": "Keep data written through the RSSaves (J4SSaves) API in a local companion save. Native inventory and progress stay in the character slot."
+        },
+        {
+          "key": "skipNewCharacterIntro",
+          "type": "toggle",
+          "label": "Skip the opening cinematic on new characters",
+          "default": true,
+          "help": "New characters go straight into the world. Existing characters are unaffected, and nothing is written to the save."
+        }
+      ]
     }
   ]
 }

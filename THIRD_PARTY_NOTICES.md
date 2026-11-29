@@ -56,6 +56,14 @@ Snorkles, are consolidated in `AUTHORS.md`. That roster is separate from
 this dependency inventory. See `LICENSING.md` for the scope of the project's
 grant and the treatment of existing contributions.
 
+## RSSaves (J4SSaves by Jonesing4Space)
+
+The RSSaves plugin (`source/rssaves`, shipped in `dlls/plugins/RSSaves`) is
+J4SSaves 1.3.2 by Jonesing4Space, adapted to RuneSchema's plugin host.
+Copyright (c) 2026 Jonesing4Space. It is not covered by RuneSchema's MIT grant:
+its terms are in `source/rssaves/license-jonesing4space.txt`, which also ships
+in the plugin folder and in the packaged notices.
+
 ## Maxxfilth Mod Menu
 
 Mod Menu 2 adapts the schema, configuration and shared-variable backend from

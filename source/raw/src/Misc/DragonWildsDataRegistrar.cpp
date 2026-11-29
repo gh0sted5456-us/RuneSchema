@@ -56,6 +56,8 @@
 #include "Loader/QuestNativeRegistry.h"
 #include "Core/RegistryProvenance.h"
 #include "Core/SaveCleanup.h"
+#include "Core/RSSavesKeptRecords.h"
+#include "Runtime/PluginHost.h"
 #include "Core/WorldCleanupPolicy.h"
 #include "Core/LoadProtectionNotice.h"
 #include "Core/SaveRegistrySnapshot.h"
@@ -646,7 +648,7 @@ namespace DragonWilds {
                 const auto original = PS::ConfigFiles::Read(
                     path, CharacterSaveLimit);
                 const auto decoded = DecodeCharacterText(original);
-                const auto source = nlohmann::json::parse(
+                auto source = nlohmann::json::parse(
                     decoded.Utf8, nullptr, true, true);
                 if (PS::SaveCleanup::ClassifyCharacterDocument(source)
                     != PS::SaveCleanup::CharacterDocumentKind::Gameplay)
@@ -663,12 +665,23 @@ namespace DragonWilds {
                 auto startupRegistry = *registry;
                 startupRegistry.QuestsComplete = false;
                 startupRegistry.JournalsComplete = false;
+                // RSSaves keeps what this removes; registered kept items come back first.
+                const PS::RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PS::PluginHost::Call("RuneSchema.Core",service,request);};
+                const auto characterGuid=source.contains("meta_data")&&source["meta_data"].is_object()?source["meta_data"].value("char_guid",std::string{}):std::string{};
+                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry);
+                const auto commitKept=[&](const std::vector<nlohmann::json>& rows){
+                    if(!kept.Available)return;
+                    const auto problem=PS::RSSavesKept::Commit(keptCall,kept,rows);
+                    if(problem.empty())PS::Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][ENTRY][RSSAVES] {} in '{}'.\n"),PS::ToWideSafe(PS::RSSavesKept::Summary(kept,rows)),path.filename().wstring());
+                    else PS::Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][ENTRY][RSSAVES][NOT-KEPT] {} in '{}': {}. The original save is backed up.\n"),PS::ToWideSafe(PS::RSSavesKept::Summary(kept,rows)),path.filename().wstring(),PS::ToWideSafe(problem));
+                };
                 auto plan = PS::SaveCleanup::PlanAvailable(source,startupRegistry);
                 for(const auto& skipped:plan.Skipped)PS::Log<LogLevel::Verbose>(STR("[PERSISTENCE-PRUNER][ENTRY][SECTION-SKIPPED] {}: {}. Other sections continue.\n"),
                     PS::ToWideSafe(skipped.at("Section").get<std::string>()),PS::ToWideSafe(skipped.at("Reason").get<std::string>()));
-                if (plan.Removed.empty()) continue;
+                if (plan.Removed.empty() && !kept.ChangedDocument()) { commitKept({}); continue; }
                 ReplaceCharacterSave(path, original, plan.Save,
                     decoded.Utf16Le,!expectedGuid.empty());
+                commitKept(plan.Removed);
                 if(source.contains("meta_data")&&source["meta_data"].is_object())PS::LoadProtectionNotice::Record(source["meta_data"].value("char_guid",std::string{}),plan.Removed.size(),0,false,PS::LoadProtectionNotice::UninstalledOwners(plan.Removed,plan.Owners,PS::SaveBackups::ActiveMods(),PS::HostServices::ModDirectory()/"mods"));
                 ++changed;
                 removed += plan.Removed.size();

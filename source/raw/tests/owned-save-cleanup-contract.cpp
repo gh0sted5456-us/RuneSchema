@@ -249,7 +249,7 @@ int main(int argc,char** argv){
         && registrar.find("QuickAttackData")!=registrar.npos
         && registrar.find("FullAttackData")!=registrar.npos,
         "custom melee and item-owned ranged attacks are not installed once on component defaults with read-only world validation");
-    need(pruner.find("if (cleaned.Removed.empty() && restored.empty()) {")!=pruner.npos,
+    need(pruner.find("if (cleaned.Removed.empty() && restored.empty() && !kept.ChangedDocument()) {")!=pruner.npos,
         "an unchanged character is not a strict no-op");
     need(pruner.find("SaveSnapshotRestore")==pruner.npos
         && pruner.find("defaultRecovery")!=pruner.npos

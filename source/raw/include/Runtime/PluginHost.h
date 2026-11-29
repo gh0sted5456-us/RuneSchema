@@ -21,6 +21,8 @@ public:
     void OnUiInit();
     void StartDesktop();
     void OnUnrealInit();
+    // Forwards UE4SS on_lua_start to plugins exporting RuneSchemaPlugin_OnLuaStart.
+    void OnLuaStart(const wchar_t* modName,void* rootLua,void* mainLua);
     bool HasCapability(const std::string& capability) const;
     bool HasConnection(const std::string& connection) const;
     std::vector<std::string> Connections() const;

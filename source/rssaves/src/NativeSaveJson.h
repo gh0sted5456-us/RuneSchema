@@ -1,0 +1,121 @@
+#pragma once
+#include <winsqlite/winsqlite3.h>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace saves::native {
+inline constexpr size_t maxDocument = 16 * 1024 * 1024;
+inline constexpr int nativeVersion = 86;
+
+inline void Require(bool ok, const char* problem) {
+    if (!ok) throw std::runtime_error(problem);
+}
+
+inline std::string Identity(std::string value) {
+    std::erase(value, '-');
+    Require(value.size() == 32 && value.find_first_not_of("0123456789abcdefABCDEF") == value.npos &&
+            value.find_first_not_of('0') != value.npos, "invalid character GUID");
+    for (auto& c : value) if (c >= 'A' && c <= 'F') c += 'a' - 'A';
+    return value;
+}
+
+struct Document {
+    std::string guid;
+    int64_t generation;
+    std::string section;
+    std::string opaqueSection;
+    bool rosterOnly;
+};
+
+inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) {
+    sqlite3* raw = nullptr;
+    const auto open = sqlite3_open(":memory:", &raw);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(raw, sqlite3_close);
+    Require(open == SQLITE_OK, "JSON validation unavailable");
+    sqlite3_stmt* statement = nullptr;
+    constexpr auto query = R"SQL(
+        SELECT json_extract(?1, '$.meta_data.char_guid'), json_extract(?1, '$.SaveCount'),
+               json_extract(?1, '$.J4SSaves'),
+               json_remove(json_extract(?1, '$.J4SSaves'), '$.sections'),
+               json_type(?1, '$.GameProgress') IS NULL
+        WHERE json_type(?1) = 'object'
+          AND (json_type(?1, '$.GameProgress') = 'object' OR
+               (?3 AND json_type(?1, '$.GameProgress') IS NULL
+                AND json_type(?1, '$.IsNewCharacter') = 'true'
+                AND json_type(?1, '$.Customization') = 'object'
+                AND json_type(?1, '$.J4SSaves') IS NULL))
+          AND json_type(?1, '$.meta_data') = 'object' AND json_type(?1, '$.meta_data.char_guid') = 'text'
+          AND json_type(?1, '$.SaveCount') = 'integer' AND json_extract(?1, '$.SaveCount') >= 0
+          AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') = ?2
+          AND (json_type(?1, '$.J4SSaves') IS NULL OR
+               (json_type(?1, '$.J4SSaves') = 'object' AND json_type(?1, '$.J4SSaves.format') = 'integer'
+                AND json_extract(?1, '$.J4SSaves.format') = 1 AND json_type(?1, '$.J4SSaves.mods') = 'object'))
+          AND NOT EXISTS (SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*) > 1)
+          AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.meta_data') GROUP BY key HAVING count(*) > 1)
+          AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.J4SSaves') GROUP BY key HAVING count(*) > 1)
+          AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.J4SSaves.mods') GROUP BY key HAVING count(*) > 1)
+    )SQL";
+    Require(sqlite3_prepare_v2(database.get(), query, -1, &statement, nullptr) == SQLITE_OK,
+            "JSON validation unavailable");
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> prepared(statement, sqlite3_finalize);
+    Require(sqlite3_bind_text(statement, 1, bytes.data(), static_cast<int>(bytes.size()), SQLITE_STATIC) == SQLITE_OK &&
+            sqlite3_bind_int(statement, 2, nativeVersion) == SQLITE_OK &&
+            sqlite3_bind_int(statement, 3, allowNewCharacter) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW,
+            "unexpected native character document");
+    auto value = [&](int column) {
+        auto* data = reinterpret_cast<const char*>(sqlite3_column_text(statement, column));
+        return data ? std::string(data, sqlite3_column_bytes(statement, column)) : std::string{};
+    };
+    return {Identity(value(0)), sqlite3_column_int64(statement, 1), value(2), value(3),
+            sqlite3_column_int(statement, 4) != 0};
+}
+
+inline std::string WithModSection(std::string_view bytes, const Document& current, std::string_view section) {
+    if (current.section == section) return std::string(bytes);
+    std::string result(bytes);
+    if (current.section.empty()) {
+        const auto end = bytes.find_last_not_of(" \t\r\n");
+        Require(end != bytes.npos && bytes[end] == '}', "incomplete native character save");
+        result.insert(end, ",\"J4SSaves\":" + std::string(section));
+    } else {
+        auto stringEnd = [bytes](size_t start) {
+            for (size_t i = start + 1; i < bytes.size(); ++i) {
+                if (bytes[i] == '\\') ++i;
+                else if (bytes[i] == '"') return i;
+            }
+            throw std::runtime_error("incomplete native JSON string");
+        };
+        size_t depth = 0, value = bytes.npos, end = bytes.npos;
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            if (bytes[i] == '"') {
+                const auto closing = stringEnd(i);
+                if (value == bytes.npos && depth == 1 && bytes.substr(i, closing - i + 1) == "\"J4SSaves\"") {
+                    const auto colon = bytes.find_first_not_of(" \t\r\n", closing + 1);
+                    if (colon != bytes.npos && bytes[colon] == ':') {
+                        value = bytes.find_first_not_of(" \t\r\n", colon + 1);
+                        Require(value != bytes.npos && bytes[value] == '{', "invalid J4SSaves value");
+                    }
+                }
+                i = closing;
+            } else if (bytes[i] == '{' || bytes[i] == '[') {
+                ++depth;
+            } else if (bytes[i] == '}' || bytes[i] == ']') {
+                if (--depth == 1 && value != bytes.npos) {
+                    end = i + 1;
+                    break;
+                }
+            }
+        }
+        Require(value != bytes.npos && end != bytes.npos && end > value, "cannot find the embedded J4SSaves value");
+        result.replace(value, end - value, section);
+    }
+    Require(result.size() <= maxDocument, "expanded character save exceeds the native limit");
+    const auto checked = Inspect(result);
+    Require(checked.guid == current.guid && checked.generation == current.generation &&
+            checked.section == section, "expanded character save did not validate");
+    return result;
+}
+
+}

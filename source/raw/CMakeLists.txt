@@ -182,6 +182,10 @@ endif()
 # binary; multiplayer orchestration remains in the mandatory RuneSchema target.
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../helpy" "${CMAKE_CURRENT_BINARY_DIR}/helpy")
 
+# RSSaves character-save plugin (source/rssaves), shipped in dlls/plugins/RSSaves.
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../rssaves" "${CMAKE_CURRENT_BINARY_DIR}/rssaves")
+add_dependencies(${TARGET} RSSavesPlugin)
+
 target_include_directories(${TARGET} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

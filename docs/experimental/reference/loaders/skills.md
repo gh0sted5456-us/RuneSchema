@@ -346,8 +346,9 @@ It does this only when the skill registry is certified:
 - no declared skill failed to enroll this session;
 - the skill is not still pending.
 
-Otherwise the entries are left alone. A save tool such as J4SSaves can keep
-the dropped XP so it returns with the skill.
+Otherwise the entries are left alone. The bundled [RSSaves](../../RSSAVES.md#removed-mods)
+plugin keeps the dropped XP with the character, and the XP comes back when the
+skill is registered again. Perks are not saved; they follow the skill's level.
 
 ## Limits
 

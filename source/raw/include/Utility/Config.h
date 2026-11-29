@@ -148,6 +148,16 @@ namespace PS {
         bool averageLatency = false;
     };
 
+    // Owned by the bundled RSSaves plugin (J4SSaves), which reads [rssaves] from settings.ini on
+    // each character load or save. Core only defines and edits them. Without the section,
+    // RSSaves copies a J4SSaves settings.json once at startup.
+    struct RSSavesSettings {
+        bool portableJson = false;
+        bool followSaveFolderLink = false;
+        bool companionSections = false;
+        bool skipNewCharacterIntro = true;
+    };
+
     struct DefaultRecoverySettings {
         // Recovery is an opt-in merge. It never replaces a healthy live save.
         bool enabled = false;
@@ -215,6 +225,7 @@ namespace PS {
         PersistenceSettings persistence{};
         QuickLaunchSettings quickLaunch{};
         AdditionalLoggingSettings additionalLogging{};
+        RSSavesSettings rssaves{};
         WorldSaveCleanupSettings worldSaveCleanup{};
         DefaultRecoverySettings defaultRecovery{};
         HelpyAuthoritySettings helpyAuthority{};

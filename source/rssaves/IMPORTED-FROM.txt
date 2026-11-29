@@ -1,0 +1,6 @@
+Imported from J4SSaves 1.3.2 (Jonesing4Space), commit 014c649 of the J4SSaves
+source repository, branch experimental. Files under src/, tests/ and examples/,
+the author guides and license-jonesing4space.txt are copied without changes in
+this first commit; later commits adapt them to the RuneSchema plugin host.
+The vendored UE4SS headers and import library were not imported: the plugin
+builds against RuneSchema's pinned UE4SS SDK.

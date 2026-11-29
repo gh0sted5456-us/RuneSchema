@@ -54,6 +54,9 @@
         "Mod-owned save files": "experimental/MOD-SAVE-FILES.md"
       },
       {
+        "RSSaves character saves": "experimental/RSSAVES.md"
+      },
+      {
         "Resource & UE4SS diagnostics": "experimental/PERFORMANCE-DIAGNOSTICS.md"
       },
       {

@@ -66,8 +66,10 @@ inline nlohmann::json Save(const std::filesystem::path& directory,const nlohmann
             throw std::runtime_error("Settings changed while preparing the backup. Reload before saving.");
         ConfigFiles::Write(file,text);
         auto result=ReadUnlocked(directory);result["Backup"]=backup.string();
-        bool cleanupOnly=true,hostPolicyOnly=true,hostPolicyChanged=false;
+        bool cleanupOnly=true,hostPolicyOnly=true,hostPolicyChanged=false,rssavesOnly=true;
         for(const auto& [path,value]:patch.items()){
+            // RSSaves reads [rssaves] on each character load or save; no restart.
+            rssavesOnly&=path.starts_with("/rssaves/");
             cleanupOnly&=path=="/persistence/blanketCleanup"||path=="/persistence/cleanupOnWorldEntry";
             const bool hostPolicy=path.starts_with("/helpyAuthority/");
             hostPolicyOnly&=hostPolicy;
@@ -75,8 +77,9 @@ inline nlohmann::json Save(const std::filesystem::path& directory,const nlohmann
         }
         const bool nextEntry=validated.persistence.cleanupOnWorldEntry;
         result["HostPolicyChanged"]=hostPolicyChanged;
-        result["RestartRequired"]=!hostPolicyOnly&&(!cleanupOnly||!nextEntry);
-        result["Status"]=hostPolicyOnly?"Saved server access settings. A running host applies them automatically."
+        result["RestartRequired"]=!rssavesOnly&&!hostPolicyOnly&&(!cleanupOnly||!nextEntry);
+        result["Status"]=rssavesOnly?"Saved with a backup. RSSaves applies these on the next character load or save."
+            :hostPolicyOnly?"Saved server access settings. A running host applies them automatically."
             :cleanupOnly?(nextEntry?"Saved with a backup. Cleanup changes apply at the next character/world entry.":"Saved with a backup. Cleanup changes apply after restarting Dragonwilds; the current session policy is retained.")
             :hostPolicyChanged?"Saved settings.ini. Server access changes apply live; startup settings require a restart."
             :"Saved settings.ini with a backup. Startup settings require a restart; cleanup uses its selected activation timing.";

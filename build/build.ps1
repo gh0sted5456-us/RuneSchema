@@ -189,6 +189,13 @@ try {
                 [void]$builder.AppendLine('../helpy/CMakeLists.txt')
                 [void]$builder.AppendLine((Get-Content -LiteralPath $helpyCmake -Raw))
             }
+            # RSSaves is a sibling too, included by both raw and raw\core.
+            $rssavesCmake = Join-Path (Split-Path $SourceDirectory -Parent) 'rssaves\CMakeLists.txt'
+            if ((Split-Path $SourceDirectory -Leaf) -eq 'core') { $rssavesCmake = Join-Path $SourceDirectory '..\..\rssaves\CMakeLists.txt' }
+            if (Test-Path -LiteralPath $rssavesCmake -PathType Leaf) {
+                [void]$builder.AppendLine('rssaves/CMakeLists.txt')
+                [void]$builder.AppendLine((Get-Content -LiteralPath $rssavesCmake -Raw))
+            }
 
             # Adding/removing/renaming a .cpp must force configure for source
             # trees that discover files by glob. Smaller subprojects such as
@@ -738,6 +745,24 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         $sisterPlugin = Join-Path $payload 'plugins/RuneSchema.UE4SS.Bridge/dll'
         New-Item -ItemType Directory -Path $sisterPlugin -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.UE4SS.Bridge.dll') -Destination $sisterPlugin -Force
+        # RSSaves (source/rssaves): plugin.json comes from source/plugins/RSSaves; the DLL, its Lua
+        # scripts under the names its loader requires, and the author's license. Its options live in RuneSchema settings.ini [rssaves].
+        $rssavesSource = Join-Path $SourceRoot 'rssaves'
+        $rssaves = Join-Path $payload 'plugins/RSSaves'
+        if (-not (Test-Path -LiteralPath (Join-Path $rssaves 'plugin.json') -PathType Leaf)) { throw 'The RSSaves plugin manifest is missing.' }
+        $rssavesDll = Join-Path (Split-Path -Parent $CoreDll) 'RSSaves.dll'
+        if (-not (Test-Path -LiteralPath $rssavesDll -PathType Leaf)) { throw "The RSSaves DLL is missing: $rssavesDll" }
+        New-Item -ItemType Directory -Path (Join-Path $rssaves 'dll'), (Join-Path $rssaves 'scripts') -Force | Out-Null
+        Copy-Item -LiteralPath $rssavesDll -Destination (Join-Path $rssaves 'dll/RSSaves.dll') -Force
+        foreach ($script in @(
+            @{ From = 'SteamCloudPreview.lua'; To = 'main.lua' },
+            @{ From = 'NativeLoading.lua'; To = 'J4SSavesNativeLoading.lua' },
+            @{ From = 'BlueprintSections.lua'; To = 'J4SSavesBlueprintSections.lua' },
+            @{ From = 'SkipIntro.lua'; To = 'J4SSavesSkipIntro.lua' }
+        )) {
+            Copy-Item -LiteralPath (Join-Path $rssavesSource ('src/' + $script.From)) -Destination (Join-Path $rssaves ('scripts/' + $script.To)) -Force
+        }
+        Copy-Item -LiteralPath (Join-Path $rssavesSource 'license-jonesing4space.txt') -Destination (Join-Path $rssaves 'license-jonesing4space.txt') -Force
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'plugins\RuneSchema.Helpy\dll')
         Copy-HudPlugin $HelpyDll (Join-Path $payload 'plugins\RuneSchema.HUD')
         foreach($id in @('RuneSchema.ModMenu2','RuneSchema.DeveloperTools','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}
@@ -802,6 +827,8 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             '-G', 'Ninja',
             "-DRUNESCHEMA_JSON_INCLUDE_DIR=$jsonHeaders",
             "-DRUNESCHEMA_GLAZE_INCLUDE_DIR=$glazeHeaders",
+            # RSSaves' Lua script tests run on a Lua built from the sources Helpy already fetched.
+            "-DRUNESCHEMA_LUA_SOURCE_DIR=$(Join-Path $dependencyRoot 'helpy_lua-src')",
             '-DCMAKE_BUILD_TYPE=Release',
             '-DCMAKE_SUPPRESS_REGENERATION=ON',
             '-Wno-author',
@@ -827,13 +854,29 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'presentation-transport-contract','summoning-authority-contract','cooked-registry-discovery-contract',
                 'json-document','asset-patch-v2-contract','helpy-instant-open',
                 'plugin-catalog-compatibility','item-snapshot-contract','recipe-placement-contract',
-                'loader-folder-case','usmap-index','native-binding-resolution','identity-only-cleanup','persistence-diagnostic-ledger','native-persistence-policy','character-load-audit','quick-load-settings','quick-launch-contract','quick-launch-configuration','additional-logging',
+                'loader-folder-case','usmap-index','native-binding-resolution','identity-only-cleanup','rssaves-kept-records','persistence-diagnostic-ledger','native-persistence-policy','character-load-audit','quick-load-settings','quick-launch-contract','quick-launch-configuration','additional-logging',
                 'vendor-category-refresh-contract','storefront-lanes','state-storage-contract',
                 'equipment-storefront-lane','native-contract','journal-failure-isolation',
                 'journal-wingdk-lane','journal-save-ownership','journal-player-selection','journal-unlock-condition','loader-lifecycle-contract',
                 'recipe-reference-contract','main-menu-log-budget','runtime-widget-contract','ue4ss-companion-bootstrap-contract','config-settings','config-migration',
                 'persistence-mode-contract','preview-refresh-contract','logic-pak-bridge-contract'
             )
+        }
+        # RSSaves (source/rssaves): the J4SSaves 1.3.2 test suite plus RSSaves' settings.ini test. The three Lua tests run on
+        # rssaves-lua, which has no test of its own.
+        $rssavesTests = @(
+            'rssaves-native-load','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
+            'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-portable-save','rssaves-embedded-receipt',
+            'rssaves-save-receipt','rssaves-runeschema-settings','rssaves-keep-skills','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
+        )
+        $rssavesTargets = @($rssavesTests | Where-Object { $_ -notin @('rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro') }) + 'rssaves-lua'
+        if (-not $PluginOnly) {
+            & ninja.exe -C $contractBuild -j 1 @rssavesTargets
+            if ($LASTEXITCODE) { throw "RSSaves test build failed (exit $LASTEXITCODE)." }
+            $rssavesPattern = '^(' + (($rssavesTests | ForEach-Object {[regex]::Escape($_)}) -join '|') + ')$'
+            Invoke-Checked 'ctest.exe' @('--test-dir', $contractBuild, '--output-on-failure', '-R', $rssavesPattern) 'RSSaves tests'
+            $rssavesListed = @(& ctest.exe --test-dir $contractBuild -N -R $rssavesPattern | Select-String '^\s*Test\s+#')
+            if ($rssavesListed.Count -ne $rssavesTests.Count) { throw "Expected $($rssavesTests.Count) RSSaves tests, found $($rssavesListed.Count)." }
         }
 
         & ninja.exe -C $contractBuild -j 1 @releaseContracts
