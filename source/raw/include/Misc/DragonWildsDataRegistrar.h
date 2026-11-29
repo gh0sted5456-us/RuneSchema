@@ -127,6 +127,10 @@ namespace DragonWilds {
         std::map<std::string, std::pair<std::string, std::vector<std::string>>> m_newPerkPaths;
         // Builds one perk of a built NewSkills skill; throws on a problem (the skill stays).
         void CreateNewSkillPerk(const PS::SkillDefinitions::NewSkill& skill, const PS::SkillDefinitions::NewPerk& perk);
+        // Fills a built JSON skill's MinorPerkConfigs (the Skills panel's per-level rows); throws on a problem.
+        void CreateMinorBands(RC::Unreal::UObject* skillObject, const PS::SkillDefinitions::NewSkill& skill);
+        // After AssignSkillTypes: inserts each JSON skill with MenuAfter into the Skills menu order (DA_SkillOrderData).
+        void PlaceNewSkillsInMenu();
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();

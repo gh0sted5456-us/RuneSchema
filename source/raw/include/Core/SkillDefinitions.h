@@ -391,12 +391,22 @@ struct NewPerk {
     Perk Triggers;                      // Owner, Source, Path and trigger rules for PerkRegistry (may have none)
 };
 
+// Minor-perk bands (the Skills panel's per-level stat rows, SkillData.MinorPerkConfigs):
+// "MinorPerks": { "Effect": "<GE class with AmountToModify>", "Image": "<texture>",
+//                 "Bands": [ { "To": 10, "Amount": 0.01, "Text": "+1% ..." }, ... ] }
+// Each band is an instance of Effect owned by the skill, with Data.AmountToModify set to Amount, active up to level To.
+inline constexpr std::size_t MaxMinorBands = 20;
+struct MinorBand { int To = 1; double Amount = 0; std::string Text; };
+
 struct NewSkill {
     Skill Declared;                     // Path, identity, MaxLevel, XPSources and SkillType pin, as enrolled
     std::string Id, Template, Name, Description, HowToLevel;
     std::map<std::string, std::string> Icons; // SkillData property (Icon, BackgroundIcon, TagIcon, Symbol) -> texture path
     std::vector<SkillShare> XPFromSkills;
     std::vector<NewPerk> Perks;
+    std::string MinorEffect, MinorImage; // MinorPerks.Effect / .Image
+    std::vector<MinorBand> MinorBands;
+    std::string MenuAfter;              // SkillData path: listed right after it in the Skills menu
 };
 
 inline std::string NewPerkPath(const std::string& owner, const std::string& skill, const std::string& id) {
@@ -431,7 +441,7 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
             throw std::runtime_error(label + ": the name must be 1-48 letters, digits or '_'");
         if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(id)).second) throw std::runtime_error("Duplicate new skill: " + id);
         if (!body.is_object()) throw std::runtime_error(label + " must map to an object");
-        Detail::Keys(body, {"Name", "Description", "HowToLevel", "MaxLevel", "Icons", "Template", "PersistenceID", "InternalName", "SkillType", "XPSources", "XPFromSkills", "Perks"}, label);
+        Detail::Keys(body, {"Name", "Description", "HowToLevel", "MaxLevel", "Icons", "Template", "PersistenceID", "InternalName", "SkillType", "XPSources", "XPFromSkills", "Perks", "MinorPerks", "MenuAfter"}, label);
         NewSkill skill;
         skill.Id = id;
         skill.Declared = Skill{owner, source, NewSkillPath(owner, id), std::nullopt, std::nullopt, std::nullopt, {}, std::nullopt};
@@ -571,6 +581,49 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
                 }
                 skill.Perks.push_back(std::move(perk));
             }
+        }
+        if (body.contains("MinorPerks")) {
+            const auto& minor = body["MinorPerks"];
+            const auto where = label + " MinorPerks";
+            if (!minor.is_object()) throw std::runtime_error(where + " must be an object");
+            Detail::Keys(minor, {"Effect", "Image", "Bands"}, where);
+            if (!minor.contains("Effect") || !minor["Effect"].is_string() || !Detail::ObjectPath(minor["Effect"].get<std::string>())
+                || !minor["Effect"].get<std::string>().ends_with("_C"))
+                throw std::runtime_error(where + ": Effect must be a cooked gameplay effect class path ending in _C");
+            skill.MinorEffect = minor["Effect"].get<std::string>();
+            if (minor.contains("Image")) {
+                if (!minor["Image"].is_string() || !Detail::ObjectPath(minor["Image"].get<std::string>()))
+                    throw std::runtime_error(where + ": Image must be a cooked texture object path");
+                skill.MinorImage = minor["Image"].get<std::string>();
+            }
+            if (!minor.contains("Bands") || !minor["Bands"].is_array() || minor["Bands"].empty() || minor["Bands"].size() > MaxMinorBands)
+                throw std::runtime_error(where + ": Bands must be an array of 1 to 20 bands");
+            int last = 0;
+            for (std::size_t b = 0; b < minor["Bands"].size(); ++b) {
+                const auto& band = minor["Bands"][b];
+                const auto at = where + " Bands[" + std::to_string(b) + "]";
+                if (!band.is_object()) throw std::runtime_error(at + " must be an object");
+                Detail::Keys(band, {"To", "Amount", "Text"}, at);
+                MinorBand parsed;
+                if (!band.contains("To")) throw std::runtime_error(at + ": To is required");
+                parsed.To = Detail::Integer(band["To"], 1, *skill.Declared.MaxLevel, at + ": To");
+                if (parsed.To <= last) throw std::runtime_error(at + ": To must be higher than the previous band's");
+                last = parsed.To;
+                if (!band.contains("Amount") || !band["Amount"].is_number() || !std::isfinite(band["Amount"].get<double>()))
+                    throw std::runtime_error(at + ": Amount must be a number");
+                parsed.Amount = band["Amount"].get<double>();
+                if (!band.contains("Text") || !band["Text"].is_string() || band["Text"].get<std::string>().empty() || band["Text"].get<std::string>().size() > 256)
+                    throw std::runtime_error(at + ": Text must be text of 1 to 256 characters");
+                parsed.Text = band["Text"].get<std::string>();
+                skill.MinorBands.push_back(std::move(parsed));
+            }
+        }
+        if (body.contains("MenuAfter")) {
+            if (!body["MenuAfter"].is_string() || !Detail::ObjectPath(body["MenuAfter"].get<std::string>()))
+                throw std::runtime_error(label + ": MenuAfter must be a SkillData object path");
+            skill.MenuAfter = body["MenuAfter"].get<std::string>();
+            if (CookedPakRegistryManifest::Detail::Fold(skill.MenuAfter) == CookedPakRegistryManifest::Detail::Fold(skill.Declared.Path))
+                throw std::runtime_error(label + ": MenuAfter names the skill itself");
         }
         result.push_back(std::move(skill));
     }

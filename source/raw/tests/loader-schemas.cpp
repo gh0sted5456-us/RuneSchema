@@ -58,6 +58,9 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(created.at("additionalProperties").at("properties").at("XPFromSkills").at("maxItems")==16);
         const auto& perkItems=created.at("additionalProperties").at("properties").at("Perks").at("items");
         assert(perkItems.at("required")==nlohmann::json::array({"Id","Level","Name"})&&perkItems.at("properties").at("Effects").at("maxItems")==8);
+        const auto& minor=created.at("additionalProperties").at("properties").at("MinorPerks");
+        assert(minor.at("required")==nlohmann::json::array({"Effect","Bands"})&&minor.at("properties").at("Bands").at("maxItems")==20);
+        assert(created.at("additionalProperties").at("properties").at("MenuAfter").at("type")=="string");
         assert(created.at("additionalProperties").at("properties").at("XPSources")==properties.at("Skills").at("additionalProperties").at("properties").at("XPSources"));
         const auto& source=properties.at("Skills").at("additionalProperties").at("properties").at("XPSources").at("items");
         assert(source.at("required")==nlohmann::json::array({"Id","Function","XP"}));

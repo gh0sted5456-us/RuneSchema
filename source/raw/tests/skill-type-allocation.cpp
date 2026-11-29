@@ -159,6 +159,32 @@ int main() {
         Reject([&] { S::ParseNewSkills(twice, "SpiritMod", "t"); }, "duplicate perk Id");
     }
 
+    // Minor-perk bands and menu placement.
+    {
+        const auto crit = "/Game/Gameplay/GameplayEffects/PerksV2/GE_PerkV2_Mining_MiningCriticalHits.GE_PerkV2_Mining_MiningCriticalHits_C";
+        auto doc = spirit;
+        doc["NewSkills"]["Spiritcraft"]["MinorPerks"] = {{"Effect", crit}, {"Bands", nlohmann::json::array({
+            {{"To", 25}, {"Amount", 0.01}, {"Text", "+1%"}}, {{"To", 50}, {"Amount", 0.02}, {"Text", "+2%"}}})}};
+        doc["NewSkills"]["Spiritcraft"]["MenuAfter"] = mining;
+        const auto parsed = S::ParseNewSkills(doc, "SpiritMod", "t")[0];
+        Check(parsed.MinorEffect == crit && parsed.MinorImage.empty() && parsed.MinorBands.size() == 2, "minor perks parsed");
+        Check(parsed.MinorBands[1].To == 50 && parsed.MinorBands[1].Amount == 0.02 && parsed.MinorBands[1].Text == "+2%", "band fields");
+        Check(parsed.MenuAfter == mining, "MenuAfter parsed");
+        const auto badMinor = [&](nlohmann::json minor, const char* what) {
+            auto d = spirit; d["NewSkills"]["Spiritcraft"]["MinorPerks"] = minor;
+            Reject([&] { S::ParseNewSkills(d, "SpiritMod", "t"); }, what);
+        };
+        const auto band = [](int to) { return nlohmann::json{{"To", to}, {"Amount", 1}, {"Text", "T"}}; };
+        badMinor({{"Bands", nlohmann::json::array({band(10)})}}, "Effect required");
+        badMinor({{"Effect", "/Game/X/GE.GE"}, {"Bands", nlohmann::json::array({band(10)})}}, "Effect must be a class (_C)");
+        badMinor({{"Effect", crit}, {"Bands", nlohmann::json::array()}}, "no bands");
+        badMinor({{"Effect", crit}, {"Bands", nlohmann::json::array({band(20), band(10)})}}, "bands must rise");
+        badMinor({{"Effect", crit}, {"Bands", nlohmann::json::array({band(51)})}}, "band above MaxLevel (50)");
+        badMinor({{"Effect", crit}, {"Bands", nlohmann::json::array({{{"To", 10}, {"Amount", 1}}})}}, "band Text required");
+        auto self = spirit; self["NewSkills"]["Spiritcraft"]["MenuAfter"] = sc.Declared.Path;
+        Reject([&] { S::ParseNewSkills(self, "SpiritMod", "t"); }, "MenuAfter itself");
+    }
+
     // Refusals.
     const auto bad = [&](nlohmann::json body, const char* what) {
         Reject([&] { S::ParseNewSkills({{"NewSkills", {{"Spiritcraft", body}}}}, "SpiritMod", "t"); }, what);

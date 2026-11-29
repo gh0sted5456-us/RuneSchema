@@ -49,6 +49,7 @@
 #include "SDK/Classes/TSoftObjectPtr.h"
 #include "Loader/VendorCategoryText.h"
 #include "Unreal/Property/FTextProperty.hpp"
+#include "Unreal/Property/NumericPropertyTypes.hpp"
 #include "Unreal/Property/FEnumProperty.hpp"
 #include "Core/HelpyCacheSources.h"
 #include "Core/RegistryEnrollment.h"
@@ -1439,7 +1440,7 @@ namespace DragonWilds {
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
         // JSON skills are built first; then every mod skill gets its own ESkill value before the first one enrolls.
-        if(skills){CreateDeclaredNewSkills();AssignSkillTypes();}
+        if(skills){CreateDeclaredNewSkills();AssignSkillTypes();PlaceNewSkillsInMenu();}
         const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
@@ -1580,6 +1581,88 @@ namespace DragonWilds {
             wide,perk.Level,perk.Effects.size(),perk.Spell.empty()?0:1,perk.Recipes.size(),perk.Triggers.Triggers.size());
     }
 
+    void DragonWildsDataRegistrar::CreateMinorBands(UObject* skillObject,const PS::SkillDefinitions::NewSkill& skill)
+    {
+        auto* effectClass=ActorHelper::ResolveClass(PS::ToWideSafe(skill.MinorEffect));
+        auto* effectBase=ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionGameplayEffectData"));
+        if(!effectClass||!effectBase||!effectClass->IsChildOf(effectBase))throw std::runtime_error("Effect '"+skill.MinorEffect+"' is not a loaded gameplay effect class");
+        // Data.AmountToModify.Value: the per-band amount, as the game's own minor perks (SKILL_Cooking) set it.
+        auto* data=CastField<FStructProperty>(PropertyHelper::GetPropertyByName(effectClass,TEXT("Data")));
+        auto* amount=data&&data->GetStruct()?CastField<FStructProperty>(data->GetStruct()->FindProperty(FName(STR("AmountToModify"),FNAME_Find))):nullptr;
+        auto* value=amount&&amount->GetStruct()?CastField<FFloatProperty>(amount->GetStruct()->FindProperty(FName(STR("Value"),FNAME_Find))):nullptr;
+        if(!value)throw std::runtime_error("the effect's Data.AmountToModify.Value changed");
+        auto image=skill.MinorImage;
+        if(image.empty())image=skill.Icons.contains("TagIcon")?skill.Icons.at("TagIcon"):skill.Icons.contains("Icon")?skill.Icons.at("Icon"):PS::SkillDefinitions::DefaultPerkIcon;
+        auto configs=nlohmann::json::array();
+        for(const auto& band:skill.MinorBands){
+            FStaticConstructObjectParameters params(effectClass,skillObject);
+            params.SetFlags=static_cast<EObjectFlags>(RF_Public|RF_Transactional);
+            auto* instance=UObjectGlobals::StaticConstructObject<UObject*>(params);
+            if(!instance||instance->GetOuterPrivate()!=skillObject)throw std::runtime_error("a band's effect could not be constructed");
+            auto* amountPtr=amount->ContainerPtrToValuePtr<void>(data->ContainerPtrToValuePtr<void>(instance));
+            PropertyHelper::CopyJsonValueToContainer(amountPtr,value,static_cast<float>(band.Amount));
+            configs.push_back({{"LevelRangeEnd",band.To},{"GameplayEffectDataPerLevel",RC::to_string(instance->GetPathName())},
+                {"DescriptionText",band.Text},{"MinorSkillPerkImage",image}});
+        }
+        auto* list=PropertyHelper::GetPropertyByName(skillObject->GetClassPrivate(),TEXT("MinorPerkConfigs"));
+        if(!list)throw std::runtime_error("SkillData.MinorPerkConfigs changed");
+        PropertyHelper::CopyJsonValueToContainer(skillObject,list,configs);
+        if(static_cast<FScriptArray*>(list->ContainerPtrToValuePtr<void>(skillObject))->Num()!=static_cast<int32>(skill.MinorBands.size()))
+            throw std::runtime_error("the bands could not be written");
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] skill '{}': {} minor-perk band(s) from {}.\n"),
+            PS::ToWideSafe(skill.Declared.Path),skill.MinorBands.size(),PS::ToWideSafe(skill.MinorEffect));
+    }
+
+    void DragonWildsDataRegistrar::PlaceNewSkillsInMenu()
+    {
+        std::vector<PS::SkillDefinitions::NewSkill> placed;
+        for(auto& skill:PS::SkillDefinitions::NewSkillRegistry::Get().Snapshot())if(!skill.MenuAfter.empty())placed.push_back(std::move(skill));
+        if(placed.empty())return;
+        try{
+            constexpr auto OrderPath=STR("/Game/UI/InGameMenus/TopNavScreens/Data/DA_SkillOrderData.DA_SkillOrderData");
+            auto* asset=ActorHelper::ResolveObject(OrderPath);
+            if(!asset)throw std::runtime_error("DA_SkillOrderData did not load");
+            auto* list=CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(asset->GetClassPrivate(),TEXT("SkillOrder")));
+            auto* inner=list?CastField<FEnumProperty>(list->GetInner()):nullptr;
+            if(!inner||inner->GetElementSize()!=1||!inner->GetEnum())throw std::runtime_error("SkillOrderData.SkillOrder is no longer a list of ESkill");
+            std::map<std::int64_t,std::string> names;
+            for(const auto& entry:inner->GetEnum()->GetEnumNames())names.emplace(entry.Value,RC::to_string(entry.Key.ToString()));
+            auto* array=list->ContainerPtrToValuePtr<FScriptArray>(asset);
+            std::vector<int> order;
+            for(int32 i=0;i<array->Num();++i)order.push_back(static_cast<const std::uint8_t*>(array->GetData())[i]);
+            auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.DataClass));
+            auto* field=skillClass?CastField<FEnumProperty>(PropertyHelper::GetPropertyByName(skillClass,TEXT("SkillType"))):nullptr;
+            if(!field||field->GetElementSize()!=1)throw std::runtime_error("SkillData.SkillType changed");
+            const auto typeOf=[&](UObject* object){return static_cast<int>(*field->ContainerPtrToValuePtr<std::uint8_t>(object));};
+            std::size_t moved=0;
+            for(const auto& skill:placed){
+                auto* object=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,PS::ToWideSafe(skill.Declared.Path).c_str(),false);
+                if(!object||!m_createdSkills.contains(object)||m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(skill.Declared.Path)))continue;
+                const int mine=typeOf(object);
+                if(std::ranges::find(order,mine)!=order.end())continue;
+                auto* target=ActorHelper::ResolveObject(PS::ToWideSafe(skill.MenuAfter));
+                auto at=order.end();
+                if(target&&target->IsA(skillClass))if(const auto found=std::ranges::find(order,typeOf(target));found!=order.end())at=std::next(found);
+                if(at==order.end()&&(!target||!target->IsA(skillClass)))
+                    PS::Log<LogLevel::Warning>(STR("[SKILLS][MENU] skill '{}': MenuAfter '{}' is not a loaded skill; it goes at the end of the ordered skills.\n"),
+                        PS::ToWideSafe(skill.Declared.Path),PS::ToWideSafe(skill.MenuAfter));
+                order.insert(at,mine);++moved;
+            }
+            if(!moved)return;
+            auto list_json=nlohmann::json::array();
+            for(const int value:order){
+                const auto name=names.find(value);
+                if(name==names.end())throw std::runtime_error("ESkill value "+std::to_string(value)+" has no name");
+                list_json.push_back(name->second);
+            }
+            PropertyHelper::CopyJsonValueToContainer(asset,list,list_json);
+            asset->SetRootSet(); // The menu reads this asset later; keep the edited copy loaded.
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][MENU] {} JSON skill(s) placed in the Skills menu order ({} entries).\n"),moved,order.size());
+        }catch(const std::exception& error){
+            PS::Log<LogLevel::Warning>(STR("[SKILLS][MENU] Skills menu order was not changed: {}. JSON skills appear after the ordered skills.\n"),PS::ToWideSafe(error.what()));
+        }
+    }
+
     void DragonWildsDataRegistrar::CreateDeclaredNewSkills()
     {
         if(m_newSkillsCreated)return;
@@ -1667,6 +1750,13 @@ namespace DragonWilds {
                         }
                         set(PS::ToWideSafe(name),texture);
                     }
+                    // Minor-perk bands are optional extras: a problem leaves the skill without them.
+                    if(!skill.MinorEffect.empty())
+                        try{CreateMinorBands(object,skill);}
+                        catch(const std::exception& error){
+                            PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] owner='{}' skill='{}': minor-perk bands were not built: {}.\n"),
+                                PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(error.what()));
+                        }
                 }catch(...){
                     m_createdSkills.erase(object);object->ClearRootSet();
                     throw;

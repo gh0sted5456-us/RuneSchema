@@ -179,6 +179,8 @@ must be letters, digits or `_` too, because both become part of the path.
 | `XPFromSkills` | No | Up to 16 `{ "Skill": <SkillData path>, "Share": <number> }`: when the player gains XP in that skill (a game or cooked skill), this one gains `Share` times as much, on the host. Fractions carry over to the next gain. |
 
 | `Perks` | No | Up to 64 perks; see below. |
+| `MinorPerks` | No | Per-level stat rows; see below. |
+| `MenuAfter` | No | A `SkillData` path: the skill is listed right after that skill in the Skills menu. A skill not in the game's menu order list (Farming, Fishing, Agility, other mod skills) places it at the end of the ordered skills. Without it, the skill comes after them. |
 
 A `PersistenceID`, `InternalName` or path can be declared only once across all
 enabled mods, the same as cooked skills.
@@ -214,6 +216,26 @@ perk: it shows in the skill's row of the Skills panel and unlocks at `Level`.
 A perk that cannot be built (for example an effect class that does not exist)
 is left out with a warning; the skill and its other perks still enroll.
 
+### Minor-perk bands
+
+```jsonc
+"MinorPerks": {
+  "Effect": "/Game/Gameplay/GameplayEffects/PerksV2/GE_PerkV2_Mining_MiningCriticalHits.GE_PerkV2_Mining_MiningCriticalHits_C",
+  "Bands": [
+    { "To": 25, "Amount": 0.01, "Text": "+1% critical hit chance when mining" },
+    { "To": 99, "Amount": 0.03, "Text": "+3% critical hit chance when mining" }
+  ]
+}
+```
+
+The Skills panel's per-level rows, like the game's own skills have. Each band
+is an instance of `Effect` (a cooked gameplay effect class) owned by the skill,
+with its `Data.AmountToModify` set to `Amount`, active up to level `To`. `To`
+must rise from band to band and stay within `MaxLevel`; up to 20 bands. `Image`
+(optional) is the rows' icon; default: the skill's `Tag` icon, else its `Icon`,
+else the generic ability icon. Bands that cannot be built leave the skill
+without them, with a warning.
+
 Host, clients and dedicated servers build the same skills from the same files,
 in mod and name order, so they agree on every skill's network ID and ESkill
 value. The list is part of the network identity fingerprint
@@ -228,7 +250,6 @@ What still needs a cooked asset:
   `XPSources` or `XPFromSkills` instead;
 - translations: names and descriptions are plain text.
 
-Minor-perk bands and Skills panel placement are not supported yet.
 
 <a id="eskill-values"></a>
 
@@ -471,6 +492,9 @@ registry, but its own function finder lists nothing on UE4SS v4.
 | `[SKILLS][NEW] perk '…' built (level L, effects E, spell S, recipes R, triggers T).` | A JSON perk was built. |
 | `[SKILLS][NEW] owner='<Mod>' skill='…' perk '…' was not built: <reason>` | That perk is left out. |
 | `[SKILLS][PERKS-ENROLLED] owner='<Mod>' JSON perks=N of M built` | JSON perks are in the game's perk registry. |
+| `[SKILLS][NEW] skill '…': N minor-perk band(s) from <effect>.` | `MinorPerks` were built. |
+| `[SKILLS][MENU] N JSON skill(s) placed in the Skills menu order (M entries).` | `MenuAfter` was applied. |
+| `[SKILLS][MENU] … was not changed: <reason>` / `MenuAfter '…' is not a loaded skill` | The skill stays in the default place. |
 | `[SKILLS][NEW] owner='<Mod>' skill='…' was not built: <reason>` | That JSON skill is not enrolled. |
 | `[SKILLS][NEW] … Icon '…' is not a loaded texture; the template's icon is kept.` | Check the texture path. |
 | `[SKILLS][ENROLLED] owner='<Mod>' skills=N of M declared` | Skills are in the game's skill registry. |
