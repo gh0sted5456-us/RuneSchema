@@ -49,8 +49,14 @@ int RunLoaderSchemas(int argc,char** argv) {
     {
         // Skills: the schema mirrors SkillDefinitions.h limits and the GameSkills entry for the game's own skills.
         const auto& skills=schemas.at("skills");
-        assert(skills.at("anyOf").size()==4);
+        assert(skills.at("anyOf").size()==5);
         const auto& properties=skills.at("properties");
+        // NewSkills: skills from JSON alone, keyed by a short name, Name required, the same XP source items.
+        const auto& created=properties.at("NewSkills");
+        assert(created.at("maxProperties")==64&&created.at("propertyNames").at("pattern")=="^[A-Za-z0-9_]{1,48}$");
+        assert(created.at("additionalProperties").at("required")==nlohmann::json::array({"Name"}));
+        assert(created.at("additionalProperties").at("properties").at("XPFromSkills").at("maxItems")==16);
+        assert(created.at("additionalProperties").at("properties").at("XPSources")==properties.at("Skills").at("additionalProperties").at("properties").at("XPSources"));
         const auto& source=properties.at("Skills").at("additionalProperties").at("properties").at("XPSources").at("items");
         assert(source.at("required")==nlohmann::json::array({"Id","Function","XP"}));
         assert(source.at("properties").at("Subject").at("pattern")=="^[A-Za-z0-9_-]{1,128}$");

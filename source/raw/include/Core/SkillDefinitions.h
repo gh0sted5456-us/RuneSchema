@@ -15,7 +15,10 @@
 //   "GameSkills": { "/Game/.../SKILL_Y.SKILL_Y": { "XPSources": [ ... ] } }  // XP sources for the game's own skills
 // }
 #include "Core/CookedPakRegistryManifest.h"
+#include "Loader/DialogueSaveIdentity.h"
 #include <algorithm>
+#include <cctype>
+#include <utility>
 #include <array>
 #include <cmath>
 #include <map>
@@ -143,8 +146,8 @@ inline std::vector<XPSource> ParseSources(const nlohmann::json& sources, const s
 // Parses one skills document. Every skill path must be the mod's own cooked asset.
 inline std::vector<Skill> Parse(const nlohmann::json& document, const std::string& owner, const std::string& source) {
     if (!document.is_object()) throw std::runtime_error("A skills document must be an object with a \"Skills\" map");
-    Detail::Keys(document, {"Skills", "GameSkills", "Perks", "SpellXP"}, "Skills document");
-    if ((document.contains("GameSkills") || document.contains("Perks") || document.contains("SpellXP")) && !document.contains("Skills")) return {};
+    Detail::Keys(document, {"Skills", "NewSkills", "GameSkills", "Perks", "SpellXP"}, "Skills document");
+    if ((document.contains("NewSkills") || document.contains("GameSkills") || document.contains("Perks") || document.contains("SpellXP")) && !document.contains("Skills")) return {};
     if (!document.contains("Skills") || !document["Skills"].is_object())
         throw std::runtime_error("A skills document needs a \"Skills\" object keyed by cooked SkillData path");
     const auto& skills = document["Skills"];
@@ -205,6 +208,150 @@ inline std::vector<Skill> ParseGameSkills(const nlohmann::json& document, const 
     }
     return result;
 }
+
+// ---- Skills made from JSON alone -----------------------------------------------------------------
+// "NewSkills": { "Spiritcraft": {
+//     "Name": "Spiritcraft", "Description": "...", "MaxLevel": 99,
+//     "Icons": { "Icon": "/Game/.../T_X.T_X", "Background": "...", "Tag": "...", "Symbol": "..." },
+//     "Template": "/Game/Gameplay/Character/Player/Skills/SKILL_Magic.SKILL_Magic",
+//     "PersistenceID": "...", "InternalName": "...", "SkillType": 40,
+//     "XPSources": [ ... ], "XPFromSkills": [ { "Skill": "/Game/.../SKILL_Mining.SKILL_Mining", "Share": 0.5 } ] } }
+// RuneSchema builds each SkillData at startup as a copy of the template (the game's Magic by default) at
+// /Game/RuneSchema/<Mod>/Skills/SKILL_<Id>.SKILL_<Id>, then enrolls it like a cooked mod skill. Saves keep its XP under
+// PersistenceID, which defaults to a stable value derived from the mod and skill name.
+inline constexpr std::size_t MaxNewSkillsPerDocument = 64;
+inline constexpr std::size_t MaxSharesPerSkill = 16;
+inline constexpr const char* DefaultNewSkillTemplate = "/Game/Gameplay/Character/Player/Skills/SKILL_Magic.SKILL_Magic";
+inline constexpr const char* NewSkillRoot = "/Game/RuneSchema/";
+
+struct SkillShare {
+    std::string Skill;   // SkillData path whose XP gains are shared
+    double Share = 0;    // XP for the new skill per XP gained there
+};
+
+struct NewSkill {
+    Skill Declared;                     // Path, identity, MaxLevel, XPSources and SkillType pin, as enrolled
+    std::string Id, Template, Name, Description;
+    std::map<std::string, std::string> Icons; // SkillData property (Icon, BackgroundIcon, TagIcon, Symbol) -> texture path
+    std::vector<SkillShare> XPFromSkills;
+};
+
+inline std::string NewSkillPath(const std::string& owner, const std::string& id) {
+    const auto object = "SKILL_" + id;
+    return std::string(NewSkillRoot) + owner + "/Skills/" + object + "." + object;
+}
+inline bool IsNewSkillPath(const std::string& path) {
+    return CookedPakRegistryManifest::Detail::Fold(path).starts_with(CookedPakRegistryManifest::Detail::Fold(NewSkillRoot));
+}
+// RuneSchema's persistence scheme (the one runtime recipes and dialogue state use), seeded by mod and skill name.
+inline std::string NewSkillPersistenceId(const std::string& owner, const std::string& id) {
+    return DragonWilds::DialogueSave::PersistenceIdForSeed("Skills/" + owner + "/" + id);
+}
+
+inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, const std::string& owner, const std::string& source) {
+    std::vector<NewSkill> result;
+    if (!document.is_object() || !document.contains("NewSkills")) return result;
+    const auto& skills = document["NewSkills"];
+    if (!skills.is_object() || skills.empty() || skills.size() > MaxNewSkillsPerDocument)
+        throw std::runtime_error("\"NewSkills\" must be an object of 1 to 64 skills keyed by a short skill name");
+    if (!Detail::Token(owner, 64) || owner.find('-') != std::string::npos)
+        throw std::runtime_error("NewSkills need a mod folder name of letters, digits and '_' (it becomes part of the skill's path)");
+    std::set<std::string> seen;
+    for (const auto& [id, body] : skills.items()) {
+        const auto label = "New skill '" + id + "'";
+        if (!Detail::Token(id, 48) || id.find('-') != std::string::npos)
+            throw std::runtime_error(label + ": the name must be 1-48 letters, digits or '_'");
+        if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(id)).second) throw std::runtime_error("Duplicate new skill: " + id);
+        if (!body.is_object()) throw std::runtime_error(label + " must map to an object");
+        Detail::Keys(body, {"Name", "Description", "MaxLevel", "Icons", "Template", "PersistenceID", "InternalName", "SkillType", "XPSources", "XPFromSkills"}, label);
+        NewSkill skill;
+        skill.Id = id;
+        skill.Declared = Skill{owner, source, NewSkillPath(owner, id), std::nullopt, std::nullopt, std::nullopt, {}, std::nullopt};
+        const auto text = [&](const char* field, std::size_t limit, bool required) {
+            if (!body.contains(field)) { if (required) throw std::runtime_error(label + ": " + field + " is required"); return std::string{}; }
+            if (!body[field].is_string() || body[field].get<std::string>().empty() || body[field].get<std::string>().size() > limit)
+                throw std::runtime_error(label + ": " + field + " must be text of 1 to " + std::to_string(limit) + " characters");
+            return body[field].get<std::string>();
+        };
+        skill.Name = text("Name", 64, true);
+        skill.Description = text("Description", 1024, false);
+        skill.Template = body.contains("Template") ? text("Template", 1024, false) : DefaultNewSkillTemplate;
+        if (!Detail::ObjectPath(skill.Template) || IsNewSkillPath(skill.Template))
+            throw std::runtime_error(label + ": Template must be a cooked SkillData object path (/Mount/Path/Asset.Asset)");
+        for (const auto* field : {"PersistenceID", "InternalName"}) {
+            if (!body.contains(field)) continue;
+            if (!body[field].is_string() || !Detail::Identity(body[field].get<std::string>()))
+                throw std::runtime_error(label + ": " + field + " must be a non-empty string without spaces");
+            (std::string_view(field) == "PersistenceID" ? skill.Declared.PersistenceID : skill.Declared.InternalName) = body[field].get<std::string>();
+        }
+        if (!skill.Declared.PersistenceID) skill.Declared.PersistenceID = NewSkillPersistenceId(owner, id);
+        if (!skill.Declared.InternalName) {
+            std::string name = "skill_" + owner + "_" + id;
+            for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            skill.Declared.InternalName = name;
+        }
+        skill.Declared.MaxLevel = body.contains("MaxLevel") ? Detail::Integer(body["MaxLevel"], 1, MaxLevelLimit, label + ": MaxLevel") : 99;
+        if (body.contains("SkillType")) skill.Declared.SkillType = Detail::Integer(body["SkillType"], 1, 255, label + ": SkillType");
+        if (body.contains("XPSources")) skill.Declared.XPSources = ParseSources(body["XPSources"], label, false);
+        if (body.contains("Icons")) {
+            const auto& icons = body["Icons"];
+            if (!icons.is_object()) throw std::runtime_error(label + ": Icons must be an object");
+            Detail::Keys(icons, {"Icon", "Background", "Tag", "Symbol"}, label + " Icons");
+            static const std::map<std::string, std::string> fields{{"Icon", "Icon"}, {"Background", "BackgroundIcon"}, {"Tag", "TagIcon"}, {"Symbol", "Symbol"}};
+            for (const auto& [key, value] : icons.items()) {
+                if (key == "$Comment") continue;
+                if (!value.is_string() || !Detail::ObjectPath(value.get<std::string>()))
+                    throw std::runtime_error(label + ": Icons." + key + " must be a cooked texture object path (/Mount/Path/Texture.Texture)");
+                skill.Icons[fields.at(key)] = value.get<std::string>();
+            }
+        }
+        if (body.contains("XPFromSkills")) {
+            const auto& shares = body["XPFromSkills"];
+            if (!shares.is_array() || shares.empty() || shares.size() > MaxSharesPerSkill)
+                throw std::runtime_error(label + ": XPFromSkills must be an array of 1 to 16 entries");
+            std::set<std::string> from;
+            for (std::size_t i = 0; i < shares.size(); ++i) {
+                const auto where = label + " XPFromSkills[" + std::to_string(i) + "]";
+                const auto& share = shares[i];
+                if (!share.is_object()) throw std::runtime_error(where + " must be an object");
+                Detail::Keys(share, {"Skill", "Share"}, where);
+                if (!share.contains("Skill") || !share["Skill"].is_string() || !Detail::ObjectPath(share["Skill"].get<std::string>()))
+                    throw std::runtime_error(where + ": Skill must be a SkillData object path");
+                const auto path = share["Skill"].get<std::string>();
+                // A JSON skill never feeds another one, so shares cannot form a loop.
+                if (IsNewSkillPath(path)) throw std::runtime_error(where + ": Skill must be a game or cooked skill, not another NewSkills skill");
+                if (!from.insert(CookedPakRegistryManifest::Detail::Fold(path)).second) throw std::runtime_error(where + ": " + path + " is listed twice");
+                if (!share.contains("Share") || !share["Share"].is_number() || !std::isfinite(share["Share"].get<double>())
+                    || share["Share"].get<double>() <= 0 || share["Share"].get<double>() > 100)
+                    throw std::runtime_error(where + ": Share must be a number above 0 and at most 100");
+                skill.XPFromSkills.push_back({path, share["Share"].get<double>()});
+            }
+        }
+        result.push_back(std::move(skill));
+    }
+    return result;
+}
+
+// JSON skills from every enabled mod; the matching Skill entries also go into Registry so they enroll and earn XP.
+class NewSkillRegistry {
+public:
+    static NewSkillRegistry& Get() { static NewSkillRegistry value; return value; }
+    void Add(const std::vector<NewSkill>& skills) { std::lock_guard lock(m_mutex); m_skills.insert(m_skills.end(), skills.begin(), skills.end()); }
+    // Owner then name, so every machine builds them in the same order.
+    std::vector<NewSkill> Snapshot() const {
+        std::lock_guard lock(m_mutex);
+        auto copy = m_skills;
+        std::sort(copy.begin(), copy.end(), [](const NewSkill& a, const NewSkill& b) {
+            return std::make_pair(CookedPakRegistryManifest::Detail::Fold(a.Declared.Owner), CookedPakRegistryManifest::Detail::Fold(a.Id))
+                 < std::make_pair(CookedPakRegistryManifest::Detail::Fold(b.Declared.Owner), CookedPakRegistryManifest::Detail::Fold(b.Id));
+        });
+        return copy;
+    }
+    void Clear() { std::lock_guard lock(m_mutex); m_skills.clear(); }
+private:
+    mutable std::mutex m_mutex;
+    std::vector<NewSkill> m_skills;
+};
 
 // ---- Perk triggers -------------------------------------------------------------------------------
 // "Perks": { "/<Mod>/Perks/PERK_X.PERK_X": { "Triggers": [ {

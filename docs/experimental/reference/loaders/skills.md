@@ -7,12 +7,14 @@ promote_to: reference/loaders/skills.md
     This guide describes the experimental branch. For the current public package, see
     [stable downloads](../../../CURRENT-RELEASE.md). [Experimental overview](../../index.md).
     Tested on Game Pass with UE4SS v4.0.0. XP sources are new and need in-game testing per source.
-    `GameSkills` is new and not yet tested in game.
+    `GameSkills` is new and not yet tested in game. `NewSkills` (skills from JSON alone) is new and
+    not yet tested in game.
 
 # Skills loader
 
-The `skills` loader adds skills to Dragonwilds from a mod's own cooked PAK and
-awards them XP from game events. A skill enrolled this way behaves like the
+The `skills` loader adds skills to Dragonwilds, either from a mod's own cooked
+PAK or, with [`NewSkills`](#new-skills-from-json), from JSON alone, and awards
+them XP from game events. A skill enrolled this way behaves like the
 game's own add-on skills (Fishing, Agility):
 
 - every character gets a record for it when the character is built, new and existing;
@@ -27,8 +29,9 @@ functions that should award XP (its XP sources).
 
 | Goal | JSON only? | How |
 | --- | --- | --- |
-| Add a new skill | No | Cook a `SkillData` into the mod's PAK, then list it under [`Skills`](#skills-file). |
-| Award XP to a new skill from game events | Yes, once the skill is cooked | `XPSources` under `Skills`. |
+| Add a new skill | Yes | [`NewSkills`](#new-skills-from-json) builds it at startup. Or cook a `SkillData` into the mod's PAK and list it under [`Skills`](#skills-file). |
+| Award XP to a new skill from game events | Yes | `XPSources` under `Skills` or `NewSkills`. |
+| Give a new skill a share of another skill's XP | Yes | `XPFromSkills` under `NewSkills`. |
 | Award extra XP to one of the game's own skills | Yes | `XPSources` under [`GameSkills`](#edit-a-game-skill). |
 | Change a game skill's name, description, icon, max level or XP curve | No | Not supported by this loader. See [Limits](#limits). |
 | Add perks to a game skill | No | Cook a `SkillPerkData` whose `PerkUnlockInfo.AssociatedSkill` is the game skill (see [Perks and triggers](#perks-and-triggers)). |
@@ -127,6 +130,72 @@ Each XP source:
 
 A skill path, `PersistenceID` or `InternalName` can be declared only once
 across all enabled mods. A second declaration refuses that whole file.
+
+<a id="new-skills-from-json"></a>
+
+## New skills from JSON
+
+`NewSkills` defines a skill with no cooked asset. At startup, before cooked mod
+skills enroll, RuneSchema builds each one as a copy of a template `SkillData`
+(the game's Magic unless `Template` says otherwise), at
+`/Game/RuneSchema/<Mod>/Skills/SKILL_<Name>`. It then enrolls it exactly like a
+cooked mod skill: its own [ESkill value](#eskill-values), a record on every
+character, the Skills panel, total level, XP sources and saving.
+
+```jsonc title="RuneSchema/mods/SpiritMod/skills/10-spiritcraft.jsonc"
+{
+  "NewSkills": {
+    "Spiritcraft": {
+      "Name": "Spiritcraft",
+      "Description": "Bind the spirits of the land.",
+      "MaxLevel": 99,
+      "Icons": {
+        "Icon": "/Game/Art/UI/Skills/Icons/T_Notification_Skill_Magic.T_Notification_Skill_Magic"
+      },
+      "PersistenceID": "SpiritMod-Spiritcraft-1",
+      "XPFromSkills": [
+        { "Skill": "/Game/Gameplay/Character/Player/Skills/SKILL_Mining.SKILL_Mining", "Share": 0.5 }
+      ]
+    }
+  }
+}
+```
+
+The name (`Spiritcraft`) is 1–48 letters, digits or `_`, and the mod folder name
+must be letters, digits or `_` too, because both become part of the path.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `Name` | Yes | Shown in the Skills panel. Up to 64 characters. |
+| `Description` | No | The skill's flavour text. Up to 1024 characters. |
+| `MaxLevel` | No | 1–200, default 99. |
+| `Icons` | No | `Icon`, `Background`, `Tag`, `Symbol`: cooked texture object paths (the game's, or another mod's PAK). One that does not load keeps the template's, with a warning. |
+| `Template` | No | A cooked `SkillData` to copy. Default: the game's Magic. Sounds, text formats and the other fields the game reads start from it. Its perk bands, damage XP event, skillcape recipe and modifier attributes are not copied. |
+| `PersistenceID` | No, recommended | Saves keep the skill's XP under it. Default: a stable value derived from the mod folder and skill name, so renaming either one starts a new skill; write it explicitly to be safe. |
+| `InternalName` | No | Default `skill_<mod>_<name>` in lower case. |
+| `SkillType` | No | A fixed [ESkill value](#eskill-values); normally assigned. |
+| `XPSources` | No | As for [`Skills`](#skills-file). |
+| `XPFromSkills` | No | Up to 16 `{ "Skill": <SkillData path>, "Share": <number> }`: when the player gains XP in that skill (a game or cooked skill), this one gains `Share` times as much, on the host. Fractions carry over to the next gain. |
+
+A `PersistenceID`, `InternalName` or path can be declared only once across all
+enabled mods, the same as cooked skills.
+
+Host, clients and dedicated servers build the same skills from the same files,
+in mod and name order, so they agree on every skill's network ID and ESkill
+value. The list is part of the network identity fingerprint
+(`skills:NewSkills`), so a peer with different files is reported.
+
+What still needs a cooked asset:
+
+- new art: icons must point at cooked textures;
+- new behaviour: effects, abilities, spells, animations or Blueprint logic;
+- skillcapes, items and recipes;
+- XP from rows of the game's own XP-event tables (they name a cooked skill); use
+  `XPSources` or `XPFromSkills` instead;
+- translations: names and descriptions are plain text.
+
+Perks for JSON skills, minor-perk bands and Skills panel placement are not part
+of this first version.
 
 <a id="eskill-values"></a>
 
@@ -361,8 +430,13 @@ registry, but its own function finder lists nothing on UE4SS v4.
 | `[SKILLS][SKILLTYPE] N mod skill(s) have their own ESkill value; A name(s) added to ESkill, ESkill_MAX is M.` | Every mod skill has a value of its own. |
 | `[SKILLS][SKILLTYPE] owner='<Mod>' skill='…' refused: <reason>` | Its pinned value is taken (or no value is left); that skill is not enrolled. |
 | `[SKILLS][SKILLTYPE] ESkill values were not assigned: <reason>` | The game changed; skills keep their cooked values and enroll as before. |
+| `[SKILLS][NEW] owner='<Mod>' skill='…' built from <template> (PersistenceID …)` | A `NewSkills` skill was built; it enrolls next. |
+| `[SKILLS][NEW] N of M JSON skill(s) built.` | Summary of `NewSkills`. |
+| `[SKILLS][NEW] owner='<Mod>' skill='…' was not built: <reason>` | That JSON skill is not enrolled. |
+| `[SKILLS][NEW] … Icon '…' is not a loaded texture; the template's icon is kept.` | Check the texture path. |
 | `[SKILLS][ENROLLED] owner='<Mod>' skills=N of M declared` | Skills are in the game's skill registry. |
-| `[SKILLS][XP] Watching N game functions for M XP sources and K perk triggers.` | XP sources (including `GameSkills`) are active. |
+| `[SKILLS][XP] Watching N game functions for M XP sources, S XP shares and K perk triggers.` | XP sources (including `GameSkills`) and `XPFromSkills` shares are active. |
+| `[SKILLS][PERK] <Mod>:<skill>:from:<path>: first shared award applied (+XP, now X)` | The first `XPFromSkills` award worked. Later awards are not logged. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: first award applied (+XP, now X)` | The first award from that source worked. Later awards are not logged. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: the player has no record for this skill …` | The skill is not registered, so the award did nothing. Logged once. |
 | `[SKILLS][XP] <Mod>:<skill>:<source>: award failed: <reason>` | Logged once per reason. |

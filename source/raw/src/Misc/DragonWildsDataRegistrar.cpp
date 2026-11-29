@@ -46,6 +46,9 @@
 #include "Core/CookedPakRegistryManifest.h"
 #include "Core/CookedEnumContract.h"
 #include "Core/SkillTypeAllocation.h"
+#include "SDK/Classes/TSoftObjectPtr.h"
+#include "Loader/VendorCategoryText.h"
+#include "Unreal/Property/FTextProperty.hpp"
 #include "Unreal/Property/FEnumProperty.hpp"
 #include "Core/HelpyCacheSources.h"
 #include "Core/RegistryEnrollment.h"
@@ -1385,7 +1388,8 @@ namespace DragonWilds {
                 std::vector<UObject*> objects;std::vector<PS::NativeDataFamilies::Identity> identities;
                 for(const auto& path:paths){
                     auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(path));
-                    if(!object||!object->IsA(dataType)||!object->HasAnyFlags(RF_WasLoaded)||PS::AssetMetadata::IsIncomplete(object)
+                    // Cooked assets, or a NewSkills skill this registrar built (CreateDeclaredNewSkills).
+                    if(!object||!object->IsA(dataType)||!(object->HasAnyFlags(RF_WasLoaded)||m_createdSkills.contains(object))||PS::AssetMetadata::IsIncomplete(object)
                         ||PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(object->GetPathName()))!=PS::CookedPakRegistryManifest::Detail::Fold(path))throw std::runtime_error("Unresolved, incomplete or wrong-class cooked asset: "+path);
                     auto* deleted=CastField<FBoolProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("bSoftDeleted")));
                     auto* migration=CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("MigrationDataAsset")));
@@ -1434,8 +1438,8 @@ namespace DragonWilds {
     void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
-        // Every mod skill gets its own ESkill value before the first one enrolls.
-        if(skills)AssignSkillTypes();
+        // JSON skills are built first; then every mod skill gets its own ESkill value before the first one enrolls.
+        if(skills){CreateDeclaredNewSkills();AssignSkillTypes();}
         const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
@@ -1476,6 +1480,108 @@ namespace DragonWilds {
         const auto index=PS::SkillPerkIndex::Refresh();
         if(index.Applied&&index.Added)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
         else if(!index.Applied)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
+    }
+
+    void DragonWildsDataRegistrar::CreateDeclaredNewSkills()
+    {
+        if(m_newSkillsCreated)return;
+        m_newSkillsCreated=true;
+        namespace S=PS::SkillDefinitions;
+        const auto declared=S::NewSkillRegistry::Get().Snapshot();
+        if(declared.empty())return;
+        const auto fold=[](const std::string& text){return PS::CookedPakRegistryManifest::Detail::Fold(text);};
+        auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.DataClass));
+        auto* packageClass=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/CoreUObject.Package"),false);
+        auto* textureClass=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Engine.Texture2D"),false);
+        if(!skillClass||!packageClass){
+            PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] SkillData or Package class not found; no NewSkills skill was built.\n"));
+            return;
+        }
+        std::vector<std::string> rows;std::size_t built=0;
+        for(const auto& skill:declared){
+            const auto& path=skill.Declared.Path;
+            const auto wide=PS::ToWideSafe(path);
+            try{
+                if(auto* existing=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,wide.c_str(),false)){
+                    if(!m_createdSkills.contains(existing))throw std::runtime_error("its path is already used by another object");
+                    continue;
+                }
+                auto* source=ActorHelper::ResolveObject(PS::ToWideSafe(skill.Template));
+                if(!source||!source->IsA(skillClass)||source->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))
+                    throw std::runtime_error("Template '"+skill.Template+"' is not a loaded SkillData");
+                const auto dot=wide.rfind(TEXT('.'));
+                if(dot==RC::StringType::npos)throw std::runtime_error("malformed skill path");
+                const auto packagePath=wide.substr(0,dot),objectName=wide.substr(dot+1);
+                auto* package=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,packagePath.c_str(),false);
+                if(package&&!package->IsA(packageClass))throw std::runtime_error("its package path is used by a non-package object");
+                if(!package){
+                    FStaticConstructObjectParameters packageParams(packageClass,nullptr);
+                    packageParams.Name=FName(packagePath,FNAME_Add);
+                    packageParams.SetFlags=static_cast<EObjectFlags>(RF_Public|RF_Standalone|RF_Transactional);
+                    package=UObjectGlobals::StaticConstructObject<UObject*>(packageParams);
+                    if(!package)throw std::runtime_error("its package could not be created");
+                    package->SetRootSet();
+                }
+                // A copy of the template: every field the game reads starts with the template's value.
+                FStaticConstructObjectParameters params(skillClass,package);
+                params.Name=FName(objectName,FNAME_Add);
+                params.SetFlags=static_cast<EObjectFlags>(RF_Public|RF_Standalone|RF_Transactional);
+                params.Template=source;
+                auto* object=UObjectGlobals::StaticConstructObject<UObject*>(params);
+                if(!object||object->GetClassPrivate()!=skillClass||object->GetOuterPrivate()!=package)throw std::runtime_error("the SkillData could not be constructed");
+                object->SetRootSet();
+                m_createdSkills.insert(object);
+                try{
+                    auto* type=object->GetClassPrivate();
+                    const auto field=[&](const RC::StringType& name){
+                        auto* property=PropertyHelper::GetPropertyByName(type,name.c_str());
+                        if(!property||property->GetArrayDim()!=1||!ReflectedContract::Fits(property,type->GetPropertiesSize()))throw std::runtime_error("SkillData."+RC::to_string(name)+" changed");
+                        return property;
+                    };
+                    const auto set=[&](const RC::StringType& name,const nlohmann::json& value){PropertyHelper::CopyJsonValueToContainer(object,field(name),value);};
+                    const auto text=[&](const RC::StringType& name,const std::string& value){
+                        auto* property=CastField<FTextProperty>(field(name));
+                        if(!property)throw std::runtime_error("SkillData."+RC::to_string(name)+" is no longer text");
+                        DragonWilds::VendorCategoryText::Write(object,property,value);
+                    };
+                    // The template's own links (its perk bands, XP event, cape recipe, modifier attributes) do not carry over.
+                    for(const RC::StringType name:{STR("MinorPerkConfigs"),STR("DamageXPEvent"),STR("TrimmedCapeRecipe"),STR("StaminaCostModifierAttribute"),STR("DamageModifierAttribute")})
+                        if(auto* property=PropertyHelper::GetPropertyByName(type,name.c_str());property&&ReflectedContract::Fits(property,type->GetPropertiesSize()))
+                            property->ClearValue(property->ContainerPtrToValuePtr<void>(object));
+                    set(STR("PersistenceID"),*skill.Declared.PersistenceID);
+                    set(STR("InternalName"),*skill.Declared.InternalName);
+                    set(STR("MaxLevel"),*skill.Declared.MaxLevel);
+                    text(STR("Name"),skill.Name);
+                    if(!skill.Description.empty())text(STR("FlavourText"),skill.Description);
+                    // Each icon must load as a texture; one that does not keeps the template's.
+                    for(const auto& [name,texture]:skill.Icons){
+                        UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(PS::ToWideSafe(texture))};
+                        auto* loaded=UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+                        if(!loaded||(textureClass&&!loaded->IsA(textureClass))){
+                            PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] owner='{}' skill='{}': {} '{}' is not a loaded texture; the template's icon is kept.\n"),
+                                PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(name),PS::ToWideSafe(texture));
+                            continue;
+                        }
+                        set(PS::ToWideSafe(name),texture);
+                    }
+                }catch(...){
+                    m_createdSkills.erase(object);object->ClearRootSet();
+                    throw;
+                }
+                rows.push_back(fold(path)+"|"+*skill.Declared.PersistenceID+"|"+*skill.Declared.InternalName+"|"+fold(skill.Template));
+                ++built;
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}' built from {} (PersistenceID {}).\n"),
+                    PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(skill.Template),PS::ToWideSafe(*skill.Declared.PersistenceID));
+            }catch(const std::exception& error){
+                PS::RegistryEnrollment::RecordDeclaration(skill.Declared.Owner,skill.Declared.Source,"NewSkills: "+std::string(error.what()));
+                PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] owner='{}' skill='{}' was not built: {}; it is not enrolled.\n"),
+                    PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(error.what()));
+            }
+        }
+        // Same files on host, clients and dedicated servers build the same skills; the fingerprint shows a difference.
+        std::ranges::sort(rows);
+        PS::NetworkIdentityState::Publish("skills:NewSkills",PS::NetworkIdentityPlan::Fingerprint(rows));
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] {} of {} JSON skill(s) built.\n"),built,declared.size());
     }
 
     void DragonWildsDataRegistrar::AssignSkillTypes()

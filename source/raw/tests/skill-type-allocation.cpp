@@ -70,4 +70,58 @@ int main() {
     Check(!S::Parse(doc(nlohmann::json::object()), "Piloting", "t")[0].SkillType, "no pin");
     for (const auto& bad : {nlohmann::json(0), nlohmann::json(256), nlohmann::json("17"), nlohmann::json(1.5)})
         Reject([&] { S::Parse(doc({{"SkillType", bad}}), "Piloting", "t"); }, "bad pin");
+
+    // ---- NewSkills: skills from JSON alone ----
+    const auto mining = "/Game/Gameplay/Character/Player/Skills/SKILL_Mining.SKILL_Mining";
+    const nlohmann::json spirit = {{"NewSkills", {{"Spiritcraft", {
+        {"Name", "Spiritcraft"}, {"Description", "Bind spirits."}, {"MaxLevel", 50},
+        {"Icons", {{"Icon", "/Game/Art/UI/Skills/Icons/T_Notification_Skill_Magic.T_Notification_Skill_Magic"}}},
+        {"XPFromSkills", {{{"Skill", mining}, {"Share", 0.5}}}}}}}}};
+    const auto made = S::ParseNewSkills(spirit, "SpiritMod", "t");
+    Check(made.size() == 1, "one new skill");
+    const auto& sc = made[0];
+    Check(sc.Declared.Path == "/Game/RuneSchema/SpiritMod/Skills/SKILL_Spiritcraft.SKILL_Spiritcraft", "runtime path");
+    Check(sc.Declared.Owner == "SpiritMod" && sc.Declared.MaxLevel == 50 && sc.Name == "Spiritcraft" && sc.Description == "Bind spirits.", "fields");
+    Check(sc.Template == S::DefaultNewSkillTemplate, "Magic template by default");
+    Check(sc.Icons.size() == 1 && sc.Icons.at("Icon").ends_with("T_Notification_Skill_Magic"), "icon mapped to the Icon field");
+    Check(sc.XPFromSkills.size() == 1 && sc.XPFromSkills[0].Skill == mining && sc.XPFromSkills[0].Share == 0.5, "XP share");
+    // Derived identity: stable, mod-scoped, and different per skill.
+    Check(sc.Declared.PersistenceID == S::NewSkillPersistenceId("SpiritMod", "Spiritcraft") && !sc.Declared.PersistenceID->empty(), "derived PersistenceID");
+    Check(S::ParseNewSkills(spirit, "SpiritMod", "t")[0].Declared.PersistenceID == sc.Declared.PersistenceID, "PersistenceID is stable");
+    Check(S::NewSkillPersistenceId("OtherMod", "Spiritcraft") != *sc.Declared.PersistenceID, "PersistenceID is per mod");
+    Check(sc.Declared.InternalName == "skill_spiritmod_spiritcraft", "derived InternalName");
+    Check(S::IsNewSkillPath(sc.Declared.Path) && !S::IsNewSkillPath(mining), "JSON skill paths are recognised");
+    // A document with only NewSkills is not a cooked Skills document, and the pair enrolls through Registry.
+    Check(S::Parse(spirit, "SpiritMod", "t").empty(), "NewSkills alone declares no cooked skill");
+    S::Registry::Get().Clear();
+    S::Registry::Get().Add({sc.Declared});
+    Reject([&] { S::Registry::Get().Add({S::ParseNewSkills(spirit, "SpiritMod", "u")[0].Declared}); }, "the same JSON skill twice");
+    S::Registry::Get().Clear();
+    // Explicit identity and pin pass through.
+    auto pinned = spirit; pinned["NewSkills"]["Spiritcraft"]["PersistenceID"] = "SPIRIT1"; pinned["NewSkills"]["Spiritcraft"]["SkillType"] = 40;
+    Check(*S::ParseNewSkills(pinned, "SpiritMod", "t")[0].Declared.PersistenceID == "SPIRIT1" && S::ParseNewSkills(pinned, "SpiritMod", "t")[0].Declared.SkillType == 40, "explicit identity and pin");
+    // Order is by owner and name, whatever order files load in.
+    S::NewSkillRegistry::Get().Clear();
+    S::NewSkillRegistry::Get().Add(S::ParseNewSkills({{"NewSkills", {{"Zeta", {{"Name", "Z"}}}, {"Alpha", {{"Name", "A"}}}}}}, "BMod", "t"));
+    S::NewSkillRegistry::Get().Add(S::ParseNewSkills({{"NewSkills", {{"Mid", {{"Name", "M"}}}}}}, "AMod", "t"));
+    const auto ordered = S::NewSkillRegistry::Get().Snapshot();
+    Check(ordered.size() == 3 && ordered[0].Id == "Mid" && ordered[1].Id == "Alpha" && ordered[2].Id == "Zeta", "stable build order");
+    S::NewSkillRegistry::Get().Clear();
+    // Refusals.
+    const auto bad = [&](nlohmann::json body, const char* what) {
+        Reject([&] { S::ParseNewSkills({{"NewSkills", {{"Spiritcraft", body}}}}, "SpiritMod", "t"); }, what);
+    };
+    bad(nlohmann::json::object(), "Name required");
+    bad({{"Name", ""}}, "empty Name");
+    bad({{"Name", "S"}, {"Colour", "red"}}, "unknown field");
+    bad({{"Name", "S"}, {"MaxLevel", 0}}, "MaxLevel range");
+    bad({{"Name", "S"}, {"Icons", {{"Banner", "/Game/T.T"}}}}, "unknown icon slot");
+    bad({{"Name", "S"}, {"Icons", {{"Icon", "T_Icon"}}}}, "icon must be an object path");
+    bad({{"Name", "S"}, {"Template", "/Game/RuneSchema/X/Skills/SKILL_Y.SKILL_Y"}}, "a JSON skill as template");
+    bad({{"Name", "S"}, {"XPFromSkills", {{{"Skill", mining}, {"Share", 0}}}}}, "zero share");
+    bad({{"Name", "S"}, {"XPFromSkills", {{{"Skill", "/Game/RuneSchema/X/Skills/SKILL_Y.SKILL_Y"}, {"Share", 1}}}}}, "share from a JSON skill (loop)");
+    bad({{"Name", "S"}, {"XPFromSkills", {{{"Skill", mining}, {"Share", 1}}, {{"Skill", mining}, {"Share", 2}}}}}, "duplicate share source");
+    Reject([&] { S::ParseNewSkills({{"NewSkills", {{"Bad-Name", {{"Name", "S"}}}}}}, "SpiritMod", "t"); }, "bad skill name");
+    Reject([&] { S::ParseNewSkills({{"NewSkills", {{"Ok", {{"Name", "S"}}}}}}, "Bad-Mod", "t"); }, "mod name unusable in a path");
+    Reject([&] { S::ParseNewSkills({{"NewSkills", nlohmann::json::object()}}, "SpiritMod", "t"); }, "empty NewSkills");
 }

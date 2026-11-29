@@ -83,5 +83,13 @@ private:
     PS::ProcessEventDispatch::Route m_spellRoute{};
     PS::SkillDefinitions::Cooldowns m_cooldowns;
     std::set<std::string> m_reported;
+    // NewSkills XPFromSkills: when a listed skill gains XP on the host, the JSON skill gains Share x that much.
+    struct ShareRule { std::string Owner, Target, Label; double Share = 0; };
+    std::map<std::string, std::vector<ShareRule>> m_shares; // Keyed by the folded source skill path.
+    void ObserveShares(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters);
+    // Per skill component and source skill: the last XP total already shared, so one gain is never shared twice.
+    std::map<std::pair<RC::Unreal::UObject*, RC::Unreal::UObject*>, int> m_shareSeen;
+    // Per controller and rule: XP below one point, carried to the next gain.
+    std::map<std::pair<RC::Unreal::UObject*, std::string>, double> m_shareCarry;
 };
 }

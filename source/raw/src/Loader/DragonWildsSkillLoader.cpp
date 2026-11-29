@@ -97,6 +97,9 @@ UObject* ResolveController(UObject* subject) {
 
 // Each spell cast passes through here on the host before its damage awards XP.
 constexpr const char* SpellCastEvent = "/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting";
+// A skill's XP changed (SkillData, CurrentXP, PreviousXP): the Blueprint skill component's event and its native declaration.
+constexpr const char* SkillXPChangedEvent = "/Game/Gameplay/Character/Components/BP_Components_Skill.BP_Components_Skill_C:BP_OnSkillXPChanged";
+constexpr const char* NativeSkillXPChangedEvent = "/Script/Dominion.SkillComponent:BP_OnSkillXPChanged";
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -168,6 +171,7 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     }
     m_spellOriginals.clear();
     PS::SkillDefinitions::Registry::Get().Clear();
+    PS::SkillDefinitions::NewSkillRegistry::Get().Clear();
     PS::SkillDefinitions::GameSkillRegistry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
     PS::SkillDefinitions::SpellXPRegistry::Get().Clear();
@@ -187,11 +191,15 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
     PS::JsonHelpers::ParseJsonFilesInPathWithSource(path, [&](const nlohmann::json& data, const std::filesystem::path& relative) {
         try {
             const auto source = to_string(relative.generic_wstring());
-            const auto skills = PS::SkillDefinitions::Parse(data, mod, source);
+            auto skills = PS::SkillDefinitions::Parse(data, mod, source);
+            const auto newSkills = PS::SkillDefinitions::ParseNewSkills(data, mod, source);
             const auto gameSkills = PS::SkillDefinitions::ParseGameSkills(data, mod, source);
             const auto perks = PS::SkillDefinitions::ParsePerks(data, mod, source);
             const auto spellRules = PS::SkillDefinitions::ParseSpellXP(data, mod, source);
+            // JSON skills enroll and earn XP through the same Skill entries as cooked ones.
+            for (const auto& created : newSkills) skills.push_back(created.Declared);
             PS::SkillDefinitions::Registry::Get().Add(skills);
+            PS::SkillDefinitions::NewSkillRegistry::Get().Add(newSkills);
             PS::SkillDefinitions::GameSkillRegistry::Get().Add(gameSkills);
             PS::SkillDefinitions::PerkRegistry::Get().Add(perks);
             PS::SkillDefinitions::SpellXPRegistry::Get().Add(spellRules);
@@ -199,8 +207,8 @@ void DragonWildsSkillLoader::OnLoad(const std::filesystem::path& path, const Str
             for (const auto& skill : skills) sources += skill.XPSources.size();
             for (const auto& skill : gameSkills) sources += skill.XPSources.size();
             for (const auto& perk : perks) triggers += perk.Triggers.size();
-            if (SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} game_skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
-                owner, relative.generic_wstring(), skills.size(), gameSkills.size(), sources, perks.size(), triggers, spellRules.size());
+            if (SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][DECLARED] owner='{}' file='{}' skills={} (json {}) game_skills={} xp_sources={} perks={} perk_triggers={} spell_xp_rules={}; skills enroll at startup through the data registrar.\n"),
+                owner, relative.generic_wstring(), skills.size(), newSkills.size(), gameSkills.size(), sources, perks.size(), triggers, spellRules.size());
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(STR("[SKILLS][REJECTED] owner='{}' file='{}': {}. No skill from this file is declared.\n"),
                 owner, relative.generic_wstring(), PS::ToWideSafe(error.what()));
@@ -264,6 +272,19 @@ void DragonWildsSkillLoader::InstallXPSources() {
                     "ApplyEffect " + trigger.Action.Asset + " has no EndOn; the effect stays until the game removes it (RuneSchema removes it only through RemoveEffect or at shutdown)");
             if (unique.insert(trigger.Hook.FunctionName()).second) names.emplace_back(PS::ToWideSafe(trigger.Hook.FunctionName()).c_str(), FNAME_Add);
         }
+    // NewSkills XPFromSkills: watch the game's skill XP change event.
+    std::size_t shares = 0;
+    for (const auto& created : PS::SkillDefinitions::NewSkillRegistry::Get().Snapshot())
+        for (const auto& share : created.XPFromSkills) {
+            m_shares[PS::CookedPakRegistryManifest::Detail::Fold(share.Skill)].push_back(
+                {created.Declared.Owner, created.Declared.Path, created.Declared.Owner + ":" + created.Id + ":from:" + share.Skill, share.Share});
+            ++shares;
+        }
+    if (shares) {
+        const std::string full(SkillXPChangedEvent);
+        const auto name = full.substr(full.rfind(':') + 1);
+        if (unique.insert(name).second) names.emplace_back(PS::ToWideSafe(name).c_str(), FNAME_Add);
+    }
     bool endings = false;
     for (const auto& [path, list] : m_perkBindings) for (const auto& binding : list) endings = endings || !binding.Trigger.Action.EndOn.empty();
     if (endings)
@@ -289,14 +310,61 @@ void DragonWildsSkillLoader::InstallXPSources() {
             const auto path = to_string(function->GetPathName()); // Built once per call for all three checks.
             Observe(source, function, parameters, path);
             ObservePerks(source, function, parameters, path);
+            if (!m_shares.empty() && (path == SkillXPChangedEvent || path == NativeSkillXPChangedEvent)) ObserveShares(source, function, parameters);
             if (!m_active->ByPawn.empty()) {
                 if (path == ToolAttackEvent) EndEffects(source, "Attack");
                 else if (path == PlayerDamageEvent) EndEffects(source, "DamageTaken");
             }
         });
     if (!m_route) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] The XP source observer could not be registered; declared skills enroll but earn no XP from sources.\n"));
-    else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] Watching {} game functions for {} XP sources and {} perk triggers.\n"), unique.size(),
-        [&] { std::size_t n = 0; for (const auto& [path, list] : m_bindings) n += list.size(); return n; }(), triggers);
+    else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] Watching {} game functions for {} XP sources, {} XP shares and {} perk triggers.\n"), unique.size(),
+        [&] { std::size_t n = 0; for (const auto& [path, list] : m_bindings) n += list.size(); return n; }(), shares, triggers);
+}
+
+void DragonWildsSkillLoader::ObserveShares(UObject* source, UFunction* function, void* parameters) {
+    auto* skill = ObjectParameter(function, parameters, "SkillData");
+    if (!skill) return;
+    const auto found = m_shares.find(PS::CookedPakRegistryManifest::Detail::Fold(to_string(skill->GetPathName())));
+    if (found == m_shares.end()) return;
+    const auto current = ReadParameter(function, parameters, "CurrentXP");
+    const auto previous = ReadParameter(function, parameters, "PreviousXP");
+    if (!current.is_number_integer() || !previous.is_number_integer()) {
+        Report("xp-share", true, "shape", std::string(SkillXPChangedEvent) + " no longer passes SkillData, CurrentXP and PreviousXP; XPFromSkills never fires");
+        return;
+    }
+    // The event can repeat for one gain (server change and replicated notification); share only XP not seen yet.
+    const auto key = std::make_pair(source, skill);
+    const bool first = !m_shareSeen.contains(key);
+    auto& seen = m_shareSeen[key];
+    const int now = current.get<int>(), before = std::max(previous.get<int>(), seen);
+    if (!first && now <= seen) return;
+    seen = now;
+    // A first event from 0 is the saved total arriving at load, not a gain.
+    if (first && previous.get<int>() == 0) return;
+    if (now <= before) return;
+    auto* controller = ResolveController(source);
+    if (!controller) return;
+    for (const auto& rule : found->second) {
+        auto& carry = m_shareCarry[{controller, rule.Label}];
+        carry += (now - before) * rule.Share;
+        const int amount = static_cast<int>(std::min(carry, 1000000.0));
+        if (amount < 1) continue;
+        auto* target = Resolve(rule.Target);
+        if (!target) { Report(rule.Label, true, "missing", "the JSON skill " + rule.Target + " was not built, so it gains no shared XP"); continue; }
+        try {
+            const auto result = PS::CharacterNativeData::AwardSkillXP(controller, target, amount);
+            if (!result.value("Applied", false)) {
+                // Clients see the event too; only the authority changes progression. Keep the carry for the host.
+                if (result.value("Reason", std::string{}) != "Not the authority")
+                    Report(rule.Label, false, "not-applied:" + result.value("Reason", std::string{}), "shared XP not applied: " + result.value("Reason", std::string{}));
+                continue;
+            }
+            carry -= amount;
+            Report(rule.Label, false, "applied", "first shared award applied (+" + std::to_string(amount) + " XP, now " + std::to_string(result.value("XP", 0)) + "); later awards are not logged");
+        } catch (const std::exception& error) {
+            Report(rule.Label, true, std::string("failed:") + error.what(), std::string("shared XP award failed: ") + error.what());
+        }
+    }
 }
 
 void DragonWildsSkillLoader::Report(const std::string& label, bool warning, const std::string& key, const std::string& message) {

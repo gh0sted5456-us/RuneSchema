@@ -118,6 +118,11 @@ namespace DragonWilds {
         void AssignSkillTypes();
         bool m_skillTypesAssigned = false;
         std::set<std::string> m_skillTypeRefused; // Folded paths of skills refused for a conflicting pinned SkillType.
+        // Once, before AssignSkillTypes: builds each NewSkills skill as a copy of its template SkillData at
+        // /Game/RuneSchema/<Mod>/Skills/SKILL_<Id> (rooted), so it enrolls like a cooked mod skill.
+        void CreateDeclaredNewSkills();
+        bool m_newSkillsCreated = false;
+        std::set<RC::Unreal::UObject*> m_createdSkills; // Built here; enrolled without RF_WasLoaded.
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();
