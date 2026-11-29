@@ -542,7 +542,8 @@ inline void Poll() {
 struct GlassColors {ImVec4 Panel,Popup,Control,Button,Border,Separator;};
 inline ImVec4 Mix(const ImVec4& a,const ImVec4& b,float t,float alpha){return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,alpha};}
 inline GlassColors Glass(const Theme& t){
-    return {Mix(t.panel,t.text,.045f,.58f),Mix(t.panelAlt,t.text,.05f,.97f),Mix(t.control,t.text,.06f,.62f),Mix(t.button,t.text,.07f,.66f),
+    // Popups keep the theme's own opacity so menus stay readable over anything.
+    return {Mix(t.panel,t.text,.045f,.58f),Mix(t.panelAlt,t.text,.05f,t.panelAlt.w),Mix(t.control,t.text,.06f,.62f),Mix(t.button,t.text,.07f,.66f),
         ImVec4(t.text.x,t.text.y,t.text.z,.07f),ImVec4(t.text.x,t.text.y,t.text.z,.10f)};
 }
 struct Scope {
@@ -553,7 +554,7 @@ struct Scope {
         const auto pv2=[&](ImGuiStyleVar var,float x,float y){ImGui::PushStyleVar(var,ImVec2(x,y));++vars;};
         const auto glass=Glass(t);
         pc(ImGuiCol_Text,t.text);pc(ImGuiCol_TextDisabled,t.textDisabled);pc(ImGuiCol_WindowBg,t.window);
-        pc(ImGuiCol_ChildBg,PictureBackingActive?ImVec4(t.panel.x,t.panel.y,t.panel.z,t.glass?glass.Panel.w*.5f:0.f):t.glass?glass.Panel:t.panel);pc(ImGuiCol_PopupBg,t.glass?glass.Popup:t.panelAlt);
+        pc(ImGuiCol_ChildBg,PictureBackingActive?ImVec4(t.panel.x,t.panel.y,t.panel.z,0.f):t.glass?glass.Panel:t.panel);pc(ImGuiCol_PopupBg,t.glass?glass.Popup:t.panelAlt);
         pc(ImGuiCol_TitleBg,t.navigation);pc(ImGuiCol_TitleBgActive,t.navigationActive);pc(ImGuiCol_TitleBgCollapsed,t.navigation);
         pc(ImGuiCol_ModalWindowDimBg,ImVec4(0,0,0,0.68f));
         pc(ImGuiCol_Border,t.glass?glass.Border:t.border);pc(ImGuiCol_FrameBg,t.glass?glass.Control:t.control);pc(ImGuiCol_FrameBgHovered,t.controlHover);pc(ImGuiCol_FrameBgActive,t.controlActive);

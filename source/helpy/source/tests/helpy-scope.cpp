@@ -29,7 +29,7 @@ int main(int argc,char** argv){
     for(const auto* retained:{"OpenWidgetIfClosed","CloseWidgetIfOpen","ToggleWidget","CloseConsole"})assert(console.contains(retained));
     assert(!desktop.contains("DrawHomeBackdrop("));
     const auto cache=desktop.substr(desktop.find("void RenderIconCacheSettings("),desktop.find("void RenderUpdatesAndRuntime(")-desktop.find("void RenderIconCacheSettings("));
-    assert(!cache.contains("RefreshSnapshot(")&&!cache.contains("CurrentDiskStats()")&&cache.contains("Refresh usage")&&cache.contains("std::launch::async"));
+    assert(!cache.contains("RefreshSnapshot(")&&!cache.contains("CurrentDiskStats()")&&cache.contains("SmallButton(\"Measure\")")&&cache.contains("std::launch::async"));
     const auto settingsStart=desktop.find("void RenderSettingsPage(");assert(settingsStart!=std::string::npos);
     const auto settings=desktop.substr(settingsStart,desktop.find("void RenderWorkspace(",settingsStart)-settingsStart);
     assert(settings.contains("HelpyMenu::Categories(\"settings-categories\"")&&settings.contains("##settings-details"));

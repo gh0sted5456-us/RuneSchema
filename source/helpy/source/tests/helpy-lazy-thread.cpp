@@ -110,7 +110,10 @@ int main(){
     InvalidateSources(false);resetFixture();auto& cached=For(0);cached.Started=true;cached.RuntimeGeneration=13;cached.HasMore=false;cached.Coverage="cached";
     for(int i=0;i<MaxCachedQueries;++i){cached.Query="query"+std::to_string(i);cached.Rows=json::array({{{"Path","/Game/I"+std::to_string(i)}}});SaveCache(0);}
     assert(RestoreCache(0,"query0",13));cached.Query="new";cached.Rows=json::array({{{"Path","/Game/New"}}});SaveCache(0);
-    assert(cached.Cache.size()==MaxCachedQueries&&cached.Cache.contains("11:query0")&&!cached.Cache.contains("11:query1"));
+    // Collapsed dye/trim variants (the default) are part of the item browse key.
+    assert(cached.Cache.size()==MaxCachedQueries&&cached.Cache.contains("11v:query0")&&!cached.Cache.contains("11v:query1"));
+    PS::HelpyRuntimePreferences::CollapseVariants=false;assert(!RestoreCache(0,"query0",13));
+    PS::HelpyRuntimePreferences::CollapseVariants=true;
     assert(RestoreCache(0,"query0",13)&&cached.Coverage=="cached");
     const auto cachedSubmissions=accepted;assert(Search(0,"query0")&&accepted==cachedSubmissions&&!cached.Pending);
     cached.Query="empty";cached.Rows=json::array();cached.HasMore=false;SaveCache(0);
@@ -119,7 +122,7 @@ int main(){
     cached.Query.clear();cached.Rows=json::array({{{"Path","/FutureExpansion/Items/X.X"},{"SourceKind","unknown"}}});cached.HasMore=false;SaveCache(0);
     const auto metadataRequests=accepted;const auto metadataRevision=For(0).RowsRevision;RefreshSourceMetadata({},{"futureexpansion"});
     assert(For(0).RowsRevision!=metadataRevision);
-    assert(accepted==metadataRequests&&cached.Rows[0]["SourceKind"]=="expansion"&&cached.Cache.at("11:@alphabetical").Rows[0]["SourceKind"]=="expansion");
+    assert(accepted==metadataRequests&&cached.Rows[0]["SourceKind"]=="expansion"&&cached.Cache.at("11v:@alphabetical").Rows[0]["SourceKind"]=="expansion");
     InvalidateSources(true);assert(RestoreCache(0,"query0",13)&&cached.CheckingChanges);
     assert(Search(0,"query0")&&cached.Pending&&cached.Rows.size()==1); // Stale search remains visible while refreshing.
     InvalidateSources(false);resetFixture();assert(Request(0,"Alphabetical","",true,28));

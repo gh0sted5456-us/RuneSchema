@@ -55,7 +55,9 @@ int Run() {
     HelpyImGuiTheme::PictureBackingActive=true;
     {HelpyImGuiTheme::Scope skin(HelpyImGuiTheme::Current);assert(ImGui::GetStyle().Colors[ImGuiCol_ChildBg].w==0&&ImGui::GetStyle().Colors[ImGuiCol_PopupBg].w==HelpyImGuiTheme::Current.panelAlt.w);}
     HelpyImGuiTheme::PictureBackingActive=false;
-    {HelpyImGuiTheme::Scope skin(HelpyImGuiTheme::Current);assert(ImGui::GetStyle().Colors[ImGuiCol_ChildBg].w==HelpyImGuiTheme::Current.panel.w);}
+    // Glass panels (the default) are translucent; the bordered look keeps the theme's panel opacity.
+    {HelpyImGuiTheme::Scope skin(HelpyImGuiTheme::Current);assert(ImGui::GetStyle().Colors[ImGuiCol_ChildBg].w==(HelpyImGuiTheme::Current.glass?HelpyImGuiTheme::Glass(HelpyImGuiTheme::Current).Panel.w:HelpyImGuiTheme::Current.panel.w));}
+    {auto bordered=HelpyImGuiTheme::Current;bordered.glass=false;HelpyImGuiTheme::Scope skin(bordered);assert(ImGui::GetStyle().Colors[ImGuiCol_ChildBg].w==bordered.panel.w&&ImGui::GetStyle().FrameBorderSize==1.f);}
     io.DisplaySize={640,480};io.DeltaTime=1.0f/60.0f;
     unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
     SpawnToolRequests::Generation=41;
