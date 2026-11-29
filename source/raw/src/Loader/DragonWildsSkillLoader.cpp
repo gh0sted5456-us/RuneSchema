@@ -479,6 +479,12 @@ void DragonWildsSkillLoader::InstallFunctionWatch() {
         }
     }
     if (words.empty()) return;
+    // The watch and the perk layout dump are research tools: they also need [loaderLogging] skills = true, so a
+    // leftover skillFunctionWatch value can't flood the log.
+    if (!SkillDetail()) {
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][WATCH] skillFunctionWatch is set but [loaderLogging] skills is off, so the function watch and perk layout dump are not installed.\n"));
+        return;
+    }
     // Perk layout dump: at possession and on the next skill replications (at most 3 dumps, 5 s apart).
     m_layoutRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post,
         std::vector<FName>{FName(STR("HandlePossessedPawnChanged"), FNAME_Add), FName(STR("OnRep_Skills"), FNAME_Add)}, "RuneSchemaSkillPerkLayout",

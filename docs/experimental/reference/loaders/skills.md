@@ -296,7 +296,9 @@ player wears one of your mod's items:
 
 On UE4SS v4, Lua cannot list game functions, so RuneSchema lists them itself.
 In `settings.ini`, set `skillFunctionWatch` to comma-separated words, for
-example `Block,Parry,Stealth,Harvest,Loot,Brew,Consume`, and restart.
+example `Block,Parry,Stealth,Harvest,Loot,Brew,Consume`, set `skills = true` under
+`[loaderLogging]`, and restart. Without the second setting the watch isn't installed, and
+the log says so in one line.
 
 - RuneSchema logs every game function whose name or native class name matches
   (a class name such as `SkillPerkSubsystem` lists all of its functions), plus every function
