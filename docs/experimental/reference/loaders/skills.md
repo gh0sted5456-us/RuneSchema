@@ -211,7 +211,10 @@ at startup, before any of them enrolls:
 1. a pinned `SkillType` from the skills file is used if no other skill has it;
    otherwise that skill is refused;
 2. otherwise the cooked value is kept if it is not 0 and no game skill or
-   earlier mod skill has it (the RetiredSkills copies keep 6, 7 and 12);
+   earlier mod skill has it. A copy that keeps the `PersistenceID` of the
+   game's own unregistered skill with that value goes first: the RetiredSkills
+   copies of Defence, Herblore and Thieving keep 6, 7 and 12 even when another
+   mod also cooked a copy of Defence;
 3. otherwise the skill gets the smallest free value from 17, the first past the
    game's `ESkill_MAX`.
 

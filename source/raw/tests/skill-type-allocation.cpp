@@ -29,6 +29,22 @@ int main() {
     Check(find(results, necro).Value == 15 && find(results, necro).How == A::Decision::Kept, "first owner keeps a free cooked value");
     Check(find(results, piloting).Value == 17 && find(results, piloting).How == A::Decision::Assigned && find(results, piloting).Changed(), "clash gets 17");
 
+    // A copy that keeps the game skill's own PersistenceID wins its value over another mod's copy of the same skill,
+    // even when that mod sorts first (AstralSlayer's Slayer, cooked from Defence, against RetiredSkills' Defence).
+    {
+        const std::string slayer = "/Game/Mods/AstralSlayer/SKILL_Slayer.SKILL_Slayer";
+        auto clash = requests;
+        clash.push_back({slayer, "AstralSlayer", "slayer", 6, std::nullopt, false});
+        for (auto& request : clash) if (request.Path == defence) request.Native = true;
+        const auto won = A::Allocate(game, clash);
+        Check(find(won, defence).Value == 6 && find(won, defence).How == A::Decision::Kept, "the native identity keeps its value");
+        Check(find(won, slayer).Value == 17 && find(won, slayer).How == A::Decision::Assigned, "the other copy moves past ESkill_MAX");
+        Check(find(won, piloting).Value == 18, "later skills follow");
+        // Without the native mark, mod order decides (AstralSlayer first).
+        for (auto& request : clash) request.Native = false;
+        Check(find(A::Allocate(game, clash), slayer).Value == 6, "plain copies keep mod order");
+    }
+
     // Stable for the same mod set, whatever order the files arrive in.
     auto reversed = requests; std::ranges::reverse(reversed);
     const auto again = A::Allocate(game, reversed);

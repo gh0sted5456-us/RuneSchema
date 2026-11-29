@@ -9,7 +9,9 @@
 //
 // Order of decisions, over requests sorted by owner, PersistenceID and path (stable for one mod set):
 //   1. a pinned value ("SkillType" in the skills file) is used if no registered or earlier skill has it, or refused;
-//   2. otherwise the cooked value is kept if it is non-zero and free (RetiredSkills keeps 6, 7 and 12);
+//   2. otherwise the cooked value is kept if it is non-zero and free. A skill that keeps the PersistenceID of the
+//      unregistered game skill with that value (RetiredSkills' Defence, Herblore, Thieving) is taken first, so a
+//      mod that merely copied one (an AstralSlayer Slayer cooked from Defence) cannot take Defence's 6;
 //   3. otherwise the smallest free value from 17 (the first past the game's ESkill_MAX) is assigned.
 #include "Core/CookedPakRegistryManifest.h"
 #include <algorithm>
@@ -33,6 +35,7 @@ struct Request {
     std::string PersistenceID;  // From the cooked asset; orders requests within one owner.
     int Cooked = 0;             // SkillType in the cooked asset.
     std::optional<int> Pinned;  // Declared "SkillType", if any.
+    bool Native = false;        // Its PersistenceID is that of the unregistered game skill whose SkillType is Cooked.
 };
 
 enum class Decision { Pinned, Kept, Assigned, Refused };
@@ -82,14 +85,15 @@ inline std::vector<Result> Allocate(const std::map<int, std::string>& taken, std
             result.Problem = "SkillType " + std::to_string(value) + " is already used by " + holder->second + "; remove the pin to get a free value";
         else { result.Value = value; result.How = Decision::Pinned; used[value] = label(request); }
     }
-    // 2. Cooked values that are free.
-    for (std::size_t i = 0; i < requests.size(); ++i) {
-        const auto& request = requests[i];
-        if (request.Pinned) continue;
-        const int value = request.Cooked;
-        if (value < 1 || value > Highest || used.contains(value)) continue;
-        results[i].Value = value; results[i].How = Decision::Kept; used[value] = label(request);
-    }
+    // 2. Cooked values that are free: the game skill's own identity first, then everyone else.
+    for (const bool native : {true, false})
+        for (std::size_t i = 0; i < requests.size(); ++i) {
+            const auto& request = requests[i];
+            if (request.Pinned || request.Native != native || results[i].How == Decision::Kept) continue;
+            const int value = request.Cooked;
+            if (value < 1 || value > Highest || used.contains(value)) continue;
+            results[i].Value = value; results[i].How = Decision::Kept; used[value] = label(request);
+        }
     // 3. New values past ESkill_MAX.
     int next = FirstExtended;
     for (std::size_t i = 0; i < requests.size(); ++i) {

@@ -1644,6 +1644,30 @@ namespace DragonWilds {
             if(!registered)throw std::runtime_error("SkillSubsystem has no registered skills yet");
             taken.emplace(0,"Invalid (the game skips it)");
 
+            // A mod copy that keeps an unregistered game skill's PersistenceID (and its value) is that skill come back:
+            // it gets the value before other copies. Checked against the game's retired asset of the same name.
+            {
+                std::map<std::string,int> gameIds; // PersistenceID -> SkillType of game SkillData that is not registered
+                const auto addGame=[&](UObject* skill){
+                    if(!skill||!skill->IsA(skillClass)||skill->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))return;
+                    const auto path=fold(RC::to_string(skill->GetPathName()));
+                    if(objects.contains(path)||!path.starts_with("/game/")||path.starts_with("/game/mods/")||path.starts_with(fold(PS::SkillDefinitions::NewSkillRoot)))return;
+                    if(const auto id=idOf(skill);!id.empty())gameIds.emplace(id,typeOf(skill));
+                };
+                TArray<UObject*> loaded;UECustom::UObjectGlobals::GetObjectsOfClass(skillClass,loaded,true);
+                for(auto* skill:loaded)addGame(skill);
+                for(auto& request:requests){
+                    const auto name=PS::ToWideSafe(request.Path.substr(request.Path.rfind('.')+1));
+                    if(!gameIds.contains(request.PersistenceID))
+                        addGame(UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,
+                            (STR("/Game/Gameplay/Character/Player/DeprecatedSkills/")+name+STR(".")+name).c_str(),false));
+                    if(!gameIds.contains(request.PersistenceID))
+                        addGame(ActorHelper::ResolveObject(STR("/Game/Gameplay/Character/Player/DeprecatedSkills/")+name+STR(".")+name));
+                    const auto found=gameIds.find(request.PersistenceID);
+                    request.Native=found!=gameIds.end()&&found->second==request.Cooked;
+                }
+            }
+
             const auto results=A::Allocate(taken,std::move(requests));
             std::vector<std::pair<int,std::string>> named; // value -> asset name, for the enum
             for(const auto& result:results){
