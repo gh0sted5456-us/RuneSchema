@@ -502,6 +502,8 @@ public:
     bool Allow(const std::string& key, double now, double cooldown) {
         if (cooldown <= 0) return true;
         std::lock_guard lock(m_mutex);
+        // Expired entries are dropped now and then so players who left don't accumulate.
+        if (++m_calls % 256 == 0) std::erase_if(m_next, [&](const auto& entry) { return entry.second <= now; });
         auto [at, added] = m_next.emplace(key, now + cooldown);
         if (added) return true;
         if (now < at->second) return false;
@@ -511,6 +513,9 @@ public:
 private:
     std::mutex m_mutex;
     std::map<std::string, double> m_next;
+    std::size_t m_calls = 0;
+public:
+    std::size_t Size() { std::lock_guard lock(m_mutex); return m_next.size(); }
 };
 
 } // namespace PS::SkillDefinitions

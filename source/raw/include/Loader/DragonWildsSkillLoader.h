@@ -30,9 +30,23 @@ private:
     // A perk's PerkUnlockInfo, read once from its cooked asset.
     struct Unlock { std::string Skill; int Level = 0; std::string Problem; };
     void InstallXPSources();
-    void Observe(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters);
-    void ObservePerks(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters);
-    const Unlock& PerkUnlock(const std::string& perkPath);
+    void Observe(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters, const std::string& path);
+    void ObservePerks(RC::Unreal::UObject* source, RC::Unreal::UFunction* function, void* parameters, const std::string& path);
+    Unlock PerkUnlock(const std::string& perkPath);
+    // Hook-time object lookup: a live cached handle, else a find; a blocking load is tried at most once per
+    // path every 30 seconds, so a missing asset can't stall every hook call.
+    RC::Unreal::UObject* Resolve(const std::string& path);
+    struct Resolved { PS::WeakObjectHandle Handle; double RetryAt = 0; };
+    std::map<std::string, Resolved> m_resolved;
+    // First call of each binding: warns once when its Where names or Subject are not usable parameters.
+    void CheckShape(const std::string& label, RC::Unreal::UFunction* function, void* parameters, const nlohmann::json& where, const std::string& subject);
+    std::set<std::string> m_shapeChecked;
+    // Player controllers for Nearby/Others targets, refreshed at most every 2 seconds.
+    std::vector<RC::Unreal::UObject*> Controllers();
+    std::vector<PS::WeakObjectHandle> m_controllers;
+    double m_controllersAt = -1;
+    bool m_installed = false;
+    std::map<std::string, int> m_reportsPerLabel;
     void RunAction(const PS::SkillDefinitions::PerkAction& action, RC::Unreal::UObject* target, RC::Unreal::UObject* instigator);
     void Report(const std::string& label, bool warning, const std::string& key, const std::string& message);
     // Removes tracked effects on the player behind `source` whose EndOn lists `event`.

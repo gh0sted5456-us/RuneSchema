@@ -63,6 +63,15 @@ nlohmann::json ReadParameter(UFunction* function, void* parameters, const std::s
     return nullptr;
 }
 
+// Empty when `name` is a parameter ReadParameter can compare, else why not.
+std::string WhereProblem(UFunction* function, const std::string& name) {
+    auto* property = function->FindProperty(FName(PS::ToWideSafe(name).c_str(), FNAME_Find));
+    if (!property || !property->HasAnyPropertyFlags(CPF_Parm)) return "has no parameter '" + name + "'";
+    if (CastField<FBoolProperty>(property) || CastField<FIntProperty>(property) || CastField<FInt64Property>(property) || CastField<FByteProperty>(property)
+        || CastField<FEnumProperty>(property) || CastField<FNameProperty>(property) || CastField<FObjectPropertyBase>(property) || CastField<FStrProperty>(property)) return {};
+    return "parameter '" + name + "' is a type Where can't compare (use bool, integer, enum number, name, string or object path)";
+}
+
 UObject* ObjectParameter(UFunction* function, void* parameters, const std::string& name) {
     if (!parameters) return nullptr;
     auto* property = CastField<FObjectPropertyBase>(function->FindProperty(FName(PS::ToWideSafe(name).c_str(), FNAME_Find)));
@@ -207,7 +216,11 @@ void DragonWildsSkillLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
 }
 
 void DragonWildsSkillLoader::InstallXPSources() {
-    if (m_route) return;
+    // Once only: a second finalize pass must not add routes or bindings again (duplicate awards).
+    if (m_installed) return;
+    m_installed = true;
+    m_bindings.clear();
+    m_perkBindings.clear();
     m_spellRules = PS::SkillDefinitions::SpellXPRegistry::Get().Snapshot();
     if (!m_spellRules.empty()) {
         m_spellRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("Multicast_SendPayloadForSpellCasting"), FNAME_Add)},
@@ -221,6 +234,12 @@ void DragonWildsSkillLoader::InstallXPSources() {
         m_indexRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("HandlePossessedPawnChanged"), FNAME_Add)},
             "RuneSchemaSkillPerkIndex", [this](Hook::TCallbackIterationData<void>&, UObject*, UFunction* function, void*) {
                 if (!function || to_string(function->GetPathName()) != "/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged") return;
+                // A good moment to forget effects whose pawn or effect is gone.
+                for (auto it = m_active->ByPawn.begin(); it != m_active->ByPawn.end();) {
+                    m_active->Prune(it->second);
+                    it = it->second.empty() ? m_active->ByPawn.erase(it) : std::next(it);
+                }
+                m_controllersAt = -1;
                 const auto index = PS::SkillPerkIndex::Refresh();
                 if (!index.Applied) Report("perk index", true, "problem:" + index.Problem, "mod perks are missing from the Skills panel: " + index.Problem);
                 else if (index.Added) Report("perk index", false, "added", "added " + std::to_string(index.Added) + " perks (" + std::to_string(index.NewSkills) + " new skills) to the game's per-skill perk list");
@@ -254,13 +273,23 @@ void DragonWildsSkillLoader::InstallXPSources() {
             if (unique.insert(name).second) names.emplace_back(PS::ToWideSafe(name).c_str(), FNAME_Add);
         }
     if (names.empty()) return;
+    // Native functions exist from startup, so a typo in one is reported now rather than never firing.
+    {
+        std::set<std::string> paths;
+        for (const auto& [path, list] : m_bindings) paths.insert(path);
+        for (const auto& [path, list] : m_perkBindings) paths.insert(path);
+        for (const auto& path : paths)
+            if (path.starts_with("/Script/") && !UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, PS::ToWideSafe(path).c_str(), false))
+                PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] Function '{}' does not exist in this game version; the XP sources and perk triggers using it never fire. Check the class and function name.\n"), PS::ToWideSafe(path));
+    }
     // Routed by function name through the shared dispatcher; Observe checks the full path.
     m_route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillXP",
         [this](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
-            Observe(source, function, parameters);
-            ObservePerks(source, function, parameters);
-            if (function && !m_active->ByPawn.empty()) {
-                const auto path = to_string(function->GetPathName());
+            if (!function) return;
+            const auto path = to_string(function->GetPathName()); // Built once per call for all three checks.
+            Observe(source, function, parameters, path);
+            ObservePerks(source, function, parameters, path);
+            if (!m_active->ByPawn.empty()) {
                 if (path == ToolAttackEvent) EndEffects(source, "Attack");
                 else if (path == PlayerDamageEvent) EndEffects(source, "DamageTaken");
             }
@@ -273,27 +302,47 @@ void DragonWildsSkillLoader::InstallXPSources() {
 void DragonWildsSkillLoader::Report(const std::string& label, bool warning, const std::string& key, const std::string& message) {
     // Routine lines (hook seen, applied, switched) only with [loaderLogging] skills; warnings always.
     if (!warning && !SkillDetail()) return;
-    if (m_reported.size() >= 512 || !m_reported.insert(label + "|" + key).second) return;
+    // Each key once; at most 16 distinct keys per label, so one noisy rule can't use up every other rule's warnings.
+    if (m_reported.size() >= 8192 || m_reported.contains(label + "|" + key) || m_reportsPerLabel[label] >= 16) return;
+    m_reported.insert(label + "|" + key);
+    ++m_reportsPerLabel[label];
     if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
     else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
 }
 
-void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void* parameters) {
+void DragonWildsSkillLoader::CheckShape(const std::string& label, UFunction* function, void* parameters, const nlohmann::json& where, const std::string& subject) {
+    if (!m_shapeChecked.insert(label).second) return;
+    std::vector<std::string> problems;
+    for (const auto& [name, expected] : where.items()) if (auto problem = WhereProblem(function, name); !problem.empty()) problems.push_back("Where " + problem);
+    if (subject != "Self") {
+        auto* property = CastField<FObjectPropertyBase>(function->FindProperty(FName(PS::ToWideSafe(subject).c_str(), FNAME_Find)));
+        if (!property || !property->HasAnyPropertyFlags(CPF_Parm)) problems.push_back("Subject '" + subject + "' is not an object parameter");
+    }
+    if (!parameters && (!where.empty() || subject != "Self")) problems.push_back("the function passes no parameters");
+    if (problems.empty()) return;
+    std::string text;
+    for (const auto& problem : problems) text += (text.empty() ? "" : "; ") + problem;
+    PS::Log<LogLevel::Warning>(STR("[SKILLS] {}: {} {}, so this rule never matches.\n"), PS::ToWideSafe(label), function->GetName(), PS::ToWideSafe(text));
+}
+
+void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void* parameters, const std::string& path) {
     // Functions without parameters arrive with a null frame; Where and parameter subjects then simply do not match.
-    if (!function) return;
-    const auto found = m_bindings.find(to_string(function->GetPathName()));
+    const auto found = m_bindings.find(path);
     if (found == m_bindings.end()) return;
     for (const auto& binding : found->second) {
         const auto& rule = binding.Source;
         const auto label = binding.Skill.Owner + ":" + binding.Skill.Path + ":" + rule.Id;
         // Each distinct key is logged once; the message may carry values that change between awards.
         const auto report = [&](bool warning, const std::string& key, const std::string& message) {
-            if ((warning || SkillDetail()) && m_reported.size() < 512 && m_reported.insert(label + "|" + key).second) {
-                if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
-                else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
-            }
+            if (!warning && !SkillDetail()) return;
+            if (m_reported.size() >= 8192 || m_reported.contains(label + "|" + key) || m_reportsPerLabel[label] >= 16) return;
+            m_reported.insert(label + "|" + key);
+            ++m_reportsPerLabel[label];
+            if (warning) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
+            else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] {}: {}\n"), PS::ToWideSafe(label), PS::ToWideSafe(message));
         };
         try {
+            CheckShape(label, function, parameters, rule.Where, rule.Subject);
             bool matched = true;
             for (const auto& [name, expected] : rule.Where.items())
                 if (!PS::SkillDefinitions::Matches(expected, ReadParameter(function, parameters, name))) { matched = false; break; }
@@ -302,7 +351,7 @@ void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void*
             auto* controller = ResolveController(subject);
             if (!controller) continue; // Not a player, e.g. an NPC blocking.
             if (!m_cooldowns.Allow(to_string(controller->GetPathName()) + "|" + label, Now(), rule.CooldownSeconds)) continue;
-            auto* skill = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, PS::ToWideSafe(binding.Skill.Path).c_str(), false);
+            auto* skill = Resolve(binding.Skill.Path);
             if (!skill) { report(true, "not-loaded", "the cooked skill is not loaded"); continue; }
             const auto result = PS::CharacterNativeData::AwardSkillXP(controller, skill, rule.XP);
             if (!result.value("Applied", false) && result.value("Reason", std::string{}) == "The character has no record for this skill")
@@ -316,12 +365,13 @@ void DragonWildsSkillLoader::Observe(UObject* source, UFunction* function, void*
 }
 
 // Reads PerkUnlockInfo {AssociatedSkill (soft), RequiredSkillLevel} from the cooked perk once.
-const DragonWildsSkillLoader::Unlock& DragonWildsSkillLoader::PerkUnlock(const std::string& perkPath) {
+DragonWildsSkillLoader::Unlock DragonWildsSkillLoader::PerkUnlock(const std::string& perkPath) {
     if (const auto found = m_unlocks.find(perkPath); found != m_unlocks.end()) return found->second;
     Unlock unlock;
     try {
-        auto* perk = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, PS::ToWideSafe(perkPath).c_str(), false);
-        if (!perk) throw std::runtime_error("the cooked perk is not loaded");
+        auto* perk = Resolve(perkPath);
+        // Not loaded yet is temporary: report it without caching, so the perk works once it loads.
+        if (!perk) { unlock.Problem = "the cooked perk is not loaded"; return unlock; }
         auto* info = CastField<FStructProperty>(perk->GetClassPrivate()->GetPropertyByNameInChain(STR("PerkUnlockInfo")));
         auto* type = info ? info->GetStruct().Get() : nullptr;
         if (!info || !type || info->GetArrayDim() != 1) throw std::runtime_error("SkillPerkData.PerkUnlockInfo changed");
@@ -341,11 +391,42 @@ const DragonWildsSkillLoader::Unlock& DragonWildsSkillLoader::PerkUnlock(const s
     return m_unlocks.emplace(perkPath, std::move(unlock)).first->second;
 }
 
+UObject* DragonWildsSkillLoader::Resolve(const std::string& path) {
+    auto& cached = m_resolved[path];
+    if (auto* live = cached.Handle.Get()) return live;
+    const auto wide = PS::ToWideSafe(path);
+    auto* found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, wide.c_str(), false);
+    if (!found && Now() >= cached.RetryAt) {
+        cached.RetryAt = Now() + 30;
+        found = ActorHelper::ResolveObject(wide);
+    }
+    if (found) cached.Handle.Assign(found);
+    return found;
+}
+
+std::vector<UObject*> DragonWildsSkillLoader::Controllers() {
+    static auto* controllerType = FindClass(TEXT("/Script/Dominion.DominionPlayerControllerBase"));
+    std::vector<UObject*> result;
+    if (!controllerType) return result;
+    if (m_controllersAt < 0 || Now() - m_controllersAt > 2) {
+        m_controllersAt = Now();
+        m_controllers.clear();
+        TArray<UObject*> found;
+        UECustom::UObjectGlobals::GetObjectsOfClass(controllerType, found, true);
+        for (auto* other : found)
+            if (other && !other->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                m_controllers.emplace_back(other);
+    }
+    for (const auto& handle : m_controllers) if (auto* live = handle.Get()) result.push_back(live);
+    return result;
+}
+
 void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& action, UObject* target, UObject* instigator) {
     if (action.Type == "GrantXP") {
-        auto* skill = ActorHelper::ResolveObject(PS::ToWideSafe(action.Asset));
+        auto* skill = Resolve(action.Asset);
         if (!skill) throw std::runtime_error("skill " + action.Asset + " did not load");
-        (void)PS::CharacterNativeData::AwardSkillXP(target, skill, action.XP);
+        const auto result = PS::CharacterNativeData::AwardSkillXP(target, skill, action.XP);
+        if (!result.value("Applied", false)) throw std::runtime_error("GrantXP was not applied: " + result.value("Reason", std::string("unknown reason")));
         return;
     }
     auto* pawn = ActorHelper::GetObjectRef(target, STR("Pawn"));
@@ -353,7 +434,7 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
     if (action.Type == "ApplyEffect") {
         // The game's own effect system: GameplayEffectsComponent.InstantiateGameplayEffect + ApplyGameplayEffect.
         static auto* effectType = FindClass(TEXT("/Script/Dominion.DominionGameplayEffectData"));
-        auto* effect = ActorHelper::ResolveObject(PS::ToWideSafe(action.Asset));
+        auto* effect = Resolve(action.Asset);
         if (!effectType || !effect || !effect->IsA<UClass>() || !static_cast<UClass*>(effect)->IsChildOf(effectType))
             throw std::runtime_error(action.Asset + " is not a DominionGameplayEffectData class");
         auto* source = ActorHelper::GetObjectRef(instigator, STR("Pawn"));
@@ -372,7 +453,7 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
         return;
     }
     if (action.Type == "GrantItem") {
-        auto* item = ActorHelper::ResolveObject(PS::ToWideSafe(action.Asset));
+        auto* item = Resolve(action.Asset);
         if (!item) throw std::runtime_error("item " + action.Asset + " did not load");
         auto* inventory = PS::EquipmentDelivery::Owned(target, STR("InventoryComponent"), STR("/Script/Dominion.InventoryComponent"));
         ActorHelper::FunctionCall ready(inventory, STR("/Script/Dominion.InventoryComponent:CanAddItemByData"));
@@ -387,52 +468,54 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
     throw std::runtime_error("unsupported action " + action.Type);
 }
 
-void DragonWildsSkillLoader::ObservePerks(UObject* source, UFunction* function, void* parameters) {
-    if (!function || m_perkBindings.empty()) return;
-    const auto found = m_perkBindings.find(to_string(function->GetPathName()));
+void DragonWildsSkillLoader::ObservePerks(UObject* source, UFunction* function, void* parameters, const std::string& path) {
+    if (m_perkBindings.empty()) return;
+    const auto found = m_perkBindings.find(path);
     if (found == m_perkBindings.end()) return;
-    static auto* controllerType = FindClass(TEXT("/Script/Dominion.DominionPlayerControllerBase"));
+    // Routine "seen/skip" messages are only built with [loaderLogging] skills: they cost string work on every call.
+    const bool detail = SkillDetail();
     for (const auto& binding : found->second) {
         const auto& rule = binding.Trigger;
         const auto label = binding.Perk.Owner + ":" + binding.Perk.Path + ":" + rule.Hook.Id;
         // Each trigger logs, once per reason, when its hook is first seen and why it did not apply.
-        const auto skip = [&](const std::string& key, const std::string& why) { Report(label, false, "skip:" + key, "hook seen, not applied: " + why); };
+        const auto skip = [&](const std::string& key, auto&& why) { if (detail) Report(label, false, "skip:" + key, "hook seen, not applied: " + why()); };
         try {
-            Report(label, false, "seen", "hook first seen on " + (source ? to_string(source->GetFullName()) : std::string("<none>")));
+            CheckShape(label, function, parameters, rule.Hook.Where, rule.Hook.Subject);
+            if (detail) Report(label, false, "seen", "hook first seen on " + (source ? to_string(source->GetFullName()) : std::string("<none>")));
             bool matched = true;
-            for (const auto& [name, expected] : rule.Hook.Where.items())
-                if (!PS::SkillDefinitions::Matches(expected, ReadParameter(function, parameters, name))) {
+            for (const auto& [name, expected] : rule.Hook.Where.items()) {
+                const auto actual = ReadParameter(function, parameters, name);
+                if (!PS::SkillDefinitions::Matches(expected, actual)) {
                     matched = false;
-                    skip("where:" + name, "Where " + name + " expected " + expected.dump() + ", got " + ReadParameter(function, parameters, name).dump());
+                    skip("where:" + name, [&] { return "Where " + name + " expected " + expected.dump() + ", got " + actual.dump(); });
                     break;
                 }
+            }
             if (!matched) continue;
             auto* subject = rule.Hook.Subject == "Self" ? source : ObjectParameter(function, parameters, rule.Hook.Subject);
             auto* controller = ResolveController(subject);
-            if (!controller) { skip("player", "no player controller found from " + (subject ? to_string(subject->GetFullName()) : std::string("<null subject>"))); continue; }
+            if (!controller) { skip("player", [&] { return "no player controller found from " + (subject ? to_string(subject->GetFullName()) : std::string("<null subject>")); }); continue; }
             // Host only: the authority decides perk outcomes; clients receive the results.
             PS::EquipmentDelivery::Call authority(controller, L"/Script/Engine.Actor:HasAuthority", 1); authority.Invoke();
-            if (!authority.Bool()) { skip("authority", "not the authority (client)"); continue; }
-            const auto& unlock = PerkUnlock(binding.Perk.Path);
+            if (!authority.Bool()) { skip("authority", [] { return std::string("not the authority (client)"); }); continue; }
+            const auto unlock = PerkUnlock(binding.Perk.Path);
             if (!unlock.Problem.empty()) { Report(label, true, "unlock", "perk unlock unavailable: " + unlock.Problem); continue; }
-            auto* skill = ActorHelper::ResolveObject(PS::ToWideSafe(unlock.Skill));
+            auto* skill = Resolve(unlock.Skill);
             if (!skill) { Report(label, true, "skill", "the perk's skill " + unlock.Skill + " is not loaded"); continue; }
             const auto level = PS::CharacterNativeData::SkillLevel(controller, skill);
-            if (level < unlock.Level) { skip("level", "player level " + std::to_string(level) + " in " + unlock.Skill + " is below " + std::to_string(unlock.Level)); continue; }
+            if (level < unlock.Level) { skip("level", [&] { return "player level " + std::to_string(level) + " in " + unlock.Skill + " is below " + std::to_string(unlock.Level); }); continue; }
             // Roll first: only a successful roll starts the cooldown, so failed rolls do not lock the trigger.
-            if (rule.Chance < 1 && std::uniform_real_distribution<double>(0, 1)(m_random) >= rule.Chance) { skip("chance", "chance roll failed (Chance " + std::to_string(rule.Chance) + ")"); continue; }
-            if (!m_cooldowns.Allow(to_string(controller->GetPathName()) + "|" + label, Now(), rule.Hook.CooldownSeconds)) { skip("cooldown", "cooldown running"); continue; }
+            if (rule.Chance < 1 && std::uniform_real_distribution<double>(0, 1)(m_random) >= rule.Chance) { skip("chance", [&] { return "chance roll failed (Chance " + std::to_string(rule.Chance) + ")"; }); continue; }
+            if (!m_cooldowns.Allow(to_string(controller->GetPathName()) + "|" + label, Now(), rule.Hook.CooldownSeconds)) { skip("cooldown", [] { return std::string("cooldown running"); }); continue; }
             std::vector<UObject*> targets;
             if (rule.Targets != "Others") targets.push_back(controller);
-            if (rule.Targets != "Self" && controllerType) {
-                auto* pawn = ActorHelper::GetObjectRef(controller, STR("Pawn"));
-                if (!pawn) continue;
+            // A caster without a pawn still gets its own Self target; only the nearby search needs a position.
+            auto* pawn = rule.Targets != "Self" ? ActorHelper::GetObjectRef(controller, STR("Pawn")) : nullptr;
+            if (pawn) {
                 const auto origin = PS::Buildings::ActorPosition(pawn);
                 const double reach = rule.RadiusMeters * 100.0; // Unreal units are centimetres.
-                TArray<UObject*> controllers;
-                UECustom::UObjectGlobals::GetObjectsOfClass(controllerType, controllers, true);
-                for (auto* other : controllers) {
-                    if (!other || other == controller || other->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+                for (auto* other : Controllers()) {
+                    if (other == controller) continue;
                     auto* otherPawn = ActorHelper::GetObjectRef(other, STR("Pawn"));
                     if (!otherPawn || otherPawn->GetWorld() != pawn->GetWorld()) continue;
                     const auto at = PS::Buildings::ActorPosition(otherPawn);
@@ -749,9 +832,11 @@ void DragonWildsSkillLoader::ApplySpellXP(UObject* magic) {
         FName row = original.Row;
         if (chosen) {
             const auto key = chosen->Owner + ":" + chosen->Id;
-            auto* target = ActorHelper::ResolveObject(PS::ToWideSafe(chosen->DataTable));
-            auto* tableType = FindClass(TEXT("/Script/Engine.DataTable"));
+            auto* target = Resolve(chosen->DataTable);
+            static auto* tableType = FindClass(TEXT("/Script/Engine.DataTable"));
             auto& ready = m_spellRuleReady[key];
+            // Checked on every cast: a table that unloads must never be written into the game's XP event.
+            if (ready && (!target || !tableType || !target->IsA(tableType))) ready = false;
             if (!ready) {
                 if (!target || !tableType || !target->IsA(tableType)) throw std::runtime_error(key + ": XPEvent.DataTable " + chosen->DataTable + " is not a loaded DataTable");
                 auto* rowStruct = CastField<FObjectPropertyBase>(target->GetClassPrivate()->GetPropertyByNameInChain(STR("RowStruct")));
