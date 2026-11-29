@@ -1,6 +1,7 @@
 #include "Loader/DragonWildsEquipmentLoader.h"
 #include "Loader/SurgeNativeContract.h"
 #include "Loader/EquipmentShadowveil.h"
+#include "Loader/EquipmentAmmoFamilies.h"
 #include "Loader/DefinitionRegistry.h"
 #include "SDK/Helper/PropertyHelper.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
@@ -173,7 +174,7 @@ void ApplyReflectedProperties(UObject* item,const nlohmann::json& values) {
 DragonWildsEquipmentLoader::DragonWildsEquipmentLoader() : DragonWildsModLoaderBase("equipment") {
     SetDisplayName(TEXT("Equipment Behaviors"));
 }
-DragonWildsEquipmentLoader::~DragonWildsEquipmentLoader() { ShutdownEquipmentShadowveil(); ResetHooks(); LegPaths.clear(); Observed.store(0, std::memory_order_relaxed); }
+DragonWildsEquipmentLoader::~DragonWildsEquipmentLoader() { ShutdownEquipmentAmmoFamilies(); ShutdownEquipmentShadowveil(); ResetHooks(); LegPaths.clear(); Observed.store(0, std::memory_order_relaxed); }
 bool DragonWildsEquipmentLoader::CanInitialize(const EEngineLifecyclePhase& phase) {
     return phase == EEngineLifecyclePhase::PostEngineInit;
 }
@@ -190,6 +191,19 @@ void DragonWildsEquipmentLoader::OnLoad(const std::filesystem::path& path, const
     });
 }
 void DragonWildsEquipmentLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
+    if (phase == EEngineLifecyclePhase::GameInstanceInit && m_finalized && !m_ammoApplied) {
+        m_ammoApplied = true;
+        if (m_rules.ammo.empty()) return;
+        try {
+            const auto ammo = InitializeEquipmentAmmoFamilies(std::move(m_rules.ammo));
+            PS::Log<LogLevel::Normal>(TEXT("[loader=equipment] ammo families={} listed weapons={} unresolved={} bows/crossbows given their native ammo={} late weapons covered={}.\n"),
+                ammo.families, ammo.listedWeapons, ammo.unresolved, ammo.defaulted, ammo.spawnHook ? TEXT("yes") : TEXT("no"));
+        } catch (const std::exception& error) {
+            PS::Log<LogLevel::Error>(TEXT("[loader=equipment] Ammo families were not applied: {}. Other equipment rules remain active.\n"), PS::ToWideSafe(error.what()));
+        }
+        m_rules.ammo.clear();
+        return;
+    }
     if (phase != EEngineLifecyclePhase::PostEngineInit || m_finalized) return;
     m_finalized = true;
     size_t effectItems=0,errors=0;

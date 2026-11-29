@@ -10,6 +10,41 @@
     ]
   },
   "properties": {
+    "AmmoFamilies": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "Tag": {
+            "description": "Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families.",
+            "maxLength": 128,
+            "pattern": "^Item\\.Equipment\\.Ammo\\.(?!(?:Arrow|Bolt|Bait)(?:\\.|$))[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$",
+            "type": "string"
+          },
+          "Weapons": {
+            "description": "Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it.",
+            "items": {
+              "maxLength": 1024,
+              "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "Tag"
+        ],
+        "type": "object"
+      },
+      "description": "New ranged-ammo families. Once any is registered, every bow and crossbow that leaves RequiredAmmoCategory empty requires its native Arrow or Bolt family, so the new ammo only fits weapons that ask for it.",
+      "maxProperties": 32,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+      },
+      "type": "object"
+    },
     "GrantedEffects": {
       "additionalProperties": {
         "additionalProperties": false,

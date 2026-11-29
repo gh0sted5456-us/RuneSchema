@@ -640,10 +640,20 @@ inline nlohmann::json LoaderSchemas() {
             {"$Comment",text}}}};
     const json equipmentItems={{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/.*\\..+$"}}},
         {"additionalProperties",equipmentItemRule}};
+    // AmmoFamilies (AmmoFamilyRules.h): a new ammo tag branch; bows/crossbows with no RequiredAmmoCategory get their native one.
+    const json ammoFamily={{"type","object"},{"additionalProperties",false},{"required",{"Tag"}},
+        {"properties",{{"Tag",{{"type","string"},{"maxLength",128},
+                {"pattern","^Item\\.Equipment\\.Ammo\\.(?!(?:Arrow|Bolt|Bait)(?:\\.|$))[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"},
+                {"description","Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families."}}},
+            {"Weapons",{{"type","array"},{"maxItems",256},{"uniqueItems",true},{"items",equipmentAssetReference},
+                {"description","Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it."}}}}}};
+    const json ammoFamilies={{"type","object"},{"minProperties",1},{"maxProperties",32},
+        {"propertyNames",{{"pattern","^[A-Za-z0-9_.-]{1,64}$"}}},{"additionalProperties",ammoFamily},
+        {"description","New ranged-ammo families. Once any is registered, every bow and crossbow that leaves RequiredAmmoCategory empty requires its native Arrow or Bolt family, so the new ammo only fits weapons that ask for it."}};
     result["equipment"]={{"type","object"},{"minProperties",1},{"additionalProperties",false},
         {"properties",{{"SurgeEvadeLegs",{{"type","object"},{"maxProperties",64},{"additionalProperties",{{"type","boolean"}}}}},
             {"ShadowveilWearables",object},{"ShadowveilAttackEvadeWearables",{{"type","object"},{"maxProperties",64},{"additionalProperties",{{"type","boolean"}}}}},
-            {"GrantedEffects",equipmentEffects},{"Items",equipmentItems}}},
+            {"GrantedEffects",equipmentEffects},{"Items",equipmentItems},{"AmmoFamilies",ammoFamilies}}},
         {"not",{{"required",{"ShadowveilWearables","ShadowveilAttackEvadeWearables"}}}}};
     const json scalar={{"anyOf",{json{{"type",{"number","boolean"}}},json{{"type","string"},{"minLength",1},{"maxLength",512},{"pattern","^/"}}}}};
     const json condition={{"type","object"},{"additionalProperties",false},{"required",{"Path"}},

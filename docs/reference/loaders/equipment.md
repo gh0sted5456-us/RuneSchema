@@ -47,6 +47,48 @@ Shadowveil-style presentation use storefront-specific game support; if that
 support is unavailable, RuneSchema disables only that behavior and continues
 loading the remaining equipment changes.
 
+## New ammo families
+
+`AmmoFamilies` registers a new kind of ranged ammo, such as ball bearings, so
+it fits only the weapons made for it. You no longer list every bow and crossbow.
+
+```jsonc
+{
+  "AmmoFamilies": {
+    "BallBearing": {
+      "Tag": "Item.Equipment.Ammo.BallBearing",
+      // Optional: weapons that fire this family. Leave it out if they already
+      // set RequiredAmmoCategory to the tag in their own data.
+      "Weapons": ["/Game/MyMod/Guns/ITEM_Pistol.ITEM_Pistol"]
+    }
+  }
+}
+```
+
+How it works:
+
+- Give your ammo items the family tag, or a tag under it, such as
+  `Item.Equipment.Ammo.BallBearing.Iron`. Register the tag in your mod's
+  gameplay tags as usual.
+- A bow or crossbow that leaves `RequiredAmmoCategory` empty accepts any ranged
+  ammo in its slot. Once any family is registered, RuneSchema gives each such
+  weapon its native family: `Item.Equipment.Ammo.Arrow` for the arrow slot and
+  `Item.Equipment.Ammo.Bolt` for the bolt slot. This covers vanilla, DLC and
+  other mods' weapons, including ones that load later.
+- Matching includes child tags, so `Item.Equipment.Ammo.Arrow` still accepts
+  `Arrow.Iron`, `Arrow.StatusEffect` and so on.
+- A weapon that already requires a category keeps it. A weapon in `Weapons`
+  requires its family's tag. One weapon can be in only one family.
+- Runes, fishing bait and melee weapons are not changed. With no family
+  registered, nothing changes.
+- Your weapons choose the slot with their own `AmmoType` (`Arrows` or
+  `CrossbowBolts`); put the ammo in that slot.
+- Arrows and bolts from other mods must use tags under
+  `Item.Equipment.Ammo.Arrow` or `Item.Equipment.Ammo.Bolt` to keep working in
+  bows and crossbows that set no category of their own.
+- Up to 32 families, each listing up to 256 weapons. Tags may not reuse the
+  native `Arrow`, `Bolt` or `Bait` families.
+
 ## Simple rules
 
 - Bind supported equipment behavior to worn item data paths.

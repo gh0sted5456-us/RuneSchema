@@ -745,6 +745,14 @@ if(PROJECT_IS_TOP_LEVEL)
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/SaveCleanupPanel.inl"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Core/PersistencePruner.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Core/AppearanceDefaults.cpp")
+    add_executable(ammo-family-rules ../tests/ammo-family-rules.cpp)
+    target_link_libraries(ammo-family-rules PRIVATE RuneSchemaJsonCore)
+    if(MSVC)
+        set_property(TARGET ammo-family-rules PROPERTY MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+    endif()
+    add_test(NAME ammo-family-rules COMMAND ammo-family-rules
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsEquipmentLoader.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/EquipmentAmmoFamilies.cpp")
     add_executable(equipment-storefront-lane ../tests/equipment-storefront-lane.cpp)
     add_test(NAME equipment-storefront-lane COMMAND equipment-storefront-lane
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsEquipmentLoader.cpp"

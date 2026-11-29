@@ -857,7 +857,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'plugin-catalog-compatibility','item-snapshot-contract','recipe-placement-contract',
                 'loader-folder-case','usmap-index','native-binding-resolution','identity-only-cleanup','rssaves-kept-records','persistence-diagnostic-ledger','native-persistence-policy','character-load-audit','quick-load-settings','quick-launch-contract','quick-launch-configuration','additional-logging',
                 'vendor-category-refresh-contract','storefront-lanes','state-storage-contract',
-                'equipment-storefront-lane','native-contract','journal-failure-isolation',
+                'equipment-storefront-lane','ammo-family-rules','native-contract','journal-failure-isolation',
                 'journal-wingdk-lane','journal-save-ownership','journal-player-selection','journal-unlock-condition','loader-lifecycle-contract',
                 'recipe-reference-contract','main-menu-log-budget','runtime-widget-contract','ue4ss-companion-bootstrap-contract','config-settings','config-migration',
                 'persistence-mode-contract','preview-refresh-contract','logic-pak-bridge-contract'

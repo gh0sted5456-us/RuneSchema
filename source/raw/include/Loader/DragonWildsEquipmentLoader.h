@@ -17,5 +17,6 @@ protected:
 private:
     EquipmentRules::Rules m_rules;
     bool m_finalized = false;
+    bool m_ammoApplied = false;   // AmmoFamilies apply at GameInstanceInit, once game assets can load
 };
 }
