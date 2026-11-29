@@ -87,6 +87,25 @@ UObject* ResolveController(UObject* subject) {
 constexpr const char* SpellCastEvent = "/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting";
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// PlayerMagicComponent.SpellDamageXpEvent {DataTable, RowName}, located on one component.
+struct SpellXPEvent { FObjectPropertyBase* Table = nullptr; FNameProperty* Row = nullptr; void* Value = nullptr; };
+SpellXPEvent FindSpellXPEvent(UObject* magic) {
+    auto* handle = CastField<FStructProperty>(magic->GetClassPrivate()->GetPropertyByNameInChain(STR("SpellDamageXpEvent")));
+    auto* tableField = handle && handle->GetStruct() ? CastField<FObjectPropertyBase>(handle->GetStruct()->FindProperty(FName(STR("DataTable"), FNAME_Find))) : nullptr;
+    auto* rowField = handle && handle->GetStruct() ? CastField<FNameProperty>(handle->GetStruct()->FindProperty(FName(STR("RowName"), FNAME_Find))) : nullptr;
+    if (!tableField || !rowField) throw std::runtime_error("PlayerMagicComponent.SpellDamageXpEvent changed");
+    return {tableField, rowField, handle->ContainerPtrToValuePtr<void>(magic)};
+}
+void WriteSpellXPEvent(const SpellXPEvent& event, UObject* table, FName row) {
+    // A plain object pointer; UE4SS v4 has no SetObjectPropertyValue on UE 5.6, so write it directly after checking the field.
+    auto* hard = CastField<FObjectProperty>(event.Table);
+    if (!hard || hard->GetSize() != sizeof(UObject*) || (table && hard->GetPropertyClass() && !table->IsA(hard->GetPropertyClass().Get())))
+        throw std::runtime_error("SpellDamageXpEvent.DataTable is not a plain DataTable pointer");
+    std::memcpy(event.Table->ContainerPtrToValuePtr<void>(event.Value), &table, sizeof(table));
+    if (event.Table->GetObjectPropertyValue(event.Table->ContainerPtrToValuePtr<void>(event.Value)) != table) throw std::runtime_error("the XP event table could not be set");
+    *event.Row->ContainerPtrToValuePtr<FName>(event.Value) = row;
+}
 } // namespace
 
 struct DragonWildsSkillLoader::ActiveEffects {
@@ -123,6 +142,19 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_indexRoute);
     PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
+    // Undo what perks applied, through the same path as RemoveEffect.
+    if (m_active) {
+        std::vector<UObject*> pawns;
+        for (const auto& [pawn, entries] : m_active->ByPawn) pawns.push_back(pawn);
+        for (auto* pawn : pawns)
+            try { (void)m_active->Remove(pawn, [](const ActiveEffects::Entry&) { return true; }); } catch (...) {}
+    }
+    // Give each still-live PlayerMagicComponent its own spell-damage XP event back.
+    for (const auto& [magic, original] : m_spellOriginals) {
+        if (original.Component.Get() != magic || magic->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+        try { WriteSpellXPEvent(FindSpellXPEvent(magic), original.Table, original.Row); } catch (...) {}
+    }
+    m_spellOriginals.clear();
     PS::SkillDefinitions::Registry::Get().Clear();
     PS::SkillDefinitions::GameSkillRegistry::Get().Clear();
     PS::SkillDefinitions::PerkRegistry::Get().Clear();
@@ -205,6 +237,9 @@ void DragonWildsSkillLoader::InstallXPSources() {
         for (const auto& trigger : perk.Triggers) {
             m_perkBindings[trigger.Hook.Function].push_back({perk, trigger});
             ++triggers;
+            if (trigger.Action.Type == "ApplyEffect" && trigger.Action.EndOn.empty())
+                Report(perk.Owner + ":" + perk.Path + ":" + trigger.Hook.Id, true, "no-endon",
+                    "ApplyEffect " + trigger.Action.Asset + " has no EndOn; the effect stays until the game removes it (RuneSchema removes it only through RemoveEffect or at shutdown)");
             if (unique.insert(trigger.Hook.FunctionName()).second) names.emplace_back(PS::ToWideSafe(trigger.Hook.FunctionName()).c_str(), FNAME_Add);
         }
     bool endings = false;
@@ -317,13 +352,13 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
         if (!effectType || !effect || !effect->IsA<UClass>() || !static_cast<UClass*>(effect)->IsChildOf(effectType))
             throw std::runtime_error(action.Asset + " is not a DominionGameplayEffectData class");
         auto* source = ActorHelper::GetObjectRef(instigator, STR("Pawn"));
+        // Every applied effect is tracked, with or without EndOn, so RemoveEffect and shutdown can undo it.
+        // Check the limit first: an untracked application could never be removed again.
+        auto& entries = m_active->ByPawn[pawn];
+        m_active->Prune(entries);
+        if (entries.size() >= 32) throw std::runtime_error("too many tracked effects on this player");
         auto applied = PS::Buildings::WorldEffects::ApplyTo(pawn, effect, source ? source : pawn, source ? source : pawn);
-        if (!action.EndOn.empty()) {
-            auto& entries = m_active->ByPawn[pawn];
-            m_active->Prune(entries);
-            if (entries.size() >= 32) throw std::runtime_error("too many tracked effects on this player");
-            entries.push_back({std::move(applied), action.Asset, action.EndOn});
-        }
+        entries.push_back({std::move(applied), action.Asset, action.EndOn});
         return;
     }
     if (action.Type == "RemoveEffect") {
@@ -673,14 +708,12 @@ void DragonWildsSkillLoader::ApplySpellXP(UObject* magic) {
         if (!controller) return;
         PS::EquipmentDelivery::Call authority(controller, L"/Script/Engine.Actor:HasAuthority", 1); authority.Invoke();
         if (!authority.Bool()) return; // XP is decided on the host.
-        auto* handle = CastField<FStructProperty>(magic->GetClassPrivate()->GetPropertyByNameInChain(STR("SpellDamageXpEvent")));
-        auto* tableField = handle && handle->GetStruct() ? CastField<FObjectPropertyBase>(handle->GetStruct()->FindProperty(FName(STR("DataTable"), FNAME_Find))) : nullptr;
-        auto* rowField = handle && handle->GetStruct() ? CastField<FNameProperty>(handle->GetStruct()->FindProperty(FName(STR("RowName"), FNAME_Find))) : nullptr;
-        if (!tableField || !rowField) throw std::runtime_error("PlayerMagicComponent.SpellDamageXpEvent changed");
-        auto* value = handle->ContainerPtrToValuePtr<void>(magic);
-        auto* currentTable = tableField->GetObjectPropertyValue(tableField->ContainerPtrToValuePtr<void>(value));
-        auto& currentRow = *rowField->ContainerPtrToValuePtr<FName>(value);
-        const auto original = m_spellOriginals.try_emplace(magic, XPEventHandle{currentTable, currentRow}).first->second;
+        const auto event = FindSpellXPEvent(magic);
+        auto* currentTable = event.Table->GetObjectPropertyValue(event.Table->ContainerPtrToValuePtr<void>(event.Value));
+        const FName currentRow = *event.Row->ContainerPtrToValuePtr<FName>(event.Value);
+        // Forget components that are gone, so a reused address never inherits another component's original.
+        std::erase_if(m_spellOriginals, [](const auto& entry) { return entry.second.Component.Get() != entry.first; });
+        const auto original = m_spellOriginals.try_emplace(magic, XPEventHandle{currentTable, currentRow, PS::WeakObjectHandle(magic)}).first->second;
 
         // Worn item paths, folded for comparison.
         std::set<std::string> worn;
@@ -726,13 +759,7 @@ void DragonWildsSkillLoader::ApplySpellXP(UObject* magic) {
             Report(label, false, "off", "spell-damage XP is back on the game's own row (no listed item worn); later switches are not logged");
         }
         if (table == currentTable && row == currentRow) return;
-        // A plain object pointer; UE4SS v4 has no SetObjectPropertyValue on UE 5.6, so write it directly after checking the field.
-        auto* hard = CastField<FObjectProperty>(tableField);
-        if (!hard || hard->GetSize() != sizeof(UObject*) || (table && hard->GetPropertyClass() && !table->IsA(hard->GetPropertyClass().Get())))
-            throw std::runtime_error("SpellDamageXpEvent.DataTable is not a plain DataTable pointer");
-        std::memcpy(tableField->ContainerPtrToValuePtr<void>(value), &table, sizeof(table));
-        if (tableField->GetObjectPropertyValue(tableField->ContainerPtrToValuePtr<void>(value)) != table) throw std::runtime_error("the XP event table could not be set");
-        currentRow = row;
+        WriteSpellXPEvent(event, table, row);
     } catch (const std::exception& error) {
         Report(label, true, std::string("failed:") + error.what(), std::string("spell XP switch failed: ") + error.what());
     }

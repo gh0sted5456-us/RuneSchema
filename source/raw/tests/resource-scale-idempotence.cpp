@@ -51,6 +51,17 @@ int main(int argc,char** argv) {
     Require(loader.find("GetActorScale3D() *") == std::string::npos
         && loader.find("GetActorScale3D()*") == std::string::npos,
         "resource scale is compounded from the actor's current scale");
+    // Every erase or clear of player rule state first restores RuneSchema's direct writes,
+    // so repossession or respawn cannot stack multipliers on an already changed value.
+    for (const char* erase : {"state = m_playerAdjustments.erase(state);", "m_playerAdjustments.clear();"}) {
+        std::size_t count = 0;
+        for (auto at = loader.find(erase); at != std::string::npos; at = loader.find(erase, at + 1), ++count) {
+            const auto before = loader.rfind("RestorePlayerAdjustment(", at);
+            Require(before != std::string::npos && at - before < 120,
+                "player rule state is erased without restoring its baselines");
+        }
+        Require(count >= 2, "player rule state erase sites moved; update the restore contract");
+    }
 
     std::cout<<"PASS: managed scale is absolute at creation and re-normalized after reload or respawn.\n";
 }

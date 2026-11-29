@@ -34,7 +34,7 @@ inline std::vector<std::string> Differences(const Facts& original,const Facts& r
 }
 // One owner per slot: a second mod replacing the same slot silently undoes the first mod's change.
 class SlotOwners {
-    std::mutex m_lock;std::map<std::string,std::string> m_owners;
+    std::mutex m_lock;std::map<std::string,std::string> m_owners;std::map<std::string,const void*> m_originals;
 public:
     static SlotOwners& Get(){static SlotOwners value;return value;}
     // Records the mod for this slot; returns the earlier, different mod if there was one.
@@ -43,6 +43,8 @@ public:
         if(added||found->second==mod)return {};
         auto previous=found->second;found->second=mod;return previous;
     }
-    void Clear(){std::lock_guard lock(m_lock);m_owners.clear();}
+    // The slot's value before any mod wrote it: the first value seen, never one a mod (or a live reload) put there.
+    const void* Original(const std::string& slot,const void* current){std::lock_guard lock(m_lock);return m_originals.try_emplace(slot,current).first->second;}
+    void Clear(){std::lock_guard lock(m_lock);m_owners.clear();m_originals.clear();}
 };
 }

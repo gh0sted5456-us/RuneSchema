@@ -76,14 +76,17 @@ namespace DragonWilds {
             const std::string& file,const std::string& target,const std::string& operation,const std::string& field) {
             try {
                 auto* after=ClassIn(container,property);if(!after||after==before)return;
-                const auto original=ReadEffect(before);if(!original.Effect)return;
-                auto problems=PS::EffectReplacementCheck::Differences(original,ReadEffect(after));
                 const auto slot=RC::to_string(container->GetPathName())+"."+RC::to_string(property->GetName());
+                // Compare with the game's class: on a live reload `before` is this mod's own earlier replacement.
+                auto* gameClass=static_cast<UClass*>(const_cast<void*>(PS::EffectReplacementCheck::SlotOwners::Get().Original(slot,before)));
+                if(!gameClass||after==gameClass)return;
+                const auto original=ReadEffect(gameClass);if(!original.Effect)return;
+                auto problems=PS::EffectReplacementCheck::Differences(original,ReadEffect(after));
                 if(const auto previous=PS::EffectReplacementCheck::SlotOwners::Get().Claim(slot,mod.empty()?file:mod);!previous.empty())
                     problems.push_back("this slot was already replaced by "+previous+"; only the last mod loaded takes effect");
                 if(problems.empty())return;
                 std::string message="The game reads this slot's effect class for tooltips and timing, but "+RC::to_string(after->GetName())
-                    +" differs from "+RC::to_string(before->GetName())+": ";
+                    +" differs from "+RC::to_string(gameClass->GetName())+": ";
                 for(std::size_t i=0;i<problems.size();++i)message+=(i?"; ":"")+problems[i];
                 message+=". The rule still applied. Copy the original effect and add your changes as a child group.";
                 const PS::StructuredDiagnosticB2::Provenance origin{mod,file,target,operation};

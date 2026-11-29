@@ -427,6 +427,12 @@ namespace {
 #include "ItemDeliveryRuntime.inl"
 
 namespace DragonWilds {
+    // Defined and explicitly instantiated in Spawn/PlayerRules.cpp. Undoes a
+    // player's direct attribute and field writes before its state is erased.
+    template <class State> void RestorePlayerAdjustment(State& state);
+}
+
+namespace DragonWilds {
 #include "BuildingPropRuntime.inl"
 #include "IconCacheBuild.inl"
 #include "SpawnItemIcons.inl"
@@ -2765,6 +2771,7 @@ namespace DragonWilds {
                 m_activeNameplateStates.clear();
                 m_observedActivities.clear();
                 m_pendingRespawns.clear();
+                for (auto& state : m_playerAdjustments) RestorePlayerAdjustment(state);
                 m_playerAdjustments.clear();
                 m_nameplateRefreshElapsed = 0.0;
                 m_visualTimerElapsed = 0.0;
@@ -3074,6 +3081,7 @@ namespace DragonWilds {
                     m_activeNameplateStates.clear();
                     m_observedActivities.clear();
                     m_pendingRespawns.clear();
+                    for (auto& state : m_playerAdjustments) RestorePlayerAdjustment(state);
                     m_playerAdjustments.clear();
                     m_nameplateRefreshElapsed = 0.0;
                 m_visualTimerElapsed = 0.0;
@@ -4285,6 +4293,7 @@ namespace DragonWilds {
                 || actor->HasAnyFlags(static_cast<EObjectFlags>(
                     RF_BeginDestroyed | RF_FinishDestroyed)))
             {
+                RestorePlayerAdjustment(*state);
                 state = m_playerAdjustments.erase(state);
                 continue;
             }
@@ -4313,6 +4322,7 @@ namespace DragonWilds {
             }
             if (!activelyPossessed)
             {
+                RestorePlayerAdjustment(*state);
                 state = m_playerAdjustments.erase(state);
                 continue;
             }

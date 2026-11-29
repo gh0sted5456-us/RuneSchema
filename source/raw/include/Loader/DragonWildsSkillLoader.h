@@ -2,6 +2,7 @@
 #include "Loader/DragonWildsModLoaderBase.h"
 #include "Core/SkillDefinitions.h"
 #include "Runtime/ProcessEventDispatch.h"
+#include "SDK/WeakObjectHandle.h"
 #include <map>
 #include <memory>
 #include <random>
@@ -46,7 +47,7 @@ private:
     PS::ProcessEventDispatch::Route m_layoutRoute{};
     int m_layoutDumps = 0;
     double m_layoutLast = 0;
-    struct ActiveEffects; // Effects applied with EndOn or removable by RemoveEffect, per target pawn.
+    struct ActiveEffects; // Every effect a perk applied, per target pawn; ended by EndOn, RemoveEffect or shutdown.
     std::unique_ptr<ActiveEffects> m_active;
 
     std::map<std::string, std::vector<Binding>> m_bindings; // Keyed by full function path.
@@ -59,8 +60,9 @@ private:
     // SpellXP rules: before each spell cast, point the caster's spell-damage XP event at the mod's row while a listed
     // item is worn, and back at the game's own row otherwise.
     void ApplySpellXP(RC::Unreal::UObject* magic);
-    struct XPEventHandle { RC::Unreal::UObject* Table = nullptr; RC::Unreal::FName Row{}; };
+    struct XPEventHandle { RC::Unreal::UObject* Table = nullptr; RC::Unreal::FName Row{}; PS::WeakObjectHandle Component{}; };
     std::vector<PS::SkillDefinitions::SpellXPRule> m_spellRules;
+    // The game's own SpellDamageXpEvent per PlayerMagicComponent; dead components are pruned and live ones restored at shutdown.
     std::map<RC::Unreal::UObject*, XPEventHandle> m_spellOriginals;
     std::map<std::string, bool> m_spellRuleReady; // Rule key -> its table and row resolved.
     PS::ProcessEventDispatch::Route m_spellRoute{};

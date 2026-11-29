@@ -25,5 +25,7 @@ int main(){
     assert(owners.Claim("/Game/BP_Player.Armor.Heavy_TierOneGE","RetiredSkills").empty());
     assert(owners.Claim("/Game/BP_Player.Armor.Heavy_TierOneGE","OtherMod")=="RetiredSkills");
     assert(owners.Claim("/Game/BP_Player.Armor.Heavy_TierTwoGE","OtherMod").empty());
+    // A live reload compares against the game's class, not the mod's earlier replacement.
+    int vanillaClass=0,modClass=0;assert(owners.Original("slot",&vanillaClass)==&vanillaClass&&owners.Original("slot",&modClass)==&vanillaClass);
     owners.Clear();std::puts("effect-replacement-check ok");return 0;
 }

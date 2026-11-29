@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <optional>
 #include <cctype>
 #include <format>
 #include <fstream>
@@ -132,8 +134,102 @@ namespace {
         }
     }
 
+    // Values RuneSchema writes directly into player-owned objects, keyed by
+    // (owner, property or attribute). The first capture is the baseline; later
+    // captures of the same slot reuse it, so a second rule or a recreated state
+    // never treats an already changed value as vanilla. Restore writes the
+    // baseline back only while the slot still holds RuneSchema's last value.
+    struct OwnedPlayerValue { PS::WeakObjectHandle Owner; double Baseline = 0.0; double Written = 0.0; bool HasWritten = false; };
+    using OwnedPlayerValueKey = std::pair<const void*, const void*>;
+    std::map<OwnedPlayerValueKey, OwnedPlayerValue>& OwnedPlayerValues() { static std::map<OwnedPlayerValueKey, OwnedPlayerValue> values; return values; }
+    bool LivePlayerObject(UObject* object) { return object && !object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)); }
+    double CaptureOwnedPlayerValue(UObject* owner, const void* slot, double current)
+    {
+        auto& values = OwnedPlayerValues();
+        const auto found = values.find({owner, slot});
+        if (found != values.end() && found->second.Owner.Get() == owner) return found->second.Baseline;
+        values[{owner, slot}] = {PS::WeakObjectHandle(owner), current};
+        return current;
+    }
+    void RecordOwnedPlayerWrite(UObject* owner, const void* slot, double written)
+    {
+        const auto found = OwnedPlayerValues().find({owner, slot});
+        if (found != OwnedPlayerValues().end()) { found->second.Written = written; found->second.HasWritten = true; }
+    }
+    // Forgets the slot and returns its entry when the owner is still live and RuneSchema wrote it.
+    std::optional<OwnedPlayerValue> ReleaseOwnedPlayerValue(UObject* owner, const void* slot)
+    {
+        auto& values = OwnedPlayerValues();
+        const auto found = values.find({owner, slot});
+        if (found == values.end()) return std::nullopt;
+        const auto entry = found->second;
+        values.erase(found);
+        if (!entry.HasWritten || entry.Owner.Get() != owner || !LivePlayerObject(owner)) return std::nullopt;
+        return entry;
+    }
+    // Only the pawn and subobjects it owns; never class defaults, archetypes or shared assets.
+    bool OwnedByPawn(UObject* object, UObject* pawn)
+    {
+        if (!LivePlayerObject(object)) return false;
+        for (int depth = 0; object && depth < 32; ++depth, object = object->GetOuterPrivate())
+            if (object == pawn) return true;
+        return false;
+    }
+
 }
 namespace DragonWilds {
+    // Undo RuneSchema's direct writes for one player's rule state before it is
+    // erased, so repossession or respawn starts from vanilla values. Native
+    // modifiers in NativeAttributeEffects remove themselves when released.
+    // Deduced so the loader's private state type is not named here; the
+    // explicit instantiation below serves DragonWildsSpawnLoader.cpp.
+    template <class State>
+    void RestorePlayerAdjustment(State& state)
+    {
+        state.NativeAttributeEffects.clear();
+        for (auto* fields : {&state.WalkSpeedFields, &state.RunSpeedFields, &state.DamageFields, &state.DefenseFields})
+        {
+            for (const auto& field : *fields)
+            {
+                if (!field.Object || !field.Property) continue;
+                const auto entry = ReleaseOwnedPlayerValue(field.Object, field.Property);
+                if (!entry) continue;
+                auto* address = field.Property->template ContainerPtrToValuePtr<void>(field.Object);
+                if (field.Property->GetFloatingPointPropertyValue(address) == entry->Written)
+                    field.Property->SetFloatingPointPropertyValue(address, entry->Baseline);
+            }
+            fields->clear();
+        }
+        const auto restoreAttribute = [](auto& baseline) {
+            if (!baseline.Valid || !baseline.Attributes || !baseline.ValuesProperty || !baseline.Attribute) return;
+            baseline.Valid = false;
+            const auto entry = ReleaseOwnedPlayerValue(baseline.Attributes, baseline.Attribute);
+            if (!entry) return;
+            auto* numeric = CastField<FNumericProperty>(baseline.ValuesProperty->GetInner());
+            auto* values = baseline.ValuesProperty->template ContainerPtrToValuePtr<FScriptArray>(baseline.Attributes);
+            if (!numeric || !numeric->IsFloatingPoint() || !values || !values->GetData()
+                || !values->IsValidIndex(baseline.Index)) return;
+            auto* address = static_cast<uint8*>(values->GetData()) + baseline.Index * numeric->GetElementSize();
+            if (numeric->GetFloatingPointPropertyValue(address) != entry->Written) return;
+            numeric->SetFloatingPointPropertyValue(address, entry->Baseline);
+            try {
+                auto changed = ActorHelper::FunctionCall(baseline.Attributes,
+                    STR("/Script/Dominion.DominionAttributesComponent:OnAttributeChanged"));
+                changed.Arg(STR("Attribute"), baseline.Attribute).Invoke();
+            } catch (...) {}
+        };
+        for (auto* baseline : {&state.HealthAttribute, &state.StaminaAttribute, &state.DamageAttribute,
+            &state.DefenseAttribute, &state.RunSpeedAttribute, &state.CarryWeightAttribute,
+            &state.PoisonResistanceAttribute, &state.StaminaRecoveryAttribute,
+            &state.PhysicalAttackAttribute, &state.MagicalAttackAttribute, &state.RangedAttackAttribute,
+            &state.PhysicalDefenseAttribute, &state.MagicalDefenseAttribute, &state.RangedDefenseAttribute})
+            restoreAttribute(*baseline);
+        for (auto& named : state.NamedAttributes) restoreAttribute(named.Baseline);
+        state.NamedAttributes.clear();
+    }
+    // Access checks do not apply to names in an explicit instantiation.
+    template void RestorePlayerAdjustment(DragonWildsSpawnLoader::PlayerAdjustmentState&);
+
     void DragonWildsSpawnLoader::LoadPlayerRules(
         const fs::path& loaderPath, const RC::StringType& modName, bool replaceExisting)
     {
@@ -2718,10 +2814,13 @@ namespace DragonWilds {
                 }
             }
 
-            std::erase_if(m_playerAdjustments, [&](const PlayerAdjustmentState& previous) {
+            const auto retired = [&](const PlayerAdjustmentState& previous) {
                 return !previous.Pawn.Get() || !previous.Controller.Get()
                     || (previous.Controller.Get() == controller && previous.Pawn.Get() != pawn);
-            });
+            };
+            for (auto& previous : m_playerAdjustments)
+                if (retired(previous)) RestorePlayerAdjustment(previous);
+            std::erase_if(m_playerAdjustments, retired);
             auto state = std::find_if(m_playerAdjustments.begin(), m_playerAdjustments.end(),
                 [&](const PlayerAdjustmentState& value) { return value.Pawn.Get() == pawn; });
             if (state == m_playerAdjustments.end())
@@ -2803,6 +2902,9 @@ namespace DragonWilds {
                             valueData + index * valueSize);
                         if (PS::PlayerAttributeEffect::Template(attribute))
                             baseline.Value = PS::PlayerAttributeEffect::Base(attributes, attribute);
+                        else if (std::isfinite(baseline.Value))
+                            // Direct writes: reuse the first capture of this attribute.
+                            baseline.Value = CaptureOwnedPlayerValue(attributes, attribute, baseline.Value);
                         baseline.Valid = std::isfinite(baseline.Value);
                         return;
                     }
@@ -2828,6 +2930,8 @@ namespace DragonWilds {
                 auto* address = static_cast<uint8*>(values->GetData())
                     + baseline.Index * numeric->GetElementSize();
                 numeric->SetFloatingPointPropertyValue(address, value);
+                RecordOwnedPlayerWrite(baseline.Attributes, baseline.Attribute,
+                    numeric->GetFloatingPointPropertyValue(address));
                 auto changed = ActorHelper::FunctionCall(
                     baseline.Attributes,
                     STR("/Script/Dominion.DominionAttributesComponent:OnAttributeChanged"));
@@ -2836,6 +2940,19 @@ namespace DragonWilds {
             };
             const auto applyAttribute = [&](PlayerAttributeBaseline& baseline, double multiplier) {
                 return applyAttributeValue(baseline, baseline.Value * multiplier);
+            };
+            // A "...Taken..." attribute scales incoming damage, so a defense buff divides it.
+            const auto applyDefenseAttribute = [&](PlayerAttributeBaseline& baseline, double multiplier) {
+                bool taken = false;
+                if (baseline.Attribute)
+                    for (auto name : {RC::to_string(baseline.Attribute->GetName()), baseline.Attribute->GetClassPrivate()
+                        ? RC::to_string(baseline.Attribute->GetClassPrivate()->GetName()) : std::string{}})
+                    {
+                        std::transform(name.begin(), name.end(), name.begin(),
+                            [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+                        taken = taken || name.find("taken") != std::string::npos;
+                    }
+                return applyAttribute(baseline, taken ? 1.0 / multiplier : multiplier);
             };
 
             const auto normalizeAttributeIdentifier = [](std::string identifier) {
@@ -2939,7 +3056,10 @@ namespace DragonWilds {
                     if (!objectProperty) continue;
                     auto* address = objectProperty->ContainerPtrToValuePtr<void>(pawn);
                     auto* object = address ? *reinterpret_cast<UObject**>(address) : nullptr;
-                    if (object) objects.push_back(object);
+                    // Shared data assets, class defaults and other actors are not this player's.
+                    if (object && OwnedByPawn(object, pawn)
+                        && std::find(objects.begin(), objects.end(), object) == objects.end())
+                        objects.push_back(object);
                 }
                 for (auto* object : objects)
                 {
@@ -2948,8 +3068,10 @@ namespace DragonWilds {
                             PropertyHelper::GetPropertyByName(object->GetClassPrivate(), name));
                         if (!numeric || !numeric->IsFloatingPoint()) return;
                         auto* address = numeric->ContainerPtrToValuePtr<void>(object);
+                        const double current = numeric->GetFloatingPointPropertyValue(address);
+                        if (!std::isfinite(current)) return;
                         fields.push_back({object, numeric,
-                            numeric->GetFloatingPointPropertyValue(address), inverse});
+                            CaptureOwnedPlayerValue(object, numeric, current), inverse});
                     };
                     for (auto* name : directNames) add(name, false);
                     for (auto* name : inverseNames) add(name, true);
@@ -2961,6 +3083,8 @@ namespace DragonWilds {
                     auto* address = field.Property->ContainerPtrToValuePtr<void>(field.Object);
                     field.Property->SetFloatingPointPropertyValue(
                         address, field.Value * (field.Inverse ? 1.0 / multiplier : multiplier));
+                    RecordOwnedPlayerWrite(field.Object, field.Property,
+                        field.Property->GetFloatingPointPropertyValue(address));
                 }
                 return !fields.empty();
             };
@@ -2970,6 +3094,7 @@ namespace DragonWilds {
                 captureAttribute(state->DamageAttribute, playerAttributes, [](const std::string& name) {
                     return name.find("damage") != std::string::npos
                         && name.find("taken") == std::string::npos
+                        && name.find("fall") == std::string::npos
                         && (name.find("mult") != std::string::npos
                             || name.find("output") != std::string::npos
                             || name.find("attack") != std::string::npos);
@@ -2992,7 +3117,7 @@ namespace DragonWilds {
                     {TEXT("DefenseMultiplier"), TEXT("DefenceMultiplier"),
                      TEXT("ArmorMultiplier"), TEXT("ArmourMultiplier")},
                     {TEXT("DamageTakenMultiplier"), TEXT("IncomingDamageMultiplier")});
-                defenseApplied = applyAttribute(state->DefenseAttribute, defenseMultiplier)
+                defenseApplied = applyDefenseAttribute(state->DefenseAttribute, defenseMultiplier)
                     || applyFields(state->DefenseFields, defenseMultiplier);
             }
 
@@ -3105,6 +3230,7 @@ namespace DragonWilds {
                     && (name.find("attack") != std::string::npos
                         || name.find("damage") != std::string::npos)
                     && name.find("taken") == std::string::npos
+                    && name.find("fall") == std::string::npos
                     && name.find("resist") == std::string::npos;
             };
             const auto defenseMatcher = [](const std::string& name, const char* category) {
@@ -3150,7 +3276,7 @@ namespace DragonWilds {
             {
                 captureAttribute(state->PhysicalDefenseAttribute, playerAttributes,
                     [&](const std::string& name) { return defenseMatcher(name, "physical"); });
-                physicalDefenseApplied = applyAttribute(
+                physicalDefenseApplied = applyDefenseAttribute(
                     state->PhysicalDefenseAttribute,
                     rule.PhysicalDefenseMultiplier * (setDefense ? defenseMultiplier : 1.0));
             }
@@ -3158,7 +3284,7 @@ namespace DragonWilds {
             {
                 captureAttribute(state->MagicalDefenseAttribute, playerAttributes,
                     [&](const std::string& name) { return defenseMatcher(name, "magical"); });
-                magicalDefenseApplied = applyAttribute(
+                magicalDefenseApplied = applyDefenseAttribute(
                     state->MagicalDefenseAttribute,
                     rule.MagicalDefenseMultiplier * (setDefense ? defenseMultiplier : 1.0));
             }
@@ -3166,7 +3292,7 @@ namespace DragonWilds {
             {
                 captureAttribute(state->RangedDefenseAttribute, playerAttributes,
                     [&](const std::string& name) { return defenseMatcher(name, "ranged"); });
-                rangedDefenseApplied = applyAttribute(
+                rangedDefenseApplied = applyDefenseAttribute(
                     state->RangedDefenseAttribute,
                     rule.RangedDefenseMultiplier * (setDefense ? defenseMultiplier : 1.0));
             }
