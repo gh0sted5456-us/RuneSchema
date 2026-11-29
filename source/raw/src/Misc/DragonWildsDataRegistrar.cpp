@@ -882,12 +882,16 @@ namespace DragonWilds {
                 // These lanes use the established journal/lore service for
                 // native registration, placement and unlock triggers.
                 if(lane.Name=="Journals"||lane.Name=="Lore"){
+                    // One subsystem lookup (a class scan) per lane, not one per journal entry.
+                    UObject* subsystem=nullptr;
+                    try{
+                        auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.JournalSubsystem"));
+                        subsystem=type?FindSubsystemInstance(type):nullptr;
+                    }catch(...){}
                     for(const auto& path:lane.Paths)if(manifest.SchemaPaths.contains(PS::CookedPakRegistryManifest::Detail::Fold(path))){
                         bool verified=false;
                         try{
                             auto* entry=ActorHelper::ResolveObject(PS::ToWideSafe(path.c_str()));
-                            auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.JournalSubsystem"));
-                            auto* subsystem=type?FindSubsystemInstance(type):nullptr;
                             verified=entry&&subsystem&&QuestRegistry::NativeRegistry::ResolvesPersistenceIdentity(subsystem,entry,true);
                         }catch(...){}
                         if(!verified){PS::RegistryEnrollment::Reject(manifest.Source,"schema journal/lore identity is not registered: "+path);

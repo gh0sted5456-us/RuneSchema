@@ -19,6 +19,28 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
 - **Raw tables:** a key such as `"Axe_*"` now edits only the rows it matches (`"*"` still means every row). Numbers that don't fit a field (2.5 into a whole number, 300 into a byte) are rejected with the field's name instead of being cut short. Misspelled nested keys are reported once.
 - **NPCs, quests and spawns:** a numeric `Id` rejects only that entry; ids with spaces are rejected at load, because they could never be found; hidden dialogue records no longer count against the 128-quest limit; conditional spawns no longer scan every actor each second.
 - **Composite tables:** rows added to or edited in a parent table now reach composites that were already built from it, such as new player attributes in `DT_Attributes_Player` reaching `DT_Composite_Attributes_Player`. Targeting a composite without a `_Common` parent names its parent tables in the error.
+- **Skills:**
+  - A misspelled `Function`, `Where` or `Subject` is now reported once instead of silently never firing. Native functions are checked at startup.
+  - A `GrantXP` action that the game refuses reports why.
+  - A perk whose asset wasn't loaded yet starts working once it loads, instead of staying off until restart.
+  - A missing asset no longer stalls the game on every hook call: lookups are cached, and a blocking load is retried at most every 30 s.
+  - `Nearby` and `Others` targets reuse the player list for 2 s instead of scanning every object on each trigger.
+  - A caster without a pawn still gets its own `Self` target.
+  - Spell-XP rules re-check their table on each cast.
+  - XP sources and triggers can't be installed twice.
+  - One noisy rule can no longer use up every other rule's warnings.
+- **Helpy items:**
+  - Search as you type is on by default and remembered.
+  - A plain search shows matching items Helpy already knows straight away, and the game's reply replaces them.
+  - Pages load in larger windows (64, then 48 rows), and the game answers up to 4 queued item queries per frame instead of 1.
+  - Item icon fields are looked up once per item class.
+  - Per-frame search filtering no longer rebuilds the hidden-mod list.
+- **Plugins in the HUD:**
+  - Opening a plugin page, or launching Helpy a second time, opens it in the game's HUD instead of forcing Helpy's desktop window.
+  - An open that arrives while the game is still connecting waits up to 5 s for the HUD.
+  - A HUD plugin that registers late, or a renderer that takes over a minute to appear, no longer turns the HUD off for the session.
+  - Grand Exchange and other companions get 60 s for a cold start, are started again once if they quit while opening, and don't report "stopped drawing" when you return to their page.
+- **Faster loading:** the merged registry is parsed once instead of four times; journal and lore registration looks up its subsystem once per lane; composite tables are found with one object scan.
 - **`[loaderLogging]`** in `settings.ini` turns on one loader's routine per-file, per-entry and per-hook lines. Every loader is off by default, so the log keeps summaries, warnings and errors. Skill hook and trigger lines are now only logged with `skills = true` there, and `skillFunctionWatch` logs one summary line instead of one line per function.
 
 Built against UE4SS v4.0.0. Not yet tested in game.

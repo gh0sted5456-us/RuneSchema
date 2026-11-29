@@ -14,6 +14,7 @@
 #include <atomic>
 #include <memory>
 #include <map>
+#include <chrono>
 
 namespace RC::Unreal {
     class UDataTable;
@@ -65,6 +66,10 @@ namespace DragonWilds {
         std::vector<RC::Unreal::UDataTable*> RawDestinations(RC::Unreal::UDataTable* table);
         // Copies edited rows of a plain table into loaded composites that list it as a parent.
         void SyncComposites(RC::Unreal::UDataTable* parent, const std::vector<RC::Unreal::FName>& rows);
+        // Known composites: one object scan, then every composite that serializes is added; rescanned at most every 30 s.
+        std::vector<PS::WeakObjectHandle> m_composites;
+        std::chrono::steady_clock::time_point m_compositesScanned{};
+        bool m_compositesKnown=false;
         void ApplyDefinition(const RawDefinition* definition, const nlohmann::json& data,
             RC::Unreal::UDataTable* table, LoadResult& outResult);
         std::set<std::string> m_appliedExactTargets;

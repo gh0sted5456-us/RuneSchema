@@ -395,6 +395,7 @@ void RegistryBridge::SetRegistrySnapshot(std::string snapshot) {
     m_serverModsPublished=false;
     PS::MultiplayerRuntime::Declare(parsed["entries"]);
     m_registrySnapshot=std::move(snapshot);
+    m_registryParsed=parsed;
     m_manifestFingerprint=EffectiveRegistryFingerprint(m_registrySnapshot);
     Trace("registry.discovery",nullptr,"manifest","validate",0,{},"cooked_registry_validated","accepted","accepted");
     LoadAuthorityActions();
@@ -432,9 +433,14 @@ void RegistryBridge::PublishCompactPayload() {
     WriteString(m_authorityComponent,contract.IdentityPayload,CompactPayload(m_authorityComponent));
 }
 
+const nlohmann::json& RegistryBridge::RegistryParsed() {
+    if(m_registryParsed.is_null()&&!m_registrySnapshot.empty())m_registryParsed=nlohmann::json::parse(m_registrySnapshot);
+    return m_registryParsed;
+}
+
 void RegistryBridge::LoadAuthorityActions() {
     if(m_registrySnapshot.empty())throw std::runtime_error("Merged mod registry snapshot is unavailable");
-    const auto parsed=nlohmann::json::parse(m_registrySnapshot);
+    const auto& parsed=RegistryParsed();
     if(!parsed.is_object() || !parsed.contains("entries") || !parsed["entries"].is_array())
         throw std::runtime_error("Registry authority manifest is unavailable");
     m_authorityActions.clear();m_authoritySelectionPaths.clear();m_authorityEntryNames.clear();m_authorityGraphRoutes.clear();
@@ -487,7 +493,7 @@ void RegistryBridge::LoadAuthorityActions() {
 
 void RegistryBridge::LoadPresentationRoutes() {
     if(m_registrySnapshot.empty())throw std::runtime_error("Merged mod registry snapshot is unavailable");
-    const auto parsed=nlohmann::json::parse(m_registrySnapshot);
+    const auto& parsed=RegistryParsed();
     if(!parsed.is_object()||!parsed.contains("entries")||!parsed["entries"].is_array())
         throw std::runtime_error("Registry presentation manifest is unavailable");
     m_presentationRoutes.clear();
@@ -1671,7 +1677,7 @@ bool RegistryBridge::Attach(AGameModeBase* mode) {
     if(!component)throw std::runtime_error("GameState registry bridge component creation returned null");
 
     if(m_registrySnapshot.empty())throw std::runtime_error("Merged mod registry snapshot is unavailable");
-    const auto parsed=nlohmann::json::parse(m_registrySnapshot);
+    const auto& parsed=RegistryParsed();
     if(!parsed.is_object() || parsed.value("kind",std::string{})!="RuneSchemaRegistryBridgeManifest"
         || parsed.value("schemaVersion",0)!=1 || parsed.value("protocolVersion",0)!=Protocol
         || !parsed.contains("entries") || !parsed["entries"].is_array())

@@ -107,8 +107,16 @@ namespace DragonWilds {
         // never reach it, so copy the touched rows across using the composite's own precedence.
         auto* compositeClass=UECustom::UCompositeDataTable::StaticClass();
         if(rows.empty()||!parent||!compositeClass||parent->IsA(compositeClass))return;
+        const auto now=std::chrono::steady_clock::now();
+        if(!m_compositesKnown||now-m_compositesScanned>std::chrono::seconds(30)){
+            std::vector<UObject*> found;
+            UObjectGlobals::FindAllOf(STR("CompositeDataTable"),found);
+            m_composites.clear();
+            for(auto* object:found)if(object)m_composites.emplace_back(object);
+            m_compositesKnown=true;m_compositesScanned=now;
+        }
         std::vector<UObject*> objects;
-        UObjectGlobals::FindAllOf(STR("CompositeDataTable"),objects);
+        for(const auto& handle:m_composites)if(auto* live=handle.Get())objects.push_back(live);
         for(auto* object:objects)try{
             // Composites still loading rebuild from their parents themselves.
             if(!object||!object->IsA(compositeClass)||object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
@@ -571,6 +579,7 @@ namespace DragonWilds {
 
         if (datatable->GetClassPrivate() == UECustom::UCompositeDataTable::StaticClass())
         {
+            if(m_compositesKnown&&m_composites.size()<4096)m_composites.emplace_back(datatable);
             auto compositeDatatable = static_cast<UECustom::UCompositeDataTable*>(datatable);
             Apply(compositeDatatable);
         }

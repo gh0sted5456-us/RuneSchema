@@ -241,6 +241,9 @@ private:
     bool m_nativeAuthorityActionObserved = false;
     std::string m_manifestFingerprint;
     std::string m_registrySnapshot;
+    // The merged registry, parsed once when it is set (it can be several MiB).
+    nlohmann::json m_registryParsed;
+    const nlohmann::json& RegistryParsed();
     // Connection-scoped authority baseline. It never rewrites the local
     // manifests or unloads client-only mods; missing owners remain permissive
     // and each received action is still validated independently.
