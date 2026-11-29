@@ -10,6 +10,7 @@ public:
 protected:
     bool CanInitialize(const EEngineLifecyclePhase& phase) override;
     bool OnInitialize() override { return true; }
+    bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
     void OnLoad(const std::filesystem::path&, const RC::StringType&, const EEngineLifecyclePhase&) override;
     void OnFinalizeLoad(const EEngineLifecyclePhase&) override;
     void OnAutoReload(const RC::StringType&, const std::filesystem::path&) override;

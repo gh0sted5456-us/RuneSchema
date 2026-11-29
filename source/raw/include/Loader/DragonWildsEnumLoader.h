@@ -19,6 +19,7 @@ namespace DragonWilds {
         DragonWildsEnumLoader();
         ~DragonWildsEnumLoader();
     protected:
+        bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
         virtual void OnLoad(const std::filesystem::path& loaderPath, const RC::StringType& modName, const EEngineLifecyclePhase& engineLifecyclePhase) override final;
         
         virtual bool CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase) override final;

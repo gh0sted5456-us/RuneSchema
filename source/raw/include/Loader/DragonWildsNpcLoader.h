@@ -91,6 +91,7 @@ namespace DragonWilds {
         std::size_t HelpyTemporaryCount()const {return m_helpyNpcs.size();}
 
     protected:
+        bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
         void OnLoad(const std::filesystem::path& loaderPath,
             const RC::StringType& modName,
             const EEngineLifecyclePhase& engineLifecyclePhase) override final;

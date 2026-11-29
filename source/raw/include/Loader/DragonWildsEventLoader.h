@@ -61,6 +61,7 @@ protected:
             return false;
         }
     }
+    bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
     void OnLoad(const std::filesystem::path& path,const RC::StringType& mod,const EEngineLifecyclePhase& phase)override {
         if(phase==EEngineLifecyclePhase::PostEngineInit)PS::JsonHelpers::ParseJsonFilesInPath(path,[&](const nlohmann::json& data){npcs->LoadEvents(data,mod);});
     }

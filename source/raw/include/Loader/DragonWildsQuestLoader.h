@@ -44,6 +44,7 @@ protected:
                 "Quest initialization hook unavailable","One or more required world quest hooks could not be registered.",{}, {},"QuestLifecycleHooks","Validation");
         return hook!=RC::Unreal::Hook::ERROR_ID && readyHook!=RC::Unreal::Hook::ERROR_ID;
     }
+    bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
     void OnLoad(const std::filesystem::path& path,const RC::StringType& mod,const EEngineLifecyclePhase& phase) override {
         if(phase==EEngineLifecyclePhase::PostEngineInit)
             PS::JsonHelpers::ParseJsonFilesInPathWithSource(path,[&](const nlohmann::json& data,const std::filesystem::path& source){npcs->LoadQuests(data,mod,source.string());});

@@ -2850,7 +2850,7 @@ namespace DragonWilds {
                 PS::SpawnToolRequests::Clear();
                 PS::HelpyQueryService::Clear();
                 PS::ItemIconRequests::Clear();
-                m_activeItemIcon.clear();
+                m_activeItemIcons.clear();
                 PS::ItemIconThumbnail::Reset();PS::HelpyMapTexture::Reset();
                 PS::ItemIconRequests::SetAvailable(false);
                 m_visualEffectAppliedActors.clear();

@@ -99,8 +99,10 @@ struct State {const RuneSchemaHostApi* Host{};std::unique_ptr<PS::HelpyStandalon
     std::map<uint64_t,nlohmann::json> Completed;std::map<uint64_t,std::string> IconDictionary;std::deque<nlohmann::json> QueryResults;uint64_t HostRevision=0;std::chrono::steady_clock::time_point NextHostRead{};
     nlohmann::json MapGroundReply=nlohmann::json::object();std::chrono::steady_clock::time_point NextMetadataRead{};
     bool LoggedQuery=false,LoggedRows=false,LoggedIcon=false;std::atomic<bool> InventoryReady=false;
-    // Last member: destroyed (joined) first, while everything its tasks touch is alive.
-    SubmitWorker Submits;};
+    // Last members: destroyed (joined) first, while everything their tasks touch is alive.
+    // Icons and catalog queries use separate workers so a slow icon call never
+    // delays a search, and a slow search never delays icons.
+    SubmitWorker Submits,CatalogSubmits;};
 bool CallCore(State* state,const nlohmann::json& request,nlohmann::json& response,
               std::vector<char>* readBuffer=nullptr) {
     try {
@@ -327,7 +329,7 @@ void PumpCatalog(State* state){
         if(!inspect&&(request.value("ClientGeneration",uint64_t{})!=state->ToolsGeneration.load()||request.value("CancelGeneration",uint64_t{})!=PS::LazyCatalog::For(category).CancelGeneration))continue;
         request.erase("_Connection");request.erase("_Generation");
         const auto connection=state->ConnectionEpoch.load(),generation=state->ToolsGeneration.load();
-        state->CatalogSubmit=state->Submits.Post([state,request=std::move(request),connection,generation,inspect]()mutable{
+        state->CatalogSubmit=state->CatalogSubmits.Post([state,request=std::move(request),connection,generation,inspect]()mutable{
             nlohmann::json reply;const bool accepted=connection!=state->ConnectionEpoch.load()||generation!=state->ToolsGeneration.load()||
                 (CallCore(state,{{"Action",inspect?"Submit":"QuerySubmit"},{"Request",request}},reply)&&reply.value("Accepted",false));
             return State::CatalogReply{std::move(request),accepted,connection,generation};
@@ -517,7 +519,7 @@ extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(v
     if(state->Window)state->Window->Shutdown();
     state->CatalogQueue.clear();state->IconQueue.clear();
     // Joins after the in-flight core call (detaches during process exit); queued submits are dropped.
-    state->Submits.Stop();
+    state->Submits.Stop();state->CatalogSubmits.Stop();
     if(!PS::ProcessExitInProgress.load()){if(state->HostRead.valid())state->HostRead.wait();}
     PS::HelpyUpdates::Shutdown();
     PS::HelpyDownloads::Shutdown();

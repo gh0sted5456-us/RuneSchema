@@ -11,6 +11,7 @@ public:
 protected:
     bool CanInitialize(const EEngineLifecyclePhase& phase) override {return phase==EEngineLifecyclePhase::PostEngineInit;}
     bool OnInitialize() override {return m_npcs && m_npcs->HasInitialized();}
+    bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
     void OnLoad(const std::filesystem::path& path,const RC::StringType& mod,const EEngineLifecyclePhase& phase) override {
         if(phase==EEngineLifecyclePhase::PostEngineInit)
             PS::JsonHelpers::ParseJsonFilesInPath(path,[&](const nlohmann::json& data){m_npcs->LoadDialogues(data,mod);});

@@ -171,6 +171,7 @@ namespace DragonWilds {
             const RC::StringType& modName);
 
     protected:
+        bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::GameInstanceInit; }
         virtual void OnLoad(const std::filesystem::path& loaderPath, const RC::StringType& modName, const EEngineLifecyclePhase& engineLifecyclePhase) override final;
         virtual void OnAutoReload(const RC::StringType& modName, const std::filesystem::path& modFilePath) override final;
 
@@ -406,7 +407,7 @@ namespace DragonWilds {
         std::unique_ptr<PS::NativeInventoryMarks> m_inventoryMarks;
         std::unique_ptr<PS::InventoryMarkRelay> m_markRelay;
         PS::WeakObjectHandle m_validatedWorld;
-        std::string m_activeItemIcon;
+        std::vector<std::string> m_activeItemIcons;
         RC::Unreal::UWorld* m_pendingWorld = nullptr;
         std::vector<UECustom::FBox> m_pendingCellBounds;
         RC::Unreal::UFunction* m_onLevelShownFunction = nullptr;

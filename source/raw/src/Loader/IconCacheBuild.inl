@@ -66,7 +66,7 @@ struct BulkIconCacheJob {
         }catch(...){} // A report write failure cannot certify missing pixels.
     }
     void Stop(const std::string& reason) {
-        if(Capturing)PS::ItemIconThumbnail::Reset();Active=Capturing=false;Stage="Stopped";Error=reason;Report();
+        if(Capturing&&At<Icons.size())PS::ItemIconThumbnail::Forget(Icons[At].Path);Active=Capturing=false;Stage="Stopped";Error=reason;Report();
         Metadata.clear();Found.clear();Icons.clear();FrozenKeys.clear();
     }
     void Add(const std::string& icon,const std::set<std::string>& origins) {
@@ -291,7 +291,7 @@ struct BulkIconCacheJob {
                 if(result.value("CacheHit",false))++Hits;
                 else{++Captured;if(Refresh)RefreshedIcons.push_back(icon.Path);}
             }catch(const std::exception& error){
-                PS::ItemIconThumbnail::Reset();Capturing=false;
+                PS::ItemIconThumbnail::Forget(icon.Path);Capturing=false;
                 if(!Attempt&&PS::IconCapture::Retryable(error.what())){++Attempt;++Retries;RetryAt=Clock::now()+std::chrono::milliseconds(80);Issue(icon.Path,"Retry",error.what());Publish();return;}
                 ++Failed;Issue(icon.Path,"Capture",error.what());
             }

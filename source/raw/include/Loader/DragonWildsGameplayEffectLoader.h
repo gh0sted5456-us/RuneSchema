@@ -19,6 +19,7 @@ public:
     ~DragonWildsGameplayEffectLoader() override;
     RC::Unreal::UClass* Resolve(const std::string& key) const;
 protected:
+    bool WantsPhase(const EEngineLifecyclePhase& phase) const override { return phase==EEngineLifecyclePhase::PostEngineInit; }
     void OnLoad(const std::filesystem::path&, const RC::StringType&, const EEngineLifecyclePhase&) override;
     void OnAutoReload(const RC::StringType&, const std::filesystem::path&) override;
     bool CanInitialize(const EEngineLifecyclePhase&) override;

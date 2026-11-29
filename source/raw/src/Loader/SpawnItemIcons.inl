@@ -9,43 +9,54 @@ void DragonWildsSpawnLoader::PumpItemIcons(PS::WorkSlice& work) {
         PS::Log<LogLevel::Normal>(STR("[CACHE][PAK-DISCOVERY] {} containers indexed, {} native metadata-only, {} unavailable; {} exact package associations. Live item checks remain required; conflicting mount precedence stays unverified.\n"),
             indexed,metadata,unavailable,sources.ContainerAssets?sources.ContainerAssets->size():0);
     }
-    if(!BulkIconJob.Active&&!PS::IconCacheBuild::HasWork()&&m_activeItemIcon.empty()&&!PS::ItemIconRequests::HasPending())return;
+    if(!BulkIconJob.Active&&!PS::IconCacheBuild::HasWork()&&m_activeItemIcons.empty()&&!PS::ItemIconRequests::HasPending())return;
     if(!work.MayStart()||PS::SpawnToolRequests::Waiting.load())return;
     work.Started();
     auto* iconWorld=MenuIconWorld(m_readyWorld&&IsWorldStillLoaded(m_readyWorld)?m_readyWorld:nullptr);
-    BulkIconJob.Tick(iconWorld,m_activeItemIcon.empty()&&!PS::ItemIconRequests::HasPending());
-    if(BulkIconJob.Capturing)return;
-    if(m_activeItemIcon.empty()&&!PS::ItemIconRequests::HasPending())return;
+    BulkIconJob.Tick(iconWorld,m_activeItemIcons.empty()&&!PS::ItemIconRequests::HasPending());
+    // The bulk job owns its own capture; Helpy's requests no longer wait behind it.
+    if(m_activeItemIcons.empty()&&!PS::ItemIconRequests::HasPending())return;
     const bool worldReady=iconWorld!=nullptr;PS::ItemIconRequests::SetAvailable(worldReady);
-    if(!worldReady){m_activeItemIcon.clear();PS::ItemIconThumbnail::Reset();return;}
+    if(!worldReady){m_activeItemIcons.clear();PS::ItemIconThumbnail::Reset();return;}
     static uint64_t iconRevision=1;
+    // Several icons are in flight at once. One waiting on a cold load, a
+    // texture warm-up or its file write only holds its own slot; cached and
+    // ready icons behind it are still answered this tick.
+    constexpr std::size_t MaxActiveIcons=8;
     const auto frameDeadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
-    for(int job=0;job<4;++job) {
-        if(m_activeItemIcon.empty()) {
+    const auto refill=[&]{
+        while(m_activeItemIcons.size()<MaxActiveIcons) {
             auto iconRequest=PS::ItemIconRequests::Take();if(!iconRequest)break;
-            m_activeItemIcon=iconRequest->value("Icon",std::string{});
+            m_activeItemIcons.push_back(iconRequest->value("Icon",std::string{}));
         }
-        const auto icon=m_activeItemIcon;
-        PS::HelpyIconTrace::Event("core-received",icon,"worldReady=true");
-        nlohmann::json result;bool cacheHit=false;
+    };
+    refill();
+    std::size_t visited=0;
+    for(std::size_t slot=0;slot<m_activeItemIcons.size();) {
+        if(visited++>0&&std::chrono::steady_clock::now()>=frameDeadline)break;
+        const auto icon=m_activeItemIcons[slot];
+        if(PS::HelpyIconTrace::Enabled())PS::HelpyIconTrace::Event("core-received",icon,"worldReady=true");
+        nlohmann::json result;
         try {
             if(icon.empty())throw std::runtime_error("Item icon request did not contain an icon path");
-            result=PS::ItemIconThumbnail::Render(iconWorld,icon);cacheHit=result.value("CacheHit",false);
-            if(result.value("Status",std::string{})=="Pending")return;
-            PS::HelpyIconTrace::Event("core-render-ready",icon,"cacheHit="+(cacheHit?std::string("true"):std::string("false"))+" file='"+result.value("File",std::string{})+"'");
+            result=PS::ItemIconThumbnail::Render(iconWorld,icon);
+            if(result.value("Status",std::string{})=="Pending"){++slot;continue;}
+            if(PS::HelpyIconTrace::Enabled())PS::HelpyIconTrace::Event("core-render-ready",icon,"cacheHit="+(result.value("CacheHit",false)?std::string("true"):std::string("false"))+" file='"+result.value("File",std::string{})+"'");
         } catch(const std::exception& error) {
-            PS::ItemIconThumbnail::Reset();
+            PS::ItemIconThumbnail::Forget(icon);
             const auto message=std::string(error.what());
             result={{"Icon",icon},{"Status","Error"},{"Error",message},
                 {"Retryable",PS::IconCapture::Retryable(message)}};
-            PS::HelpyIconTrace::Event("core-render-error",icon,"error='"+std::string(error.what())+"'");
+            if(PS::HelpyIconTrace::Enabled())PS::HelpyIconTrace::Event("core-render-error",icon,"error='"+message+"'");
             static std::set<std::string> diagnosed;
-            if(diagnosed.insert(icon).second)
+            if(diagnosed.size()<4096&&diagnosed.insert(icon).second)
                 PS::Log<LogLevel::Warning>(STR("Helpy icon resolver: '{}' -> {}\n"),PS::ToWideSafe(icon.c_str()),PS::ToWideSafe(error.what()));
         }
-        m_activeItemIcon.clear();
+        m_activeItemIcons.erase(m_activeItemIcons.begin()+static_cast<std::ptrdiff_t>(slot));
         PS::ItemIconRequests::Publish(result);
         if(PS::SpawnToolRequests::PushUpdate)PS::SpawnToolRequests::PushUpdate("icon",result,++iconRevision);
-        if(!cacheHit||std::chrono::steady_clock::now()>=frameDeadline)break;
+        refill();
     }
+    // Start next tick from a different icon so a slow one is never always first.
+    if(m_activeItemIcons.size()>1)std::rotate(m_activeItemIcons.begin(),m_activeItemIcons.begin()+1,m_activeItemIcons.end());
 }

@@ -14,6 +14,7 @@
 #include "Runtime/HostServices.h"
 #include "Utility/Logging.h"
 #include "Utility/AssetAliases.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
@@ -36,6 +37,7 @@
 #include <stdexcept>
 #include <vector>
 #include <unordered_set>
+#include <unordered_map>
 #include <tuple>
 #include <cctype>
 #include <chrono>
@@ -52,8 +54,28 @@ namespace {
     constexpr int ThumbnailSize=64;
     constexpr std::uintmax_t LiveSessionCacheLimitBytes=32ull*1024ull*1024ull;
     PS::IconDiskMaintenance::Worker DiskMaintenance;
-    std::future<void> PendingWrite;
-    nlohmann::json PendingWriteReply;
+    // One write per icon: a slow disk write delays only the icon it belongs to.
+    struct PendingWrite {std::future<void> Done;nlohmann::json Reply;};
+    std::unordered_map<std::string,PendingWrite> Writes;
+    constexpr std::size_t MaxPendingWrites=16;
+    // Cold roots are requested asynchronously first; a blocking load is the
+    // fallback once the async request has had ColdLoadWaitMs to land.
+    struct ColdLoad {std::uint64_t Started=0;bool Async=false,Nested=false;};
+    std::unordered_map<std::string,ColdLoad> ColdLoads;
+    constexpr std::uint64_t ColdLoadWaitMs=3000;
+    // While set, nested soft references are collected instead of loaded.
+    std::vector<RC::StringType>* DeferredLoads=nullptr;
+    template<class Path> UObject* LoadLinked(const Path& path) {
+        if(DeferredLoads){DeferredLoads->push_back(RC::StringType(path));return nullptr;}
+        return ActorHelper::ResolveObject(path);
+    }
+    void SweepWrites() {
+        for(auto it=Writes.begin();it!=Writes.end();){
+            if(it->second.Done.wait_for(std::chrono::seconds(0))!=std::future_status::ready){++it;continue;}
+            try{it->second.Done.get();}catch(...){}
+            it=Writes.erase(it);
+        }
+    }
     const auto SessionCacheStarted=std::filesystem::file_time_type::clock::now();
 
 
@@ -251,7 +273,11 @@ namespace {
         PS::WeakObjectHandle World;CaptureLease Texture,Target;
         IconCapture::Schedule Timing;
     };
-    std::unique_ptr<Capture> ActiveCapture;
+    // Draw and readback finish inside one Render call, so the shared render
+    // target is never held across ticks. Several icons can wait on their own
+    // warm-up/backoff at once without blocking each other.
+    std::unordered_map<std::string,std::unique_ptr<Capture>> Captures;
+    constexpr std::size_t MaxCaptures=12;
     PS::WeakObjectHandle RendererWorld;
     CaptureLease RendererTarget;
     PS::StopStaticEngineCleanup StopCaptureCleanup{CaptureCleanup};
@@ -261,6 +287,10 @@ namespace {
         auto* target=CreateThumbnailRenderTarget(library,world);
         RendererWorld.Assign(world);RendererTarget.Hold(target);
         return target;
+    }
+    void ReleaseTarget() noexcept {
+        try{CaptureCleanup.Run([&]{if(auto* target=RendererTarget.Get())ReleaseRenderTarget(DefaultRenderingLibrary(),target);});}catch(...){}
+        RendererTarget.Release();
     }
     std::uint64_t CaptureNow(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 
@@ -325,7 +355,7 @@ namespace {
             const auto& soft=*static_cast<UECustom::FSoftObjectPtr*>(address);const auto package=to_string(soft.ObjectID.GetLongPackageFName().ToString()),asset=to_string(soft.ObjectID.GetAssetFName().ToString());
             if(package.starts_with('/')&&!asset.empty()&&asset!="None"&&soft.ObjectID.SubPathString.IsEmpty()) {
                 const auto path=package+"."+asset;const auto normalized=PS::AssetAliases::Resolve(ActorHelper::NormalizeObjectPath(RC::to_generic_string(path)));
-                auto* linked=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false);if(!linked)linked=ActorHelper::ResolveObject(normalized);
+                auto* linked=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false);if(!linked)linked=LoadLinked(normalized);
                 if(linked)return ResolveDrawableObject(linked,depth+1,visited,next+"=>"+path);
             }
         }
@@ -333,7 +363,7 @@ namespace {
             const auto& chars=static_cast<FString*>(address)->GetCharArray();if(chars.Num()>1&&chars.Num()<1025&&chars.GetData()) {
                 const auto path=to_string(StringType(chars.GetData(),chars.Num()-1));if(path.starts_with('/')) {
                     const auto normalized=PS::AssetAliases::Resolve(ActorHelper::NormalizeObjectPath(RC::to_generic_string(path)));
-                    auto* linked=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false);if(!linked)linked=ActorHelper::ResolveObject(normalized);
+                    auto* linked=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false);if(!linked)linked=LoadLinked(normalized);
                     if(linked)return ResolveDrawableObject(linked,depth+1,visited,next+"=>"+path);
                 }
             }
@@ -396,25 +426,26 @@ nlohmann::json Render(UWorld* world,const std::string& iconPath,bool refresh) {
     HelpySourceCache::Poll(HostServices::ModDirectory());if(!HelpySourceCache::Ready())return {{"Icon",iconPath},{"Status","Pending"}};
     if(HelpySourceCache::Current.Provisional){if(!refresh)if(auto saved=Cached(iconPath))return *saved;return {{"Icon",iconPath},{"Status","Pending"}};}
     const auto cachedFile=OutputFile(iconPath);
-    if(PendingWrite.valid()) {
-        if(PendingWrite.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return {{"Icon",iconPath},{"Status","Pending"}};
-        auto reply=std::move(PendingWriteReply);PendingWriteReply=nlohmann::json{};
-        const bool matching=reply.value("Icon",std::string{})==iconPath&&reply.value("File",std::string{})==cachedFile.string()&&reply.value("Refreshed",false)==refresh;
-        try{PendingWrite.get();}catch(...){if(matching)throw;}
+    if(auto write=Writes.find(iconPath);write!=Writes.end()) {
+        if(write->second.Done.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return {{"Icon",iconPath},{"Status","Pending"}};
+        auto reply=std::move(write->second.Reply);auto done=std::move(write->second.Done);Writes.erase(write);
+        const bool matching=reply.value("File",std::string{})==cachedFile.string()&&reply.value("Refreshed",false)==refresh;
+        try{done.get();}catch(...){if(matching)throw;}
         if(matching){QueueCacheMaintenance(cachedFile);return reply;}
     }
-    if(!refresh&&PS::SlowWork::Measure("helpy.icons.cache-read",[&]{return CachedThumbnail(cachedFile);})) {ActiveCapture.reset();PS::HelpyIconTrace::Event("core-cache-hit",iconPath,"file='"+cachedFile.string()+"'");QueueCacheMaintenance(cachedFile);return {{"Icon",iconPath},{"File",cachedFile.string()},{"Width",ThumbnailSize},{"Height",ThumbnailSize},{"Status","Ready"},{"CacheHit",true},{"SourceKey",HelpySourceCache::Fingerprint(iconPath)}};}
+    if(Writes.size()>=MaxPendingWrites/2)SweepWrites();
+    if(!refresh&&PS::SlowWork::Measure("helpy.icons.cache-read",[&]{return CachedThumbnail(cachedFile);})) {Forget(iconPath);PS::HelpyIconTrace::Event("core-cache-hit",iconPath,"file='"+cachedFile.string()+"'");QueueCacheMaintenance(cachedFile);return {{"Icon",iconPath},{"File",cachedFile.string()},{"Width",ThumbnailSize},{"Height",ThumbnailSize},{"Status","Ready"},{"CacheHit",true},{"SourceKey",HelpySourceCache::Fingerprint(iconPath)}};}
     if(!world)throw std::runtime_error("Item icon rendering requires a loaded world");
     if(RendererWorld.Get()!=world){Reset();RendererWorld.Assign(world);}
-    if(ActiveCapture&&(ActiveCapture->Icon!=iconPath||ActiveCapture->World.Get()!=world))ActiveCapture.reset();
-    if(ActiveCapture) {
-        auto& capture=*ActiveCapture;const auto now=CaptureNow();
-        if(capture.Timing.Expired(now)){Reset();throw std::runtime_error("Item icon texture warm-up timed out");}
+    if(auto stale=Captures.find(iconPath);stale!=Captures.end()&&stale->second->World.Get()!=world)Captures.erase(stale);
+    if(auto active=Captures.find(iconPath);active!=Captures.end()) {
+        auto& capture=*active->second;const auto now=CaptureNow();
+        if(capture.Timing.Expired(now)){Forget(iconPath);throw std::runtime_error("Item icon texture warm-up timed out");}
         auto* texture=capture.Texture.Get();
-        if(!texture){Reset();throw std::runtime_error("Item icon capture texture expired");}
+        if(!texture){Forget(iconPath);throw std::runtime_error("Item icon capture texture expired");}
         auto* library=DefaultRenderingLibrary();
         const auto readCapture=[&]() -> nlohmann::json {
-            auto* target=capture.Target.Get();if(!target){Reset();throw std::runtime_error("Item icon capture target expired");}
+            auto* target=capture.Target.Get();if(!target){ReleaseTarget();Forget(iconPath);throw std::runtime_error("Item icon capture target expired");}
             ReflectedCall read(library,TEXT("/Script/Engine.KismetRenderingLibrary:ReadRenderTarget"));
             PS::SlowWork::Measure("helpy.icons.gpu-readback",[&]{read.ObjectArg(TEXT("WorldContextObject"),world).ObjectArg(TEXT("TextureRenderTarget"),target).JsonArg(TEXT("bNormalize"),false).Invoke();});
             if(!read.BoolReturn())throw std::runtime_error("ReadRenderTarget failed for item icon");
@@ -426,18 +457,17 @@ nlohmann::json Render(UWorld* world,const std::string& iconPath,bool refresh) {
                 // Keep the world-owned target alive. Recreating/releasing it
                 // per icon reproduced "first icon only" on the native GPU path.
                 // Clear before each draw; a retry must not recycle its RHI resource.
-                if(!capture.Timing.Blank(now)){Reset();throw std::runtime_error("ReadRenderTarget produced a blank item icon after bounded warm-up");}
+                if(!capture.Timing.Blank(now)){Forget(iconPath);throw std::runtime_error("ReadRenderTarget produced a blank item icon after bounded warm-up");}
                 PS::HelpyIconTrace::Event("capture-fallback",iconPath,"mode='retained-rt-opaque' reason='blank-readback'");
                 return {{"Icon",iconPath},{"Status","Pending"}};
             }
             if(alpha==0)for(std::size_t i=0;i+3<pixels.size();i+=4)pixels[i+3]=std::max({pixels[i],pixels[i+1],pixels[i+2]});
             const auto result=nlohmann::json{{"Icon",iconPath},{"File",cachedFile.string()},{"Width",ThumbnailSize},{"Height",ThumbnailSize},{"Status","Ready"},{"CacheHit",false},{"Refreshed",refresh},{"SourceKey",HelpySourceCache::Fingerprint(iconPath)},{"ColdLoad",capture.Cold},{"ResolvedClass",capture.ResolvedClass},{"ResolvedChain",capture.ResolvedChain}};
-            PendingWriteReply=result;
             // Only owned bytes/path cross this boundary; success is published after commit.
-            PendingWrite=std::async(std::launch::async,[file=cachedFile,pixels=std::move(pixels)]{
+            Writes[iconPath]=PendingWrite{std::async(std::launch::async,[file=cachedFile,pixels=std::move(pixels)]{
                 PS::SlowWork::Measure("helpy.icons.cache-write",[&]{WriteThumbnail(file,pixels);});
-            });
-            ActiveCapture.reset();return {{"Icon",iconPath},{"Status","Pending"}};
+            }),result};
+            Forget(iconPath);return {{"Icon",iconPath},{"Status","Pending"}};
         };
         if(capture.Timing.CanRead(now))return readCapture();
         if(!capture.Timing.CanDraw(now))return {{"Icon",iconPath},{"Status","Pending"}};
@@ -473,12 +503,44 @@ nlohmann::json Render(UWorld* world,const std::string& iconPath,bool refresh) {
     }
     const auto normalized=PS::AssetAliases::Resolve(ActorHelper::NormalizeObjectPath(RC::to_generic_string(iconPath)));
     PS::HelpyIconTrace::Event("resolve-start",iconPath,"normalized='"+RC::to_string(normalized)+"'");
-    auto* root=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false);
-    const bool coldLoad=root==nullptr;PS::HelpyIconTrace::Event(root?"root-resident":"root-cold",iconPath);if(!root)root=PS::SlowWork::Measure("helpy.icons.asset-load",[&]{return ActorHelper::ResolveObject(normalized);});
+    // A cold item must not stall the game thread or the icons queued behind
+    // it: ask for an async load and come back on a later tick. Other icons
+    // keep rendering meanwhile; the blocking load is only the fallback.
+    if(Captures.size()>=MaxCaptures||Writes.size()>=MaxPendingWrites)return {{"Icon",iconPath},{"Status","Pending"}};
+    const auto now=CaptureNow();
+    const auto resident=[](UObject* object)->UObject*{return object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_NeedLoad|RF_NeedPostLoad|RF_BeginDestroyed|RF_FinishDestroyed))?object:nullptr;};
+    const auto requestAsync=[&](const std::vector<RC::StringType>& paths){
+        PS::AssetPreload::Plan<RC::StringType> plan;for(const auto& path:paths)plan.Add(path);
+        try{return DragonWilds::PrefetchCookedAssets(plan,true)>0;}catch(...){return false;}
+    };
+    auto* root=resident(UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,normalized.c_str(),false));
+    auto cold=ColdLoads.find(iconPath);
+    const auto mayWait=[&]{return cold==ColdLoads.end()||(cold->second.Async&&now-cold->second.Started<ColdLoadWaitMs);};
+    const bool coldLoad=root==nullptr||cold!=ColdLoads.end();
+    if(!root) {
+        if(cold==ColdLoads.end()) {
+            const bool async=requestAsync({RC::StringType(normalized)});
+            cold=ColdLoads.emplace(iconPath,ColdLoad{now,async}).first;
+            PS::HelpyIconTrace::Event("root-cold",iconPath,async?"async=true":"async=false");
+            if(async)return {{"Icon",iconPath},{"Status","Pending"}};
+        } else if(mayWait())return {{"Icon",iconPath},{"Status","Pending"}};
+        root=PS::SlowWork::Measure("helpy.icons.asset-load",[&]{return ActorHelper::ResolveObject(normalized);});
+    } else PS::HelpyIconTrace::Event("root-resident",iconPath);
     if(!root){PS::HelpyIconTrace::Event("root-load-fail",iconPath,"normalized='"+RC::to_string(normalized)+"'");throw std::runtime_error("stage=root-load: icon object could not be loaded: "+iconPath);}
     const auto rootClass=root->GetClassPrivate()?RC::to_string(root->GetClassPrivate()->GetPathName()):std::string("<unknown>");
     PS::HelpyIconTrace::Event("root-loaded",iconPath,"class='"+rootClass+"' object='"+RC::to_string(root->GetPathName())+"'");
-    std::unordered_set<UObject*> visited;auto resolved=ResolveDrawableObject(root,0,visited,iconPath+" ["+rootClass+"]");auto* texture=resolved.Texture;
+    std::unordered_set<UObject*> visited;std::vector<RC::StringType> deferred;ResolvedTexture resolved;
+    if(mayWait())DeferredLoads=&deferred;
+    try{resolved=ResolveDrawableObject(root,0,visited,iconPath+" ["+rootClass+"]");}catch(...){DeferredLoads=nullptr;throw;}
+    DeferredLoads=nullptr;
+    if(!resolved.Texture&&!deferred.empty()) {
+        // Nested soft references (for example a data asset's icon texture).
+        if(cold==ColdLoads.end())cold=ColdLoads.emplace(iconPath,ColdLoad{now,false}).first;
+        if(!cold->second.Nested){cold->second.Nested=true;if(requestAsync(deferred)){cold->second.Async=true;cold->second.Started=now;}}
+        if(mayWait())return {{"Icon",iconPath},{"Status","Pending"}};
+        visited.clear();resolved=ResolveDrawableObject(root,0,visited,iconPath+" ["+rootClass+"]");
+    }
+    auto* texture=resolved.Texture;
     if(!texture){PS::HelpyIconTrace::Event("unwrap-fail",iconPath,"rootClass='"+rootClass+"' visited="+std::to_string(visited.size()));throw std::runtime_error("stage=unwrap: no drawable Texture found under class="+rootClass+", path="+iconPath);}
     if(texture->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){PS::HelpyIconTrace::Event("texture-state-fail",iconPath,"reason='destroying'");throw std::runtime_error("stage=texture-state: resolved texture is being destroyed: "+iconPath);}
     const auto resolvedClass=texture->GetClassPrivate()?RC::to_string(texture->GetClassPrivate()->GetPathName()):std::string("<unknown>");
@@ -486,13 +548,13 @@ nlohmann::json Render(UWorld* world,const std::string& iconPath,bool refresh) {
     auto capture=std::make_unique<Capture>();
     capture->Icon=iconPath;capture->Cold=coldLoad;capture->ResolvedClass=resolvedClass;capture->ResolvedChain=resolved.Chain;
     capture->World.Assign(world);if(capture->World.Get()!=world)throw std::runtime_error("Cannot retain item icon world identity");
-    capture->Texture.Hold(texture);capture->Timing.Begin(CaptureNow());ActiveCapture=std::move(capture);
+    capture->Texture.Hold(texture);capture->Timing.Begin(CaptureNow());ColdLoads.erase(iconPath);Captures[iconPath]=std::move(capture);
     return {{"Icon",iconPath},{"Status","Pending"}};
 }
-void ShutdownDiskCache() noexcept {if(PendingWrite.valid())try{PendingWrite.get();}catch(...){}PendingWriteReply=nlohmann::json{};DiskMaintenance.Shutdown();}
+void ShutdownDiskCache() noexcept {for(auto& [icon,write]:Writes)if(write.Done.valid())try{write.Done.get();}catch(...){}Writes.clear();DiskMaintenance.Shutdown();}
+void Forget(const std::string& iconPath) noexcept {Captures.erase(iconPath);ColdLoads.erase(iconPath);}
 void Reset() noexcept {
-    ActiveCapture.reset();
-    try{CaptureCleanup.Run([&]{if(auto* target=RendererTarget.Get())ReleaseRenderTarget(DefaultRenderingLibrary(),target);});}catch(...){}
-    RendererTarget.Release();RendererWorld.Reset();
+    Captures.clear();ColdLoads.clear();
+    ReleaseTarget();RendererWorld.Reset();
 }
 }
