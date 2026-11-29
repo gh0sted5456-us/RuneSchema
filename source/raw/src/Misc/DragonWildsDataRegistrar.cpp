@@ -1653,13 +1653,13 @@ namespace DragonWilds {
                 order.insert(at,mine);++moved;
             }
             if(!moved)return;
-            auto list_json=nlohmann::json::array();
-            for(const int value:order){
-                const auto name=names.find(value);
-                if(name==names.end())throw std::runtime_error("ESkill value "+std::to_string(value)+" has no name");
-                list_json.push_back(name->second);
-            }
-            PropertyHelper::CopyJsonValueToContainer(asset,list,list_json);
+            for(const int value:order)if(!names.contains(value))throw std::runtime_error("ESkill value "+std::to_string(value)+" has no name");
+            // ESkill is a one-byte enum with no owned storage: resize the array and write the bytes. (Adding through
+            // FScriptArrayHelper copies elements with the enum property's CopySingleValue, which left them all 0.)
+            const auto count=static_cast<int32>(order.size());
+            array->Empty(count,1,inner->GetMinAlignment());
+            array->Add(count,1,inner->GetMinAlignment());
+            for(int32 i=0;i<count;++i)static_cast<std::uint8_t*>(array->GetData())[i]=static_cast<std::uint8_t>(order[i]);
             asset->SetRootSet(); // The menu reads this asset later; keep the edited copy loaded.
             // Read the list back so the log shows what the menu will use.
             std::string written;
