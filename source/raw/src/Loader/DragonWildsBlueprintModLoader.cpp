@@ -1960,6 +1960,13 @@ namespace DragonWilds {
             auto assetNameWide = RC::to_generic_string(assetName);
             if (assetNameWide.starts_with(TEXT("/Game/")))
             {
+                BlueprintApplicationOutcome outcome;
+                outcome.ModId=RC::to_string(modName);
+                outcome.File=source;
+                outcome.Target=assetName;
+                outcome.OperationId=PS::StructuredDiagnosticB2::NewOperationId("blueprint");
+                // One bad asset is reported and skipped; the rest of the file still applies.
+                try {
                 static const std::wregex Pattern(LR"(^(.*/)([^/.]+)$)");
                 assetNameWide = std::regex_replace(assetNameWide, Pattern, TEXT("$1$2.$2_C"));
 
@@ -1973,11 +1980,6 @@ namespace DragonWilds {
                 asset->SetRootSet();
 
                 auto& defaultObject = static_cast<UClass*>(asset)->GetClassDefaultObject();
-                BlueprintApplicationOutcome outcome;
-                outcome.ModId=RC::to_string(modName);
-                outcome.File=source;
-                outcome.Target=assetName;
-                outcome.OperationId=PS::StructuredDiagnosticB2::NewOperationId("blueprint");
                 try { ApplyData(assetData, defaultObject.Get(), true, &outcome); }
                 catch (...) { ReportMissingProperties(outcome); throw; }
                 ReportMissingProperties(outcome);
@@ -1987,6 +1989,17 @@ namespace DragonWilds {
                     PS::Log<RC::LogLevel::Verbose>(TEXT("Applied Blueprint changes to {}.\n"),
                         static_cast<UClass*>(asset)->GetNamePrivate().ToString());
                 ++applied;
+                } catch (const std::exception& e) {
+                    const PS::StructuredDiagnosticB2::Provenance origin{outcome.ModId,outcome.File,
+                        outcome.Target,outcome.OperationId};
+                    (void)PS::LogStructuredFallback<RC::LogLevel::Error>(
+                        PS::StructuredDiagnosticB2::Report("RS-BP-009","Error",
+                        PS::StructuredDiagnosticOutcomeEvidence::InterruptedAfter(outcome.Completed>0),"BlueprintLoader",
+                        "Blueprint modification failed",e.what(),origin,
+                        outcome.CurrentProperty.empty()?"Validation":"Application",outcome.CurrentProperty),
+                        TEXT("[MOD:{}][FILE:{}] Failed modifying blueprint '{}', {}; other assets in this file continue.\n"),
+                        modName, RC::to_generic_string(source), RC::to_generic_string(assetName), PS::ToWideSafe(e.what()));
+                }
             }
         }
         if (applied > detailLimit)
@@ -2261,6 +2274,9 @@ namespace DragonWilds {
         auto simpleConstructionScript = bpClass->GetSimpleConstructionScript();
         if (!simpleConstructionScript)
         {
+            PS::Log<LogLevel::Warning>(TEXT("{}Component '{}' was not applied: {} has no inherited template and no construction script.\n"),
+                outcome?RC::to_generic_string("[MOD:"+outcome->ModId+"][FILE:"+outcome->File+"] "):RC::StringType{},
+                componentName, bpClass->GetNamePrivate().ToString());
             return;
         }
 
@@ -2285,6 +2301,9 @@ namespace DragonWilds {
 
         if (!nodeComponent)
         {
+            PS::Log<LogLevel::Warning>(TEXT("{}Component '{}' was not applied: no inherited or construction-script template with that name exists in {}.\n"),
+                outcome?RC::to_generic_string("[MOD:"+outcome->ModId+"][FILE:"+outcome->File+"] "):RC::StringType{},
+                componentName, bpClass->GetNamePrivate().ToString());
             return;
         }
 
@@ -2301,7 +2320,11 @@ namespace DragonWilds {
             auto componentProperty = PropertyHelper::GetPropertyByName(component->GetClassPrivate(), componentPropertyName.c_str());
             if (!componentProperty)
             {
-                PS::Log<LogLevel::Warning>(TEXT("Property {} doesn't exist in {}\n"), componentPropertyName, component->GetName());
+                // Same RS-BP-001 path ApplyData uses: collected on the outcome, reported by ReportMissingProperties.
+                if(outcome && outcome->MissingProperties.size()<64)
+                    outcome->MissingProperties.push_back(fieldPath.empty()?innerKey:fieldPath+"."+innerKey);
+                else
+                    PS::Log<LogLevel::Warning>(TEXT("Property {} doesn't exist in {}\n"), componentPropertyName, component->GetName());
                 continue;
             }
 

@@ -116,6 +116,18 @@ a percentage. Other drop structures use different contracts.
 - RuneSchema checks the target row's live reflected structure. Supplied fields that exist are written; unknown fields are reported.
 - Classic raw files already accept exact cooked paths. Use a registry-patch document when you also need its stricter ownership, precondition and transaction contract.
 
+### Wildcard rows and value checks
+
+- A row key of `"*"` edits every row (optionally narrowed by `$Filters`); `"*": null` empties the table.
+- Any other key containing `*` is a case-insensitive row-name pattern: `*` matches any run of characters and `?` exactly one. `"Axe_*"` edits only rows whose names start with `Axe_`; `"Axe_*": null` deletes only those rows. A row that fails is reported with its mod, file and row name, and the remaining matching rows continue.
+- Deleting a row that does not exist is not counted as a deletion.
+- `$Comment`, `$Filters`, `$Append` and `$PatchOnly` are row directives, not properties. Any other unknown key, including a mistyped `$` key, is reported as a missing property.
+- `$PatchOnly` must be `true` or `false`; any other value rejects that table's definition from this file.
+- Integer fields need whole numbers that fit the field: `3` and `3.0` work, while `2.5`, or `300` for a byte field, are rejected with the property's name. Enum byte fields need an enum name string.
+- Unknown keys inside a nested struct or object value are not written. One warning per value lists them.
+- An array object's `Action` may only be `"Clear"`; anything else is rejected.
+- During live reload, a missing table is reported and the file's other tables still reload.
+
 ## FAQ
 
 ### FAQ-RAW-001 — Can /raw edit a DataTable that RuneSchema does not have a special loader for? {#faq-raw-001}

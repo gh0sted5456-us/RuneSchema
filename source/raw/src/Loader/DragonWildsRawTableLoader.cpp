@@ -24,6 +24,7 @@
 #include "Loader/CharacterCustomizationPlan.h"
 #include "Core/JsonPatchDirective.h"
 #include "Loader/WildcardFilter/WildcardFilters.h"
+#include "Core/RowNameGlob.h"
 #include "SDK/Classes/KismetSystemLibrary.h"
 #include "SDK/Structs/FSoftObjectPath.h"
 #include "SDK/Classes/TSoftObjectPtr.h"
@@ -106,6 +107,16 @@ namespace DragonWilds {
     void DragonWildsRawTableLoader::ApplyDefinition(const RawDefinition* definition,
         const nlohmann::json& data, RC::Unreal::UDataTable* datatable, LoadResult& outResult)
     {
+        // Runs inside the DataTable serialize hook: a malformed $PatchOnly rejects
+        // this document only, instead of throwing out of the hook.
+        for (auto& [dataKey, dataRow] : data.items())
+            if (dataRow.is_object() && dataRow.contains("$PatchOnly") && !dataRow.at("$PatchOnly").is_boolean())
+            {
+                outResult.ErrorCount++;
+                PS::Log<LogLevel::Error>(STR("{}Raw row '{}' in {}: $PatchOnly must be true or false; this document was skipped.\n"),
+                    Origin(definition), RC::to_generic_string(dataKey), datatable->GetName());
+                return;
+            }
         for (auto& [dataKey, dataRow] : data.items())
         {
             if (dataKey == "Rows")
@@ -115,9 +126,9 @@ namespace DragonWilds {
                 continue;
             }
 
-            if (dataKey.contains("*"))
+            if (PS::RowNameGlob::IsPattern(dataKey))
             {
-                HandleFilters(datatable, dataRow, outResult);
+                HandleFilters(dataKey, datatable, dataRow, outResult, definition);
                 continue;
             }
 
@@ -148,13 +159,13 @@ namespace DragonWilds {
                         datatable->GetName(), rowKeyName.ToString());
                     continue;
                 }
-                AddRow(datatable, rowKeyName, dataRow, outResult);
+                AddRow(datatable, rowKeyName, dataRow, outResult, definition);
                 continue;
             }
             auto effective = dataRow;
             if (patchOnly) effective.erase("$PatchOnly");
             const auto priorErrors = outResult.ErrorCount;
-            EditRow(datatable, rowKeyName, row, effective, outResult);
+            EditRow(datatable, rowKeyName, row, effective, outResult, definition);
             if (patchOnly && outResult.ErrorCount == priorErrors) ++outResult.Patched;
         }
     }
@@ -302,7 +313,7 @@ namespace DragonWilds {
     void DragonWildsRawTableLoader::ReloadDocument(const nlohmann::json& data,
         const RC::StringType& modName,const std::string& source)
     {
-        if (data.is_array()) { for (const auto& entry : data) ReloadDocument(entry, modName); return; }
+        if (data.is_array()) { for (const auto& entry : data) ReloadDocument(entry, modName, source); return; }
         static constexpr std::array<std::string_view, 0> noProtected{};
         if (const auto patch = JsonPatchDirective::Parse(data, noProtected, "raw"))
         {
@@ -314,7 +325,7 @@ namespace DragonWilds {
                 changes, RC::to_string(modName), false);
             changes["$PatchOnly"] = true;
             ReloadDocument(nlohmann::json{{patch->Reference.substr(0, colon),
-                {{patch->Reference.substr(colon + 1), changes}}}}, modName);
+                {{patch->Reference.substr(colon + 1), changes}}}}, modName, source);
             return;
         }
             for (auto& [key, value] : data.items())
@@ -350,7 +361,7 @@ namespace DragonWilds {
                         context,"Reload");
                     if(!structured)PS::Log<LogLevel::Error>(STR("Failed to auto-reload {}, data table {} doesn't exist.\n"),
                         modName, RC::to_generic_string(key));
-                    return;
+                    continue; // Other tables in this file still reload.
                 }
 
                 auto name = datatable->GetNamePrivate().ToString();
@@ -800,17 +811,37 @@ namespace DragonWilds {
         } catch(const std::exception& error){PS::Log<LogLevel::Error>(STR("[REGISTRY-PATCH][REJECTED][{}] No rows from this table transaction were committed: {}.\n"),RC::to_generic_string(transaction),PS::ToWideSafe(error.what()));}
     }
 
-    void DragonWildsRawTableLoader::HandleFilters(RC::Unreal::UDataTable* datatable, const nlohmann::json& data, LoadResult& outResult)
+    RC::StringType DragonWildsRawTableLoader::Origin(const RawDefinition* definition)
     {
+        if (!definition || (definition->ModId.empty() && definition->Source.empty())) return {};
+        return STR("[MOD:") + RC::to_generic_string(definition->ModId) + STR("][FILE:") + RC::to_generic_string(definition->Source) + STR("] ");
+    }
+
+    void DragonWildsRawTableLoader::HandleFilters(const std::string& pattern, RC::Unreal::UDataTable* datatable, const nlohmann::json& data, LoadResult& outResult,
+        const RawDefinition* definition)
+    {
+        // "*" keeps meaning every row; any other key is a case-insensitive row-name glob.
+        const bool allRows = PS::RowNameGlob::MatchesAll(pattern);
+        const auto selected = [&](const FName& key) { return allRows || PS::RowNameGlob::Matches(pattern, RC::to_string(key.ToString())); };
         try
         {
             if (data.is_null())
             {
-                outResult.SuccessfulDeletions += datatable->GetRowMap().Num();
-                datatable->EmptyTable();
+                if (allRows)
+                {
+                    outResult.SuccessfulDeletions += datatable->GetRowMap().Num();
+                    datatable->EmptyTable();
+                }
+                else
+                {
+                    std::vector<FName> doomed;
+                    for (auto& [key, row] : datatable->GetRowMap()) if (selected(key)) doomed.push_back(key);
+                    for (const auto& key : doomed) { datatable->RemoveRow(key); outResult.SuccessfulDeletions++; }
+                }
             }
             else
             {
+                if (!data.is_object()) throw std::runtime_error("wildcard value must be an object or null");
                 PS::WildcardFilters wildcardFilters;
                 if (data.contains("$Filters"))
                 {
@@ -819,12 +850,21 @@ namespace DragonWilds {
 
                 for (auto& [key, row] : datatable->GetRowMap())
                 {
-                    if (wildcardFilters.IsEmpty() || wildcardFilters.Match(row))
+                    if (!selected(key)) continue;
+                    // One bad row must not abort the rest of the sweep.
+                    try
                     {
-                        if (ModifyRowProperties(datatable, key, row, data, outResult))
+                        if ((wildcardFilters.IsEmpty() || wildcardFilters.Match(row))
+                            && ModifyRowProperties(datatable, key, row, data, outResult, definition))
                         {
                             outResult.SuccessfulModifications++;
                         }
+                    }
+                    catch (const std::exception& e)
+                    {
+                        outResult.ErrorCount++;
+                        PS::Log<LogLevel::Error>(STR("{}Wildcard '{}' failed to edit Row '{}' in {}: {}; other rows continue.\n"),
+                            Origin(definition), RC::to_generic_string(pattern), key.ToString(), datatable->GetNamePrivate().ToString(), PS::ToWideSafe(e.what()));
                     }
                 }
             }
@@ -832,19 +872,20 @@ namespace DragonWilds {
         catch (const std::exception& e)
         {
             outResult.ErrorCount++;
-            PS::Log<LogLevel::Error>(STR("Failed to do wildcard modification in {}: {}\n"),
-                datatable->GetNamePrivate().ToString(), PS::ToWideSafe(e.what()));
+            PS::Log<LogLevel::Error>(STR("{}Failed to do wildcard modification '{}' in {}: {}\n"),
+                Origin(definition), RC::to_generic_string(pattern), datatable->GetNamePrivate().ToString(), PS::ToWideSafe(e.what()));
         }
     }
 
-    void DragonWildsRawTableLoader::AddRow(RC::Unreal::UDataTable* datatable, const FName& rowName, const nlohmann::json& data, LoadResult& outResult)
+    void DragonWildsRawTableLoader::AddRow(RC::Unreal::UDataTable* datatable, const FName& rowName, const nlohmann::json& data, LoadResult& outResult,
+        const RawDefinition* definition)
     {
         auto rowStruct = datatable->GetRowStruct().Get();
         FManagedStruct newRowData(rowStruct);
 
         try
         {
-            if (ModifyRowProperties(datatable, rowName, newRowData.GetData(), data, outResult))
+            if (ModifyRowProperties(datatable, rowName, newRowData.GetData(), data, outResult, definition))
             {
                 datatable->AddRow(rowName, *reinterpret_cast<RC::Unreal::FTableRowBase*>(newRowData.GetData()));
                 outResult.SuccessfulAdditions++;
@@ -854,16 +895,17 @@ namespace DragonWilds {
         {
             auto tableName = datatable->GetNamePrivate().ToString();
             outResult.ErrorCount++;
-            PS::Log<LogLevel::Error>(STR("Failed to add Row '{}' in {}: {}\n"),
-                rowName.ToString(), tableName, PS::ToWideSafe(e.what()));
+            PS::Log<LogLevel::Error>(STR("{}Failed to add Row '{}' in {}: {}\n"),
+                Origin(definition), rowName.ToString(), tableName, PS::ToWideSafe(e.what()));
         }
     }
 
-    void DragonWildsRawTableLoader::EditRow(RC::Unreal::UDataTable* datatable, const FName& rowName, uint8* row, const nlohmann::json& data, LoadResult& outResult)
+    void DragonWildsRawTableLoader::EditRow(RC::Unreal::UDataTable* datatable, const FName& rowName, uint8* row, const nlohmann::json& data, LoadResult& outResult,
+        const RawDefinition* definition)
     {
         try
         {
-            if (ModifyRowProperties(datatable, rowName, row, data, outResult))
+            if (ModifyRowProperties(datatable, rowName, row, data, outResult, definition))
             {
                 outResult.SuccessfulModifications++;
             }
@@ -872,19 +914,21 @@ namespace DragonWilds {
         {
             auto tableName = datatable->GetNamePrivate().ToString();
             outResult.ErrorCount++;
-            PS::Log<LogLevel::Error>(STR("Failed to edit Row '{}' in {}: {}\n"),
-                rowName.ToString(), tableName, PS::ToWideSafe(e.what()));
+            PS::Log<LogLevel::Error>(STR("{}Failed to edit Row '{}' in {}: {}\n"),
+                Origin(definition), rowName.ToString(), tableName, PS::ToWideSafe(e.what()));
         }
     }
 
     void DragonWildsRawTableLoader::DeleteRow(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, LoadResult& outResult)
     {
+        // Deleting an absent row is a no-op and is not counted as a deletion.
+        if (!datatable->FindRowUnchecked(rowName)) return;
         datatable->RemoveRow(rowName);
         outResult.SuccessfulDeletions++;
     }
 
     bool DragonWildsRawTableLoader::ModifyRowProperties(RC::Unreal::UDataTable* datatable, const FName& rowName, void* rowPtr, const nlohmann::json& data,
-                                                        LoadResult& outResult)
+                                                        LoadResult& outResult, const RawDefinition* definition)
     {
         if (!data.is_object())
         {
@@ -896,7 +940,8 @@ namespace DragonWilds {
 
         for (auto& [key, value] : data.items())
         {
-            if (key == "$Filters" || key == "$Append")
+            // Known row directives are not properties; an unknown "$Typo" is still reported below.
+            if (key == "$Filters" || key == "$Append" || key == "$Comment" || key == "$PatchOnly")
             {
                 continue;
             }
@@ -920,8 +965,8 @@ namespace DragonWilds {
                     && tablePath == CharacterCustomization::HairPresets)
                     continue;
                 outResult.ErrorCount++;
-                PS::Log<LogLevel::Warning>(STR("Property '{}' not found in Row '{}' in {}.\n"),
-                    keyWide, rowName.ToString(), datatable->GetNamePrivate().ToString());
+                PS::Log<LogLevel::Warning>(STR("{}Property '{}' not found in Row '{}' in {}.\n"),
+                    Origin(definition), keyWide, rowName.ToString(), datatable->GetNamePrivate().ToString());
             }
         }
 
@@ -950,8 +995,8 @@ namespace DragonWilds {
             if (!arrayProperty)
             {
                 outResult.ErrorCount++;
-                PS::Log<LogLevel::Warning>(STR("Append target '{}' not found or is not an array in Row '{}' in {}.\n"),
-                    arrayKeyWide, rowName.ToString(), datatable->GetNamePrivate().ToString());
+                PS::Log<LogLevel::Warning>(STR("{}Append target '{}' not found or is not an array in Row '{}' in {}.\n"),
+                    Origin(definition), arrayKeyWide, rowName.ToString(), datatable->GetNamePrivate().ToString());
                 continue;
             }
 
@@ -959,8 +1004,8 @@ namespace DragonWilds {
             if (!array)
             {
                 outResult.ErrorCount++;
-                PS::Log<LogLevel::Warning>(STR("Append target '{}' has no array data in Row '{}' in {}.\n"),
-                    arrayKeyWide, rowName.ToString(), datatable->GetNamePrivate().ToString());
+                PS::Log<LogLevel::Warning>(STR("{}Append target '{}' has no array data in Row '{}' in {}.\n"),
+                    Origin(definition), arrayKeyWide, rowName.ToString(), datatable->GetNamePrivate().ToString());
                 continue;
             }
 

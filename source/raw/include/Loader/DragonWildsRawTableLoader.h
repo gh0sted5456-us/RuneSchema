@@ -112,15 +112,22 @@ namespace DragonWilds {
         nlohmann::json ResolveRegistryValue(const nlohmann::json& value, const RegistryPatch::Patch& patch) const;
         bool ProfileAllows(const RegistryPatch::Patch& patch) const;
 
-        void HandleFilters(RC::Unreal::UDataTable* datatable, const nlohmann::json& data, LoadResult& outResult);
+        // "[MOD:x][FILE:y] " when the definition is known, otherwise empty.
+        static RC::StringType Origin(const RawDefinition* definition);
 
-        void AddRow(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, const nlohmann::json& data, LoadResult& outResult);
+        void HandleFilters(const std::string& pattern, RC::Unreal::UDataTable* datatable, const nlohmann::json& data, LoadResult& outResult,
+            const RawDefinition* definition = nullptr);
 
-        void EditRow(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, RC::Unreal::uint8* row, const nlohmann::json& data, LoadResult& outResult);
+        void AddRow(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, const nlohmann::json& data, LoadResult& outResult,
+            const RawDefinition* definition = nullptr);
+
+        void EditRow(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, RC::Unreal::uint8* row, const nlohmann::json& data, LoadResult& outResult,
+            const RawDefinition* definition = nullptr);
 
         void DeleteRow(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, LoadResult& outResult);
 
-        bool ModifyRowProperties(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, void* rowPtr, const nlohmann::json& data, LoadResult& outResult);
+        bool ModifyRowProperties(RC::Unreal::UDataTable* datatable, const RC::Unreal::FName& rowName, void* rowPtr, const nlohmann::json& data, LoadResult& outResult,
+            const RawDefinition* definition = nullptr);
 
         void AddToTableDataMap(const std::string& datatableName, const nlohmann::json& data,
             const std::string& modId={}, const std::string& source={}, const std::string& operationId={});

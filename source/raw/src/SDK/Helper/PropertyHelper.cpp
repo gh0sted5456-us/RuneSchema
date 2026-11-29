@@ -22,7 +22,9 @@
 #include "Loader/DefinitionRegistry.h"
 #include "Loader/VirtualDefinitionId.h"
 #include "SDK/WeakObjectHandle.h"
+#include "Core/JsonValueChecks.h"
 #include <cstdint>
+#include <set>
 #include <unordered_map>
 
 using namespace RC;
@@ -288,6 +290,10 @@ namespace DragonWilds {
         {
             throw std::runtime_error(std::format("EnumProperty {} had an invalid Enum value", PropertyName));
         }
+        if (!Value.is_string())
+        {
+            throw std::runtime_error(std::format("Property {} is an enum byte and must be an enum name string, not {}", PropertyName, Value.dump()));
+        }
 
         auto ParsedValue = Value.get<std::string>();
 
@@ -323,7 +329,19 @@ namespace DragonWilds {
         {
             if (Property->IsInteger())
             {
-                Property->SetIntPropertyValue(Data, Value.get<int64>());
+                // Reject fractions and out-of-range values instead of letting the
+                // native setter truncate (2.5 -> 2) or wrap (300 -> uint8 44).
+                const auto NumericClass = Property->GetClass().GetName();
+                const bool Unsigned = NumericClass == STR("ByteProperty") || NumericClass == STR("UInt16Property")
+                    || NumericClass == STR("UInt32Property") || NumericClass == STR("UInt64Property");
+                const int Bytes = static_cast<int>(Property->GetElementSize());
+                if (!PS::JsonValueChecks::IntegralFits(Value, Bytes, !Unsigned))
+                {
+                    throw std::runtime_error(std::format("Property {} needs a whole number that fits a {} {}-bit integer, not {}",
+                        PropertyName, Unsigned ? "unsigned" : "signed", Bytes * 8, Value.dump()));
+                }
+                if (Unsigned) Property->SetIntPropertyValue(Data, Value.is_number_float() ? static_cast<uint64>(Value.get<double>()) : Value.get<uint64>());
+                else Property->SetIntPropertyValue(Data, Value.is_number_float() ? static_cast<int64>(Value.get<double>()) : Value.get<int64>());
             }
             else if (Property->IsFloatingPoint())
             {
@@ -641,6 +659,7 @@ namespace DragonWilds {
         auto ObjectValue = *Property->ContainerPtrToValuePtr<UObject*>(Data);
         if (ObjectValue)
         {
+            std::vector<std::string> Unmatched;
             for (auto& [InnerKey, InnerValue] : Value.items())
             {
                 auto ObjectValue_PropertyName = RC::to_generic_string(InnerKey);
@@ -655,7 +674,13 @@ namespace DragonWilds {
                 {
                     CopyJsonValueToContainer(ObjectValue, ObjectValue_Property, InnerValue);
                 }
+                else Unmatched.push_back(InnerKey);
             }
+            // Typo'd sub-object keys stay non-fatal, but are no longer dropped silently.
+            if (!Unmatched.empty()
+                && PS::JsonValueChecks::FirstWarning(RC::to_string(ObjectValue->GetClassPrivate()->GetName()) + "." + RC::to_string(Property->GetName()) + ":" + PS::JsonValueChecks::JoinKeys(Unmatched)))
+                PS::Log<RC::LogLevel::Warning>(STR("Object property '{}' ({}) has no member named {}; ignored.\n"),
+                    Property->GetName(), ObjectValue->GetClassPrivate()->GetName(), RC::to_generic_string(PS::JsonValueChecks::JoinKeys(Unmatched)));
         }
     }
 
@@ -766,6 +791,7 @@ namespace DragonWilds {
             ValidateJsonValueType(Property, Value);
         }
 
+        std::set<std::string> Reflected;
         FField* Field = Struct->GetChildProperties();
         while (Field)
         {
@@ -774,9 +800,21 @@ namespace DragonWilds {
             {
                 CopyJsonValueToContainer(Data, static_cast<FProperty*>(Field), ParsedObject.at(FieldName));
             }
+            Reflected.insert(std::move(FieldName));
 
             Field = GetNextField(Field);
         }
+        // Members inherited from a parent struct exist, so they are not typos (they are still not written here).
+        std::size_t Depth = 0;
+        for (UStruct* Parent = Struct->GetSuperStruct(); Parent && Depth++ < 16; Parent = Parent->GetSuperStruct())
+            for (FField* Inherited = Parent->GetChildProperties(); Inherited; Inherited = GetNextField(Inherited))
+                Reflected.insert(GetPropertyNameAsUTF8String(static_cast<FProperty*>(Inherited)));
+        // Unknown members stay non-fatal so valid mods behave the same; each distinct warning is logged once,
+        // not once per array element.
+        if (const auto Unused = PS::JsonValueChecks::UnusedKeys(ParsedObject, Reflected); !Unused.empty()
+            && PS::JsonValueChecks::FirstWarning(RC::to_string(Struct->GetName()) + "." + RC::to_string(Property->GetName()) + ":" + PS::JsonValueChecks::JoinKeys(Unused)))
+            PS::Log<RC::LogLevel::Warning>(STR("Struct property '{}' ({}) has no member named {}; ignored.\n"),
+                Property->GetName(), Struct->GetName(), RC::to_generic_string(PS::JsonValueChecks::JoinKeys(Unused)));
     }
 
     void PropertyHelper::SetArrayPropertyValueFromJsonValue(void* Data, RC::Unreal::FArrayProperty* Property, const nlohmann::json& Value)
@@ -799,11 +837,13 @@ namespace DragonWilds {
         {
             if (Value.contains("Action"))
             {
-                auto Action = Value.at("Action").get<std::string>();
-                if (Action == "Clear")
+                const auto& Action = Value.at("Action");
+                if (!Action.is_string() || Action.get<std::string>() != "Clear")
                 {
-                    ScriptArrayHelper.Empty();
+                    throw std::runtime_error(std::format("Property {} has unsupported array Action {}; only \"Clear\" is supported",
+                        GetPropertyNameAsUTF8String(Property), Action.dump()));
                 }
+                ScriptArrayHelper.Empty();
             }
 
             if (Value.contains("Items"))
@@ -956,7 +996,9 @@ namespace DragonWilds {
     {
         if (!Class) return nullptr;
         FProperty* Property = nullptr;
-        const FName PropertyFName(PropertyName, FNAME_Add);
+        // Find, not Add: an unknown or typo'd name must not grow the global name table.
+        const FName PropertyFName(PropertyName, FNAME_Find);
+        if (PropertyFName == NAME_None) return nullptr;
         for (FProperty* It = Class->GetPropertyLink(); It != nullptr; It = It->GetPropertyLinkNext())
         {
             // Compare the reflected name value directly. UE4SS experimental
@@ -973,7 +1015,8 @@ namespace DragonWilds {
     RC::Unreal::FProperty* PropertyHelper::GetPropertyByName(RC::Unreal::UScriptStruct* Struct, const RC::StringType& PropertyName)
     {
         FProperty* Property = nullptr;
-        FName PropertyFName = FName(PropertyName, FNAME_Add);
+        const FName PropertyFName(PropertyName, FNAME_Find);
+        if (PropertyFName == NAME_None) return nullptr;
         for (FProperty* It = Struct->GetPropertyLink(); It != nullptr; It = It->GetPropertyLinkNext())
         {
             if (It->GetFName() == PropertyFName)
