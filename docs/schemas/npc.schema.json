@@ -1,18 +1,5 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "definitions": {
-    "LorePresentation": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "Local-player read/unread appearance for a Type Prop lore helper. Standard native lore books opt in automatically. No journal state is written by the visual update.",
-      "properties": {
-        "Enabled": {"type":"boolean"},
-        "UnreadMesh": {"type":"string","minLength":1,"maxLength":1024,"pattern":"^/.*\\..+$"},
-        "ReadMesh": {"type":"string","minLength":1,"maxLength":1024,"pattern":"^/.*\\..+$"},
-        "GlowSystem": {"type":"string","maxLength":1024,"description":"Mounted Niagara system; empty disables unread glow."}
-      }
-    }
-  },
   "anyOf": [
     {
       "anyOf": [
@@ -260,8 +247,9 @@
             },
             "DialogueID": {
               "description": "Native Talk interaction; local dialogue Id or Mod:Id. With VendorID, dialogue choices may open that bound store after closing the conversation.",
+              "maxLength": 257,
               "minLength": 1,
-              "pattern": "^[^:]+(:[^:]+)?$",
+              "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
               "type": "string"
             },
             "DialoguePose": {
@@ -829,11 +817,11 @@
               "minLength": 1,
               "type": "string"
             },
-            "LorePresentation": {"$ref":"#/definitions/LorePresentation"},
             "LoreID": {
               "description": "Preferred /lore reference: local lore Id or Mod:Id. Creates the direct Examine interaction. Do not combine with LoreEntry, DialogueID or VendorID.",
+              "maxLength": 257,
               "minLength": 1,
-              "pattern": "^[^:]+(:[^:]+)?$",
+              "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
               "type": "string"
             },
             "Map": {
@@ -1075,8 +1063,9 @@
             },
             "QuestID": {
               "description": "Associated /quests definition: local quest Id or Mod:Id. This records the NPC/quest relationship; dialogue choices still control acquisition and completion.",
+              "maxLength": 257,
               "minLength": 1,
-              "pattern": "^[^:]+(:[^:]+)?$",
+              "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
               "type": "string"
             },
             "Rotation": {
@@ -1141,8 +1130,9 @@
             },
             "VendorID": {
               "description": "Direct Trade interaction: local store Id or Mod:Id. Omit for a visual-only NPC.",
+              "maxLength": 257,
               "minLength": 1,
-              "pattern": "^[^:]+(:[^:]+)?$",
+              "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
               "type": "string"
             },
             "VisualEffect": {
@@ -1612,8 +1602,9 @@
               },
               "DialogueID": {
                 "description": "Native Talk interaction; local dialogue Id or Mod:Id. With VendorID, dialogue choices may open that bound store after closing the conversation.",
+                "maxLength": 257,
                 "minLength": 1,
-                "pattern": "^[^:]+(:[^:]+)?$",
+                "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                 "type": "string"
               },
               "DialoguePose": {
@@ -2181,11 +2172,11 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "LorePresentation": {"$ref":"#/definitions/LorePresentation"},
               "LoreID": {
                 "description": "Preferred /lore reference: local lore Id or Mod:Id. Creates the direct Examine interaction. Do not combine with LoreEntry, DialogueID or VendorID.",
+                "maxLength": 257,
                 "minLength": 1,
-                "pattern": "^[^:]+(:[^:]+)?$",
+                "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                 "type": "string"
               },
               "Map": {
@@ -2427,8 +2418,9 @@
               },
               "QuestID": {
                 "description": "Associated /quests definition: local quest Id or Mod:Id. This records the NPC/quest relationship; dialogue choices still control acquisition and completion.",
+                "maxLength": 257,
                 "minLength": 1,
-                "pattern": "^[^:]+(:[^:]+)?$",
+                "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                 "type": "string"
               },
               "Rotation": {
@@ -2493,8 +2485,9 @@
               },
               "VendorID": {
                 "description": "Direct Trade interaction: local store Id or Mod:Id. Omit for a visual-only NPC.",
+                "maxLength": 257,
                 "minLength": 1,
-                "pattern": "^[^:]+(:[^:]+)?$",
+                "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                 "type": "string"
               },
               "VisualEffect": {
@@ -2971,8 +2964,9 @@
                 },
                 "DialogueID": {
                   "description": "Native Talk interaction; local dialogue Id or Mod:Id. With VendorID, dialogue choices may open that bound store after closing the conversation.",
+                  "maxLength": 257,
                   "minLength": 1,
-                  "pattern": "^[^:]+(:[^:]+)?$",
+                  "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                   "type": "string"
                 },
                 "DialoguePose": {
@@ -3540,11 +3534,11 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "LorePresentation": {"$ref":"#/definitions/LorePresentation"},
                 "LoreID": {
                   "description": "Preferred /lore reference: local lore Id or Mod:Id. Creates the direct Examine interaction. Do not combine with LoreEntry, DialogueID or VendorID.",
+                  "maxLength": 257,
                   "minLength": 1,
-                  "pattern": "^[^:]+(:[^:]+)?$",
+                  "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                   "type": "string"
                 },
                 "Map": {
@@ -3786,8 +3780,9 @@
                 },
                 "QuestID": {
                   "description": "Associated /quests definition: local quest Id or Mod:Id. This records the NPC/quest relationship; dialogue choices still control acquisition and completion.",
+                  "maxLength": 257,
                   "minLength": 1,
-                  "pattern": "^[^:]+(:[^:]+)?$",
+                  "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                   "type": "string"
                 },
                 "Rotation": {
@@ -3852,8 +3847,9 @@
                 },
                 "VendorID": {
                   "description": "Direct Trade interaction: local store Id or Mod:Id. Omit for a visual-only NPC.",
+                  "maxLength": 257,
                   "minLength": 1,
-                  "pattern": "^[^:]+(:[^:]+)?$",
+                  "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                   "type": "string"
                 },
                 "VisualEffect": {
@@ -4323,8 +4319,9 @@
                   },
                   "DialogueID": {
                     "description": "Native Talk interaction; local dialogue Id or Mod:Id. With VendorID, dialogue choices may open that bound store after closing the conversation.",
+                    "maxLength": 257,
                     "minLength": 1,
-                    "pattern": "^[^:]+(:[^:]+)?$",
+                    "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                     "type": "string"
                   },
                   "DialoguePose": {
@@ -4892,11 +4889,11 @@
                     "minLength": 1,
                     "type": "string"
                   },
-                  "LorePresentation": {"$ref":"#/definitions/LorePresentation"},
                   "LoreID": {
                     "description": "Preferred /lore reference: local lore Id or Mod:Id. Creates the direct Examine interaction. Do not combine with LoreEntry, DialogueID or VendorID.",
+                    "maxLength": 257,
                     "minLength": 1,
-                    "pattern": "^[^:]+(:[^:]+)?$",
+                    "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                     "type": "string"
                   },
                   "Map": {
@@ -5138,8 +5135,9 @@
                   },
                   "QuestID": {
                     "description": "Associated /quests definition: local quest Id or Mod:Id. This records the NPC/quest relationship; dialogue choices still control acquisition and completion.",
+                    "maxLength": 257,
                     "minLength": 1,
-                    "pattern": "^[^:]+(:[^:]+)?$",
+                    "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                     "type": "string"
                   },
                   "Rotation": {
@@ -5204,8 +5202,9 @@
                   },
                   "VendorID": {
                     "description": "Direct Trade interaction: local store Id or Mod:Id. Omit for a visual-only NPC.",
+                    "maxLength": 257,
                     "minLength": 1,
-                    "pattern": "^[^:]+(:[^:]+)?$",
+                    "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                     "type": "string"
                   },
                   "VisualEffect": {

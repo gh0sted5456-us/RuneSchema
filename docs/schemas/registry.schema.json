@@ -44,6 +44,50 @@
                 "Relay"
               ]
             }
+          },
+          {
+            "else": {
+              "not": {
+                "required": [
+                  "Profile"
+                ]
+              }
+            },
+            "if": {
+              "properties": {
+                "Kind": {
+                  "const": "LocalProfile"
+                }
+              }
+            },
+            "then": {
+              "maxProperties": 3,
+              "required": [
+                "Profile"
+              ]
+            }
+          },
+          {
+            "else": {
+              "not": {
+                "required": [
+                  "Appearance"
+                ]
+              }
+            },
+            "if": {
+              "properties": {
+                "Kind": {
+                  "const": "CharacterAppearance"
+                }
+              }
+            },
+            "then": {
+              "maxProperties": 3,
+              "required": [
+                "Appearance"
+              ]
+            }
           }
         ],
         "anyOf": [
@@ -61,11 +105,80 @@
             "required": [
               "Relay"
             ]
+          },
+          {
+            "required": [
+              "Consumer"
+            ]
+          },
+          {
+            "required": [
+              "Profile"
+            ]
+          },
+          {
+            "required": [
+              "Appearance"
+            ]
           }
         ],
         "properties": {
+          "Appearance": {
+            "additionalProperties": false,
+            "dependentRequired": {
+              "Function": [
+                "Class"
+              ]
+            },
+            "properties": {
+              "Class": {
+                "maxLength": 1024,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/[^\\r\\n\\t\\\\]+_C$",
+                "type": "string"
+              },
+              "Function": {
+                "default": "OnRuneSchemaCharacterAppearance",
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9_.-]+$",
+                "type": "string"
+              },
+              "MaxBytes": {
+                "default": 4096,
+                "maximum": 4096,
+                "minimum": 2,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
           "Authority": {
             "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "required": [
+                    "OwnerPresentation"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "Action": {
+                      "const": "ConsumedItemAuthority"
+                    },
+                    "Function": {
+                      "const": "OnConsumeSuccess"
+                    }
+                  },
+                  "required": [
+                    "DataAsset",
+                    "Function"
+                  ]
+                }
+              }
+            ],
             "properties": {
               "Action": {
                 "enum": [
@@ -95,11 +208,97 @@
               "GraphClass": {
                 "pattern": "^/[A-Za-z0-9_.-]+/.+_C$",
                 "type": "string"
+              },
+              "OwnerPresentation": {
+                "additionalProperties": false,
+                "properties": {
+                  "Connection": {
+                    "maxLength": 96,
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9_.-]+$",
+                    "type": "string"
+                  },
+                  "Key": {
+                    "maxLength": 96,
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9_.-]+$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Connection",
+                  "Key"
+                ],
+                "type": "object"
               }
             },
             "required": [
               "Action",
               "GraphClass"
+            ],
+            "type": "object"
+          },
+          "Consumer": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "Audience": {
+                      "const": "Owner"
+                    }
+                  },
+                  "required": [
+                    "Audience"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "Function"
+                  ]
+                }
+              }
+            ],
+            "properties": {
+              "AllowedKeys": {
+                "items": {
+                  "maxLength": 96,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9_.-]+$",
+                  "type": "string"
+                },
+                "maxItems": 256,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "Audience": {
+                "default": "World",
+                "enum": [
+                  "World",
+                  "Owner"
+                ]
+              },
+              "Class": {
+                "pattern": "^/[A-Za-z0-9_.-]+/.+_C$",
+                "type": "string"
+              },
+              "Connection": {
+                "maxLength": 96,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_.-]+$",
+                "type": "string"
+              },
+              "Function": {
+                "default": "OnRuneSchemaPresentation",
+                "pattern": "^[A-Za-z0-9_.-]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "Connection",
+              "Class",
+              "AllowedKeys"
             ],
             "type": "object"
           },
@@ -116,7 +315,9 @@
               "AudioPresentation",
               "CosmeticWrapper",
               "DataRelay",
-              "GameplayAuthority"
+              "GameplayAuthority",
+              "LocalProfile",
+              "CharacterAppearance"
             ]
           },
           "Metadata": {
@@ -163,6 +364,23 @@
             "maxItems": 64,
             "minItems": 1,
             "type": "array"
+          },
+          "Profile": {
+            "additionalProperties": false,
+            "properties": {
+              "Class": {
+                "maxLength": 1024,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/[^\\r\\n\\t\\\\]+_C$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "Class"
+            ],
+            "type": "object"
           },
           "Relay": {
             "additionalProperties": false,
@@ -401,6 +619,42 @@
           "type": "array",
           "uniqueItems": true
         },
+        "ConsoleCommands": {
+          "description": "Mod-owned host-only local console handlers on existing GameState components. Runtime validates unique IDs, class ownership and the four-pin local Blueprint signature.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "Class": {
+                "maxLength": 1024,
+                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
+                "type": "string"
+              },
+              "Id": {
+                "maxLength": 96,
+                "minLength": 1,
+                "not": {
+                  "enum": [
+                    ".",
+                    ".."
+                  ]
+                },
+                "pattern": "^[A-Za-z0-9_.-]+$",
+                "type": "string"
+              },
+              "Version": {
+                "const": 1
+              }
+            },
+            "required": [
+              "Version",
+              "Id",
+              "Class"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
         "ContainerContents": {
           "description": "Exact existing cooked objects only. Startup identity enrollment does not synthesize assets, activate hooks or certify gameplay/save lifecycle.",
           "items": {
@@ -562,6 +816,55 @@
           "maxItems": 4096,
           "type": "array",
           "uniqueItems": true
+        },
+        "LocalServices": {
+          "description": "Explicit local template and native compute services. Runtime binds owner, class, local PlayerController, exact typed pins and allowed owner-prefixed native providers.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "Class": {
+                "maxLength": 1024,
+                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
+                "type": "string"
+              },
+              "ComputeProviders": {
+                "items": {
+                  "maxLength": 193,
+                  "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "Id": {
+                "maxLength": 96,
+                "minLength": 1,
+                "not": {
+                  "enum": [
+                    ".",
+                    ".."
+                  ]
+                },
+                "pattern": "^[A-Za-z0-9_.-]+$",
+                "type": "string"
+              },
+              "Templates": {
+                "type": "boolean"
+              },
+              "Version": {
+                "const": 1
+              }
+            },
+            "required": [
+              "Version",
+              "Id",
+              "Class"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
         },
         "Lore": {
           "items": {
@@ -805,6 +1108,17 @@
           "type": "array",
           "uniqueItems": true
         },
+        "WorldComponents": {
+          "description": "Mod-owned, nonreplicated cooked ActorComponent classes enrolled once per local gameplay GameState.",
+          "items": {
+            "maxLength": 1024,
+            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
         "WorldHooks": {
           "description": "Exact existing cooked objects only. Startup identity enrollment does not synthesize assets, activate hooks or certify gameplay/save lifecycle.",
           "items": {
@@ -818,102 +1132,6 @@
           "maxItems": 4096,
           "type": "array",
           "uniqueItems": true
-        },
-        "LocalServices": {
-          "description": "Explicit local template and native compute services. Runtime binds owner, class, local PlayerController, exact typed pins and allowed owner-prefixed native providers.",
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "Class": {
-                "maxLength": 1024,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
-                "type": "string"
-              },
-              "ComputeProviders": {
-                "items": {
-                  "maxLength": 193,
-                  "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
-                  "type": "string"
-                },
-                "maxItems": 32,
-                "type": "array",
-                "uniqueItems": true
-              },
-              "Id": {
-                "maxLength": 96,
-                "minLength": 1,
-                "not": {
-                  "enum": [
-                    ".",
-                    ".."
-                  ]
-                },
-                "pattern": "^[A-Za-z0-9_.-]+$",
-                "type": "string"
-              },
-              "Templates": {
-                "type": "boolean"
-              },
-              "Version": {
-                "const": 1
-              }
-            },
-            "required": [
-              "Version",
-              "Id",
-              "Class"
-            ],
-            "type": "object"
-          },
-          "maxItems": 256,
-          "type": "array"
-        },
-        "ConsoleCommands": {
-          "description": "Mod-owned host-only local console handlers on existing GameState components. Runtime validates unique IDs, class ownership and the four-pin local Blueprint signature.",
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "Class": {
-                "maxLength": 1024,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
-                "type": "string"
-              },
-              "Id": {
-                "maxLength": 96,
-                "minLength": 1,
-                "not": {
-                  "enum": [
-                    ".",
-                    ".."
-                  ]
-                },
-                "pattern": "^[A-Za-z0-9_.-]+$",
-                "type": "string"
-              },
-              "Version": {
-                "const": 1
-              }
-            },
-            "required": [
-              "Version",
-              "Id",
-              "Class"
-            ],
-            "type": "object"
-          },
-          "maxItems": 256,
-          "type": "array"
-        },
-        "WorldComponents": {
-          "type": "array",
-          "maxItems": 4096,
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "maxLength": 1024,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$"
-          },
-          "description": "Mod-owned, nonreplicated cooked ActorComponent classes enrolled once per local gameplay GameState."
         }
       },
       "type": "object"

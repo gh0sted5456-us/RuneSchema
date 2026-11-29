@@ -62,6 +62,10 @@ namespace DragonWilds {
             RC::StringType ClassPath;
             RC::StringType AIClassPath;
             RC::StringType EntryId;
+            // /spawns-relative file that defined this entry; empty when the entry
+            // was $Id-merged or $Patch-ed across files (not reloadable per file).
+            std::string SourceFile;
+            std::string MergeReference; // "Mod:Id" used for load-order $Id merging; empty when anonymous.
             std::string DisplayName;
             std::string BossName;
             std::string LootRow;
@@ -524,6 +528,8 @@ namespace DragonWilds {
 
         void LoadSpawns(const nlohmann::json& data, const RC::StringType& modName,
             const std::string& sourceFile={});
+        // Shared $Id-merge/$Patch/registration pipeline for finalize and per-file reload; returns rejected records.
+        std::size_t LoadSpawnDocuments(const std::vector<OwnedJsonDocument>& documents);
         void ParsePlayerRulesDocument(const nlohmann::json& data,
             const RC::StringType& modName);
         void RegisterSpawn(const nlohmann::json& value, const RC::StringType& modName);

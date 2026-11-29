@@ -24,8 +24,8 @@ protected:
         RC::Unreal::Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("QuestRegistryBeforeGameState");
         hook=RC::Unreal::Hook::RegisterInitGameStatePreCallback([this](auto&,auto* mode) {
             try {npcs->PrepareQuests(reinterpret_cast<RC::Unreal::UObject*>(mode));}
-            catch(const std::exception& error){PS::StructuredDiagnosticB3C::Report("RS-CORE-033","Error","Partial","LoaderCore",
-                "Quest registry preparation failed",error.what(),{}, {},"QuestRegistry","Application");
+            catch(const std::exception& error){if(!PS::StructuredDiagnosticB3C::Report("RS-CORE-033","Error","Partial","LoaderCore",
+                "Quest registry preparation failed",error.what(),{}, {},"QuestRegistry","Application"))
             PS::Log<RC::LogLevel::Error>(STR("Quest registry preparation failed: {}\n"),PS::ToWideSafe(error.what()));}
         },options);
         options.HookName=TEXT("QuestRegistryGameStateReady");
@@ -35,8 +35,8 @@ protected:
                 if(!network.World || network.Mode==PS::Network::Role::Unknown
                     || !PS::Network::IsGameplayRoleWorld(RC::to_string(network.World->GetPathName())))return;
                 npcs->PrepareQuests(reinterpret_cast<RC::Unreal::UObject*>(mode));
-            }catch(const std::exception& error){PS::StructuredDiagnosticB3C::Report("RS-CORE-034","Error","Partial","LoaderCore",
-                "World quest registry preparation failed",error.what(),{}, {},"WorldQuestRegistry","Application");
+            }catch(const std::exception& error){if(!PS::StructuredDiagnosticB3C::Report("RS-CORE-034","Error","Partial","LoaderCore",
+                "World quest registry preparation failed",error.what(),{}, {},"WorldQuestRegistry","Application"))
             PS::Log<RC::LogLevel::Error>(STR("World quest registry preparation failed: {}\n"),PS::ToWideSafe(error.what()));}
         },options);
         if (hook==RC::Unreal::Hook::ERROR_ID || readyHook==RC::Unreal::Hook::ERROR_ID)
@@ -49,8 +49,8 @@ protected:
             PS::JsonHelpers::ParseJsonFilesInPathWithSource(path,[&](const nlohmann::json& data,const std::filesystem::path& source){npcs->LoadQuests(data,mod,source.string());});
     }
     void OnAutoReload(const RC::StringType& mod,const std::filesystem::path&) override {
-        PS::StructuredDiagnosticB3C::Report("RS-CORE-035","Warning","Deferred","LoaderCore",
-            "Quest reload requires restart","Quest changes are not applied through live reload.",RC::to_string(mod),{},"QuestReload","Reload");
+        if(!PS::StructuredDiagnosticB3C::Report("RS-CORE-035","Warning","Deferred","LoaderCore",
+            "Quest reload requires restart","Quest changes are not applied through live reload.",RC::to_string(mod),{},"QuestReload","Reload"))
         PS::Log<RC::LogLevel::Warning>(TEXT("Quest changes in {} require a restart.\n"),mod);
     }
 };

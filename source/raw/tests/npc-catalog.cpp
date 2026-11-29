@@ -466,4 +466,45 @@ int main(int argc,char** argv){
         ==DragonWilds::VendorIdentity::ForOwner(DragonWilds::VendorOffers::Owner("Mod",result[0].Data["Id"])));
     assert(DragonWilds::VendorIdentity::ForOwner(DragonWilds::VendorOffers::Owner("Mod",result[0].Data["Id"]))
         ==DragonWilds::VendorIdentity::ForOwner(DragonWilds::VendorOffers::Owner("Mod","cow")));
+    { // A non-string Id is labelled by index and rejects only that record, with a clear message.
+        assert(NpcCatalog::RecordLabel(Json{{"Id",7}},3)=="#3" && NpcCatalog::RecordLabel(Json::array(),0)=="#0");
+        assert(NpcCatalog::RecordLabel(Json{{"Id","cow"}},3)=="cow" && NpcCatalog::RecordLabel(Json::object(),1)=="#1");
+        NpcCatalog mixed;auto numeric=cow;numeric["Id"]=42;
+        std::string message;
+        try{mixed.AddNpc("Mod",numeric,"npc/herd.json");}catch(const std::exception& error){message=error.what();}
+        assert(message=="NPC/store Id must be a string");
+        auto numericShop=shop;numericShop["Id"]=5;assert(Rejects([&]{mixed.AddStore("Mod",numericShop);}));
+        mixed.AddStore("Mod",shop);mixed.AddNpc("Mod",cow,"npc/herd.json");
+        assert(mixed.Resolve().size()==1);
+        assert(mixed.Origin("Mod:cow")==std::make_pair(std::string("Mod"),std::string("npc/herd.json")));
+        assert(mixed.Origin("Mod:missing").first.empty());
+    }
+    { // Ids and references follow the dialogue rules: whitespace can never resolve.
+        for(const auto* id:{"two words","tab\tid","trail ","Mod:cow"}) {
+            auto bad=cow;bad["Id"]=id;assert(Rejects([&]{NpcCatalog invalid;invalid.AddNpc("Mod",bad);}));
+        }
+        for(const auto* ref:{"gu ild","Mod:gu ild","Mod: guild","Mod:guild\n"}) {
+            auto bad=cow;bad["VendorID"]=ref;assert(Rejects([&]{NpcCatalog invalid;invalid.AddNpc("Mod",bad);}));
+            auto badQuest=cow;badQuest.erase("VendorID");badQuest["QuestID"]=ref;
+            assert(Rejects([&]{NpcCatalog invalid;invalid.AddNpc("Mod",badQuest);}));
+        }
+        auto spacedShop=shop;spacedShop["Id"]="gu ild";assert(Rejects([&]{NpcCatalog invalid;invalid.AddStore("Mod",spacedShop);}));
+        assert(Rejects([&]{NpcCatalog::Key("Mod",std::string(129,'a'));}) && !Rejects([&]{NpcCatalog::Key("Mod",std::string(128,'a'));}));
+        assert(Rejects([&]{NpcCatalog::Reference("Mod",std::string(258,'a'));}));
+        assert(NpcCatalog::Reference("My Mod","guild")=="My Mod:guild"); // Mod owners may contain spaces, like dialogue.
+    }
+    { // A failed store offer reserves no recipe id; a later valid offer with that id still applies.
+        NpcCatalog offers;offers.AddStore("Mod",shop);offers.AddNpc("Mod",cow);
+        const Json missing={{"VendorID","Mod:absent"},{"Item","/Test/Cabbage"},{"Currency","/Test/Coin"},{"Price",2}};
+        std::vector<std::string> errors;
+        const auto resolved=offers.ResolveIsolated({NpcCatalog::ParseStoreOffer("Addon","cabbage",missing),
+            NpcCatalog::ParseStoreOffer("Addon","cabbage",offer)},[&](const std::string& key,const std::string& error){errors.push_back(key+" "+error);});
+        assert(errors.size()==1 && errors[0].starts_with("recipe:Addon:cabbage") && errors[0].find("missing store")!=std::string::npos);
+        assert(resolved.size()==1 && resolved[0].Data["Items"].size()==1);
+        assert(resolved[0].Data["Items"][0]["_RecipeSlot"]=="recipe:Addon:cabbage");
+        errors.clear();
+        const auto duplicate=offers.ResolveIsolated({NpcCatalog::ParseStoreOffer("Addon","cabbage",offer),
+            NpcCatalog::ParseStoreOffer("Addon","cabbage",offer)},[&](const std::string& key,const std::string& error){errors.push_back(key+" "+error);});
+        assert(errors.size()==1 && errors[0].find("Duplicate store recipe")!=std::string::npos && duplicate[0].Data["Items"].size()==1);
+    }
 }

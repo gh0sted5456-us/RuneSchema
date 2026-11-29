@@ -15,6 +15,7 @@
 #include "Utility/Logging.h"
 #include "Core/QuestPresentationCatalog.h"
 #include "Loader/QuestInspectorModel.h"
+#include "Loader/LoaderPass.h"
 
 namespace DragonWilds::Quests {
 class Service {
@@ -175,7 +176,10 @@ public:
     void Load(const std::string& mod,const Json& data,const std::string& source="<internal quest>") {
         auto pending=catalog;auto documents=definitions;
         const auto add=[&](const Json& entry) {
-            if(documents.size()>=128)throw std::runtime_error("Quest definition limit reached");
+            // Hidden internal records (per-mod dialogue state) never count toward the authored-quest limit.
+            const bool internal=entry.is_object() && entry.contains("Id") && entry.at("Id").is_string()
+                && LoaderPass::InternalQuestId(entry.at("Id").get<std::string>());
+            if(!internal && LoaderPass::VisibleQuestCount(documents,hidden)>=128)throw std::runtime_error("Quest definition limit reached");
             try {pending.Add(mod,entry,source);}
             catch(const std::exception& error){
                 if(std::string_view(error.what()).starts_with("Quest declaration conflict:"))declarationConflict=true;

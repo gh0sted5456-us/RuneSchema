@@ -135,6 +135,8 @@ using namespace DragonWilds::SpawnRuntime;
 #include "Loader/DragonWildsBlueprintModLoader.h"
 #include "Loader/PlayerAttributeNames.h"
 #include "Core/JsonPatchDirective.h"
+#include "Loader/LoaderPass.h"
+#include "Loader/DialogueDefinition.h"
 #include "Core/JsonLoadOrderMerge.h"
 #include "Runtime/HostServices.h"
 #include "Core/RuneSchemaDataRoot.h"
@@ -548,8 +550,9 @@ namespace DragonWilds {
 
         PS::JsonHelpers::ParseJsonFilesInPathWithSource(loaderPath,
             [&](const nlohmann::json& data,const fs::path& source) {
+                // Section-relative, so OnAutoReload can match entries to the changed file.
                 m_spawnDocuments.push_back({modName, data,
-                    PS::StructuredDiagnosticB2::Utf8Path(source)});
+                    PS::StructuredDiagnosticB2::SourceWithinSection(source,"spawns")});
             });
     }
 
@@ -561,16 +564,56 @@ namespace DragonWilds {
         m_reportedAlteredSpawns = 0;
         m_reportedSpawnErrors = 0;
 
+        (void)LoadSpawnDocuments(m_spawnDocuments);
+        m_spawnDocuments.clear();
+        if (m_reportedNewSpawns || m_reportedAlteredSpawns || m_reportedSpawnErrors)
+        {
+            const auto ai = std::count_if(m_spawns.begin(), m_spawns.end(),
+                [](const SpawnInfo& spawn) { return spawn.Type == ESpawnEntryType::AISpawnPoint; });
+            const auto bosses = std::count_if(m_spawns.begin(), m_spawns.end(),
+                [](const SpawnInfo& spawn) {
+                    return spawn.Type == ESpawnEntryType::AISpawnPoint
+                        && !spawn.BossName.empty();
+                });
+            const auto isResourceNode=[](const SpawnInfo& spawn) {
+                    return spawn.Type == ESpawnEntryType::Actor
+                        && (spawn.ClassPath.find(TEXT("/Trees/")) != RC::StringType::npos
+                            || spawn.ClassPath.find(TEXT("/Mining/")) != RC::StringType::npos
+                            || spawn.ClassPath.find(TEXT("ResourceNode")) != RC::StringType::npos
+                            || spawn.ClassPath.find(TEXT("OreNode")) != RC::StringType::npos);
+                };
+            const auto resourceNodes = std::count_if(m_spawns.begin(), m_spawns.end(),isResourceNode);
+            const auto otherActors = std::count_if(m_spawns.begin(), m_spawns.end(),
+                [&](const SpawnInfo& spawn) {
+                    return spawn.Type == ESpawnEntryType::Actor && !isResourceNode(spawn);
+                });
+            const auto removals = std::count_if(m_spawns.begin(), m_spawns.end(),
+                [](const SpawnInfo& spawn) { return spawn.Type == ESpawnEntryType::RemoveActor; });
+            PS::LoaderSummary("spawns", m_spawns.size(),
+                m_reportedNewSpawns, m_reportedAlteredSpawns, 0,
+                m_reportedSpawnErrors);
+            PS::Log<LogLevel::Verbose>(
+                STR("[loader=spawns] AI={} bosses={} resources={} actors={} removals={}.\n"),
+                ai, bosses, resourceNodes, otherActors, removals);
+        }
+        TryProcessSpawns(m_readyWorld, nullptr, STR("initial load"));
+    }
+
+    std::size_t DragonWildsSpawnLoader::LoadSpawnDocuments(const std::vector<OwnedJsonDocument>& documents)
+    {
+        std::size_t rejected = 0;
+        const auto registrationErrors = m_reportedSpawnErrors;
         struct Definition { RC::StringType Owner; std::string Reference; nlohmann::json Body; std::string SourceFile; };
         struct Patch { RC::StringType Owner; JsonPatchDirective::Directive Directive; std::string SourceFile; };
         std::vector<Definition> definitions;
         std::vector<Patch> patches;
         std::unordered_map<std::string, std::size_t> byReference;
 
-        for (const auto& owned : m_spawnDocuments)
+        for (const auto& owned : documents)
         {
             if (!owned.Document.is_array())
             {
+                ++rejected;
                 m_buildingOwnershipScanHealthy=false;
                 if (!PS::StructuredDiagnosticB3B::Report("RS-SPAWN-001","Error","Skipped",
                     "SpawnLoader","Spawn document root is invalid",
@@ -616,6 +659,7 @@ namespace DragonWilds {
                 }
                 catch (const std::exception& error)
                 {
+                    ++rejected;
                     m_buildingOwnershipScanHealthy=false;
                     if (!PS::StructuredDiagnosticB3B::Report("RS-SPAWN-002","Error","Skipped",
                         "SpawnLoader","Spawn definition was rejected",error.what(),
@@ -647,6 +691,8 @@ namespace DragonWilds {
             }
             const auto stats = JsonPatchDirective::Apply(
                 definitions.at(found->second).Body, patch.Directive, true);
+            if (patch.SourceFile != definitions.at(found->second).SourceFile || patch.Owner != definitions.at(found->second).Owner)
+                definitions.at(found->second).SourceFile.clear(); // Patched from another file: no longer reloadable alone.
             WarnPatchConflicts(patchConflicts, "spawns:" + reference, patch.Directive.Changes, RC::to_string(patch.Owner));
             ++patched;
             ++m_reportedAlteredSpawns;
@@ -660,40 +706,13 @@ namespace DragonWilds {
         for (auto& definition : definitions)
         {
             definition.Body.erase("$Id");
+            const auto first = m_spawns.size();
             LoadSpawns(nlohmann::json::array({definition.Body}), definition.Owner,definition.SourceFile);
+            if (byReference.contains(definition.Reference))
+                for (auto index = first; index < m_spawns.size(); ++index) m_spawns[index].MergeReference = definition.Reference;
         }
-        m_spawnDocuments.clear();
-        if (m_reportedNewSpawns || m_reportedAlteredSpawns || m_reportedSpawnErrors)
-        {
-            const auto ai = std::count_if(m_spawns.begin(), m_spawns.end(),
-                [](const SpawnInfo& spawn) { return spawn.Type == ESpawnEntryType::AISpawnPoint; });
-            const auto bosses = std::count_if(m_spawns.begin(), m_spawns.end(),
-                [](const SpawnInfo& spawn) {
-                    return spawn.Type == ESpawnEntryType::AISpawnPoint
-                        && !spawn.BossName.empty();
-                });
-            const auto isResourceNode=[](const SpawnInfo& spawn) {
-                    return spawn.Type == ESpawnEntryType::Actor
-                        && (spawn.ClassPath.find(TEXT("/Trees/")) != RC::StringType::npos
-                            || spawn.ClassPath.find(TEXT("/Mining/")) != RC::StringType::npos
-                            || spawn.ClassPath.find(TEXT("ResourceNode")) != RC::StringType::npos
-                            || spawn.ClassPath.find(TEXT("OreNode")) != RC::StringType::npos);
-                };
-            const auto resourceNodes = std::count_if(m_spawns.begin(), m_spawns.end(),isResourceNode);
-            const auto otherActors = std::count_if(m_spawns.begin(), m_spawns.end(),
-                [&](const SpawnInfo& spawn) {
-                    return spawn.Type == ESpawnEntryType::Actor && !isResourceNode(spawn);
-                });
-            const auto removals = std::count_if(m_spawns.begin(), m_spawns.end(),
-                [](const SpawnInfo& spawn) { return spawn.Type == ESpawnEntryType::RemoveActor; });
-            PS::LoaderSummary("spawns", m_spawns.size(),
-                m_reportedNewSpawns, m_reportedAlteredSpawns, 0,
-                m_reportedSpawnErrors);
-            PS::Log<LogLevel::Verbose>(
-                STR("[loader=spawns] AI={} bosses={} resources={} actors={} removals={}.\n"),
-                ai, bosses, resourceNodes, otherActors, removals);
-        }
-        TryProcessSpawns(m_readyWorld, nullptr, STR("initial load"));
+        // m_reportedSpawnErrors already includes patch and registration failures.
+        return rejected + (m_reportedSpawnErrors - registrationErrors);
     }
 
     void DragonWildsSpawnLoader::OnAutoReload(const RC::StringType& modName, const fs::path& modFilePath)
@@ -735,11 +754,71 @@ namespace DragonWilds {
             return;
         }
 
-        std::erase_if(m_spawns, [&](const SpawnInfo& spawn) { return spawn.ModName == modName; });
-
-        PS::JsonHelpers::ParseJsonFileInPath(modFilePath, [&](const nlohmann::json& data) {
-            LoadSpawns(data, modName, PS::StructuredDiagnosticB2::Utf8Path(modFilePath.filename()));
-        });
+        // Replace only the changed file's entries, and only after it parsed and
+        // registered cleanly; otherwise every loaded spawn of the mod survives.
+        const auto file = PS::StructuredDiagnosticB2::SourceWithinSection(modFilePath, "spawns");
+        const auto keepAll = [&](const char* title, const char* message) {
+            if (!PS::StructuredDiagnosticB3B::Report("RS-SPAWN-005","Warning","Deferred",
+                "SpawnLoader",title,message,RC::to_string(modName),file,{},"Reload"))
+                PS::Log<LogLevel::Warning>(STR("Spawn reload of '{}' in {} kept the loaded spawns: {}\n"),
+                    RC::to_generic_string(file), modName, PS::ToWideSafe(message));
+        };
+        // $Id merges and cross-file $Patch results cannot be split back into
+        // their source files, so those entries (empty SourceFile) need a restart.
+        if (std::any_of(m_spawns.begin(), m_spawns.end(), [&](const SpawnInfo& spawn) {
+                return spawn.ModName == modName && spawn.SourceFile.empty(); }))
+        {
+            keepAll("Merged spawn update requires restart",
+                "This mod has spawns merged by $Id or $Patch across files, or placed outside /spawns; restart to apply the change.");
+            return;
+        }
+        std::optional<nlohmann::json> parsed;
+        PS::JsonHelpers::ParseJsonFileInPath(modFilePath, [&](const nlohmann::json& data) { parsed = data; });
+        if (parsed && parsed->is_object() && parsed->value("$dumpAIClasses", false))
+        {
+            LoadSpawns(*parsed, modName, file); // Diagnostic dump only; loaded spawns are untouched.
+            return;
+        }
+        if (!parsed || !parsed->is_array())
+        {
+            keepAll("Spawn reload rejected", "The changed file is not a readable array of spawn entries.");
+            return;
+        }
+        std::set<std::string> incomingIds;
+        for (const auto& entry : *parsed)
+        {
+            if (!entry.is_object()) continue;
+            if (entry.contains("EventOnly"))
+            {
+                keepAll("Event spawn template requires restart",
+                    "Event spawn template changes cannot be applied in the current session.");
+                return;
+            }
+            for (const auto* field : {"Id", "$Id"})
+                if (entry.contains(field) && entry.at(field).is_string())
+                    incomingIds.insert(RC::to_string(modName) + ":" + entry.at(field).get<std::string>());
+        }
+        // An Id another file of this mod already owns would $Id-merge at load
+        // time; per-file reload cannot reproduce that merge.
+        if (std::any_of(m_spawns.begin(), m_spawns.end(), [&](const SpawnInfo& spawn) {
+                return spawn.ModName == modName && spawn.SourceFile != file && incomingIds.contains(spawn.MergeReference); }))
+        {
+            keepAll("Merged spawn update requires restart",
+                "The changed file reuses an Id defined by another spawn file of this mod; restart to merge them.");
+            return;
+        }
+        // Same pipeline as OnFinalizeLoad: in-file $Id merges and $Patch apply;
+        // a $Patch whose target lives in another file fails and rolls back.
+        const auto firstNew = m_spawns.size();
+        const auto failures = LoadSpawnDocuments({OwnedJsonDocument{modName, *parsed, file}});
+        LoaderPass::ReplaceReloadedEntries(m_spawns, firstNew, failures == 0,
+            [&](const SpawnInfo& spawn) { return spawn.ModName == modName && spawn.SourceFile == file; });
+        if (failures)
+        {
+            keepAll("Spawn reload rejected",
+                "One or more changed entries were rejected; the previously loaded spawns were kept.");
+            return;
+        }
 
         if (IsWorldStillLoaded(m_readyWorld))
         {
@@ -774,17 +853,21 @@ namespace DragonWilds {
     {
         if (!actor || actor->HasAnyFlags(static_cast<EObjectFlags>(
             RF_BeginDestroyed | RF_FinishDestroyed))) return false;
+        const auto protectedProp = [](const SpawnInfo& spawn) { return spawn.bBuildingProp && !spawn.bAllowDeconstruction; };
+        if (std::any_of(m_spawns.begin(), m_spawns.end(),
+            [&](const SpawnInfo& spawn) { return protectedProp(spawn) && spawn.LiveActor.Get() == actor; }))
+            return true;
+        // Only after every LiveActor check misses: resolve SpudGuid once per call.
+        if (std::none_of(m_spawns.begin(), m_spawns.end(), protectedProp)) return false;
+        auto* guidProperty = PropertyHelper::GetPropertyByName(
+            actor->GetClassPrivate(), TEXT("SpudGuid"));
+        if (!guidProperty || guidProperty->GetSize() != sizeof(FGuid))
+            return false;
+        const auto actorId = ReadGuidProperty(actor, guidProperty);
         return std::any_of(m_spawns.begin(), m_spawns.end(),
-            [actor](const SpawnInfo& spawn)
+            [&](const SpawnInfo& spawn)
             {
-                if (!spawn.bBuildingProp || spawn.bAllowDeconstruction) return false;
-                if (spawn.LiveActor.Get() == actor) return true;
-                auto* guidProperty = PropertyHelper::GetPropertyByName(
-                    actor->GetClassPrivate(), TEXT("SpudGuid"));
-                if (!guidProperty || guidProperty->GetSize() != sizeof(FGuid))
-                    return false;
-                const auto actorId = ReadGuidProperty(actor, guidProperty);
-                return std::memcmp(&actorId, &spawn.StableId, sizeof(FGuid)) == 0;
+                return protectedProp(spawn) && std::memcmp(&actorId, &spawn.StableId, sizeof(FGuid)) == 0;
             });
     }
 
@@ -876,6 +959,7 @@ namespace DragonWilds {
         for (const auto& value : data)
         {
             ++entryOrdinal;
+            const auto firstPoint=m_spawns.size();
             try
             {
                 for(const auto& point:SpawnFields::Expand(value))RegisterSpawn(point, modName);
@@ -889,6 +973,7 @@ namespace DragonWilds {
                     RC::to_string(modName),sourceFile,"entry#"+std::to_string(entryOrdinal)))
                     PS::Log<LogLevel::Error>(STR("Failed to register spawn in {}: {}\n"), modName, PS::ToWideSafe(e.what()));
             }
+            for(auto index=firstPoint;index<m_spawns.size();++index)m_spawns[index].SourceFile=sourceFile;
         }
     }
 
@@ -916,11 +1001,17 @@ namespace DragonWilds {
         spawn.ModName = modName;
         spawn.bNativeBuilding=value.value("Type",std::string{})=="BuildingPiece";
         if(spawn.bNativeBuilding)spawn.DuplicateRadius=SpawnFields::BuildingPieceRadius(value);
+        // Same Id/Mod:Id rules as dialogue references, so an id that can never
+        // resolve is rejected at load instead of silently never activating.
+        const auto conditionReference=[&](const char* field,const char* kind) {
+            if(!value.at(field).is_string())throw std::runtime_error(std::string(field)+" must be a "+kind+" ID");
+            try {return Dialogue::Reference(RC::to_string(modName),value.at(field));}
+            catch(const std::exception& error) {
+                throw std::runtime_error(std::string(field)+" must be a local Id or Mod:Id (each part 1..128 characters, no ':' or whitespace in the Id): "+error.what());
+            }
+        };
         if(value.contains("QuestCompleted")) {
-            if(!value.at("QuestCompleted").is_string())throw std::runtime_error("QuestCompleted must be a quest ID");
-            auto quest=value.at("QuestCompleted").get<std::string>();
-            if(quest.empty() || quest.size()>512)throw std::runtime_error("QuestCompleted must contain a bounded quest ID");
-            spawn.QuestCompleted=quest.find(':')==std::string::npos?RC::to_string(modName)+":"+quest:quest;
+            spawn.QuestCompleted=conditionReference("QuestCompleted","quest");
             if(value.contains("PersistAfterCondition")) {
                 if(!value.at("PersistAfterCondition").is_boolean())throw std::runtime_error("PersistAfterCondition must be boolean");
                 spawn.bPersistAfterCondition=value.at("PersistAfterCondition").get<bool>();
@@ -941,11 +1032,7 @@ namespace DragonWilds {
                 || value.contains("UseNativeRespawn"))
                 throw std::runtime_error("QuestActive and EventActive require an Actor resource without another lifecycle or native respawn");
             const auto field=value.contains("QuestActive")?"QuestActive":"EventActive";
-            if(!value.at(field).is_string())throw std::runtime_error(std::string(field)+" must be a quest or event ID");
-            const auto key=value.at(field).get<std::string>();
-            if(key.empty() || key.size()>512 || key.find_first_of("\r\n\t ")!=std::string::npos)
-                throw std::runtime_error(std::string(field)+" requires a bounded quest or event ID");
-            const auto qualified=key.find(':')==std::string::npos?RC::to_string(modName)+":"+key:key;
+            const auto qualified=conditionReference(field,value.contains("QuestActive")?"quest":"event");
             if(value.contains("QuestActive"))spawn.QuestActive=qualified;
             else spawn.EventActive=qualified;
             spawn.bTemporaryResource=true;
@@ -4100,15 +4187,41 @@ namespace DragonWilds {
         TimeOfDay::Requirement current=TimeOfDay::Requirement::Any;
         const bool needsTime=std::any_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){return spawn.Time!=TimeOfDay::Requirement::Any;});
         if(needsTime)try {current=TimeOfDay::Current(m_readyWorld);} catch(...) {return;}
+        // One actor scan per pass, built only if some gated spawn lacks a live
+        // actor; first match per SpudGuid, exactly like FindActorByStableId.
+        using GuidIndex=std::unordered_map<std::string,AActor*>;
+        LoaderPass::Once<GuidIndex> actorsByGuid;
+        const auto buildGuidIndex=[&] {
+            auto* actorClass=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Engine.Actor"));
+            if(!actorClass)throw std::runtime_error("Actor class was unavailable");
+            TArray<UObject*> instances;
+            UECustom::UObjectGlobals::GetObjectsOfClass(actorClass,instances,true,static_cast<EObjectFlags>(0));
+            GuidIndex index;
+            for(auto* object:instances) {
+                if(!object || object->GetWorld()!=m_readyWorld)continue;
+                auto* property=PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("SpudGuid"));
+                if(!property || property->GetSize()!=sizeof(FGuid))continue;
+                const auto guid=ReadGuidProperty(object,property);
+                index.emplace(std::string(reinterpret_cast<const char*>(&guid),sizeof(guid)),static_cast<AActor*>(object));
+            }
+            return index;
+        };
+        LoaderPass::Memo<std::string,bool> questCompleted; // One roster scan per quest key per pass.
         for(auto& spawn:m_spawns) {
             if(spawn.bNativeBuilding||spawn.Type==ESpawnEntryType::RemoveActor || (spawn.Time==TimeOfDay::Requirement::Any && spawn.QuestCompleted.empty() && !spawn.bTemporaryResource) || !spawn.bCellActivated)continue;
             auto* actor=spawn.LiveActor.Get();
-            if(!actor)actor=FindActorByStableId(m_readyWorld,spawn.StableId);
+            if(!actor) {
+                const auto& index=actorsByGuid.Get(buildGuidIndex);
+                const auto found=index.find(std::string(reinterpret_cast<const char*>(&spawn.StableId),sizeof(spawn.StableId)));
+                actor=found==index.end()?nullptr:found->second;
+            }
             if(actor && (actor->GetWorld()!=m_readyWorld
                 || actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))))actor=nullptr;
             if(actor && !spawn.QuestCompleted.empty() && spawn.bPersistAfterCondition)spawn.bConditionLatched=true;
             bool questAllowed=spawn.QuestCompleted.empty() || spawn.bConditionLatched;
-            if(!questAllowed)try {questAllowed=IsQuestCompleted && IsQuestCompleted(m_readyWorld,spawn.QuestCompleted);} catch(...) {questAllowed=false;}
+            if(!questAllowed)questAllowed=questCompleted.Get(spawn.QuestCompleted,[&] {
+                try {return IsQuestCompleted && IsQuestCompleted(m_readyWorld,spawn.QuestCompleted);} catch(...) {return false;}
+            });
             if(questAllowed && !spawn.QuestCompleted.empty() && spawn.bPersistAfterCondition)spawn.bConditionLatched=true;
             bool temporaryAllowed=true;
             if(spawn.bTemporaryResource) {

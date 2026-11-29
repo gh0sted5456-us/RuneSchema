@@ -22,7 +22,7 @@ namespace DragonWilds {
 class NpcCatalog {
 public:
     using Json = nlohmann::json;
-    struct Entry { std::string Mod; Json Data; };
+    struct Entry { std::string Mod; Json Data; std::string Source; };
     struct Resolved { std::string Mod; Json Data; std::string StoreOwner; };
     inline static constexpr const char* DefaultHeaderImage =
         "/Game/Art/UI/Craft/T_DeathShop_Banner.T_DeathShop_Banner";
@@ -34,14 +34,33 @@ public:
             throw std::runtime_error("VendorHeaderImage requires a nonempty Unreal asset path");
         return path;
     }
+    // Same identity rules as Dialogue::Reference: a mod owner of at most 128
+    // characters without ':' or control characters, and an Id of at most 128
+    // characters without ':' or whitespace (whitespace ids can never resolve).
     static std::string Key(const std::string& mod, const std::string& id) {
-        if (mod.empty() || id.empty() || id.size()>128 || id.find(':')!=id.npos)
-            throw std::runtime_error("NPC/store Id must be nonempty, at most 128 characters, without ':'");
+        if (mod.empty() || mod.size()>128 || mod.find_first_of(":\r\n\t")!=mod.npos)
+            throw std::runtime_error("NPC/store mod name must be nonempty, at most 128 characters, without ':' or control characters");
+        if (id.empty() || id.size()>128 || id.find_first_of(": \r\n\t")!=id.npos)
+            throw std::runtime_error("NPC/store Id '"+id.substr(0,128)+"' must be nonempty, at most 128 characters, without ':' or whitespace");
         return mod+":"+id;
     }
+    // Error-path label for one record: its Id when that is a string, else "#<index>".
+    static std::string RecordLabel(const Json& entry,std::size_t index) {
+        if(entry.is_object() && entry.contains("Id") && entry.at("Id").is_string())return entry.at("Id").get<std::string>();
+        return "#"+std::to_string(index);
+    }
+    static std::string IdText(const Json& data) {
+        if(!data.is_object() || !data.contains("Id") || !data.at("Id").is_string())
+            throw std::runtime_error("NPC/store Id must be a string");
+        return data.at("Id").get<std::string>();
+    }
+    std::pair<std::string,std::string> Origin(const std::string& key) const {
+        const auto found=npcs.find(key);
+        return found==npcs.end()?std::pair<std::string,std::string>{}:std::pair{found->second.Mod,found->second.Source};
+    }
     static std::string Reference(const std::string& mod,const std::string& ref) {
-        if(ref.empty() || ref.find_first_of("\r\n\t")!=ref.npos)
-            throw std::runtime_error("NPC reference must be nonempty and contain no control characters");
+        if(ref.empty() || ref.size()>257 || ref.find_first_of("\r\n\t")!=ref.npos)
+            throw std::runtime_error("NPC reference must be nonempty, at most 257 characters and contain no control characters");
         const auto colon=ref.find(':');
         return colon==ref.npos?Key(mod,ref):Key(ref.substr(0,colon),ref.substr(colon+1));
     }
@@ -53,7 +72,9 @@ public:
     bool ContainsNpcReference(const std::string& mod,const std::string& ref) const {
         try {return npcs.contains(Reference(mod,ref));}catch(...) {return false;}
     }
-    void AddNpc(const std::string& mod, const Json& data) {
+    // Validates first and mutates only at the final emplace, so a rejected
+    // record leaves the catalog unchanged without a defensive copy.
+    void AddNpc(const std::string& mod, const Json& data, const std::string& sourceFile={}) {
         auto normalized=data;
         // Pre-0.7.9 compatibility: the old Multiplayer flag no longer changes
         // behavior. One NPC definition now serves standalone and multiplayer.
@@ -69,7 +90,7 @@ public:
             if(!source.contains("Location")||!NpcPlacement::Parse(source.at("Location")).Ground)
                 throw std::runtime_error("NPC GroundReferenceZ requires Location.Z '$'");
         }
-        const auto key=Key(mod,source.at("Id").get<std::string>());
+        const auto key=Key(mod,IdText(source));
         HumanNpc::Validate(source);
         (void)NpcEquipment::Parse(mod,source);
         for(const auto* field:{"NoInteract","HideName"})
@@ -117,12 +138,12 @@ public:
         if(source.contains("VendorID"))Reference(mod,source.at("VendorID").get<std::string>());
         if (!source.contains("Location") || (!HumanNpc::IsHuman(source) && !source.contains("VisualSource") && !source.contains("Mesh")))
             throw std::runtime_error("NPC requires Location and Mesh or VisualSource");
-        if (!npcs.emplace(key,Entry{mod,source}).second)throw std::runtime_error("Duplicate NPC: "+key);
+        if (!npcs.emplace(key,Entry{mod,source,sourceFile}).second)throw std::runtime_error("Duplicate NPC: "+key);
     }
     void AddStore(const std::string& mod, const Json& data) {
         if(data.contains("Npcs"))throw std::runtime_error("Move /vendors.Npcs bindings to VendorID on each /npc definition");
         Require(data,{"Id","Items","MerchantName","VendorHeaderImage","Repairable","Masterworkable","Enabled","DataTable","RowName","VendorProperties","CategoryRules"});
-        const auto key=Key(mod,data.at("Id").get<std::string>());
+        const auto key=Key(mod,IdText(data));
         (void)HeaderImage(data);
         if(data.contains("Repairable") && !data.at("Repairable").is_boolean())
             throw std::runtime_error("Repairable must be boolean");
@@ -188,11 +209,9 @@ public:
     template<class Error>
     std::vector<Resolved> ResolveIsolated(const std::vector<StoreOffer>& offers,Error onError) const {
         auto expanded=stores;std::set<std::string> offerIds;
-        for(const auto& offer:offers)try {
-            auto candidate=expanded;auto candidateIds=offerIds;
-            ApplyOffer(candidate,candidateIds,offer);
-            expanded=std::move(candidate);offerIds=std::move(candidateIds);
-        }catch(const std::exception& error){onError("recipe:"+offer.Mod+":"+offer.Id,error.what());}
+        // ApplyOffer validates every target before it mutates either container,
+        // so a rejected offer changes nothing and needs no per-offer copy.
+        for(const auto& offer:offers)try {ApplyOffer(expanded,offerIds,offer);}catch(const std::exception& error){onError("recipe:"+offer.Mod+":"+offer.Id,error.what());}
         catch(...){onError("recipe:"+offer.Mod+":"+offer.Id,"unknown store-offer error");}
         std::vector<Resolved> result;
         for(const auto& [key,npc]:npcs)try {result.push_back(ResolveNpc(key,npc,expanded));}
@@ -204,13 +223,14 @@ private:
     static void ApplyOffer(std::map<std::string,Entry>& expanded,std::set<std::string>& offerIds,const StoreOffer& offer) {
         ParseStoreOffer(offer.Mod,offer.Id,offer.Data);
         const auto identity=Key(offer.Mod,offer.Id);
-        if(!offerIds.insert(identity).second)throw std::runtime_error("Duplicate store recipe: "+identity);
+        if(offerIds.contains(identity))throw std::runtime_error("Duplicate store recipe: "+identity);
         const auto targets=StoreTargets(offer.Mod,offer.Data);
         for(const auto& target:targets) {
             const auto store=expanded.find(target);
             if(store==expanded.end())throw std::runtime_error("Recipe "+identity+" references missing store "+target);
             if(store->second.Data.at("Items").size()>=128)throw std::runtime_error("Store exceeds 128 offers: "+target);
         }
+        offerIds.insert(identity); // Only an offer that passed every target check reserves its id.
         for(const auto& target:targets) {
             auto item=offer.Data;item.erase("VendorID");item.erase("RuneSchemaVendors");item.erase("VanillaVendors");
             item["_RecipeSlot"]="recipe:"+identity;expanded.at(target).Data["Items"].push_back(std::move(item));

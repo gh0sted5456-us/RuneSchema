@@ -941,17 +941,22 @@ namespace DragonWilds {
             return;
         }
 
-        PS::JsonHelpers::ParseJsonFilesInPathIsolated(loaderPath,
-            [&](const nlohmann::json& data) {
+        PS::JsonHelpers::ParseJsonFilesInPathWithSourceIsolated(loaderPath,
+            [&](const nlohmann::json& data,const std::filesystem::path& source) {
+                auto relative=source.lexically_normal().lexically_relative(loaderPath.lexically_normal());
+                if(relative.empty())relative=source.filename();
+                const auto file=relative.generic_wstring();
                 const auto& entries=data.is_object() && data.contains("Npcs") ? data.at("Npcs") : data;
+                std::size_t index=0;
                 const auto add=[&](const nlohmann::json& entry) {
-                    try {auto pending=m_catalog;pending.AddNpc(RC::to_string(modName),entry);m_catalog=std::move(pending);}
+                    const auto ordinal=index++;
+                    // AddNpc validates before its only mutation, so no catalog copy is needed.
+                    try {m_catalog.AddNpc(RC::to_string(modName),entry,RC::to_string(file));}
                     catch(const std::exception& error) {
-                        const auto id=entry.is_object()?entry.value("Id",std::string("<missing Id>")):std::string("<non-object>");
-                        PS::Log<LogLevel::Error>(STR("NPC '{}:{}' rejected: {}\n"),
-                            modName,RC::to_generic_string(id),PS::ToWideSafe(error.what()));
+                        PS::Log<LogLevel::Error>(STR("NPC '{}:{}' in '{}' rejected: {}\n"),
+                            modName,RC::to_generic_string(NpcCatalog::RecordLabel(entry,ordinal)),file,PS::ToWideSafe(error.what()));
                     }
-                    catch(...) {PS::Log<LogLevel::Error>(STR("NPC definition in '{}' rejected: unknown error.\n"),modName);}
+                    catch(...) {PS::Log<LogLevel::Error>(STR("NPC definition #{} in '{}' file '{}' rejected: unknown error.\n"),ordinal,modName,file);}
                 };
                 if(entries.is_array())for(const auto& entry:entries)add(entry);else add(entries);
             },
@@ -978,8 +983,11 @@ namespace DragonWilds {
         {
             std::size_t rejected=0;
             const auto report=[&](const std::string& key,const std::string& error) {
-                ++rejected;PS::Log<LogLevel::Error>(STR("NPC '{}' disabled: {}\n"),
+                ++rejected;const auto [mod,file]=m_catalog.Origin(key);
+                if(mod.empty())PS::Log<LogLevel::Error>(STR("NPC '{}' disabled: {}\n"),
                     RC::to_generic_string(key),PS::ToWideSafe(error.c_str()));
+                else PS::Log<LogLevel::Error>(STR("NPC '{}' from mod '{}' file '{}' disabled: {}\n"),
+                    RC::to_generic_string(key),RC::to_generic_string(mod),RC::to_generic_string(file.empty()?std::string("<unknown>"):file),PS::ToWideSafe(error.c_str()));
             };
             const auto resolved=m_catalog.ResolveIsolated(
                 m_recipes ? m_recipes->StoreOffers() : std::vector<NpcCatalog::StoreOffer>{},report);
@@ -1003,8 +1011,7 @@ namespace DragonWilds {
         if(data.is_array()) {
             size_t index=0;
             for(const auto& entry:data) {
-                const auto id=entry.is_object()?entry.value("Id",std::string("#")+std::to_string(index)):
-                    std::string("#")+std::to_string(index);
+                const auto id=NpcCatalog::RecordLabel(entry,index);
                 try {LoadVendors(entry,modName);}
                 catch(const std::exception& error) {
                     PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:vendors][MOD:{}][RECORD:{}] Store record disabled; remaining records continue: {}.\n"),
