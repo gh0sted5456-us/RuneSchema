@@ -1615,6 +1615,9 @@ namespace DragonWilds {
 
     void DragonWildsDataRegistrar::PlaceNewSkillsInMenu()
     {
+        // Once per session: the registrar runs more than one pass, and a second insert would list a skill twice.
+        if(m_menuPlaced)return;
+        m_menuPlaced=true;
         std::vector<PS::SkillDefinitions::NewSkill> placed;
         for(auto& skill:PS::SkillDefinitions::NewSkillRegistry::Get().Snapshot())if(!skill.MenuAfter.empty())placed.push_back(std::move(skill));
         if(placed.empty())return;
@@ -1639,7 +1642,8 @@ namespace DragonWilds {
                 auto* object=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,PS::ToWideSafe(skill.Declared.Path).c_str(),false);
                 if(!object||!m_createdSkills.contains(object)||m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(skill.Declared.Path)))continue;
                 const int mine=typeOf(object);
-                if(std::ranges::find(order,mine)!=order.end())continue;
+                // Never listed twice: an earlier entry for this value is moved, not copied.
+                std::erase(order,mine);
                 auto* target=ActorHelper::ResolveObject(PS::ToWideSafe(skill.MenuAfter));
                 auto at=order.end();
                 if(target&&target->IsA(skillClass))if(const auto found=std::ranges::find(order,typeOf(target));found!=order.end())at=std::next(found);
@@ -1657,7 +1661,14 @@ namespace DragonWilds {
             }
             PropertyHelper::CopyJsonValueToContainer(asset,list,list_json);
             asset->SetRootSet(); // The menu reads this asset later; keep the edited copy loaded.
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][MENU] {} JSON skill(s) placed in the Skills menu order ({} entries).\n"),moved,order.size());
+            // Read the list back so the log shows what the menu will use.
+            std::string written;
+            for(int32 i=0;i<array->Num();++i){
+                const int value=static_cast<const std::uint8_t*>(array->GetData())[i];
+                const auto name=names.find(value);
+                written+=(written.empty()?"":", ")+(name==names.end()?std::to_string(value):name->second.substr(name->second.rfind(':')+1));
+            }
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][MENU] {} JSON skill(s) placed in the Skills menu order: {}.\n"),moved,PS::ToWideSafe(written));
         }catch(const std::exception& error){
             PS::Log<LogLevel::Warning>(STR("[SKILLS][MENU] Skills menu order was not changed: {}. JSON skills appear after the ordered skills.\n"),PS::ToWideSafe(error.what()));
         }

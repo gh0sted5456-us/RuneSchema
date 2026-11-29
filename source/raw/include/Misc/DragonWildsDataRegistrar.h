@@ -131,6 +131,7 @@ namespace DragonWilds {
         void CreateMinorBands(RC::Unreal::UObject* skillObject, const PS::SkillDefinitions::NewSkill& skill);
         // After AssignSkillTypes: inserts each JSON skill with MenuAfter into the Skills menu order (DA_SkillOrderData).
         void PlaceNewSkillsInMenu();
+        bool m_menuPlaced = false;
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();
