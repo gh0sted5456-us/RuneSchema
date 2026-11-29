@@ -9,6 +9,11 @@
     },
     {
       "required": [
+        "NewSkills"
+      ]
+    },
+    {
+      "required": [
         "GameSkills"
       ]
     },
@@ -114,6 +119,523 @@
           "pattern": "/[Dd]eprecated[Ss]kills/"
         },
         "pattern": "^/(?![Ss]cript/|[Ee]ngine/)[^\\r\\n\\t :]+\\.[^\\r\\n\\t :.]+$"
+      },
+      "type": "object"
+    },
+    "NewSkills": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "Description": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "HowToLevel": {
+            "description": "The Skills panel line under the icon. Default: Description.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Icons": {
+            "additionalProperties": false,
+            "description": "Cooked texture object paths; one that does not load keeps the template's icon.",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Background": {
+                "type": "string"
+              },
+              "Icon": {
+                "type": "string"
+              },
+              "Symbol": {
+                "type": "string"
+              },
+              "Tag": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "InternalName": {
+            "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "MaxLevel": {
+            "default": 99,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "MenuAfter": {
+            "description": "A SkillData path: this skill is listed right after it in the Skills menu.",
+            "type": "string"
+          },
+          "MinorPerks": {
+            "additionalProperties": false,
+            "description": "Per-level stat rows: each band is an instance of Effect with Data.AmountToModify set to Amount, active up to level To.",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Bands": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "Amount": {
+                      "type": "number"
+                    },
+                    "Text": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "To": {
+                      "maximum": 200,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "To",
+                    "Amount",
+                    "Text"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "minItems": 1,
+                "type": "array"
+              },
+              "Effect": {
+                "pattern": "_C$",
+                "type": "string"
+              },
+              "Image": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Effect",
+              "Bands"
+            ],
+            "type": "object"
+          },
+          "Name": {
+            "description": "Shown in the Skills panel.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Perks": {
+            "description": "Perks built at startup; each unlocks at Level of this skill. Effects are cooked gameplay effect classes applied while unlocked; Spell grants a cooked UtilitySpellData; Recipes unlocks cooked recipes; Triggers are RuneSchema perk triggers.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "Description": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "Effects": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "Icon": {
+                  "type": "string"
+                },
+                "Id": {
+                  "pattern": "^[A-Za-z0-9_]{1,48}$",
+                  "type": "string"
+                },
+                "InternalName": {
+                  "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
+                  "pattern": "^[!-~]{1,128}$",
+                  "type": "string"
+                },
+                "Level": {
+                  "maximum": 200,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "Name": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "PersistenceID": {
+                  "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
+                  "pattern": "^[!-~]{1,128}$",
+                  "type": "string"
+                },
+                "Recipes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "Spell": {
+                  "type": "string"
+                },
+                "Triggers": {
+                  "items": {
+                    "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "Targets": {
+                            "enum": [
+                              "Nearby",
+                              "Others"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "Targets",
+                          "Radius"
+                        ]
+                      },
+                      {
+                        "not": {
+                          "required": [
+                            "Radius"
+                          ]
+                        },
+                        "properties": {
+                          "Targets": {
+                            "const": "Self"
+                          }
+                        }
+                      }
+                    ],
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Action": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "$Comment": {
+                                "type": "string"
+                              },
+                              "Effect": {
+                                "description": "DominionGameplayEffectData class path ending in _C.",
+                                "maxLength": 1024,
+                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
+                                "type": "string"
+                              },
+                              "EndOn": {
+                                "description": "Remove the applied effect when the target attacks or takes damage.",
+                                "items": {
+                                  "enum": [
+                                    "Attack",
+                                    "DamageTaken"
+                                  ]
+                                },
+                                "maxItems": 2,
+                                "minItems": 1,
+                                "type": "array",
+                                "uniqueItems": true
+                              },
+                              "Type": {
+                                "const": "ApplyEffect"
+                              }
+                            },
+                            "required": [
+                              "Type",
+                              "Effect"
+                            ]
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "$Comment": {
+                                "type": "string"
+                              },
+                              "Effect": {
+                                "description": "DominionGameplayEffectData class path ending in _C.",
+                                "maxLength": 1024,
+                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
+                                "type": "string"
+                              },
+                              "Type": {
+                                "const": "RemoveEffect"
+                              }
+                            },
+                            "required": [
+                              "Type",
+                              "Effect"
+                            ]
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "$Comment": {
+                                "type": "string"
+                              },
+                              "Count": {
+                                "maximum": 999,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "Item": {
+                                "maxLength": 1024,
+                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                                "type": "string"
+                              },
+                              "Type": {
+                                "const": "GrantItem"
+                              }
+                            },
+                            "required": [
+                              "Type",
+                              "Item"
+                            ]
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "$Comment": {
+                                "type": "string"
+                              },
+                              "Skill": {
+                                "maxLength": 1024,
+                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                                "type": "string"
+                              },
+                              "Type": {
+                                "const": "GrantXP"
+                              },
+                              "XP": {
+                                "maximum": 1000000,
+                                "minimum": 1,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "Type",
+                              "Skill",
+                              "XP"
+                            ]
+                          }
+                        ],
+                        "required": [
+                          "Type"
+                        ],
+                        "type": "object"
+                      },
+                      "Chance": {
+                        "default": 1,
+                        "exclusiveMinimum": 0,
+                        "maximum": 1,
+                        "type": "number"
+                      },
+                      "CooldownSeconds": {
+                        "maximum": 3600,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "Function": {
+                        "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                        "maxLength": 512,
+                        "not": {
+                          "pattern": "\\.\\."
+                        },
+                        "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                        "type": "string"
+                      },
+                      "Id": {
+                        "pattern": "^[A-Za-z0-9_-]{1,96}$",
+                        "type": "string"
+                      },
+                      "Radius": {
+                        "description": "Metres. Required for Targets Nearby or Others.",
+                        "exclusiveMinimum": 0,
+                        "maximum": 100,
+                        "type": "number"
+                      },
+                      "Subject": {
+                        "default": "Self",
+                        "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                        "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                        "type": "string"
+                      },
+                      "Targets": {
+                        "default": "Self",
+                        "enum": [
+                          "Self",
+                          "Nearby",
+                          "Others"
+                        ]
+                      },
+                      "Where": {
+                        "additionalProperties": {
+                          "maxLength": 128,
+                          "type": [
+                            "boolean",
+                            "integer",
+                            "string"
+                          ]
+                        },
+                        "description": "Required parameter values: bool, integer (including enums) or name/string.",
+                        "maxProperties": 8,
+                        "propertyNames": {
+                          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "Id",
+                      "Function",
+                      "Action"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 16,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "Id",
+                "Level",
+                "Name"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "PersistenceID": {
+            "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "SkillType": {
+            "maximum": 255,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "Template": {
+            "description": "A cooked SkillData the new skill starts as a copy of. Default: the game's Magic.",
+            "type": "string"
+          },
+          "XPFromSkills": {
+            "description": "Gain Share x the XP the player gains in another (game or cooked) skill.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "Share": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 100,
+                  "type": "number"
+                },
+                "Skill": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "Skill",
+                "Share"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "XPSources": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "CooldownSeconds": {
+                  "maximum": 3600,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "Function": {
+                  "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                  "maxLength": 512,
+                  "not": {
+                    "pattern": "\\.\\."
+                  },
+                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                  "type": "string"
+                },
+                "Id": {
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$",
+                  "type": "string"
+                },
+                "Subject": {
+                  "default": "Self",
+                  "description": "\"Self\" (the object the function ran on) or an object parameter name; it must lead to a player controller.",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                  "type": "string"
+                },
+                "Where": {
+                  "additionalProperties": {
+                    "maxLength": 128,
+                    "type": [
+                      "boolean",
+                      "integer",
+                      "string"
+                    ]
+                  },
+                  "description": "Required parameter values: bool, integer (including enums) or name/string.",
+                  "maxProperties": 8,
+                  "propertyNames": {
+                    "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                  },
+                  "type": "object"
+                },
+                "XP": {
+                  "maximum": 1000000,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "Id",
+                "Function",
+                "XP"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "type": "array"
+          }
+        },
+        "required": [
+          "Name"
+        ],
+        "type": "object"
+      },
+      "description": "Skills made from JSON alone, keyed by a short name. RuneSchema builds each SkillData at startup as /Game/RuneSchema/<Mod>/Skills/SKILL_<Name> and enrolls it.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
       },
       "type": "object"
     },
@@ -376,6 +898,12 @@
             "description": "Optional check against the cooked asset; a mismatch refuses the skill.",
             "pattern": "^[!-~]{1,128}$",
             "type": "string"
+          },
+          "SkillType": {
+            "description": "Optional fixed ESkill value. Leave it out: RuneSchema keeps the cooked value when no other skill uses it, otherwise assigns a free one from 17. A pinned value another skill already uses refuses this skill.",
+            "maximum": 255,
+            "minimum": 1,
+            "type": "integer"
           },
           "XPSources": {
             "items": {
