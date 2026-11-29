@@ -537,7 +537,10 @@ const bool missing=std::any_of(Rows.begin(),Rows.end(),[](const auto& row){retur
 }
 inline void Render(){
     ModLicensePanel::Context();if(Tab==3&&ModLicensePanel::Selection.empty())Tab=0;
-    constexpr std::array sections{"RuneSchema mods","Server comparison","UE4SS mods"};HelpyMenu::Categories("mod-manager-sections",sections,Tab,ModLicensePanel::Selection.empty()?nullptr:"License");
+    // The comparison tab shows how many of the host's mods don't match yours.
+    static std::string comparison;const auto problems=ServerModVersions::Problems(ServerComparison.Counts);
+    comparison=problems?"Server comparison ("+std::to_string(problems)+")###Server comparison":"Server comparison";
+    const std::array<const char*,3> sections{"RuneSchema mods",comparison.c_str(),"UE4SS mods"};HelpyMenu::Categories("mod-manager-sections",sections,Tab,ModLicensePanel::Selection.empty()?nullptr:"License");
     if(HelpyMenu::BeginBody("mod-manager-body",Tab))RenderBody();HelpyMenu::EndBody();
 }
 }

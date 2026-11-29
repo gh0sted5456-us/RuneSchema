@@ -63,7 +63,7 @@ inline std::map<std::string,ImVec4> AuthoringButtons;
 inline std::map<std::string,ImVec4> WorkspaceTabs;
 inline std::map<std::string,ImVec4> MenuTabs;
 inline std::map<std::string,std::pair<ImGuiID,ImGuiID>> MenuFocus;
-inline ImVec4 WorldModsNotice{};
+inline ImVec4 WorldModsNotice{},WorldModsStatus{},WorldModsBanner{};
 inline ImVec4 DiagnosticToastBounds{},DiagnosticToastDetail{};
 inline std::map<std::string,ImVec4> Navigation;
 inline ImVec4 BugSubmit{};

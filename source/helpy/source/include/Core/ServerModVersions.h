@@ -11,7 +11,7 @@ enum class State {Match,Different,Missing,Disabled,Unknown,Ambiguous};
 enum class Tone {Neutral,Aligned,Differences};
 struct Result {State Status=State::Unknown;std::string Version;bool Excluded=false;};
 struct Summary {
-    bool Ready=false;size_t Matched=0,Different=0,Missing=0,Disabled=0,Ambiguous=0,Unversioned=0,ClientOnly=0;
+    bool Ready=false;size_t Matched=0,Different=0,Missing=0,Disabled=0,Ambiguous=0,Unversioned=0,ClientOnly=0,ClientOnlyEnabled=0;
     Tone Alignment()const{return !Ready?Tone::Neutral:Different||Missing||Disabled||Ambiguous?Tone::Differences:Matched?Tone::Aligned:Tone::Neutral;}
     bool operator==(const Summary&)const=default;
 };
@@ -45,9 +45,29 @@ inline Report Build(const nlohmann::json& server,const nlohmann::json& installed
         }report.Host.push_back(std::move(match));
     }
     if(ready)for(size_t i=0;i<installed.size();++i)if(installed[i].value("Present",false)&&!shared.contains(i))report.ClientOnly.push_back(i);
-    report.Counts.ClientOnly=report.ClientOnly.size();return report;
+    report.Counts.ClientOnly=report.ClientOnly.size();
+    for(const auto i:report.ClientOnly)if(installed[i].value("Enabled",false))++report.Counts.ClientOnlyEnabled;
+    return report;
 }
 inline std::vector<Result> Compare(const nlohmann::json& server,const nlohmann::json& installed,bool ready){return Build(server,installed,ready).Host;}
+// How much a host/client difference matters in play. A mod that differs, is missing or is disabled here can give the
+// two sides different content IDs: items turn into the wrong thing, or the game disconnects. Mods only this player
+// has enabled don't exist for the host, so their content may not show for others or may not work there.
+enum class Risk {None,ClientOnly,Mismatch};
+inline size_t Problems(const Summary& s){return s.Different+s.Missing+s.Disabled+s.Ambiguous;}
+inline Risk RiskOf(const Summary& s){return !s.Ready?Risk::None:Problems(s)?Risk::Mismatch:s.ClientOnlyEnabled?Risk::ClientOnly:Risk::None;}
+inline std::string Headline(const Summary& s){
+    if(!s.Ready)return "Comparing this world's mods with yours...";
+    std::string parts;const auto add=[&](size_t n,const std::string& what){if(!n)return;if(!parts.empty())parts+=", ";parts+=std::to_string(n)+" "+what;};
+    add(s.Different,"different version"+std::string(s.Different==1?"":"s"));add(s.Missing,"missing");add(s.Disabled,"disabled here");add(s.Ambiguous,s.Ambiguous==1?"installed twice":"installed twice");
+    if(!parts.empty())return "This world's mods don't match yours: "+parts+".";
+    if(s.ClientOnlyEnabled)return "You have "+std::to_string(s.ClientOnlyEnabled)+" enabled mod"+(s.ClientOnlyEnabled==1?"":"s")+" this world doesn't use.";
+    return s.Matched?"Your mods match this world ("+std::to_string(s.Matched)+").":"This world reports no versioned RuneSchema mods.";
+}
+inline const char* Consequence(Risk risk){
+    return risk==Risk::Mismatch?"Mismatched mods can give you and the host different item and content IDs: items may turn into the wrong thing, and the game may disconnect you. Match the host's mods and versions before playing."
+        :risk==Risk::ClientOnly?"Content from mods only you have may not show for other players, or may not work in this world.":"";
+}
 inline const char* Label(State state){switch(state){case State::Match:return "Match";case State::Different:return "Different";case State::Missing:return "Missing";case State::Disabled:return "Disabled";case State::Ambiguous:return "Copies";default:return "Unknown";}}
 inline std::string Text(const nlohmann::json& server,const nlohmann::json& installed,const Report& report){
     const auto& n=report.Counts;std::string text="RuneSchema client / host mod report\n";

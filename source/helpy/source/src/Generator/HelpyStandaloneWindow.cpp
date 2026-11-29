@@ -985,6 +985,7 @@ void CenterHomeLines(const char* text){
     HelpyImGuiTheme::DetailsTextUnformatted(text);
 }
 void RenderRuntimeBadge(const HelpyImGuiTheme::Theme& t,float logicalSize=HelpyBranding::RuntimeIconSize);
+void RenderWorldModsBanner(const HelpyImGuiTheme::Theme& t);
 ImVec2 RuntimeBadgeSize(const HelpyImGuiTheme::Theme& t,float logicalSize=HelpyBranding::RuntimeIconSize) {
     const float size=std::min(t.Y(logicalSize),t.X(logicalSize));
     return { (HelpyEnvironment::SharedStoreBadge()?size*1.8f+t.X(3):size)+(RuntimeConnectionPanel::Read().Host?t.X(16):0),size };
@@ -1022,6 +1023,7 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme){
     const float reveal=std::isfinite(HomeRevealStarted)?HelpySplash::Smooth(static_cast<float>((ImGui::GetTime()-HomeRevealStarted)/HelpySplash::RevealSeconds)):1;
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*reveal);
     struct RevealStyle {~RevealStyle(){ImGui::PopStyleVar();}} revealStyle;
+    RenderWorldModsBanner(theme);
     std::vector<Page> homePages;for(const auto& destination:HomeDestinations)homePages.push_back(destination.Target);
     std::vector<size_t> enabled;
     for(auto page:NavigationOrder::Pages("home",homePages))for(size_t index=0;index<HomeDestinations.size();++index)
@@ -1225,6 +1227,51 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme){
         std::abs((homeBadge.x+homeBadge.z)*.5f-PreviewHomeCenter)<1&&homeBadge.w+theme.Y(6)<=PreviewHomeLinks[0].y&&HelpyPreviewHooks::RuntimeBadgeDraws==1;
 #endif
 }
+// World mods: while you're in a world whose host sent its RuneSchema mod list, Helpy keeps comparing it with yours.
+// Runs once a second from the frame loop, so the status and banner don't depend on opening the Mods page.
+void PollWorldMods(){
+    static std::chrono::steady_clock::time_point next{};const auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::seconds(1);
+    try{ModsPanel::UpdateServerComparison();}catch(...){}
+}
+bool InModdedWorld(){return ModsPanel::ServerSnapshot.contains("ServerMods")&&ModsPanel::ServerSnapshot["ServerMods"].is_array();}
+void OpenWorldMods(){SplashEntered=true;CurrentPage=Page::Mods;ModsPanel::Tab=1;}
+ImVec4 WorldModsColor(ServerModVersions::Risk risk){return risk==ServerModVersions::Risk::Mismatch?HelpyImGuiTheme::Current.error:risk==ServerModVersions::Risk::ClientOnly?HelpyImGuiTheme::Current.warning:HelpyImGuiTheme::Current.success;}
+// A small pill right-aligned before `right` (the runtime badge); returns its width, or 0 outside a modded world.
+float RenderWorldModsStatus(const HelpyImGuiTheme::Theme& t,ImVec2 right){
+    if(!InModdedWorld())return 0;
+    const auto& counts=ModsPanel::ServerComparison.Counts;const auto risk=ServerModVersions::RiskOf(counts);
+    const auto label=!counts.Ready?std::string("World mods..."):risk==ServerModVersions::Risk::Mismatch?"World mods: "+std::to_string(ServerModVersions::Problems(counts))+" mismatched"
+        :risk==ServerModVersions::Risk::ClientOnly?std::string("World mods: extra on your side"):std::string("World mods match");
+    const auto size=ImGui::CalcTextSize(label.c_str());const ImVec2 pad{t.X(10),t.Y(4)};const ImVec2 box{size.x+pad.x*2+t.X(14),size.y+pad.y*2};
+    const ImVec2 a{right.x-box.x,right.y-box.y*.5f};ImGui::SetCursorScreenPos(a);
+    const bool clicked=ImGui::InvisibleButton("##world-mods-status",box);const bool hovered=ImGui::IsItemHovered();
+    auto color=counts.Ready?WorldModsColor(risk):t.textDisabled;auto fill=color;fill.w=hovered?.28f:.16f;
+    auto* draw=ImGui::GetWindowDrawList();draw->AddRectFilled(a,{a.x+box.x,a.y+box.y},ImGui::GetColorU32(fill),box.y*.5f);
+    draw->AddCircleFilled({a.x+pad.x+t.X(4),a.y+box.y*.5f},t.X(4),ImGui::GetColorU32(color));
+    draw->AddText({a.x+pad.x+t.X(14),a.y+pad.y},ImGui::GetColorU32(t.text),label.c_str());
+    if(hovered)HelpyImGuiTheme::Tooltip("%s\n%s\nClick to review this world's mods.",ServerModVersions::Headline(counts).c_str(),ServerModVersions::Consequence(risk));
+    if(clicked)OpenWorldMods();
+#if defined(HELPY_PREVIEW)
+    HelpyPreviewHooks::WorldModsStatus={a.x,a.y,a.x+box.x,a.y+box.y};
+#endif
+    return box.x;
+}
+// Home banner: shown while the host's mods and yours could give different content IDs.
+void RenderWorldModsBanner(const HelpyImGuiTheme::Theme& t){
+    if(!InModdedWorld())return;const auto& counts=ModsPanel::ServerComparison.Counts;const auto risk=ServerModVersions::RiskOf(counts);
+    if(risk==ServerModVersions::Risk::None)return;
+    const auto color=WorldModsColor(risk);auto fill=color;fill.w=.14f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,fill);ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{t.X(16),t.Y(12)});
+    const float width=std::min(ImGui::GetContentRegionAvail().x,t.X(860));ImGui::SetCursorPosX(ImGui::GetCursorPosX()+(ImGui::GetContentRegionAvail().x-width)*.5f);
+    if(ImGui::BeginChild("##world-mods-banner",{width,0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding)){
+        ImGui::PushStyleColor(ImGuiCol_Text,color);ImGui::TextWrapped("%s",ServerModVersions::Headline(counts).c_str());ImGui::PopStyleColor();
+        ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);ImGui::TextWrapped("%s",ServerModVersions::Consequence(risk));ImGui::PopStyleColor();
+        if(HelpyImGuiTheme::SoftButton("Review world mods"))OpenWorldMods();
+#if defined(HELPY_PREVIEW)
+        HelpyPreviewHooks::WorldModsBanner=HelpyPreviewHooks::LastRect();
+#endif
+    }ImGui::EndChild();ImGui::PopStyleVar();ImGui::PopStyleColor();ImGui::Spacing();
+}
 void RenderInformationBar(const HelpyImGuiTheme::Theme& t,bool runtimeBadge=true) {
     // Header badges are optional; Home keeps its status action above the social links.
     ImGui::BeginGroup();
@@ -1243,10 +1290,13 @@ void RenderInformationBar(const HelpyImGuiTheme::Theme& t,bool runtimeBadge=true
 #endif
     }
     ImGui::PopFont();
+    float worldWidth=0;
+    if(runtimeBadge)worldWidth=RenderWorldModsStatus(t,{start.x+std::max(0.0f,width-badge.x-t.X(8)),start.y+height*.5f});
     if(runtimeBadge){
         ImGui::SetCursorScreenPos({start.x+std::max(0.0f,width-badge.x),start.y+(height-badge.y)*.5f});
         RenderRuntimeBadge(t);
     }
+    (void)worldWidth;
     ImGui::SetCursorScreenPos({start.x,start.y+height});ImGui::Dummy({0,0});
     ImGui::EndGroup();
 #if defined(HELPY_PREVIEW)
@@ -2224,6 +2274,7 @@ void RenderSettingsPage(const HelpyImGuiTheme::Theme& t){
 void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     if(auto requested=HelpyPluginNavigation::TakePendingRoute();!requested.empty()){CurrentPage=Page::Home;CurrentPluginRoute=std::move(requested);}
     if(CurrentPage!=Page::Home)CurrentPluginRoute.clear();
+    PollWorldMods();
     const auto pluginTabs=HelpyPluginNavigation::Read();
     if(!CurrentPluginRoute.empty()&&std::none_of(pluginTabs.begin(),pluginTabs.end(),[](const auto& tab){return tab.Route==CurrentPluginRoute;}))CurrentPluginRoute.clear();
     if(CacheBuilderPanel::Requested){CacheBuilderPanel::Requested=false;if(CurrentPage!=Page::Tools)CacheReturnPage=CurrentPage;CurrentPage=Page::Tools;CurrentTool=HelpyNavigation::ToolSection::CacheBuilder;FocusAuthoringTools=true;}

@@ -3,6 +3,7 @@
 #include "Generator/HelpyControllerInput.h"
 #include "Core/HelpyPreviewHooks.h"
 #include <array>
+#include <cstring>
 #include <span>
 
 namespace PS::HelpyMenu {
@@ -36,8 +37,10 @@ template<class Labels>inline void Categories(const char* id,const Labels& labels
             if(selected==int(i))HelpyControllerInput::DefaultFocus(arriving);
             // Directional input stays in this category list; Confirm enters its content.
 #if defined(HELPY_PREVIEW)
-            HelpyPreviewHooks::MenuTabs[std::string(id)+"/"+label]=HelpyPreviewHooks::LastRect();
-            HelpyPreviewHooks::MenuFocus[std::string(id)+"/"+label]={ImGui::GetItemID(),ImGui::GetCurrentWindow()->ID};
+            // A label with a stable ID ("Text (3)###Text") is keyed by that ID.
+            const char* stable=std::strstr(label,"###");const std::string key=std::string(id)+"/"+(stable?stable+3:label);
+            HelpyPreviewHooks::MenuTabs[key]=HelpyPreviewHooks::LastRect();
+            HelpyPreviewHooks::MenuFocus[key]={ImGui::GetItemID(),ImGui::GetCurrentWindow()->ID};
 #endif
             ImGui::PopID();
         };

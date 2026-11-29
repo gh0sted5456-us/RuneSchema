@@ -150,6 +150,17 @@ int main(){
         host=json::array({{{"Id","siege"},{"ModId","siege"},{"Version","1"}}});local=json::array({{{"Name","one"},{"Present",true},{"Enabled",true},{"Metadata",{{"modId","siege"},{"version","1"}}}},{{"Name","two"},{"Present",true},{"Enabled",true},{"Metadata",{{"modId","siege"},{"version","1"}}}}});
         report=Build(host,local,true);assert(report.Counts.Ambiguous==1&&report.ClientOnly.empty()&&report.Counts.Alignment()==Tone::Differences);
         local[0]["Metadata"]["version"]="";local[1]["Metadata"]["version"]="";report=Build(host,local,true);assert(report.Counts.Unversioned==1&&report.Counts.Ambiguous==0&&report.Counts.Alignment()==Tone::Neutral&&report.Host[0].Status==VersionState::Ambiguous);
+        // World-mods risk: what Helpy's top bar and Home banner show.
+        {json h=json::array({{{"Id","siege"},{"ModId","siege"},{"Version","1"}}});
+         json l=json::array({{{"Name","siege"},{"Present",true},{"Enabled",true},{"Metadata",{{"modId","siege"},{"version","1"}}}}});
+         auto r=Build(h,l,true);assert(RiskOf(r.Counts)==Risk::None&&Headline(r.Counts).find("match this world")!=std::string::npos);
+         l.push_back({{"Name","extra"},{"Present",true},{"Enabled",true},{"Metadata",{{"modId","extra"},{"version","1"}}}});
+         r=Build(h,l,true);assert(RiskOf(r.Counts)==Risk::ClientOnly&&r.Counts.ClientOnlyEnabled==1&&Headline(r.Counts).find("1 enabled mod this world doesn't use")!=std::string::npos);
+         l[1]["Enabled"]=false;r=Build(h,l,true);assert(RiskOf(r.Counts)==Risk::None);
+         l[0]["Metadata"]["version"]="2";r=Build(h,l,true);
+         assert(RiskOf(r.Counts)==Risk::Mismatch&&Problems(r.Counts)==1&&Headline(r.Counts)=="This world's mods don't match yours: 1 different version.");
+         assert(std::string(Consequence(Risk::Mismatch)).find("disconnect")!=std::string::npos&&std::string(Consequence(Risk::None)).empty());
+         assert(RiskOf(Build(h,l,false).Counts)==Risk::None);}
     }
     {
         ImGui::CreateContext();PS::HelpyOverlayFrames::Page page;page.Left=20;page.Top=15;
