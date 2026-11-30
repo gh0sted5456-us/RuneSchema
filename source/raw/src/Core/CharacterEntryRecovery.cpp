@@ -50,6 +50,17 @@ bool ReportRefusalToRSSaves()noexcept{try{
     if(status==2)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY-FAILED] The game also refused this character with its weapons, ammo and quick slots unequipped. Something else in the save is the cause.\n"));
     return false;
 }catch(...){return false;}}
+// Save Bypass entered a refused character: everything after the failing section runs with defaults. RSSaves
+// keeps the document it supplied and merges the unaffected progress into the character's next save.
+void ReportBypassToRSSaves()noexcept{try{
+    auto* module=GetModuleHandleW(L"RSSaves.dll");
+    using Bypassed=int(*)();
+    const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
+    if(bypassed&&bypassed()==0)
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-RESTORE] Save Bypass entered a refused character. RSSaves will put its earlier progress (recipes, quests, journal, map, inventory) back into the next save; only the loadout keeps the defaults.\n"));
+    else
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] Save Bypass entered a refused character and RSSaves could not keep its earlier progress. Quit without saving and restore a backup if progress is missing.\n"));
+}catch(...){}}
 bool StandaloneBypassEnabledOrLoaded() {
     // enabled.txt starts after mods.txt, regardless of a mods.txt :0 entry.
     const auto mods=PS::HostServices::WorkingDirectory()/"Mods";
@@ -159,6 +170,7 @@ void CharacterEntryRecovery::AcceptPlayerState(SafetyHookContext& context) {
     if(!MayBypass())return;
     if(!MayBypassPlayerState()){ReportPlayerStateKept();return;}
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
+    ReportBypassToRSSaves();
     const auto token=PS::CharacterLoadAudit::Token();
     if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true);
     const bool first=token?PS::CharacterLoadAudit::Bypassed(PS::CharacterLoadAudit::Gate::PlayerState):!PlayerStateReported.exchange(true);

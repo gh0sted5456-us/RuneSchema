@@ -5,11 +5,11 @@
 set(RSSAVES_VERSION "1.3.2")
 
 add_library(RSSavesStore STATIC
-    src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp)
+    src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp src/BypassRestore.cpp)
 target_include_directories(RSSavesStore PUBLIC src)
 target_compile_features(RSSavesStore PUBLIC cxx_std_23)
 target_compile_definitions(RSSavesStore PUBLIC _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
-target_link_libraries(RSSavesStore PUBLIC winsqlite3)
+target_link_libraries(RSSavesStore PUBLIC winsqlite3 nlohmann_json::nlohmann_json)
 set_target_properties(RSSavesStore PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 
 if(TARGET UE4SS)
@@ -60,6 +60,8 @@ rssaves_test(rssaves-native-load tests/NativeLoadTest.cpp)
 add_test(NAME rssaves-native-load COMMAND rssaves-native-load "${RSSAVES_TEST_ROOT}/native-load-test")
 rssaves_test(rssaves-loadout-retry tests/LoadoutRetryTest.cpp)
 add_test(NAME rssaves-loadout-retry COMMAND rssaves-loadout-retry "${RSSAVES_TEST_ROOT}/loadout-retry-test")
+rssaves_test(rssaves-bypass-restore tests/BypassRestoreTest.cpp)
+add_test(NAME rssaves-bypass-restore COMMAND rssaves-bypass-restore "${RSSAVES_TEST_ROOT}/bypass-restore-test")
 rssaves_test(rssaves-skill-retention tests/SkillRetentionTest.cpp)
 add_test(NAME rssaves-skill-retention COMMAND rssaves-skill-retention "${RSSAVES_TEST_ROOT}/skill-retention-test")
 rssaves_test(rssaves-save-store tests/StoreTest.cpp)

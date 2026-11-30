@@ -866,7 +866,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         # RSSaves (source/rssaves): the J4SSaves 1.3.2 test suite plus RSSaves' settings.ini test. The three Lua tests run on
         # rssaves-lua, which has no test of its own.
         $rssavesTests = @(
-            'rssaves-native-load','rssaves-loadout-retry','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
+            'rssaves-native-load','rssaves-loadout-retry','rssaves-bypass-restore','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
             'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-portable-save','rssaves-embedded-receipt',
             'rssaves-save-receipt','rssaves-runeschema-settings','rssaves-keep-skills','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
         )

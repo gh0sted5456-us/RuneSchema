@@ -1,5 +1,6 @@
 #include "NativeLoadHook.h"
 #include "LoadoutRetry.h"
+#include "BypassRestore.h"
 #include "NativeLoad.h"
 #include "NativeSaveJson.h"
 #include "SkillRetention.h"
@@ -190,7 +191,11 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
     } catch (const std::exception& e) {
         if (log) log(std::string("Loadout retry skipped; the loadout is unchanged: ") + e.what());
     }
-    if (!character.empty()) saves::native::NoteSupplied(character, unequipped);
+    if (!character.empty()) {
+        saves::native::NoteSupplied(character, unequipped);
+        // Kept in memory only; written to disk if RuneSchema reports that Save Bypass entered this load.
+        saves::native::NoteSuppliedDocument(character, document);
+    }
 
     if (!result.replaced && !skills && !unequipped) {
         if (failure) throw std::runtime_error(*failure);

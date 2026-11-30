@@ -20,6 +20,7 @@
 #include "RuneSchemaSettings.h"
 #include "SkillRetention.h"
 #include "LoadoutRetry.h"
+#include "BypassRestore.h"
 
 // The save code reads its options from RuneSchema settings.ini [rssaves] (PortableExport.h).
 saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
@@ -701,6 +702,18 @@ extern "C" __declspec(dllexport) int RSSavesPlayerStateRefusedV1() {
             case saves::native::Refusal::RetryFailed: return J4S_CONFLICT;
             default: return J4S_MISSING;
         }
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+// RuneSchema calls this when Save Bypass entered the character RSSaves last supplied although the game
+// refused it. RSSaves keeps that supplied document and merges its unaffected progress into the
+// character's next save (BypassRestore.h). Returns J4S_OK when recorded, J4S_MISSING when RSSaves
+// supplied no load in this process.
+extern "C" __declspec(dllexport) int RSSavesPlayerStateBypassedV1() {
+    try {
+        return saves::native::NoteBypassed(DatabasePath(true)).empty() ? J4S_MISSING : J4S_OK;
     } catch (...) {
         return J4S_STORAGE_ERROR;
     }

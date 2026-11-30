@@ -1,4 +1,5 @@
 #include "Store.h"
+#include "BypassRestore.h"
 #include "NativeLoadHook.h"
 #include "NativeLoad.h"
 #include "NativeSaveFile.h"
@@ -208,8 +209,28 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             _wcsicmp(staged.parent_path().c_str(), target.parent_path().c_str()) != 0) return true;
         const auto raw = ReadSlot(OpenSlot(staged));
         if (!pending.precommitted.empty() && pending.precommitted == raw) return true;
-        const auto current = Inspect(raw);
-        auto draft = Merge(raw, current, pending.previous);
+        // After Save Bypass entered this character, bring back its unaffected progress first (BypassRestore.h).
+        std::string source = raw, bypassGuid;
+        try {
+            const auto who = Inspect(raw).guid;
+            if (const auto before = saves::native::PendingBypass(databasePath, who)) {
+                auto merge = saves::native::RestoreAfterBypass(raw, *before);
+                std::string what;
+                for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
+                if (!merge.restored.empty()) {
+                    source = std::move(merge.document);
+                    LoadLog("Save Bypass restore: brought back " + what + " from before the bypassed load; the loadout stays as saved");
+                } else {
+                    LoadLog("Save Bypass restore: nothing was missing from this save");
+                }
+                bypassGuid = who;
+            }
+        } catch (const std::exception& e) {
+            source = raw;
+            LoadLog(std::string("Save Bypass restore skipped; the save is written as the game made it: ") + e.what());
+        }
+        const auto current = Inspect(source);
+        auto draft = Merge(source, current, pending.previous);
         if (draft != raw) {
             PreserveNative(raw, current);
             if (ReadSlot(OpenSlot(staged)) != raw) return false;
@@ -231,6 +252,7 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             }
         }
         pending.precommitted = std::move(draft);
+        if (!bypassGuid.empty()) try { saves::native::ClearBypass(databasePath, bypassGuid); } catch (...) {}
     } catch (const std::exception& e) {
         if (!matchedPrimary) return true;
         LoadLog(std::string("Native character save held; existing slot retained: ")+e.what());

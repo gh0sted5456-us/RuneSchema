@@ -1,4 +1,5 @@
 #include "GamePassCarry.h"
+#include "BypassRestore.h"
 #include "NativeLoadHook.h"
 #include "NativeSaveJson.h"
 #include "PortableExport.h"
@@ -148,7 +149,7 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
     // can never confirm a J4SSaves save. An unknown GUID stops receipts until restart.
     bool characterSave = false;
     bool primaryOwned = false, primaryFailed = false;
-    std::string characterGuid;
+    std::string characterGuid, bypassRestored;
     try {
         if (data && count >= 512 && data[0] == '{') {
             const std::string_view input(reinterpret_cast<const char*>(data), count);
@@ -178,11 +179,33 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                 }
                 if (!owned && Selected(character.guid)) {
                     std::string draft;
+                    // After Save Bypass entered this character, bring back its unaffected progress first, so
+                    // the journal and the Xbox slot both get the restored document.
+                    std::string restored;
+                    try {
+                        if (const auto before = PendingBypass(modDatabase, character.guid)) {
+                            auto merge = RestoreAfterBypass(input, *before);
+                            std::string what;
+                            for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
+                            if (!merge.restored.empty()) {
+                                restored = std::move(merge.document);
+                                bypassRestored = character.guid;
+                                Log("Save Bypass restore: brought back " + what + " from before the bypassed load; the loadout stays as saved");
+                            } else {
+                                bypassRestored = character.guid;
+                                Log("Save Bypass restore: nothing was missing from this save");
+                            }
+                        }
+                    } catch (const std::exception& e) {
+                        Log(std::string("Save Bypass restore skipped; the save is written as the game made it: ") + e.what());
+                    }
+                    const std::string_view source = restored.empty() ? input : std::string_view(restored);
                     {
                         std::lock_guard lock(journalMutex);
                         const bool companion = ReadPortableSettings().companionSections;
-                        draft = CarryGamePassSection(journal.c_str(), input, modDatabase.c_str(), companion);
+                        draft = CarryGamePassSection(journal.c_str(), source, modDatabase.c_str(), companion);
                     }
+                    if (draft.empty() && !restored.empty()) draft = std::move(restored);
                     if (!draft.empty()) {
                         generation = character.generation;
                         // Receipt bookkeeping never changes what is saved: on failure, no receipt.
@@ -229,6 +252,7 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
     }
     if (!owned) {
         const auto result = originalWrite(api, update, name, data, count);
+        if (!bypassRestored.empty() && SUCCEEDED(result)) try { ClearBypass(modDatabase, bypassRestored); } catch (...) {}
         observe(false, result);
         if (characterSave) Trace("write-passthrough", update, nullptr, result, characterGuid.empty() ? "guid=?" : "guid=" + characterGuid);
         return result;
@@ -236,6 +260,8 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
     const auto result = originalWrite(api, update, name,
         reinterpret_cast<const uint8_t*>(owned->data()), owned->size());
     const bool stagedReceipt = !transferWrite && SUCCEEDED(result) && !stagedGuid.empty();
+    // The bypass record goes once the Xbox accepted the restored save; a declined write keeps it for the next save.
+    if (!bypassRestored.empty() && SUCCEEDED(result)) try { ClearBypass(modDatabase, bypassRestored); } catch (...) {}
     observe(!transferWrite, result);
     if (characterSave)
         Trace(stagedReceipt ? "write-staged" : "write-observed", update, nullptr, result,
