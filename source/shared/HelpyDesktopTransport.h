@@ -51,13 +51,17 @@ inline bool Enabled(const std::filesystem::path& root){
 inline Json Parse(const std::string& text){
     size_t events=0;return Json::parse(text,[&](int depth,Json::parse_event_t,const Json&){if(depth>64||++events>1024*1024)throw std::runtime_error("Desktop message structure limit");return true;});
 }
+// A game hitch (loading, saving, a long frame) must not read as a disconnect: that drops queued replies
+// and leaves Helpy requests waiting for their 15-second timeout.
+inline constexpr DWORD PipeWaitMs=5000;
+inline constexpr size_t MaxQueuedEvents=1024;
 inline bool Transfer(HANDLE pipe,void* bytes,uint32_t count,bool write,bool overlapped){
     auto* cursor=static_cast<char*>(bytes);
     while(count){DWORD done=0;OVERLAPPED operation{};operation.hEvent=overlapped?CreateEventW(nullptr,TRUE,FALSE,nullptr):nullptr;
         if(overlapped&&!operation.hEvent)return false;
         bool ok=(write?WriteFile(pipe,cursor,count,&done,overlapped?&operation:nullptr):ReadFile(pipe,cursor,count,&done,overlapped?&operation:nullptr))!=FALSE;
         if(!ok&&overlapped&&GetLastError()==ERROR_IO_PENDING){
-            if(WaitForSingleObject(operation.hEvent,750)!=WAIT_OBJECT_0){CancelIoEx(pipe,&operation);WaitForSingleObject(operation.hEvent,INFINITE);}
+            if(WaitForSingleObject(operation.hEvent,PipeWaitMs)!=WAIT_OBJECT_0){CancelIoEx(pipe,&operation);WaitForSingleObject(operation.hEvent,INFINITE);}
             ok=GetOverlappedResult(pipe,&operation,&done,FALSE)!=FALSE;
         }
         if(operation.hEvent)CloseHandle(operation.hEvent);
@@ -109,12 +113,12 @@ public:
     // Like Push, but reports whether Helpy.exe is attached and the event was queued.
     bool TryPush(const std::string& event){
         std::lock_guard lock(Mutex);if(!Connected||event.size()>MaxBody)return false;
-        if(Bytes+event.size()>MaxBody||Events.size()>=128){Events.clear();Bytes=0;Overflow=true;}
+        if(Bytes+event.size()>MaxBody||Events.size()>=MaxQueuedEvents){Events.clear();Bytes=0;Overflow=true;}
         Events.push_back(event);Bytes+=event.size();if(Updates)SetEvent(Updates);return true;
     }
     void Push(const std::string& event){
         std::lock_guard lock(Mutex);if(!Connected||event.size()>MaxBody)return;
-        if(Bytes+event.size()>MaxBody||Events.size()>=128){Events.clear();Bytes=0;Overflow=true;}
+        if(Bytes+event.size()>MaxBody||Events.size()>=MaxQueuedEvents){Events.clear();Bytes=0;Overflow=true;}
         Events.push_back(event);Bytes+=event.size();if(Updates)SetEvent(Updates);
     }
     void Stop(){

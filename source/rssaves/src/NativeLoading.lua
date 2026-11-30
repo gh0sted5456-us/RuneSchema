@@ -3,7 +3,7 @@ local variable = "dom.PersistenceStrictMode"
 local libraryPath = "/Script/Engine.Default__KismetSystemLibrary"
 local last
 local function report(message)
-    if message ~= last then print("[J4SSaves] Native loading: " .. message); last = message end
+    if message ~= last then print("[RSSaves] Native loading: " .. message); last = message end
 end
 local function text(value)
     return type(value) == "string" and value or value:ToString()

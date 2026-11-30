@@ -609,7 +609,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
 #ifdef J4S_STEAM_CLOUD_PREVIEW
     if (SaveLane() == j4s::SaveRuntime::Steam) StartSteamNativeLoad(DatabasePath(false));
 #endif
-    HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " (J4SSaves 1.3.2) is active on the " +
+    HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " is active on the " +
         (SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported") +
         " lane. Data: %LOCALAPPDATA%\\J4SSaves");
     return RS_PLUGIN_OK;

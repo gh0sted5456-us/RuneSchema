@@ -46,7 +46,7 @@ inline constexpr std::array RSSavesSettings{
     NamedSetting{"/rssaves/followSaveFolderLink","Allow a linked saves folder",
         "Use a folder junction to store exports on another drive. Used only with a shareable character JSON."},
     NamedSetting{"/rssaves/companionSections","Keep mod data in a companion save",
-        "Keep data written through the RSSaves (J4SSaves) API in a local companion save. Native inventory and progress stay in the character slot."},
+        "Keep data written through the RSSaves API in a local companion save. Native inventory and progress stay in the character slot."},
     NamedSetting{"/rssaves/skipNewCharacterIntro","Skip the opening cinematic on new characters",
         "New characters go straight into the world. Existing characters are unaffected, and nothing is written to the save."}};
 inline const NamedSetting* Named(const std::string& path){

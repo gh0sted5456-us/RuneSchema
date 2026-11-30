@@ -114,10 +114,10 @@ inline const fs::path& PortableModRoot() {
         Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                   reinterpret_cast<LPCWSTR>(&PortableModRoot), &module) != FALSE,
-                "cannot locate J4SSaves");
+                "cannot locate the RSSaves data folder");
         wchar_t path[32768]{};
         const auto count = GetModuleFileNameW(module, path, _countof(path));
-        Require(count && count < _countof(path), "cannot locate J4SSaves");
+        Require(count && count < _countof(path), "cannot locate the RSSaves data folder");
         return fs::path(path).parent_path().parent_path();
     }();
     return root;

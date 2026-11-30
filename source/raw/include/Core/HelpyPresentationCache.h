@@ -31,7 +31,7 @@ inline Json Data(const fs::path& folder,const Json& entry){
         throw std::runtime_error("[RS-CACHE-002] Invalid cached artwork relationship.");return result;
 }
 struct Group {std::string Owner,Fingerprint,Locale,InstalledOwner;uint64_t PublishedVersion=0;Json Records=Json::array(),Icons=Json::object();};
-struct Result {size_t Records=0,Images=0,Unchanged=0;std::set<std::string> ChangedIcons;};
+struct Result {size_t Records=0,Images=0,Unchanged=0,SkippedIcons=0;std::set<std::string> ChangedIcons;};
 using Check=std::function<void()>;
 using Pixels=std::function<std::vector<char>(const std::string&)>;
 inline Result Commit(const fs::path& icons,const std::vector<Group>& groups,uint64_t budget,const Pixels& pixels,const Check& check={}){
@@ -40,7 +40,7 @@ inline Result Commit(const fs::path& icons,const std::vector<Group>& groups,uint
     struct Lock{HANDLE Handle;~Lock(){if(Handle!=INVALID_HANDLE_VALUE)CloseHandle(Handle);}}lock{CreateFileW(lockFile.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
     if(lock.Handle==INVALID_HANDLE_VALUE)throw std::runtime_error("[RS-CACHE-009] Another cache import is in progress; retry shortly.");
     auto before=Index(folder),index=before;
-    std::map<std::string,Json> documents;Result result;std::set<std::string> previousData,previousPixels;
+    std::map<std::string,Json> documents;Result result;std::set<std::string> previousData,previousPixels,committed;
     for(const auto& [id,entry]:before["Sources"].items())try{auto data=Data(folder,entry);previousData.insert(entry.at("SHA256"));for(const auto& [path,pixel]:data["Icons"].items())previousPixels.insert(pixel.at("SHA256"));documents[id]=std::move(data);}catch(...){}
     for(const auto& group:groups){
         if(check)check();if(!ContentSource::Valid(group.Owner)||!CacheBundleIO::Digest(group.Fingerprint)||group.Locale.empty()||group.Locale.size()>64)throw std::runtime_error("[RS-CACHE-002] Invalid cache source identity.");
@@ -71,18 +71,35 @@ inline Result Commit(const fs::path& icons,const std::vector<Group>& groups,uint
             auto aliases=old.value("Aliases",Json::array());if(std::find(aliases.begin(),aliases.end(),group.Owner)==aliases.end())aliases.push_back(group.Owner);if(!group.InstalledOwner.empty()){if(!ContentSource::Valid(group.InstalledOwner)||!group.InstalledOwner.starts_with("mods/"))throw std::runtime_error("[RS-CACHE-002] Invalid installed cache owner.");if(std::find(aliases.begin(),aliases.end(),group.InstalledOwner)==aliases.end())aliases.push_back(group.InstalledOwner);}if(aliases.size()>32)throw std::runtime_error("[RS-CACHE-005] Too many cache source aliases.");
             const bool changed=!known||old.value("SHA256",std::string{})!=digest||!same;
             index["Sources"][id]={{"Owner",owner},{"Aliases",aliases},{"Locale",group.Locale},{"Fingerprint",group.Fingerprint},{"Revision",old.value("Revision",uint64_t{})+(changed?1:0)},
-                {"PublishedVersion",std::max(group.PublishedVersion,old.value("PublishedVersion",uint64_t{}))},{"SHA256",digest},{"History",history}};documents[id]=std::move(data);
+                {"PublishedVersion",std::max(group.PublishedVersion,old.value("PublishedVersion",uint64_t{}))},{"SHA256",digest},{"History",history}};documents[id]=std::move(data);committed.insert(id);
             if(changed&&!result.Records)result.Records=1;
         }
     }
     if(index["Sources"].size()>MaxSources)throw std::runtime_error("[RS-CACHE-005] Too many cached sources.");
     uint64_t total=0;size_t count=0,metadata=0;std::map<std::string,uint64_t> activePixels;std::set<std::string> activeData;
-    for(const auto& [id,entry]:index["Sources"].items()){
-        if(!documents.contains(id))continue;const auto& data=documents.at(id);count+=data["Records"].size();metadata+=data.dump().size();activeData.insert(entry.at("SHA256"));
-        for(const auto& [icon,pixel]:data["Icons"].items())activePixels[pixel.at("SHA256").get<std::string>()]=pixel.at("Bytes").get<uint64_t>();
+    const auto measure=[&]{
+        total=0;count=0;metadata=0;activePixels.clear();activeData.clear();
+        for(const auto& [id,entry]:index["Sources"].items()){
+            if(!documents.contains(id))continue;const auto& data=documents.at(id);count+=data["Records"].size();metadata+=data.dump().size();activeData.insert(entry.at("SHA256"));
+            for(const auto& [icon,pixel]:data["Icons"].items())activePixels[pixel.at("SHA256").get<std::string>()]=pixel.at("Bytes").get<uint64_t>();
+        }
+        for(const auto& [digest,bytes]:activePixels)total+=bytes;
+    };
+    measure();
+    // Pictures are optional, item records are not: over the picture budget, this commit keeps every record and
+    // the pictures already cached, and leaves out only the new pictures. Search and names keep working.
+    if(total>budget){
+        for(const auto& id:committed){
+            auto& icons=documents.at(id)["Icons"];
+            for(auto it=icons.begin();it!=icons.end();){
+                if(previousPixels.contains(it->at("SHA256").get<std::string>())){++it;continue;}
+                result.ChangedIcons.erase(it.key());++result.SkippedIcons;it=icons.erase(it);
+            }
+            const auto text=documents.at(id).dump();index["Sources"][id]["SHA256"]=CacheBundleIO::Hash(text);
+        }
+        measure();
     }
-    for(const auto& [digest,bytes]:activePixels)total+=bytes;
-    if(total>budget||activePixels.size()>MaxImages||count>CacheBundle::MaxRecords||metadata>CacheBundle::MaxMetadata)throw std::runtime_error("[RS-CACHE-005] Presentation cache exceeds its configured budget.");
+    if(activePixels.size()>MaxImages||count>CacheBundle::MaxRecords||metadata>CacheBundle::MaxMetadata)throw std::runtime_error("[RS-CACHE-005] Presentation cache exceeds its record or metadata limit.");
     for(const auto& group:groups)for(const auto& [icon,pixel]:group.Icons.items()){
         if(check)check();const auto digest=pixel.at("SHA256").get<std::string>();if(!activePixels.contains(digest))continue;
         const auto file=folder/"pixels"/(digest+".rsicon");bool valid=false;try{const auto data=CacheBundleIO::Read(file,16+256*256*4);valid=data.size()==pixel.at("Bytes").get<uint64_t>()&&CacheBundleIO::Hash(data)==digest;}catch(...){}

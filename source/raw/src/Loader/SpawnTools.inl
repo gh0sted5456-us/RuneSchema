@@ -745,7 +745,9 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
     // loader can miss the initial world callback; never strand accepted reads
     // behind m_readyWorld, a local player or GPU readiness. Mutations below
     // retain their independent world, player and authority checks.
-    if(work.MayStart()&&!PS::SpawnToolRequests::Waiting.load()) {
+    // Catalogue reads are read-only: they run even while a mutation waits for its result (a server-forwarded
+    // spawn can wait several seconds), so Helpy searches are never starved past their deadline.
+    if(work.MayStart()) {
         if(PS::HelpyQueryService::HasPending()) {
             // Up to 4 queued reads per tick while they stay under 2 ms together, so a page that needs several
             // windows (or a search plus a refresh) isn't held to one window per frame.
@@ -753,7 +755,8 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             for(int served=0;served<4&&PS::HelpyQueryService::HasPending()&&(served==0||std::chrono::steady_clock::now()-began<std::chrono::milliseconds(2));++served){
                 work.Started();PS::SlowWork::Measure("helpy.catalog.query",[&]{PS::HelpyQueryService::PumpOne(false,runCatalogWindow);});
             }
-        }else if(g_quickCatalogIndex.active)PS::SlowWork::Measure("helpy.catalog.index",[&]{g_quickCatalogIndex.Tick(work);});
+        }else if(PS::SpawnToolRequests::Waiting.load()){}
+        else if(g_quickCatalogIndex.active)PS::SlowWork::Measure("helpy.catalog.index",[&]{g_quickCatalogIndex.Tick(work);});
         else if(PS::HelpyActivity::BackgroundAllowed(PS::AssetSearch::HasPendingLearnedItems())){
             work.Started();PS::SlowWork::Measure("helpy.catalog.passive",[]{PS::AssetSearch::PumpItemCatalog(PS::HelpyActivity::BackgroundAllowed());});
         }

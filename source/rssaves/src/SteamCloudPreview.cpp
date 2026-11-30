@@ -161,7 +161,7 @@ std::string Merge(std::string_view bytes, const Document& current, const Documen
     }
     if (section.empty()) section = current.section;
     if (section.empty()) section = R"({"format":1,"mods":{}})";
-    Require(current.section.empty() || current.section == section, "conflicting J4SSaves sections");
+    Require(current.section.empty() || current.section == section, "conflicting RSSaves sections");
     const auto mode = ReadPortableSettings().companionSections ? saves::SectionSync::Companion : saves::SectionSync::Embed;
     Require(saves::SyncSections(databasePath.c_str(), current.guid, section, mode) == saves::Status::Ok,
             "cannot merge Steam mod sections");
@@ -400,7 +400,7 @@ void StartSteamNativeLoad(std::string database) {
                                                     ReadPortableSettings().companionSections,{},
                                                     [](const std::string& message) { LoadLog(message); });
             if (action==j4s::PrimaryLoad::Recovered)
-                LoadLog("Complete J4SSaves primary character supplied; native validation and world entry are still pending");
+                LoadLog("Complete RSSaves primary character supplied; native validation and world entry are still pending");
         } catch (const std::exception& e) { LoadLog(e.what()); }
     },[](UnrealScriptFunctionCallableContext& context,void*) {
         j4s::RestorePrimaryLoad(context.TheStack.Locals());

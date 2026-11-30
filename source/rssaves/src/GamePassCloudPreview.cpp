@@ -431,7 +431,7 @@ bool RegisterLoad() {
                                                        ReadPortableSettings().companionSections, allowedGuid,
                                                        [](const std::string& message) { Log(message); });
             if (primary == j4s::PrimaryLoad::Recovered)
-                Log("Complete J4SSaves primary character supplied; native validation and world entry are still pending");
+                Log("Complete RSSaves primary character supplied; native validation and world entry are still pending");
             if (!success->GetPropertyValueInContainer(frame)) return;
             const auto name = importPending && slot
                 ? ReadSlotDisplay(display, slot->ContainerPtrToValuePtr<void>(frame)) : std::wstring{};
@@ -714,7 +714,7 @@ std::string GamePassSaveResult(std::string_view controllerPath, bool success) {
         if (!staged) {
             if (uncertain) Log("Game Pass save receipts are off until restart: save results could not be matched to one committed save");
             else if (!observing) return "no receipt: Xbox commits are not observed";
-            else if (success) Log("Game Pass save result was not for a closed J4SSaves update of its character; no receipt");
+            else if (success) Log("Game Pass save result was not for a closed RSSaves update of its character; no receipt");
             return uncertain ? "no receipt: receipts off until restart" : "no receipt";
         }
         Require(staged->guid == guid, "Game Pass save result names a different character");
