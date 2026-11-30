@@ -19,7 +19,7 @@
       "description": "Conventional root only. Exact child assets in this owner's Registry/Shards folder. Runtime also verifies owner, identical package/object name, ASCII name bounds, case-insensitive duplicates and aggregate budgets.",
       "type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
       "items": {"type": "string", "maxLength": 1024,
-        "pattern": "^/Game/Mods/([A-Za-z0-9_]{1,64})/Registry/Shards/(RSREG_\\1_[A-Za-z0-9_]+)\\.\\2$"}
+        "pattern": "^/Game/Mods/([A-Za-z0-9_]{1,64})/Registry/Shards/([A-Za-z0-9_]{1,128})\\.\\2$"}
     },
     "RegistryShard": {"description": "Child-only marker. Shards cannot be independently enrolled or include other shards.", "const": true},
     "NativeRegistries": {"$ref": "registry.schema.json#/properties/NativeRegistries"},
@@ -28,6 +28,7 @@
       "additionalProperties": false,
       "properties": {
         "Buildings": {"$ref": "registry.schema.json#/properties/LoaderDefinitions/properties/Buildings"},
+        "DataTables": {"$ref": "registry.schema.json#/properties/LoaderDefinitions/properties/DataTables"},
         "Recipes": {"$ref": "#/definitions/recipeLoaderMap"},
         "Journals": {"$ref": "#/definitions/loaderMap"},
         "Lore": {"$ref": "#/definitions/loaderMap"}
@@ -52,7 +53,7 @@
     },
     "loaderMap": {
       "type": "object", "maxProperties": 4096,
-      "propertyNames": {"allOf": [{"$ref": "#/definitions/path"}, {"pattern": "\\.[^/]+$"}]},
+      "propertyNames": {"allOf": [{"$ref": "#/definitions/path"}, {"pattern": "\\.[^/]*[^/.]$"}]},
       "additionalProperties": {
         "type": "object",
         "properties": {"Unlock": {"type": "boolean", "default": false}},

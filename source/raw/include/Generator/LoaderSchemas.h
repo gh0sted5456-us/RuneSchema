@@ -827,114 +827,152 @@ inline nlohmann::json LoaderSchemas() {
         {"description","Gameplay-effect definitions alias verified cooked Blueprint classes under virtual IDs. They do not clone or patch class defaults."},
         {"x-runeschema-definition-id","ModName:Category/Id"},
         {"x-runeschema-reference-forms",{"ModName:Category/Id","/Game/.../Effect.Effect_C"}}};
+    // Registry path checks: AssetPath/ValidAssetPath (any non-Script/Engine mount, no "..") and exact cooked object paths.
+    const json registryAssetPath={{"type","string"},{"minLength",1},{"maxLength",1024},
+        {"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\r\n\t]*$)"},{"not",{{"pattern",R"(\.\.)"}}}};
+    const json registryClassPath={{"type","string"},{"minLength",1},{"maxLength",1024},
+        {"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\r\n\t]*_C$)"},{"not",{{"pattern",R"(\.\.)"}}}};
+    const json exactObjectPath={{"type","string"},{"maxLength",1024},
+        {"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\[\]-~]*/)*[!-\-0-9;-\[\]-~]*\.[!-\-0-9;-\[\]-~]+$)"},{"not",{{"pattern",R"(\.\.)"}}}};
+    const json exactClassPath={{"type","string"},{"maxLength",1024},
+        {"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\[\]-~]*/)*[!-\-0-9;-\[\]-~]*\.[!-\-0-9;-\[\]-~]*_C$)"},{"not",{{"pattern",R"(\.\.)"}}}};
     json registryPresentation={{"type","object"},{"additionalProperties",false}};
     registryPresentation["required"]={"Phase","Class","Classification"};
     registryPresentation["properties"]={
         {"Phase",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"maxLength",96}}},
-        {"Class",{{"type","string"},{"pattern","^/(?:Game|DowdunReach|FutureMajorVersion)/"}}},
+        {"Class",registryAssetPath},
         {"Classification",{{"enum",{"PureVFX","CosmeticWrapper","NativeReplicated","Unsupported"}}}},
         {"Socket",{{"type","string"},{"maxLength",128}}},
-        {"Parameters",{{"type","object"},{"maxProperties",32}}}
+        {"Parameters",{{"type","object"},{"description","Serialized size must stay within 4096 bytes."}}}
     };
     json registryEntry={{"type","object"},{"additionalProperties",false}};
     registryEntry["required"]={"Id","Kind"};
     json registryAuthority={{"type","object"},{"additionalProperties",false},
         {"required",{"Action","GraphClass"}},
         {"properties",{{"Action",{{"enum",{"SpawnFollower","ExecuteGraph","ConsumedItemAuthority"}}}},
-            {"GraphClass",{{"type","string"},{"pattern","^/[A-Za-z0-9_.-]+/.+_C$"}}},
-            {"Function",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"default","Trigger"}}},
-            {"DataAsset",{{"type","string"},{"maxLength",1024},{"pattern","^/[A-Za-z0-9_.-]+/[^\\r\\n\\t]+$"}}},
-            {"Bindings",{{"type","object"},{"maxProperties",32},{"additionalProperties",{{"type","string"},{"pattern","^/(?:Game|DowdunReach|FutureMajorVersion)/"}}}}}}}};
+            {"GraphClass",registryClassPath},
+            {"Function",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"maxLength",96},{"default","Trigger"}}},
+            {"DataAsset",registryAssetPath},
+            {"Bindings",{{"type","object"},{"maxProperties",32},{"propertyNames",{{"minLength",1},{"maxLength",128}}},{"additionalProperties",registryAssetPath}}}}}};
     registryAuthority["properties"]["OwnerPresentation"]={{"type","object"},{"additionalProperties",false},{"required",{"Connection","Key"}},
         {"properties",{{"Connection",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"}}},
             {"Key",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"}}}}}};
     registryAuthority["allOf"]={{{"if",{{"required",{"OwnerPresentation"}}}},
         {"then",{{"required",{"DataAsset","Function"}},{"properties",{{"Action",{{"const","ConsumedItemAuthority"}}},{"Function",{{"const","OnConsumeSuccess"}}}}}}}}};
-    registryEntry["anyOf"]={json{{"required",{"Presentation"}}},json{{"required",{"Authority"}}},json{{"required",{"Relay"}}},json{{"required",{"Consumer"}}},json{{"required",{"Profile"}}},json{{"required",{"Appearance"}}}};
+    registryAuthority["allOf"].push_back({{"if",{{"properties",{{"Action",{{"const","SpawnFollower"}}}}}}},{"then",{{"required",{"DataAsset"}}}}});
+    registryAuthority["allOf"].push_back({{"if",{{"properties",{{"Action",{{"const","ConsumedItemAuthority"}}}}}}},
+        {"then",{{"required",{"DataAsset","Function"}},{"properties",{{"Function",{{"const","OnConsumeSuccess"}}},{"Bindings",{{"maxProperties",0}}}}}}}});
+    registryAuthority["allOf"].push_back({{"if",{{"properties",{{"Action",{{"const","ExecuteGraph"}}}}}}},
+        {"then",{{"required",{"Bindings"}},{"properties",{{"Bindings",{{"minProperties",1}}}}}}}});
+    registryEntry["anyOf"]={json{{"required",{"Presentation"}}},json{{"required",{"Authority"}}},json{{"required",{"Relay"}}},json{{"required",{"Consumer"}}},json{{"required",{"Profile"}}},json{{"required",{"Appearance"}}},json{{"required",{"ActorClass"}}}};
     registryEntry["properties"]={
         {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"maxLength",96}}},
-        {"Kind",{{"enum",{"SpellPresentation","PersistentEffect","WeatherPresentation","AudioPresentation","CosmeticWrapper","DataRelay","GameplayAuthority","LocalProfile","CharacterAppearance"}}}},
-        {"Spell",{{"type","string"},{"pattern","^/(?:Game|DowdunReach|FutureMajorVersion)/"}}},
-        {"Presentation",{{"type","array"},{"minItems",1},{"maxItems",64},{"items",registryPresentation}}},
+        {"Kind",{{"enum",{"SpellPresentation","UtilitySpellPresentation","SkillPresentation","GameplayEffectPresentation","EquipmentPresentation",
+            "PersistentEffect","WeatherPresentation","WorldPresentation","AudioPresentation","CosmeticWrapper","DataRelay","GameplayAuthority","LocalProfile","CharacterAppearance","MultiplayerActor"}}}},
+        {"Spell",registryAssetPath},
+        {"Presentation",{{"type","array"},{"maxItems",64},{"items",registryPresentation}}},
         {"Authority",registryAuthority},
         {"Consumer",{{"type","object"},{"additionalProperties",false},{"required",{"Connection","Class","AllowedKeys"}},
             {"properties",{{"Connection",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"}}},
-                {"Class",{{"type","string"},{"pattern","^/[A-Za-z0-9_.-]+/.+_C$"}}},
-                {"Function",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"default","OnRuneSchemaPresentation"}}},
-                {"AllowedKeys",{{"type","array"},{"minItems",1},{"maxItems",256},{"uniqueItems",true},{"items",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"}}}}},
+                {"Class",registryClassPath},
+                {"Function",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"maxLength",96},{"default","OnRuneSchemaPresentation"}}},
+                {"AllowedKeys",{{"type","array"},{"minItems",1},{"maxItems",256},{"items",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"}}},
+                    {"description","Duplicate keys are ignored."}}},
                 {"Audience",{{"enum",{"World","Owner"}},{"default","World"}}}}}}},
-        {"Metadata",{{"type","object"},{"maxProperties",32}}}
+        {"Metadata",{{"type","object"},{"description","Serialized size must stay within 4096 bytes."}}},
+        {"ActorClass",{{"type","string"},{"pattern","^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*$"},
+            {"anyOf",{json{{"pattern","^/Script/"}},json{{"pattern","_C$"}}}},
+            {"description","MultiplayerActor only: an exact Blueprint (_C) or native /Script/ actor class path."}}}
     };
     registryEntry["properties"]["Consumer"]["allOf"]={{{"if",{{"required",{"Audience"}},{"properties",{{"Audience",{{"const","Owner"}}}}}}},
         {"then",{{"required",{"Function"}}}}}};
     registryEntry["properties"]["Relay"]={{"type","object"},{"additionalProperties",false},{"required",{"Channel"}},
         {"properties",{{"Channel",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"}}},
             {"Version",{{"type","integer"},{"minimum",1},{"maximum",65535},{"default",1}}},
-            {"MaxBytes",{{"type","integer"},{"minimum",1},{"maximum",65536},{"default",65536}}},
-            {"ClientPublish",{{"type","boolean"},{"default",false}}},{"Broadcast",{{"type","boolean"},{"default",false}}},{"Snapshot",{{"type","boolean"},{"default",false}}}}}};
+            {"MaxBytes",{{"type","integer"},{"minimum",1},{"maximum",4194304},{"default",65536}}},
+            {"ClientPublish",{{"type","boolean"},{"default",false}}},{"Broadcast",{{"type","boolean"},{"default",false}}},{"Snapshot",{{"type","boolean"},{"default",false}}}}},
+        {"if",{{"required",{"Snapshot"}},{"properties",{{"Snapshot",{{"const",true}}}}}}},
+        {"then",{{"required",{"Broadcast"}},{"properties",{{"Broadcast",{{"const",true}}}}}}}};
     registryEntry["allOf"]={{{"if",{{"properties",{{"Kind",{{"const","DataRelay"}}}}}}},
         {"then",{{"required",{"Relay"}},{"maxProperties",3}}},{"else",{{"not",{{"required",{"Relay"}}}}}}}};
     registryEntry["properties"]["Profile"]={{"type","object"},{"additionalProperties",false},{"required",{"Class"}},
-        {"properties",{{"Class",{{"type","string"},{"maxLength",1024},{"pattern","^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/[^\\r\\n\\t\\\\]+_C$"},{"not",{{"pattern","\\.\\."}}}}}}}};
+        {"properties",{{"Class",{{"type","string"},{"maxLength",1024},{"pattern",R"(^/(?!Script/|Engine/)[^/\r\n\t\\\x00]+/[^\r\n\t\\\x00]*_C$)"},{"not",{{"pattern","\\.\\."}}}}}}}};
     registryEntry["allOf"].push_back({{"if",{{"properties",{{"Kind",{{"const","LocalProfile"}}}}}}},
         {"then",{{"required",{"Profile"}},{"maxProperties",3}}},{"else",{{"not",{{"required",{"Profile"}}}}}}});
     registryEntry["properties"]["Appearance"]={{"type","object"},{"additionalProperties",false},
-        {"properties",{{"MaxBytes",{{"type","integer"},{"minimum",2},{"maximum",4096},{"default",4096}}},
-            {"Class",registryEntry["properties"]["Profile"]["properties"]["Class"]},
+        {"properties",{{"MaxBytes",{{"type","integer"},{"minimum",2},{"maximum",16384},{"default",4096}}},
+            {"Class",{{"type","string"},{"minLength",5},{"maxLength",1024},{"pattern",R"(^/(?!Script/|Engine/)[^\x00-\x20\\]*_C$)"},{"not",{{"pattern",R"(\.\.)"}}}}},
             {"Function",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]+$"},{"maxLength",96},{"default","OnRuneSchemaCharacterAppearance"}}}}},
-        {"dependentRequired",{{"Function",{"Class"}}}}};
+        {"dependencies",{{"Function",{"Class"}}}}};
     registryEntry["allOf"].push_back({{"if",{{"properties",{{"Kind",{{"const","CharacterAppearance"}}}}}}},
         {"then",{{"required",{"Appearance"}},{"maxProperties",3}}},{"else",{{"not",{{"required",{"Appearance"}}}}}}});
+    registryEntry["allOf"].push_back({{"if",{{"properties",{{"Kind",{{"const","MultiplayerActor"}}}}}}},
+        {"then",{{"required",{"ActorClass"}},{"maxProperties",3}}},{"else",{{"not",{{"required",{"ActorClass"}}}}}}});
+    // Owner presentation: an Owner consumer needs Authority.OwnerPresentation, and the reverse (ConsumedOwnerPresentation.h).
+    registryEntry["allOf"].push_back({{"if",{{"required",{"Consumer"}},{"properties",{{"Consumer",{{"required",{"Audience"}},{"properties",{{"Audience",{{"const","Owner"}}}}}}}}}}},
+        {"then",{{"required",{"Authority"}},{"properties",{{"Authority",{{"required",{"OwnerPresentation"}}}}}}}}});
+    registryEntry["allOf"].push_back({{"if",{{"required",{"Authority"}},{"properties",{{"Authority",{{"required",{"OwnerPresentation"}}}}}}}},
+        {"then",{{"required",{"Consumer"}},{"properties",{{"Consumer",{{"required",{"Audience","Function"}},{"properties",{{"Audience",{{"const","Owner"}}}}}}}}}}}});
     result["registry"]={{"type","object"},{"additionalProperties",false},{"required",{"Entries"}},
         {"properties",{{"SchemaVersion",{{"description","Informational authoring version; supported fields are validated independently."}}},
             {"Entries",{{"type","array"},{"maxItems",256},{"items",registryEntry}}}}},
         {"description","Enabled loose schema mods and cooked declarations share native-registry enrollment and client/server declarations. Every asset still requires a correct live type and verified native identity; a declaration does not construct an asset or authorize cleanup."}};
     json nativeRegistries={{"type","object"},{"additionalProperties",false},{"properties",json::object()}};
-    const json nativePath={{"type","string"},{"minLength",1},{"maxLength",1024},{"pattern","^/[^\\r\\n\\t]+\\.[^/]+$"}};
+    const json nativePath=registryAssetPath;
     for(const auto& family:PS::NativeDataFamilies::Families)
-        nativeRegistries["properties"][family.Lane]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",{{"type","string"},{"maxLength",1024},{"pattern","^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"},{"not",{{"pattern","\\.\\."}}}}},
+        nativeRegistries["properties"][family.Lane]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",exactObjectPath},
             {"description","Exact existing cooked objects only. Startup identity enrollment does not synthesize assets, activate hooks or certify gameplay/save lifecycle."}};
-    nativeRegistries["properties"]["CacheAssets"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",nativePath},{"description","Original artwork references; not gameplay registry identities."}};
+    nativeRegistries["properties"]["CacheAssets"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},
+        {"items",{{"type","string"},{"maxLength",1024},{"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\x00-\x1f\x7f\\:]*/)?[^\x00-\x1f\x7f\\:/]*\.[^\x00-\x1f\x7f\\:/]+$)"},{"not",{{"pattern",R"(\.\.)"}}}}},
+        {"description","Original artwork references; not gameplay registry identities."}};
     const json schemaPath={{"type","object"},{"additionalProperties",false},{"required",{"Path","Source"}},{"properties",{{"Path",nativePath},{"Source",{{"const","Schema"}}}}}};
     for(const auto* lane:{"Items","Recipes","Quests","CombatSpells","UtilitySpells","EquipmentEffects","Journals","Lore","WearableMeshData","MeleeAttackClasses","RangedAttackClasses","WorldComponents"})
         nativeRegistries["properties"][lane]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",{{"anyOf",{nativePath,schemaPath}}}}};
     for(const auto* lane:{"MeleeAttackClasses","RangedAttackClasses","WorldComponents"})nativeRegistries["properties"][lane]["items"]=nativePath;
-    nativeRegistries["properties"]["WorldComponents"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",{{"type","string"},{"maxLength",1024},{"pattern","^/[^\\r\\n\\t]+\\.[^/]+_C$"}}},{"description","Mod-owned, nonreplicated cooked ActorComponent classes enrolled once per local gameplay GameState."}};
+    nativeRegistries["properties"]["WorldComponents"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",exactClassPath},{"description","Mod-owned, nonreplicated cooked ActorComponent classes enrolled once per local gameplay GameState."}};
     nativeRegistries["properties"]["ConsoleCommands"]={{"type","array"},{"maxItems",256},{"items",{
         {"type","object"},{"additionalProperties",false},{"required",{"Version","Id","Class"}},{"properties",{
             {"Version",{{"const",1}}},{"Id",{{"type","string"},{"minLength",1},{"maxLength",96},{"pattern","^[A-Za-z0-9_.-]+$"},{"not",{{"enum",{".",".."}}}}}},
-            {"Class",{{"type","string"},{"maxLength",1024},{"pattern","^/[^\\r\\n\\t]+\\.[^/]+_C$"}}}}}}},
+            {"Class",exactClassPath}}}}},
         {"description","Mod-owned host-only local console handlers on existing GameState components. Runtime validates unique IDs, class ownership and the four-pin local Blueprint signature."}};
     nativeRegistries["properties"]["LocalServices"]=nativeRegistries["properties"]["ConsoleCommands"];
     auto& localServices=nativeRegistries["properties"]["LocalServices"];
     localServices["items"]["properties"]["Templates"]={{"type","boolean"}};
-    localServices["items"]["properties"]["ComputeProviders"]={{"type","array"},{"maxItems",32},{"uniqueItems",true},{"items",{{"type","string"},{"maxLength",193},{"pattern","^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}}}};
+    localServices["items"]["properties"]["ComputeProviders"]={{"type","array"},{"maxItems",32},{"uniqueItems",true},{"items",{{"type","string"},{"maxLength",193},{"pattern","^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+        {"not",{{"pattern",R"((?:^|/)\.{1,2}(?:/|$))"}}}}}};
+    localServices["items"]["anyOf"]={json{{"required",{"Templates"}},{"properties",{{"Templates",{{"const",true}}}}}},
+        json{{"required",{"ComputeProviders"}},{"properties",{{"ComputeProviders",{{"minItems",1}}}}}}};
     localServices["description"]="Explicit local template and native compute services. Runtime binds owner, class, local PlayerController, exact typed pins and allowed owner-prefixed native providers.";
     result["registry"]["definitions"]["modOwnedCookedPaths"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},
-        {"items",{{"type","string"},{"maxLength",1024},{"pattern","^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"},{"not",{{"pattern","\\.\\."}}}}},
+        {"items",exactObjectPath},
         {"description","Runtime requires the owning /Owner/ or /Game/Mods/Owner/ namespace and rejects case-insensitive duplicates. Strings only; no Source:Schema or arbitrary property writes."}};
     nativeRegistries["properties"]["Skills"]={{"$ref","#/definitions/modOwnedCookedPaths"},{"description","Staged declaration only. Native enrollment remains blocked pending verified ESkill consumers and lifecycle."}};
     nativeRegistries["properties"]["SkillPerks"]={{"$ref","#/definitions/modOwnedCookedPaths"},{"description","Staged declaration only. Native enrollment remains blocked pending verified perk startup/cache and unlock lifecycle."}};
     nativeRegistries["properties"]["Enums"]={{"$ref","#/definitions/modOwnedCookedPaths"},{"description","Read-only verification of exact mod-owned cooked UserDefinedEnum symbol tables; never extends a native enum."}};
     result["registry"]["properties"]["NativeRegistries"]=nativeRegistries;
     result["registry"]["properties"]["LoaderDefinitions"]={{"type","object"},{"additionalProperties",false},{"properties",json::object()}};
-    result["registry"]["properties"]["LoaderDefinitions"]["properties"]["DataTables"]={{"type","object"},{"maxProperties",4096},
+    result["registry"]["properties"]["LoaderDefinitions"]["properties"]["DataTables"]={{"type","object"},{"maxProperties",4096},{"propertyNames",exactObjectPath},
         {"additionalProperties",{{"type","object"},{"required",json::array({"Target"})},{"additionalProperties",false},
-            {"properties",{{"Target",{{"type","string"},{"pattern","^/Game/.+\\.[^./]+$"},{"maxLength",1024}}}}}}},
+            {"properties",{{"Target",{{"type","string"},{"maxLength",1024},{"pattern",R"(^/Game/(?:[!-.0-9;-\[\]-~]*/)*[!-\-0-9;-\[\]-~]*\.[!-\-0-9;-\[\]-~]+$)"},{"not",{{"pattern",R"(\.\.)"}}}}}}}}},
         {"description","Append missing rows from each mod-owned cooked source DataTable key into its exact plain vanilla Target before loose JSON edits. Runtime verifies identical RowStruct, row limits and copies; existing target rows are preserved."}};
+    const json loaderDefinitionKey={{"maxLength",1024},{"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\r\n\t]*/)?[^\r\n\t/]*\.[^\r\n\t/]*[^\r\n\t/.]$)"},{"not",{{"pattern",R"(\.\.)"}}}};
     for(const auto* lane:{"Recipes","Journals","Lore"})result["registry"]["properties"]["LoaderDefinitions"]["properties"][lane]=
-        {{"type","object"},{"maxProperties",4096},{"additionalProperties",{{"type","object"}}}};
-    nativeRegistries["properties"]["Buildings"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",nativePath},
+        {{"type","object"},{"maxProperties",4096},{"propertyNames",loaderDefinitionKey},
+        {"additionalProperties",{{"type","object"},{"properties",{{"Unlock",{{"type","boolean"}}}}},
+            {"not",{{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Clone"}}},json{{"required",{"$Target"}}},
+                json{{"required",{"VendorID"}}},json{{"required",{"RuneSchemaVendors"}}},json{{"required",{"VanillaVendors"}}}}}}}}}};
+    nativeRegistries["properties"]["Buildings"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",exactObjectPath},
         {"description","Existing cooked BuildingPieceData only. Preserves native identity and gameplay; no schema clones or automatic unlock."}};
     result["registry"]["properties"]["NativeRegistries"]=nativeRegistries;
     const json cookedBuildingPlacement={{"type","object"},{"additionalProperties",false},{"required",{"Collection"}},
-        {"properties",{{"Collection",{{"type","string"},{"minLength",1},{"maxLength",256}}},
+        {"properties",{{"Collection",{{"type","string"},{"minLength",1},{"maxLength",256},{"pattern",R"(^[^\r\n\t\x00]*$)"}}},
             {"PageIndex",{{"type","integer"},{"minimum",0},{"maximum",2147483647}}}}}};
+    const json cookedBuildingIdentity={{"type","string"},{"minLength",1},{"maxLength",1024},{"pattern",R"(^[^\r\n\t\x00]*$)"}};
     result["registry"]["properties"]["LoaderDefinitions"]["properties"]["Buildings"]=
-        {{"type","object"},{"maxProperties",4096},{"propertyNames",nativePath},
+        {{"type","object"},{"maxProperties",4096},{"propertyNames",exactObjectPath},
         {"additionalProperties",{{"type","object"},{"additionalProperties",false},{"properties",{
-            {"PersistenceID",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
-            {"InternalName",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"PersistenceID",cookedBuildingIdentity},
+            {"InternalName",cookedBuildingIdentity},
             {"Unlock",{{"type","boolean"},{"default",false}}},
             {"AddTo",{{"anyOf",{cookedBuildingPlacement,{{"type","array"},{"minItems",1},{"maxItems",64},{"items",cookedBuildingPlacement}}}}}}
         }}}}};

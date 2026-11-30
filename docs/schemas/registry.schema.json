@@ -9,7 +9,7 @@
         "not": {
           "pattern": "\\.\\."
         },
-        "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+        "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
         "type": "string"
       },
       "maxItems": 4096,
@@ -88,6 +88,91 @@
                 "Appearance"
               ]
             }
+          },
+          {
+            "else": {
+              "not": {
+                "required": [
+                  "ActorClass"
+                ]
+              }
+            },
+            "if": {
+              "properties": {
+                "Kind": {
+                  "const": "MultiplayerActor"
+                }
+              }
+            },
+            "then": {
+              "maxProperties": 3,
+              "required": [
+                "ActorClass"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "Consumer": {
+                  "properties": {
+                    "Audience": {
+                      "const": "Owner"
+                    }
+                  },
+                  "required": [
+                    "Audience"
+                  ]
+                }
+              },
+              "required": [
+                "Consumer"
+              ]
+            },
+            "then": {
+              "properties": {
+                "Authority": {
+                  "required": [
+                    "OwnerPresentation"
+                  ]
+                }
+              },
+              "required": [
+                "Authority"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "Authority": {
+                  "required": [
+                    "OwnerPresentation"
+                  ]
+                }
+              },
+              "required": [
+                "Authority"
+              ]
+            },
+            "then": {
+              "properties": {
+                "Consumer": {
+                  "properties": {
+                    "Audience": {
+                      "const": "Owner"
+                    }
+                  },
+                  "required": [
+                    "Audience",
+                    "Function"
+                  ]
+                }
+              },
+              "required": [
+                "Consumer"
+              ]
+            }
           }
         ],
         "anyOf": [
@@ -120,12 +205,30 @@
             "required": [
               "Appearance"
             ]
+          },
+          {
+            "required": [
+              "ActorClass"
+            ]
           }
         ],
         "properties": {
+          "ActorClass": {
+            "anyOf": [
+              {
+                "pattern": "^/Script/"
+              },
+              {
+                "pattern": "_C$"
+              }
+            ],
+            "description": "MultiplayerActor only: an exact Blueprint (_C) or native /Script/ actor class path.",
+            "pattern": "^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*$",
+            "type": "string"
+          },
           "Appearance": {
             "additionalProperties": false,
-            "dependentRequired": {
+            "dependencies": {
               "Function": [
                 "Class"
               ]
@@ -133,10 +236,11 @@
             "properties": {
               "Class": {
                 "maxLength": 1024,
+                "minLength": 5,
                 "not": {
                   "pattern": "\\.\\."
                 },
-                "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/[^\\r\\n\\t\\\\]+_C$",
+                "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\\\]*_C$",
                 "type": "string"
               },
               "Function": {
@@ -147,7 +251,7 @@
               },
               "MaxBytes": {
                 "default": 4096,
-                "maximum": 4096,
+                "maximum": 16384,
                 "minimum": 2,
                 "type": "integer"
               }
@@ -177,6 +281,62 @@
                     "Function"
                   ]
                 }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "Action": {
+                      "const": "SpawnFollower"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "DataAsset"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "Action": {
+                      "const": "ConsumedItemAuthority"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "Bindings": {
+                      "maxProperties": 0
+                    },
+                    "Function": {
+                      "const": "OnConsumeSuccess"
+                    }
+                  },
+                  "required": [
+                    "DataAsset",
+                    "Function"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "Action": {
+                      "const": "ExecuteGraph"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "Bindings": {
+                      "minProperties": 1
+                    }
+                  },
+                  "required": [
+                    "Bindings"
+                  ]
+                }
               }
             ],
             "properties": {
@@ -189,24 +349,43 @@
               },
               "Bindings": {
                 "additionalProperties": {
-                  "pattern": "^/(?:Game|DowdunReach|FutureMajorVersion)/",
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "not": {
+                    "pattern": "\\.\\."
+                  },
+                  "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                   "type": "string"
                 },
                 "maxProperties": 32,
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
                 "type": "object"
               },
               "DataAsset": {
                 "maxLength": 1024,
-                "pattern": "^/[A-Za-z0-9_.-]+/[^\\r\\n\\t]+$",
+                "minLength": 1,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               "Function": {
                 "default": "Trigger",
+                "maxLength": 96,
                 "pattern": "^[A-Za-z0-9_.-]+$",
                 "type": "string"
               },
               "GraphClass": {
-                "pattern": "^/[A-Za-z0-9_.-]+/.+_C$",
+                "maxLength": 1024,
+                "minLength": 1,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*_C$",
                 "type": "string"
               },
               "OwnerPresentation": {
@@ -261,6 +440,7 @@
             ],
             "properties": {
               "AllowedKeys": {
+                "description": "Duplicate keys are ignored.",
                 "items": {
                   "maxLength": 96,
                   "minLength": 1,
@@ -269,8 +449,7 @@
                 },
                 "maxItems": 256,
                 "minItems": 1,
-                "type": "array",
-                "uniqueItems": true
+                "type": "array"
               },
               "Audience": {
                 "default": "World",
@@ -280,7 +459,12 @@
                 ]
               },
               "Class": {
-                "pattern": "^/[A-Za-z0-9_.-]+/.+_C$",
+                "maxLength": 1024,
+                "minLength": 1,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*_C$",
                 "type": "string"
               },
               "Connection": {
@@ -291,6 +475,7 @@
               },
               "Function": {
                 "default": "OnRuneSchemaPresentation",
+                "maxLength": 96,
                 "pattern": "^[A-Za-z0-9_.-]+$",
                 "type": "string"
               }
@@ -310,18 +495,24 @@
           "Kind": {
             "enum": [
               "SpellPresentation",
+              "UtilitySpellPresentation",
+              "SkillPresentation",
+              "GameplayEffectPresentation",
+              "EquipmentPresentation",
               "PersistentEffect",
               "WeatherPresentation",
+              "WorldPresentation",
               "AudioPresentation",
               "CosmeticWrapper",
               "DataRelay",
               "GameplayAuthority",
               "LocalProfile",
-              "CharacterAppearance"
+              "CharacterAppearance",
+              "MultiplayerActor"
             ]
           },
           "Metadata": {
-            "maxProperties": 32,
+            "description": "Serialized size must stay within 4096 bytes.",
             "type": "object"
           },
           "Presentation": {
@@ -329,7 +520,12 @@
               "additionalProperties": false,
               "properties": {
                 "Class": {
-                  "pattern": "^/(?:Game|DowdunReach|FutureMajorVersion)/",
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "not": {
+                    "pattern": "\\.\\."
+                  },
+                  "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                   "type": "string"
                 },
                 "Classification": {
@@ -341,7 +537,7 @@
                   ]
                 },
                 "Parameters": {
-                  "maxProperties": 32,
+                  "description": "Serialized size must stay within 4096 bytes.",
                   "type": "object"
                 },
                 "Phase": {
@@ -362,7 +558,6 @@
               "type": "object"
             },
             "maxItems": 64,
-            "minItems": 1,
             "type": "array"
           },
           "Profile": {
@@ -373,7 +568,7 @@
                 "not": {
                   "pattern": "\\.\\."
                 },
-                "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/[^\\r\\n\\t\\\\]+_C$",
+                "pattern": "^/(?!Script/|Engine/)[^/\\r\\n\\t\\\\\\x00]+/[^\\r\\n\\t\\\\\\x00]*_C$",
                 "type": "string"
               }
             },
@@ -384,6 +579,16 @@
           },
           "Relay": {
             "additionalProperties": false,
+            "if": {
+              "properties": {
+                "Snapshot": {
+                  "const": true
+                }
+              },
+              "required": [
+                "Snapshot"
+              ]
+            },
             "properties": {
               "Broadcast": {
                 "default": false,
@@ -401,7 +606,7 @@
               },
               "MaxBytes": {
                 "default": 65536,
-                "maximum": 65536,
+                "maximum": 4194304,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -419,10 +624,25 @@
             "required": [
               "Channel"
             ],
+            "then": {
+              "properties": {
+                "Broadcast": {
+                  "const": true
+                }
+              },
+              "required": [
+                "Broadcast"
+              ]
+            },
             "type": "object"
           },
           "Spell": {
-            "pattern": "^/(?:Game|DowdunReach|FutureMajorVersion)/",
+            "maxLength": 1024,
+            "minLength": 1,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
             "type": "string"
           }
         },
@@ -450,6 +670,7 @@
                       "Collection": {
                         "maxLength": 256,
                         "minLength": 1,
+                        "pattern": "^[^\\r\\n\\t\\x00]*$",
                         "type": "string"
                       },
                       "PageIndex": {
@@ -470,6 +691,7 @@
                         "Collection": {
                           "maxLength": 256,
                           "minLength": 1,
+                          "pattern": "^[^\\r\\n\\t\\x00]*$",
                           "type": "string"
                         },
                         "PageIndex": {
@@ -492,11 +714,13 @@
               "InternalName": {
                 "maxLength": 1024,
                 "minLength": 1,
+                "pattern": "^[^\\r\\n\\t\\x00]*$",
                 "type": "string"
               },
               "PersistenceID": {
                 "maxLength": 1024,
                 "minLength": 1,
+                "pattern": "^[^\\r\\n\\t\\x00]*$",
                 "type": "string"
               },
               "Unlock": {
@@ -509,8 +733,10 @@
           "maxProperties": 4096,
           "propertyNames": {
             "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "type": "object"
@@ -521,7 +747,10 @@
             "properties": {
               "Target": {
                 "maxLength": 1024,
-                "pattern": "^/Game/.+\\.[^./]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/Game/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               }
             },
@@ -532,27 +761,173 @@
           },
           "description": "Append missing rows from each mod-owned cooked source DataTable key into its exact plain vanilla Target before loose JSON edits. Runtime verifies identical RowStruct, row limits and copies; existing target rows are preserved.",
           "maxProperties": 4096,
+          "propertyNames": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
           "type": "object"
         },
         "Journals": {
           "additionalProperties": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Clone"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Target"
+                  ]
+                },
+                {
+                  "required": [
+                    "VendorID"
+                  ]
+                },
+                {
+                  "required": [
+                    "RuneSchemaVendors"
+                  ]
+                },
+                {
+                  "required": [
+                    "VanillaVendors"
+                  ]
+                }
+              ]
+            },
+            "properties": {
+              "Unlock": {
+                "type": "boolean"
+              }
+            },
             "type": "object"
           },
           "maxProperties": 4096,
+          "propertyNames": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\\r\\n\\t]*/)?[^\\r\\n\\t/]*\\.[^\\r\\n\\t/]*[^\\r\\n\\t/.]$"
+          },
           "type": "object"
         },
         "Lore": {
           "additionalProperties": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Clone"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Target"
+                  ]
+                },
+                {
+                  "required": [
+                    "VendorID"
+                  ]
+                },
+                {
+                  "required": [
+                    "RuneSchemaVendors"
+                  ]
+                },
+                {
+                  "required": [
+                    "VanillaVendors"
+                  ]
+                }
+              ]
+            },
+            "properties": {
+              "Unlock": {
+                "type": "boolean"
+              }
+            },
             "type": "object"
           },
           "maxProperties": 4096,
+          "propertyNames": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\\r\\n\\t]*/)?[^\\r\\n\\t/]*\\.[^\\r\\n\\t/]*[^\\r\\n\\t/.]$"
+          },
           "type": "object"
         },
         "Recipes": {
           "additionalProperties": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Clone"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Target"
+                  ]
+                },
+                {
+                  "required": [
+                    "VendorID"
+                  ]
+                },
+                {
+                  "required": [
+                    "RuneSchemaVendors"
+                  ]
+                },
+                {
+                  "required": [
+                    "VanillaVendors"
+                  ]
+                }
+              ]
+            },
+            "properties": {
+              "Unlock": {
+                "type": "boolean"
+              }
+            },
             "type": "object"
           },
           "maxProperties": 4096,
+          "propertyNames": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\\r\\n\\t]*/)?[^\\r\\n\\t/]*\\.[^\\r\\n\\t/]*[^\\r\\n\\t/.]$"
+          },
           "type": "object"
         }
       },
@@ -565,8 +940,10 @@
           "description": "Existing cooked BuildingPieceData only. Preserves native identity and gameplay; no schema clones or automatic unlock.",
           "items": {
             "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -577,8 +954,10 @@
           "description": "Original artwork references; not gameplay registry identities.",
           "items": {
             "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\\x00-\\x1f\\x7f\\\\:]*/)?[^\\x00-\\x1f\\x7f\\\\:/]*\\.[^\\x00-\\x1f\\x7f\\\\:/]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -591,7 +970,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -600,7 +982,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -626,7 +1011,10 @@
             "properties": {
               "Class": {
                 "maxLength": 1024,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]*_C$",
                 "type": "string"
               },
               "Id": {
@@ -662,7 +1050,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -679,7 +1067,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -688,7 +1079,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -714,7 +1108,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -728,7 +1122,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -742,7 +1136,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -755,7 +1149,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -764,7 +1161,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -789,7 +1189,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -798,7 +1201,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -821,15 +1227,43 @@
           "description": "Explicit local template and native compute services. Runtime binds owner, class, local PlayerController, exact typed pins and allowed owner-prefixed native providers.",
           "items": {
             "additionalProperties": false,
+            "anyOf": [
+              {
+                "properties": {
+                  "Templates": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Templates"
+                ]
+              },
+              {
+                "properties": {
+                  "ComputeProviders": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "ComputeProviders"
+                ]
+              }
+            ],
             "properties": {
               "Class": {
                 "maxLength": 1024,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]*_C$",
                 "type": "string"
               },
               "ComputeProviders": {
                 "items": {
                   "maxLength": 193,
+                  "not": {
+                    "pattern": "(?:^|/)\\.{1,2}(?:/|$)"
+                  },
                   "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
                   "type": "string"
                 },
@@ -872,7 +1306,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -881,7 +1318,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -904,7 +1344,10 @@
           "items": {
             "maxLength": 1024,
             "minLength": 1,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -918,7 +1361,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -931,7 +1374,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -940,7 +1386,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -963,7 +1412,10 @@
           "items": {
             "maxLength": 1024,
             "minLength": 1,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -976,7 +1428,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -985,7 +1440,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -1019,7 +1477,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -1033,7 +1491,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -1046,7 +1504,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -1055,7 +1516,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -1080,7 +1544,10 @@
               {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               {
@@ -1089,7 +1556,10 @@
                   "Path": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/[^\\r\\n\\t]+\\.[^/]+$",
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Source": {
@@ -1112,7 +1582,10 @@
           "description": "Mod-owned, nonreplicated cooked ActorComponent classes enrolled once per local gameplay GameState.",
           "items": {
             "maxLength": 1024,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^/]+_C$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]*_C$",
             "type": "string"
           },
           "maxItems": 4096,
@@ -1126,7 +1599,7 @@
             "not": {
               "pattern": "\\.\\."
             },
-            "pattern": "^/(?!Script/|Engine/)[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "maxItems": 4096,

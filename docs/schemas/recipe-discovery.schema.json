@@ -17,7 +17,7 @@
   "definitions": {
     "path": {
       "type": "string", "maxLength": 1024,
-      "pattern": "^/(?!Script/|Engine/)[^\\s\\\\,\\[\\]]+/[^\\s\\\\,\\[\\]]+\\.[^\\s\\\\,\\[\\]./]+$",
+      "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
       "not": {"pattern": "\\.\\."}
     },
     "paths": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/definitions/path"}},
