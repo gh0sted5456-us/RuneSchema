@@ -19,6 +19,7 @@
 #include "Unreal/Hooks.hpp"
 #include "Mod/CppUserModBase.hpp"
 #include "LuaMadeSimple/LuaMadeSimple.hpp"
+#include "Runtime/MapRegistryLua.h"
 #include "Runtime/HostServices.h"
 #include "Generator/JsonSchemaGenerator.h"
 #include "Generator/InspectionTools.h"
@@ -895,6 +896,8 @@ public:
         if (m_startupFailed.load(std::memory_order_acquire)) return;
         if (PS::ModFolderLayout::EqualsInsensitive(RC::to_string(modName), "RuneSchema"))
             PS::AutoMapping::InstallLua(lua);
+        // Every Lua mod gets RuneSchemaMap.* for registering map areas and markers under its own name.
+        try{PS::MapRegistryLua::Install(RC::to_string(modName),lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[MAP][LUA] {}: {}\n"),modName,PS::ToWideSafe(error.what()));}
         if (m_packageDiscoveryBootstrap.empty()) return;
         if(PS::ModFolderLayout::EqualsInsensitive(RC::to_string(modName),"RuneSchema"))try{PS::HelpyHudInterfaces::Install(PS::HostServices::ModDirectory(),lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RuneSchema][HUD][INACTIVE] {}\n"),PS::ToWideSafe(error.what()));}
         if(PS::ModFolderLayout::EqualsInsensitive(RC::to_string(modName),"RuneSchema"))try{PS::HelpyModMenu::Install(PS::HostServices::ModDirectory(),lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RuneSchema][MOD-MENU][INACTIVE] {}\n"),PS::ToWideSafe(error.what()));}

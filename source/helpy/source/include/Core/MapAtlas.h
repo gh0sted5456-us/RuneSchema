@@ -1,10 +1,12 @@
 #pragma once
 #include "Core/MapViewport.h"
 #include "ScornedTravel.h"
+#include "MapAreas.h"
 #include <array>
 #include <limits>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace PS::MapAtlas {
 using MapProjection::Point;
@@ -36,7 +38,19 @@ inline constexpr size_t OverviewTab = 0, ScornedTab = 1, FirstRegionTab = 2;
 inline constexpr size_t TabCount = FirstRegionTab + SurfaceAreas.size();
 inline constexpr std::array Groups{"Brynmoor", "Ghornfell", "Fellhollow", "Dowdun Reach", "Umbral Sands"};
 
-inline constexpr size_t PrimaryTab(size_t tab) { return tab >= FirstRegionTab ? OverviewTab : tab; }
+// Areas registered by mods (RuneSchemaMap / MapRegistry), in snapshot order. Their tabs
+// follow the built-in region tabs: tab TabCount + i shows Registered[i].
+inline std::vector<MapAreas::Area> Registered;
+inline constexpr size_t FirstModTab = TabCount;
+inline bool IsModTab(size_t tab) { return tab >= FirstModTab && tab - FirstModTab < Registered.size(); }
+inline const MapAreas::Area& ModArea(size_t tab) { return Registered.at(tab - FirstModTab); }
+inline size_t ModTabAt(Point point) {
+    for (size_t i = 0; i < Registered.size(); ++i) if (Registered[i].Contains(point)) return FirstModTab + i;
+    return OverviewTab;
+}
+inline Bounds AreaBounds(const MapAreas::Area& area) { return {area.Min, area.Max}; }
+
+inline size_t PrimaryTab(size_t tab) { return tab >= FirstRegionTab && tab < FirstModTab ? OverviewTab : tab; }
 
 inline Bounds Extent(std::span<const Point> shape) {
     Bounds bounds{shape.front(), shape.front()};
@@ -48,8 +62,17 @@ inline Bounds Extent(std::span<const Point> shape) {
 }
 
 inline Bounds Frame(size_t tab) {
-    if (tab == OverviewTab) return Mainland;
+    if (tab == OverviewTab) {
+        // The overview widens to every registered area that asks to be on it, so you can scroll there.
+        auto bounds = Mainland;
+        for (const auto& area : Registered) if (area.Overview) {
+            bounds.Min = {std::min(bounds.Min.X, area.Min.X), std::min(bounds.Min.Y, area.Min.Y)};
+            bounds.Max = {std::max(bounds.Max.X, area.Max.X), std::max(bounds.Max.Y, area.Max.Y)};
+        }
+        return bounds;
+    }
     if (tab == ScornedTab) return Scorned;
+    if (tab >= FirstModTab) return IsModTab(tab) ? AreaBounds(ModArea(tab)) : Mainland;
     auto bounds = Extent(SurfaceAreas[tab - FirstRegionTab].Shape);
     const double pad = std::max(4000.0, std::max(bounds.Max.X - bounds.Min.X, bounds.Max.Y - bounds.Min.Y) * .07);
     return {{std::max(Mainland.Min.X, bounds.Min.X - pad), std::max(Mainland.Min.Y, bounds.Min.Y - pad)},
@@ -59,6 +82,7 @@ inline Bounds Frame(size_t tab) {
 inline std::string_view Title(size_t tab) {
     if (tab == OverviewTab) return "World map";
     if (tab == ScornedTab) return "Scorned Wilderness";
+    if (tab >= FirstModTab) return IsModTab(tab) ? std::string_view(ModArea(tab).Title) : std::string_view("World map");
     return SurfaceAreas[tab - FirstRegionTab].Name;
 }
 
@@ -77,6 +101,7 @@ inline bool Contains(std::span<const Point> shape, Point point) {
 
 inline size_t RegionAt(Point point) {
     if (Scorned.Contains(point) && (Contains(ScornedHub, point) || Contains(ScornedRaid, point))) return ScornedTab;
+    if (const auto mod = ModTabAt(point); mod != OverviewTab) return mod;
     if (!Mainland.Contains(point)) return OverviewTab;
     // When adjacent sampled splines overlap, prefer the smaller, more specific named area.
     static const auto extents = [] {
@@ -107,11 +132,13 @@ inline bool ScornedDisplayOnly(Point point) {
 }
 
 inline size_t CoordinateTab(Point point) {
-    return Scorned.Contains(point) ? ScornedTab : RegionAt(point);
+    if (Scorned.Contains(point)) return ScornedTab;
+    if (const auto mod = ModTabAt(point); mod != OverviewTab) return mod;
+    return RegionAt(point);
 }
 
 inline bool ContainsSurface(Point point) {
-    return Mainland.Contains(point) || Scorned.Contains(point);
+    return Mainland.Contains(point) || Scorned.Contains(point) || ModTabAt(point) != OverviewTab;
 }
 
 inline std::string_view RegionNameAt(Point point) {

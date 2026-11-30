@@ -37,7 +37,11 @@ namespace {
             return {landing.Center,landing};
         }
         const auto projection=PS::HelpyMapRuntime::Projection(world);
-        if(!projection.Contains(point))throw std::runtime_error("Selected position is outside the native world map");return {point,projection};
+        if(projection.Contains(point))return {point,projection};
+        // A mod-registered area (for example an island outside the native map) is a valid target
+        // in its own world; ground is still verified inside the area's height range.
+        if(world)if(const auto area=PS::MapRegistry::AreaAt(RC::to_string(world->GetPathName()),point))return {point,area->Project()};
+        throw std::runtime_error("Selected position is outside the native world map and every registered map area");
     }
     FVector ToolMapGround(UWorld* world,const nlohmann::json& request,AActor* pawn=nullptr){
         const auto [point,projection]=ToolMapTarget(world,request);FVector ground{};std::string error;
@@ -1009,7 +1013,9 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
                         row={{"Path","@placement:"+RC::to_string(spawn.ModName)+":"+RC::to_string(spawn.EntryId)},{"Name",name+" (saved placement)"},{"Kind",kind},{"Managed",true},{"Loaded",false},{"Location",{at.X(),at.Y(),at.Z()}}};}
                     append(std::move(row));
                 }
-                map["Markers"]=std::move(markers);map["MarkersScanning"]=scanning;map["MarkerCoverage"]="Loaded world actors and authored RuneSchema placements";
+                map["Markers"]=std::move(markers);map["MarkersScanning"]=scanning;
+                // Map areas and markers registered by mods (RuneSchemaMap / MapRegistry action).
+                map["Registered"]=PS::MapRegistry::Snapshot();map["MarkerCoverage"]="Loaded world actors and authored RuneSchema placements";
             }
             catch(const std::exception& error){result["MapSnapshot"]={{"BridgeVersion",1},{"Error",error.what()}};}
             result["Status"]="Read native world-map bounds, artwork and player positions.";PS::SpawnToolRequests::Publish(std::move(result));return;
@@ -1624,7 +1630,11 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             if(!point.is_object()||!point.contains("X")||!point.contains("Y")||!point["X"].is_number()||!point["Y"].is_number())throw std::runtime_error("Map placement requires finite world X and Y");
             const PS::MapProjection::Point xy{point["X"].get<double>(),point["Y"].get<double>()};
             mapProjection=PS::HelpyMapRuntime::Projection(world);
-            if(!mapProjection->Contains(xy))throw std::runtime_error("Selected position is outside the native world map");
+            if(!mapProjection->Contains(xy)){
+                const auto area=PS::MapRegistry::AreaAt(RC::to_string(world->GetPathName()),xy);
+                if(!area)throw std::runtime_error("Selected position is outside the native world map and every registered map area");
+                mapProjection=area->Project();
+            }
             origin=FVector(xy.X,xy.Y,origin.Z());
         }
         nlohmann::json gridPoints=nlohmann::json::array();
