@@ -137,4 +137,5 @@ class Diagnostics(unittest.TestCase):
         self.assertIn("definition", equipment["troubleshooting"])
 
 if __name__ == "__main__":
+    (ROOT / ".cache").mkdir(exist_ok=True)
     unittest.main()
