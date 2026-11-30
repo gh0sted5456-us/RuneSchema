@@ -1,0 +1,301 @@
+#include "BypassRestore.h"
+#include "NativeSaveJson.h"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <set>
+#include <sstream>
+
+namespace saves::native {
+namespace {
+using Json = nlohmann::ordered_json;
+
+bool ValidCharacter(std::string_view character) {
+    return !character.empty() && character.size() <= 64 &&
+           std::all_of(character.begin(), character.end(), [](unsigned char c) { return std::isalnum(c) != 0; });
+}
+std::string Fold(std::string_view character) {
+    std::string out(character);
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+std::string Guid(const Json& document) {
+    const auto meta = document.find("meta_data");
+    if (meta == document.end() || !meta->is_object()) return {};
+    const auto guid = meta->find("char_guid");
+    return guid != meta->end() && guid->is_string() ? Fold(guid->get<std::string>()) : std::string{};
+}
+Json* Child(Json& parent, const char* key) {
+    if (!parent.is_object()) return nullptr;
+    const auto found = parent.find(key);
+    return found == parent.end() ? nullptr : &*found;
+}
+const Json* Child(const Json& parent, const char* key) {
+    if (!parent.is_object()) return nullptr;
+    const auto found = parent.find(key);
+    return found == parent.end() ? nullptr : &*found;
+}
+
+// Appends elements of before missing from current (compared by value). Returns how many were added.
+std::size_t Union(Json& current, const Json& before) {
+    if (!current.is_array() || !before.is_array()) return 0;
+    std::set<std::string> seen;
+    for (const auto& element : current) seen.insert(element.dump());
+    std::size_t added = 0;
+    for (const auto& element : before)
+        if (seen.insert(element.dump()).second) { current.push_back(element); ++added; }
+    return added;
+}
+// Arrays become unions, missing keys are copied, nested objects recurse; current scalars stay.
+std::size_t MergeObject(Json& current, const Json& before) {
+    if (!current.is_object() || !before.is_object()) return 0;
+    std::size_t added = 0;
+    for (auto it = before.begin(); it != before.end(); ++it) {
+        auto* mine = Child(current, it.key().c_str());
+        if (!mine) { current[it.key()] = it.value(); ++added; continue; }
+        if (mine->is_array()) added += Union(*mine, it.value());
+        else if (mine->is_object()) added += MergeObject(*mine, it.value());
+    }
+    return added;
+}
+std::size_t Variables(const Json& quest) {
+    std::size_t count = 0;
+    for (const char* key : {"QuestInts", "QuestBools"})
+        if (const auto* list = Child(quest, key); list && list->is_array()) count += list->size();
+    return count;
+}
+std::int64_t State(const Json& quest) {
+    const auto* state = Child(quest, "QuestState");
+    return state && state->is_number_integer() ? state->get<std::int64_t>() : -1;
+}
+// Per QuestId: the further-along entry (higher QuestState, then more recorded variables) wins.
+std::size_t MergeQuests(Json& current, const Json& before) {
+    if (!current.is_array() || !before.is_array()) return 0;
+    std::size_t changed = 0;
+    for (const auto& old : before) {
+        const auto* id = Child(old, "QuestId");
+        if (!id || !id->is_string()) continue;
+        auto match = std::find_if(current.begin(), current.end(), [&](const Json& quest) {
+            const auto* other = Child(quest, "QuestId");
+            return other && *other == *id;
+        });
+        if (match == current.end()) { current.push_back(old); ++changed; continue; }
+        if (State(old) > State(*match) || (State(old) == State(*match) && Variables(old) > Variables(*match))) {
+            *match = old;
+            ++changed;
+        }
+    }
+    return changed;
+}
+std::size_t MergeLocations(Json& current, const Json& before) {
+    if (!current.is_array() || !before.is_array()) return 0;
+    std::size_t changed = 0;
+    for (const auto& old : before) {
+        const auto* id = Child(old, "QuestLocationId");
+        if (!id) continue;
+        auto match = std::find_if(current.begin(), current.end(), [&](const Json& entry) {
+            const auto* other = Child(entry, "QuestLocationId");
+            return other && *other == *id;
+        });
+        if (match == current.end()) { current.push_back(old); ++changed; }
+        else if (const auto* state = Child(old, "QuestLocationsState"); state && *state == true) {
+            if (auto* mine = Child(*match, "QuestLocationsState"); mine && *mine != true) { *mine = true; ++changed; }
+        }
+    }
+    return changed;
+}
+// Unread stays as it was before for entries that existed before; new entries keep the save's state.
+std::size_t MergeJournal(Json& current, const Json& before) {
+    std::size_t changed = 0;
+    auto* unlocked = Child(current, "UnlockedEntries");
+    auto* unread = Child(current, "UnreadEntries");
+    const auto* oldUnlocked = Child(before, "UnlockedEntries");
+    const auto* oldUnread = Child(before, "UnreadEntries");
+    if (unlocked && oldUnlocked && unread && oldUnread && unread->is_array() && oldUnread->is_array()) {
+        std::set<std::string> known;
+        if (oldUnlocked->is_array()) for (const auto& entry : *oldUnlocked) known.insert(entry.dump());
+        Json kept = Json::array();
+        for (const auto& entry : *unread) if (!known.count(entry.dump())) kept.push_back(entry);
+        Union(kept, *oldUnread);
+        if (kept != *unread) { *unread = std::move(kept); ++changed; }
+    }
+    if (unlocked && oldUnlocked) changed += Union(*unlocked, *oldUnlocked);
+    // RuneSchema's ownership record is one JSON string; the fuller one is kept.
+    auto* owner = Child(current, "RuneSchemaOwnership");
+    const auto* oldOwner = Child(before, "RuneSchemaOwnership");
+    if (owner && oldOwner && owner->is_array() && oldOwner->is_array() && oldOwner->dump().size() > owner->dump().size()) {
+        *owner = *oldOwner;
+        ++changed;
+    }
+    for (auto it = before.begin(); it != before.end(); ++it)
+        if (!Child(current, it.key().c_str())) { current[it.key()] = it.value(); ++changed; }
+    return changed;
+}
+std::size_t MergeSkills(Json& current, const Json& before) {
+    auto* list = Child(current, "Skills");
+    const auto* oldList = Child(before, "Skills");
+    if (!list || !oldList || !list->is_array() || !oldList->is_array()) return 0;
+    std::size_t changed = 0;
+    for (const auto& old : *oldList) {
+        const auto* id = Child(old, "Id");
+        const auto* xp = Child(old, "Xp");
+        if (!id || !xp || !xp->is_number()) continue;
+        auto match = std::find_if(list->begin(), list->end(), [&](const Json& skill) {
+            const auto* other = Child(skill, "Id");
+            return other && *other == *id;
+        });
+        if (match == list->end()) { list->push_back(old); ++changed; continue; }
+        auto* mine = Child(*match, "Xp");
+        if (mine && mine->is_number() && xp->get<double>() > mine->get<double>()) { *mine = *xp; ++changed; }
+    }
+    return changed;
+}
+void CollectGuids(const Json& container, std::set<std::string>& guids) {
+    if (!container.is_object()) return;
+    for (const auto& [key, value] : container.items())
+        if (const auto* guid = Child(value, "GUID"); guid && guid->is_string()) guids.insert(guid->get<std::string>());
+}
+// Items from before whose GUID is nowhere in the save go back, at their old slot when free.
+std::size_t MergeInventory(Json& progress, const Json& oldProgress) {
+    auto* inventory = Child(progress, "Inventory");
+    const auto* oldInventory = Child(oldProgress, "Inventory");
+    if (!inventory || !oldInventory || !inventory->is_object() || !oldInventory->is_object()) return 0;
+    std::set<std::string> present;
+    CollectGuids(*inventory, present);
+    if (const auto* personal = Child(progress, "PersonalInventory")) CollectGuids(*personal, present);
+    if (const auto* loadout = Child(progress, "Loadout")) CollectGuids(*loadout, present);
+    std::int64_t highest = -1;
+    for (const auto& [key, value] : inventory->items())
+        if (key != "MaxSlotIndex") try { highest = std::max<std::int64_t>(highest, std::stoll(key)); } catch (...) {}
+    if (const auto* max = Child(*inventory, "MaxSlotIndex"); max && max->is_number_integer())
+        highest = std::max(highest, max->get<std::int64_t>());
+    std::size_t restored = 0;
+    for (const auto& [key, value] : oldInventory->items()) {
+        if (key == "MaxSlotIndex") continue;
+        const auto* guid = Child(value, "GUID");
+        if (!guid || !guid->is_string() || present.count(guid->get<std::string>())) continue;
+        std::string slot = key;
+        if (Child(*inventory, slot.c_str())) slot = std::to_string(++highest);
+        else try { highest = std::max<std::int64_t>(highest, std::stoll(slot)); } catch (...) { continue; }
+        (*inventory)[slot] = value;
+        present.insert(guid->get<std::string>());
+        ++restored;
+    }
+    if (restored) {
+        // Keep MaxSlotIndex last, as the game writes it.
+        Json ordered = Json::object();
+        std::vector<std::pair<std::int64_t, std::string>> keys;
+        for (const auto& [key, value] : inventory->items())
+            if (key != "MaxSlotIndex") try { keys.emplace_back(std::stoll(key), key); } catch (...) { keys.emplace_back(INT64_MAX, key); }
+        std::sort(keys.begin(), keys.end());
+        for (const auto& [number, key] : keys) ordered[key] = (*inventory)[key];
+        ordered["MaxSlotIndex"] = highest;
+        *inventory = std::move(ordered);
+    }
+    return restored;
+}
+
+std::mutex gate;
+std::string lastCharacter, lastDocument;
+
+std::filesystem::path RecordPath(const std::string& sections, std::string_view character) {
+    return std::filesystem::u8path(sections).parent_path() / ("bypassed-" + Fold(character) + ".json");
+}
+}
+
+BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before) {
+    BypassMerge merge{std::string(current), {}};
+    auto now = Json::parse(current.begin(), current.end(), nullptr, false);
+    const auto old = Json::parse(before.begin(), before.end(), nullptr, false);
+    if (now.is_discarded() || old.is_discarded() || Guid(now).empty() || Guid(now) != Guid(old)) return merge;
+    auto* progress = Child(now, "GameProgress");
+    const auto* oldProgress = Child(old, "GameProgress");
+    if (!progress || !oldProgress || !progress->is_object() || !oldProgress->is_object()) return merge;
+    const auto note = [&](const char* what, std::size_t count) {
+        if (count) merge.restored.push_back(std::string(what) + " " + std::to_string(count));
+    };
+    note("inventory items", MergeInventory(*progress, *oldProgress));
+    for (const char* section : {"Progress", "RevealedLandmarks", "MapCustomization"})
+        if (auto* mine = Child(*progress, section)) {
+            if (const auto* theirs = Child(*oldProgress, section)) note(section, MergeObject(*mine, *theirs));
+        }
+    if (auto* quests = Child(*progress, "QuestProgress"); quests && Child(*oldProgress, "QuestProgress")) {
+        const auto& oldQuests = *Child(*oldProgress, "QuestProgress");
+        std::size_t count = 0;
+        if (auto* list = Child(*quests, "Quests"); list && Child(oldQuests, "Quests")) count += MergeQuests(*list, *Child(oldQuests, "Quests"));
+        if (auto* list = Child(*quests, "QuestLocations"); list && Child(oldQuests, "QuestLocations"))
+            count += MergeLocations(*list, *Child(oldQuests, "QuestLocations"));
+        note("quest entries", count);
+    }
+    if (auto* journal = Child(*progress, "Journal"); journal && Child(*oldProgress, "Journal"))
+        note("journal entries", MergeJournal(*journal, *Child(*oldProgress, "Journal")));
+    if (auto* fog = Child(*progress, "RevealedFog"); fog && Child(*oldProgress, "RevealedFog")) {
+        auto* bits = Child(*fog, "RevealedRegionsBitmap");
+        const auto* oldBits = Child(*Child(*oldProgress, "RevealedFog"), "RevealedRegionsBitmap");
+        if (bits && oldBits && bits->is_number_integer() && oldBits->is_number_integer()) {
+            const auto joined = bits->get<std::int64_t>() | oldBits->get<std::int64_t>();
+            if (joined != bits->get<std::int64_t>()) { *bits = joined; note("fog regions", 1); }
+        }
+    }
+    if (auto* skills = Child(*progress, "Skills"); skills && Child(*oldProgress, "Skills"))
+        note("skills", MergeSkills(*skills, *Child(*oldProgress, "Skills")));
+    // Sections the save does not have at all come back whole, except the loadout.
+    for (auto it = oldProgress->begin(); it != oldProgress->end(); ++it)
+        if (it.key() != "Loadout" && !Child(*progress, it.key().c_str())) {
+            (*progress)[it.key()] = it.value();
+            note(it.key().c_str(), 1);
+        }
+    if (!merge.restored.empty()) merge.document = now.dump();
+    return merge;
+}
+
+void NoteSuppliedDocument(std::string_view character, std::string_view document) {
+    std::lock_guard lock(gate);
+    if (!ValidCharacter(character) || document.empty() || document.size() > maxDocument) {
+        lastCharacter.clear();
+        lastDocument.clear();
+        return;
+    }
+    lastCharacter = Fold(character);
+    lastDocument.assign(document);
+}
+
+std::string NoteBypassed(const std::string& sections) {
+    std::lock_guard lock(gate);
+    if (lastCharacter.empty() || lastDocument.empty()) return {};
+    const auto path = RecordPath(sections, lastCharacter);
+    std::error_code error;
+    if (std::filesystem::exists(path, error)) return lastCharacter; // keep the oldest complete copy
+    const auto temporary = path.string() + ".incoming";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(lastDocument.data(), static_cast<std::streamsize>(lastDocument.size()));
+        Require(static_cast<bool>(out), "bypass record could not be written");
+    }
+    std::filesystem::rename(temporary, path, error);
+    Require(!error, "bypass record could not be stored");
+    return lastCharacter;
+}
+
+std::optional<std::string> PendingBypass(const std::string& sections, std::string_view character) {
+    if (!ValidCharacter(character)) return std::nullopt;
+    std::lock_guard lock(gate);
+    std::ifstream in(RecordPath(sections, character), std::ios::binary);
+    if (!in) return std::nullopt;
+    std::ostringstream text;
+    text << in.rdbuf();
+    auto document = text.str();
+    if (document.empty() || document.size() > maxDocument) return std::nullopt;
+    return document;
+}
+
+void ClearBypass(const std::string& sections, std::string_view character) {
+    if (!ValidCharacter(character)) return;
+    std::lock_guard lock(gate);
+    std::error_code error;
+    std::filesystem::remove(RecordPath(sections, character), error);
+}
+}

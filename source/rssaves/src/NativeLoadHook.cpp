@@ -1,4 +1,6 @@
 #include "NativeLoadHook.h"
+#include "LoadoutRetry.h"
+#include "BypassRestore.h"
 #include "NativeLoad.h"
 #include "NativeSaveJson.h"
 #include "SkillRetention.h"
@@ -168,7 +170,34 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
     std::string document = result.replaced ? result.document : bytes;
     const bool skills = (provided || result.recovered) && RetainSkills(document, sections, previous, log);
 
-    if (!result.replaced && !skills) {
+    // The game refused this character's last load: retry it with hand, ammo and quick slots unequipped.
+    bool unequipped = false;
+    std::string character;
+    try { character = Inspect(bytes, true).guid; } catch (const std::exception&) {}
+    try {
+        if (!character.empty() && saves::native::TakeRefused(sections, character)) {
+            auto pass = saves::native::UnequipInventoryLoadout(document);
+            if (!pass.slots.empty()) {
+                std::string slots;
+                for (const auto& slot : pass.slots) slots += (slots.empty() ? "" : ", ") + slot;
+                document = std::move(pass.document);
+                unequipped = true;
+                if (log) log("Loadout retry: the game refused this character's last load. Unequipped loadout slot(s) " + slots +
+                             " for this load; those items stay in the inventory. Re-equip them in game.");
+            } else if (log) {
+                log("Loadout retry: the game refused this character's last load, but no hand, ammo or quick slot is equipped to retry without.");
+            }
+        }
+    } catch (const std::exception& e) {
+        if (log) log(std::string("Loadout retry skipped; the loadout is unchanged: ") + e.what());
+    }
+    if (!character.empty()) {
+        saves::native::NoteSupplied(character, unequipped);
+        // Kept in memory only; written to disk if RuneSchema reports that Save Bypass entered this load.
+        saves::native::NoteSuppliedDocument(character, document);
+    }
+
+    if (!result.replaced && !skills && !unequipped) {
         if (failure) throw std::runtime_error(*failure);
         if (!result.character.empty() && provided)
             RememberPrimaryLoad(result.character,result.generation);

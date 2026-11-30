@@ -51,5 +51,5 @@ RegisterCustomEvent(requestEvent, function(context, operationParam, requestParam
             actor:J4SSaves_SectionResultV1(request, known[operation] and "unavailable" or "invalid", 0, 0, "")
         end
     end)
-    if not ok then print("[J4SSaves] Blueprint section request failed: " .. tostring(problem)) end
+    if not ok then print("[RSSaves] Blueprint section request failed: " .. tostring(problem)) end
 end)

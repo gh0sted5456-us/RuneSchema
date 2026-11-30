@@ -15,7 +15,7 @@ M.SkipFunctions = {}
 
 local last
 local function report(message)
-    if message ~= last then print("[J4SSaves] Opening cinematic: " .. message); last = message end
+    if message ~= last then print("[RSSaves] Opening cinematic: " .. message); last = message end
 end
 
 -- settings.json text, or nil when there is none. Missing or anything but false means on.

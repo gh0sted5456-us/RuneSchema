@@ -19,6 +19,8 @@
 #include "RSSaves.h"
 #include "RuneSchemaSettings.h"
 #include "SkillRetention.h"
+#include "LoadoutRetry.h"
+#include "BypassRestore.h"
 
 // The save code reads its options from RuneSchema settings.ini [rssaves] (PortableExport.h).
 saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
@@ -607,7 +609,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
 #ifdef J4S_STEAM_CLOUD_PREVIEW
     if (SaveLane() == j4s::SaveRuntime::Steam) StartSteamNativeLoad(DatabasePath(false));
 #endif
-    HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " (J4SSaves 1.3.2) is active on the " +
+    HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " is active on the " +
         (SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported") +
         " lane. Data: %LOCALAPPDATA%\\J4SSaves");
     return RS_PLUGIN_OK;
@@ -684,6 +686,34 @@ extern "C" __declspec(dllexport) int J4SSavesWriteV1(const char* character, cons
     try {
         return static_cast<int>(Write(character, owner, expected, schema,
                                       {static_cast<const char*>(payload), size}, *revision));
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+// RuneSchema calls this when the game refused the character RSSaves last supplied (its native
+// player-state load failed). The next load of that character is retried with its hand, ammo and quick
+// slots unequipped. Returns J4S_OK when that retry was recorded, J4S_CONFLICT when the refused load
+// already was the unequipped retry, and J4S_MISSING when RSSaves supplied no load in this process.
+extern "C" __declspec(dllexport) int RSSavesPlayerStateRefusedV1() {
+    try {
+        switch (saves::native::NoteRefused(DatabasePath(true))) {
+            case saves::native::Refusal::Recorded: return J4S_OK;
+            case saves::native::Refusal::RetryFailed: return J4S_CONFLICT;
+            default: return J4S_MISSING;
+        }
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+// RuneSchema calls this when Save Bypass entered the character RSSaves last supplied although the game
+// refused it. RSSaves keeps that supplied document and merges its unaffected progress into the
+// character's next save (BypassRestore.h). Returns J4S_OK when recorded, J4S_MISSING when RSSaves
+// supplied no load in this process.
+extern "C" __declspec(dllexport) int RSSavesPlayerStateBypassedV1() {
+    try {
+        return saves::native::NoteBypassed(DatabasePath(true)).empty() ? J4S_MISSING : J4S_OK;
     } catch (...) {
         return J4S_STORAGE_ERROR;
     }

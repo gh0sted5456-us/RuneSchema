@@ -1,14 +1,14 @@
 if type(J4SRuntimeLane) ~= "function" then
-    print("[J4SSaves] Native module unavailable")
+    print("[RSSaves] Native module unavailable")
     return
 end
 
 require("J4SSavesNativeLoading")
 require("J4SSavesBlueprintSections")
-print("[J4SSaves] Blueprint section API registered")
+print("[RSSaves] Blueprint section API registered")
 do
     local ok, problem = pcall(function() require("J4SSavesSkipIntro").Install() end)
-    if not ok then print("[J4SSaves] Opening cinematic: unavailable: " .. tostring(problem)) end
+    if not ok then print("[RSSaves] Opening cinematic: unavailable: " .. tostring(problem)) end
 end
 
 local lane = J4SRuntimeLane()
@@ -38,22 +38,22 @@ if lane == "gamepass" and type(J4SGamePassImportPending) == "function" and J4SGa
         if status == "waiting" then return end
         CancelDelayedAction(timer)
         if status == "blocked" then
-            print("[J4SSaves] Xbox import blocked. " .. detail)
+            print("[RSSaves] Xbox import blocked. " .. detail)
             return
         end
         local count = importer:ImportCharacterSaves(menu, detail)
-        print("[J4SSaves] Native Xbox importer processed " .. tostring(count) .. " character(s). Check WinGdkPreview.log for readback confirmation.")
+        print("[RSSaves] Native Xbox importer processed " .. tostring(count) .. " character(s). Check WinGdkPreview.log for readback confirmation.")
     end
     timer = LoopInGameThreadWithDelay(500, function()
         ticks = ticks + 1
         if ticks > 360 then
             CancelDelayedAction(timer)
-            print("[J4SSaves] Xbox import is still queued. The native roster could not be verified.")
+            print("[RSSaves] Xbox import is still queued. The native roster could not be verified.")
         elseif ticks >= 15 then
             local ok, reason = pcall(tryImport)
             if not ok then
                 CancelDelayedAction(timer)
-                print("[J4SSaves] Xbox import stopped. " .. tostring(reason))
+                print("[RSSaves] Xbox import stopped. " .. tostring(reason))
             end
         end
     end)
@@ -73,18 +73,18 @@ if lane == "gamepass" and type(J4SGamePassSaveResult) == "function" then
             end)
             local text = ok and status or ("no receipt: " .. tostring(status))
             if text and text ~= lastReceipt then
-                print("[J4SSaves] Game Pass save receipt: " .. text)
+                print("[RSSaves] Game Pass save receipt: " .. text)
                 lastReceipt = text
             end
         end)
 end
 if lane ~= "steam" then
-    print("[J4SSaves] Runtime lane: " .. lane)
+    print("[RSSaves] Runtime lane: " .. lane)
     return
 end
 
 if type(J4SPreviewPrepare) ~= "function" or type(J4SPreviewComplete) ~= "function" then
-    print("[J4SSaves] Steam native-slot preview unavailable")
+    print("[RSSaves] Steam native-slot preview unavailable")
     return
 end
 
@@ -94,7 +94,7 @@ local loadedSlots = {}
 local lastStatus
 local function report(status)
     if status ~= lastStatus then
-        print("[J4SSaves] Steam native-slot preview: " .. status)
+        print("[RSSaves] Steam native-slot preview: " .. status)
         lastStatus = status
     end
 end

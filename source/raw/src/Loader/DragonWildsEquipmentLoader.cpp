@@ -196,7 +196,7 @@ void DragonWildsEquipmentLoader::OnFinalizeLoad(const EEngineLifecyclePhase& pha
         if (m_rules.ammo.empty()) return;
         try {
             const auto ammo = InitializeEquipmentAmmoFamilies(std::move(m_rules.ammo));
-            PS::Log<LogLevel::Normal>(TEXT("[loader=equipment] ammo families={} listed weapons={} unresolved={} bows/crossbows given their native ammo={} late weapons covered={}.\n"),
+            PS::ConsolidatedLog<LogLevel::Normal>(TEXT("[RuneSchema] [loader=equipment] ammo families={} listed weapons={} unresolved={} bows/crossbows given their native ammo={} late weapons covered={}.\n"),
                 ammo.families, ammo.listedWeapons, ammo.unresolved, ammo.defaulted, ammo.spawnHook ? TEXT("yes") : TEXT("no"));
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(TEXT("[loader=equipment] Ammo families were not applied: {}. Other equipment rules remain active.\n"), PS::ToWideSafe(error.what()));

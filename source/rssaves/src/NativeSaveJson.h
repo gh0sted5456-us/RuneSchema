@@ -95,7 +95,7 @@ inline std::string WithModSection(std::string_view bytes, const Document& curren
                     const auto colon = bytes.find_first_not_of(" \t\r\n", closing + 1);
                     if (colon != bytes.npos && bytes[colon] == ':') {
                         value = bytes.find_first_not_of(" \t\r\n", colon + 1);
-                        Require(value != bytes.npos && bytes[value] == '{', "invalid J4SSaves value");
+                        Require(value != bytes.npos && bytes[value] == '{', "invalid RSSaves section value");
                     }
                 }
                 i = closing;
@@ -108,7 +108,7 @@ inline std::string WithModSection(std::string_view bytes, const Document& curren
                 }
             }
         }
-        Require(value != bytes.npos && end != bytes.npos && end > value, "cannot find the embedded J4SSaves value");
+        Require(value != bytes.npos && end != bytes.npos && end > value, "cannot find the embedded RSSaves section");
         result.replace(value, end - value, section);
     }
     Require(result.size() <= maxDocument, "expanded character save exceeds the native limit");

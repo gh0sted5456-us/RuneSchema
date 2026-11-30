@@ -120,6 +120,7 @@ add_library(${TARGET} SHARED
     resources/RuneSchema.rc
     src/Core/AppearanceDefaults.cpp
     src/Core/CharacterEntryRecovery.cpp
+    src/Core/PlayerStateRetry.cpp
     src/Core/PersistencePruner.cpp)
 
 add_library(RuneSchemaUE4SSBridgePlugin SHARED plugins/SisterContentPlugin.cpp)

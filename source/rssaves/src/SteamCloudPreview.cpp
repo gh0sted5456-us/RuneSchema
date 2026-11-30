@@ -1,4 +1,5 @@
 #include "Store.h"
+#include "BypassRestore.h"
 #include "NativeLoadHook.h"
 #include "NativeLoad.h"
 #include "NativeSaveFile.h"
@@ -160,7 +161,7 @@ std::string Merge(std::string_view bytes, const Document& current, const Documen
     }
     if (section.empty()) section = current.section;
     if (section.empty()) section = R"({"format":1,"mods":{}})";
-    Require(current.section.empty() || current.section == section, "conflicting J4SSaves sections");
+    Require(current.section.empty() || current.section == section, "conflicting RSSaves sections");
     const auto mode = ReadPortableSettings().companionSections ? saves::SectionSync::Companion : saves::SectionSync::Embed;
     Require(saves::SyncSections(databasePath.c_str(), current.guid, section, mode) == saves::Status::Ok,
             "cannot merge Steam mod sections");
@@ -208,8 +209,28 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             _wcsicmp(staged.parent_path().c_str(), target.parent_path().c_str()) != 0) return true;
         const auto raw = ReadSlot(OpenSlot(staged));
         if (!pending.precommitted.empty() && pending.precommitted == raw) return true;
-        const auto current = Inspect(raw);
-        auto draft = Merge(raw, current, pending.previous);
+        // After Save Bypass entered this character, bring back its unaffected progress first (BypassRestore.h).
+        std::string source = raw, bypassGuid;
+        try {
+            const auto who = Inspect(raw).guid;
+            if (const auto before = saves::native::PendingBypass(databasePath, who)) {
+                auto merge = saves::native::RestoreAfterBypass(raw, *before);
+                std::string what;
+                for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
+                if (!merge.restored.empty()) {
+                    source = std::move(merge.document);
+                    LoadLog("Save Bypass restore: brought back " + what + " from before the bypassed load; the loadout stays as saved");
+                } else {
+                    LoadLog("Save Bypass restore: nothing was missing from this save");
+                }
+                bypassGuid = who;
+            }
+        } catch (const std::exception& e) {
+            source = raw;
+            LoadLog(std::string("Save Bypass restore skipped; the save is written as the game made it: ") + e.what());
+        }
+        const auto current = Inspect(source);
+        auto draft = Merge(source, current, pending.previous);
         if (draft != raw) {
             PreserveNative(raw, current);
             if (ReadSlot(OpenSlot(staged)) != raw) return false;
@@ -231,6 +252,7 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             }
         }
         pending.precommitted = std::move(draft);
+        if (!bypassGuid.empty()) try { saves::native::ClearBypass(databasePath, bypassGuid); } catch (...) {}
     } catch (const std::exception& e) {
         if (!matchedPrimary) return true;
         LoadLog(std::string("Native character save held; existing slot retained: ")+e.what());
@@ -378,7 +400,7 @@ void StartSteamNativeLoad(std::string database) {
                                                     ReadPortableSettings().companionSections,{},
                                                     [](const std::string& message) { LoadLog(message); });
             if (action==j4s::PrimaryLoad::Recovered)
-                LoadLog("Complete J4SSaves primary character supplied; native validation and world entry are still pending");
+                LoadLog("Complete RSSaves primary character supplied; native validation and world entry are still pending");
         } catch (const std::exception& e) { LoadLog(e.what()); }
     },[](UnrealScriptFunctionCallableContext& context,void*) {
         j4s::RestorePrimaryLoad(context.TheStack.Locals());

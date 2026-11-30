@@ -61,7 +61,7 @@ inline Json Validate(Json request){
     if(operation=="SaveEditorRename"){Text(args,"Name",96,true);Require(args.contains("Revision")&&args["Revision"].is_number_unsigned(),"Current editor revision required");}
     if(operation=="SaveEditorSkillSet"){Text(args,"Id",128,true);Require(args.contains("Level")&&args["Level"].is_number_integer()&&args["Level"]>=1&&args["Level"]<=200,"Skill level must be 1..200");Require(args.contains("Revision")&&args["Revision"].is_number_unsigned(),"Current editor revision required");}
     if(operation=="SaveEditorSections"||operation=="SaveEditorSectionBackup"||operation=="SaveEditorSectionRestore"||operation=="SaveEditorSectionClean"){
-        Require(!args.contains("Store")||args["Store"].is_boolean(),"Invalid J4SSaves store option");
+        Require(!args.contains("Store")||args["Store"].is_boolean(),"Invalid RSSaves store option");
         if(operation!="SaveEditorSections"){Require(args.contains("Owners")&&args["Owners"].is_array()&&!args["Owners"].empty()&&args["Owners"].size()<=4096,"Choose at least one save section");
             for(const auto& owner:args["Owners"])Require(owner.is_string()&&!owner.get_ref<const std::string&>().empty()&&owner.get_ref<const std::string&>().size()<=96,"Invalid save section owner");}
         if(operation=="SaveEditorSectionRestore")Text(args,"File",128,true);

@@ -34,6 +34,16 @@ namespace DragonWilds {
 namespace {
 UClass* FindClass(const TCHAR* path) { return UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, path, false); }
 
+// Why an ApplyEffect asset cannot be applied, or empty when it can.
+std::string EffectProblem(UObject* effect) {
+    static auto* effectType = FindClass(TEXT("/Script/Dominion.DominionGameplayEffectData"));
+    if (!effectType) return "cannot be checked: /Script/Dominion.DominionGameplayEffectData is missing";
+    if (!effect) return "did not load: check the path, and that its pak and everything it references are installed";
+    if (!effect->IsA<UClass>()) return "is a " + to_string(effect->GetClassPrivate()->GetName()) + ", not a class: use the class path ending in _C";
+    if (!static_cast<UClass*>(effect)->IsChildOf(effectType)) return "is a class, but not a DominionGameplayEffectData";
+    return {};
+}
+
 // Reads a bool, integer, enum, name or string parameter for a Where check. Unsupported types never match.
 nlohmann::json ReadParameter(UFunction* function, void* parameters, const std::string& name) {
     if (!parameters) return nullptr;
@@ -157,6 +167,8 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_indexRoute);
     PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
+    for (auto* effect : m_pinnedEffects) try { if (effect && effect->IsRootSet()) effect->ClearRootSet(); } catch (...) {}
+    m_pinnedEffects.clear();
     // Undo what perks applied, through the same path as RemoveEffect.
     if (m_active) {
         std::vector<UObject*> pawns;
@@ -306,6 +318,23 @@ void DragonWildsSkillLoader::InstallXPSources() {
         for (const auto& path : paths)
             if (path.starts_with("/Script/") && !UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, PS::ToWideSafe(path).c_str(), false))
                 PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] Function '{}' does not exist in this game version; the XP sources and perk triggers using it never fire. Check the class and function name.\n"), PS::ToWideSafe(path));
+    }
+    // Perk effects load now, not inside the game call that triggers them, and a bad one is reported once with its reason.
+    {
+        std::set<std::string> effects;
+        for (const auto& [path, list] : m_perkBindings)
+            for (const auto& binding : list) if (binding.Trigger.Action.Type == "ApplyEffect") effects.insert(binding.Trigger.Action.Asset);
+        std::size_t ready = 0;
+        for (const auto& asset : effects) {
+            auto* effect = Resolve(asset);
+            if (const auto problem = EffectProblem(effect); problem.empty()) {
+                ++ready;
+                // Only pin what this loader pins; something already rooted stays as its owner left it.
+                if (!effect->IsRootSet()) { effect->SetRootSet(); m_pinnedEffects.push_back(effect); }
+            }
+            else PS::Log<LogLevel::Warning>(STR("[SKILLS][PERK] Effect {} {}. Perk triggers that apply it fail.\n"), PS::ToWideSafe(asset), PS::ToWideSafe(problem));
+        }
+        if (!effects.empty()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {} of {} perk effects loaded and kept loaded at start-up.\n"), ready, effects.size());
     }
     // Routed by function name through the shared dispatcher; Observe checks the full path.
     m_route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillXP",
@@ -505,10 +534,8 @@ void DragonWildsSkillLoader::RunAction(const PS::SkillDefinitions::PerkAction& a
     if (!pawn) throw std::runtime_error("the player has no pawn");
     if (action.Type == "ApplyEffect") {
         // The game's own effect system: GameplayEffectsComponent.InstantiateGameplayEffect + ApplyGameplayEffect.
-        static auto* effectType = FindClass(TEXT("/Script/Dominion.DominionGameplayEffectData"));
         auto* effect = Resolve(action.Asset);
-        if (!effectType || !effect || !effect->IsA<UClass>() || !static_cast<UClass*>(effect)->IsChildOf(effectType))
-            throw std::runtime_error(action.Asset + " is not a DominionGameplayEffectData class");
+        if (const auto problem = EffectProblem(effect); !problem.empty()) throw std::runtime_error(action.Asset + " " + problem);
         auto* source = ActorHelper::GetObjectRef(instigator, STR("Pawn"));
         // Every applied effect is tracked, with or without EndOn, so RemoveEffect and shutdown can undo it.
         // Check the limit first: an untracked application could never be removed again.

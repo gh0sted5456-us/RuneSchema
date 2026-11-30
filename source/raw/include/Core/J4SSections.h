@@ -50,7 +50,7 @@ inline const Json* Sections(const Json& save){
 inline std::vector<Section> List(const Json& save){
     std::vector<Section> rows;const auto* sections=Sections(save);if(!sections)return rows;
     for(const auto& [owner,entry]:sections->items()){
-        if(rows.size()==MaxSections)throw std::runtime_error("J4SSaves envelope has too many sections");
+        if(rows.size()==MaxSections)throw std::runtime_error("RSSaves data has too many sections");
         Section row{owner};
         if(ValidOwner(owner)&&ValidEntry(entry)){row.Schema=entry[0];row.Revision=entry[1];row.Bytes=entry[2].get_ref<const std::string&>().size()/2;row.Valid=true;}
         rows.push_back(std::move(row));
@@ -71,15 +71,15 @@ inline Json Rows(const std::vector<Section>& sections){
 // Stages one section on a copy of the save: a value sets it, nullopt removes it. An
 // envelope is created when restoring into a save that never had one.
 inline Json WithSection(Json save,std::string_view owner,const std::optional<Json>& entry){
-    if(!ValidOwner(owner))throw std::runtime_error("Invalid J4SSaves section owner");
-    if(entry&&!ValidEntry(*entry))throw std::runtime_error("Invalid J4SSaves section entry");
+    if(!ValidOwner(owner))throw std::runtime_error("Invalid RSSaves section owner");
+    if(entry&&!ValidEntry(*entry))throw std::runtime_error("Invalid RSSaves section entry");
     if(!save.is_object())throw std::runtime_error("Character save is not an object");
     if(!entry&&!save.contains(Envelope))return save;
     auto& envelope=save[std::string(Envelope)];
     if(envelope.is_null()){envelope={{"format",1},{"mods",Json::object()},{"sections",Json::object()}};}
-    if(!envelope.is_object())throw std::runtime_error("Unsupported J4SSaves envelope");
+    if(!envelope.is_object())throw std::runtime_error("Unsupported RSSaves data");
     auto& sections=envelope["sections"];if(sections.is_null())sections=Json::object();
-    if(!sections.is_object())throw std::runtime_error("Unsupported J4SSaves sections");
+    if(!sections.is_object())throw std::runtime_error("Unsupported RSSaves sections");
     if(entry)sections[std::string(owner)]=*entry;else sections.erase(std::string(owner));
     return save;
 }
@@ -95,7 +95,7 @@ inline Json Backup(const Json& save,const std::string& character,const std::stri
     return {{"kind",BackupKind},{"version",1},{"character",character},{"characterName",name},{"createdAt",createdAt},{"sections",sections}};
 }
 inline Json ReadBackup(const Json& backup,const std::string& character){
-    if(!backup.is_object()||backup.value("kind",std::string{})!=BackupKind||backup.value("version",0)!=1)throw std::runtime_error("Not a Helpy J4SSaves backup");
+    if(!backup.is_object()||backup.value("kind",std::string{})!=BackupKind||backup.value("version",0)!=1)throw std::runtime_error("Not a Helpy RSSaves backup");
     if(backup.value("character",std::string{})!=character)throw std::runtime_error("This backup belongs to a different character");
     const auto sections=backup.find("sections");if(sections==backup.end()||!sections->is_object()||sections->empty()||sections->size()>MaxSections)throw std::runtime_error("Backup has no sections");
     for(const auto& [owner,entry]:sections->items())if(!ValidOwner(owner)||!ValidEntry(entry))throw std::runtime_error("Backup section "+owner+" is damaged");
