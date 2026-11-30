@@ -14,8 +14,44 @@
           "additionalProperties": false,
           "properties": {
             "AIClass": {
+              "maxLength": 1024,
               "pattern": "^/",
               "type": "string"
+            },
+            "AdditionalDrops": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "ChancePercent": {
+                    "maximum": 100,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "Item": {
+                    "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+                    "type": "string"
+                  },
+                  "Max": {
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "Min": {
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "Item",
+                  "Min",
+                  "Max",
+                  "ChancePercent"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "type": "array"
             },
             "BossName": {
               "maxLength": 128,
@@ -38,6 +74,9 @@
               "type": "number"
             },
             "Id": {
+              "maxLength": 257,
+              "minLength": 1,
+              "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
               "type": "string"
             },
             "LootRow": {
@@ -204,9 +243,166 @@
             "Location"
           ]
         }
+      },
+      {
+        "if": {
+          "properties": {
+            "Location": {
+              "anyOf": [
+                {
+                  "items": [
+                    {},
+                    {},
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "properties": {
+                    "Z": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "Z"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "Location"
+          ]
+        },
+        "then": {
+          "not": {
+            "required": [
+              "GroundOffset"
+            ]
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "Type": {
+              "const": "RemoveActor"
+            }
+          },
+          "required": [
+            "Type"
+          ]
+        },
+        "then": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "GroundMigrationRadius"
+                ]
+              },
+              {
+                "required": [
+                  "GroundClearance"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "Class"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "Type": {
+              "const": "BuildingProp"
+            }
+          },
+          "required": [
+            "Type"
+          ]
+        },
+        "then": {
+          "properties": {
+            "Properties": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "BuildingPieceData"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "BuildingData"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "BuildingPiece"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "BuildingPieceDataIndex"
+                    ]
+                  }
+                ]
+              }
+            },
+            "UseNativeRespawn": {
+              "const": false
+            }
+          },
+          "required": [
+            "Id",
+            "Building"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "Type": {
+              "const": "Actor"
+            },
+            "UseNativeRespawn": {
+              "const": true
+            }
+          },
+          "required": [
+            "Type",
+            "UseNativeRespawn"
+          ]
+        },
+        "then": {
+          "properties": {
+            "TimeOfDay": {
+              "const": "Any"
+            }
+          }
+        }
       }
     ],
     "dependencies": {
+      "AdditionalDrops": {
+        "properties": {
+          "Type": {
+            "enum": [
+              "AISpawnPoint",
+              "Actor"
+            ]
+          }
+        },
+        "required": [
+          "Type"
+        ]
+      },
       "DuplicateRadius": {
         "anyOf": [
           {
@@ -226,9 +422,95 @@
           }
         ]
       },
+      "EventActive": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "QuestActive"
+              ]
+            },
+            {
+              "required": [
+                "QuestCompleted"
+              ]
+            },
+            {
+              "required": [
+                "TimeOfDay"
+              ]
+            },
+            {
+              "required": [
+                "UseNativeRespawn"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "Type": {
+            "const": "Actor"
+          }
+        },
+        "required": [
+          "Type"
+        ]
+      },
+      "Grid": {
+        "not": {
+          "required": [
+            "EventOnly"
+          ]
+        },
+        "properties": {
+          "Type": {
+            "enum": [
+              "AISpawnPoint",
+              "Actor"
+            ]
+          }
+        },
+        "required": [
+          "Type"
+        ]
+      },
       "PersistAfterCondition": {
         "required": [
           "QuestCompleted"
+        ]
+      },
+      "QuestActive": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "EventActive"
+              ]
+            },
+            {
+              "required": [
+                "QuestCompleted"
+              ]
+            },
+            {
+              "required": [
+                "TimeOfDay"
+              ]
+            },
+            {
+              "required": [
+                "UseNativeRespawn"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "Type": {
+            "const": "Actor"
+          }
+        },
+        "required": [
+          "Type"
         ]
       },
       "SpawnRadiusMeters": {
@@ -316,7 +598,7 @@
         "description": "Temporary Actor resource exists only while the named RuneSchema event runs in this world. A local Id is qualified with the mod name. It is excluded from world saves and removed when the event ends or is cancelled.",
         "maxLength": 257,
         "minLength": 1,
-        "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
+        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
         "type": "string"
       },
       "Grid": {
@@ -391,6 +673,10 @@
         "description": "Trace the authored X/Y placement onto blocking ground before spawning. Disable only for intentionally airborne actors.",
         "type": "boolean"
       },
+      "Id": {
+        "minLength": 1,
+        "type": "string"
+      },
       "Location": {
         "description": "World coordinates as [X,Y,Z] or {X,Y,Z}. Z accepts $, $+offset, or $-offset and resolves to blocking ground.",
         "oneOf": [
@@ -455,24 +741,36 @@
         "type": "boolean"
       },
       "PowerLevel": {
+        "anyOf": [
+          {
+            "const": -1
+          },
+          {
+            "maximum": 100,
+            "minimum": 1
+          }
+        ],
         "description": "Native Dominion AI spawn power level. Supported on AISpawnPoint entries and validated for every authored ID.",
-        "maximum": 100,
-        "minimum": 1,
         "type": "integer"
       },
       "QuestActive": {
         "description": "Temporary Actor resource exists only while a RuneSchema quest is Given to a connected participant. A local Id is qualified with the mod name. Requires a cooked subclass of the game's ore-node or fellable-tree base with SpudGuid and bSkipSpudStore. The actor is excluded from world saves and removed when the quest is no longer active.",
         "maxLength": 257,
         "minLength": 1,
-        "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
+        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
         "type": "string"
       },
       "QuestCompleted": {
         "description": "Activate this placement after a local Id or Mod:Id quest is completed by a connected participant. Quest-linked BuildingProp actors are transient: RuneSchema recreates them while the quest definition is available, and they leave no saved collision shell when that quest or mod is removed. Combines with TimeOfDay when both are present.",
         "maxLength": 257,
         "minLength": 1,
-        "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
+        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
         "type": "string"
+      },
+      "Radius": {
+        "description": "RemoveActor search radius.",
+        "exclusiveMinimum": 0,
+        "type": "number"
       },
       "Rotation": {
         "additionalProperties": false,
@@ -503,17 +801,33 @@
             "type": "number"
           },
           {
-            "items": {
-              "maximum": 100,
-              "minimum": 0.01,
-              "type": "number"
+            "additionalProperties": false,
+            "properties": {
+              "X": {
+                "maximum": 100,
+                "minimum": 0.01,
+                "type": "number"
+              },
+              "Y": {
+                "maximum": 100,
+                "minimum": 0.01,
+                "type": "number"
+              },
+              "Z": {
+                "maximum": 100,
+                "minimum": 0.01,
+                "type": "number"
+              }
             },
-            "maxItems": 3,
-            "minItems": 3,
-            "type": "array"
+            "required": [
+              "X",
+              "Y",
+              "Z"
+            ],
+            "type": "object"
           }
         ],
-        "description": "Uniform number or XYZ actor scale. Every component accepts 0.01 through 100."
+        "description": "Uniform number or {X,Y,Z} actor scale. Every component accepts 0.01 through 100."
       },
       "SpawnRadiusMeters": {
         "description": "Ordinary AISpawnPoint native proximity eligibility radius in metres. Minimum distance becomes zero; external activation is disabled. Cannot combine with MinSpawnDistance, MaxSpawnDistance or raw radius/activation Properties. Native streaming, navigation, population and respawn rules still apply; not a guaranteed one-shot ambush trigger.",
@@ -528,6 +842,16 @@
           "Any",
           "Day",
           "Night"
+        ]
+      },
+      "Type": {
+        "enum": [
+          "AISpawnPoint",
+          "Actor",
+          "BuildingProp",
+          "BuildingPiece",
+          "StaticAssembly",
+          "RemoveActor"
         ]
       }
     },

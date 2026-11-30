@@ -151,7 +151,45 @@ int RunLoaderSchemas(int argc,char** argv) {
     for(const auto* field:{"SubobjectiveDescription","Hint","QuestDescriptionOverride"}) {
         assert(objective["properties"].contains(field));assert(kill["properties"].contains(field));
     }
-    assert(questSchema["properties"]["Stages"]["items"]["properties"]["Objectives"]["items"]==questSchema["properties"]["Objective"]);
+    assert(questSchema["properties"]["Stages"]["items"]["properties"]["Objectives"]["items"]["allOf"][0]==questSchema["properties"]["Objective"]);
+    {
+        // Quests: reference and local ids, text limits, Hidden needs Optional, stage rules, region names, repeat cap.
+        assert(questSchema["properties"]["Id"]["maxLength"]==257 && questSchema["properties"]["Title"]["maxLength"]==256);
+        assert(questSchema["properties"]["Prerequisites"]["items"]["maxLength"]==257);
+        assert(objective["then"]["required"]==nlohmann::json::array({"Optional"}));
+        const auto& stage=questSchema["properties"]["Stages"]["items"];
+        assert(stage["properties"]["Id"]["not"]["const"]=="__ready" && stage["properties"]["Objectives"].contains("contains"));
+        assert(questSchema["allOf"].size()==1 && questSchema["allOf"][0]["then"]["properties"].contains("ResultTiers"));
+        assert(questSchema["properties"]["Region"]["pattern"].get<std::string>().find("None|MAX")!=std::string::npos);
+        assert(questSchema["properties"]["Repeat"]["then"]["required"]==nlohmann::json::array({"MaximumRewardMultiplier"}));
+        // Events: the TimeOfDay exclusion sits on both forms (not a stray root "items"), "$" only for Z, reference ids.
+        const auto& events=schemas.at("events");
+        assert(!events.contains("items"));
+        for(const auto& form:{events.at("anyOf").at(0),events.at("anyOf").at(1).at("items")}) {
+            assert(form.at("allOf").size()==2 && form.at("properties").at("Id").at("maxLength")==257);
+        }
+        const auto& member=events.at("anyOf").at(0).at("properties").at("Waves").at("items").at("items");
+        assert(member.at("properties").at("Location").at("items").size()==3 && member.at("properties").at("Location").at("additionalItems")==false);
+        assert(member.at("allOf").at(0).at("then").at("not").at("required")==nlohmann::json::array({"GroundOffset"}));
+        const auto& action=events.at("anyOf").at(0).at("properties").at("Actions").at("items").at("properties");
+        assert(action.at("Emote").at("allOf").size()==2 && action.at("Pose").at("allOf").size()==1);
+        assert(events.at("anyOf").at(0).at("properties").at("Messages").at("properties").at("Started").at("minLength")==1);
+        // Spawns: object Scale, PowerLevel -1, lifecycle dependencies, type rules, EventOnly AdditionalDrops.
+        const auto& spawn=schemas.at("spawns").at("items");
+        assert(spawn.at("properties").at("Scale").at("anyOf").at(1).at("type")=="object");
+        assert(spawn.at("properties").at("PowerLevel").at("anyOf").at(0).at("const")==-1);
+        assert(spawn.at("dependencies").contains("QuestActive") && spawn.at("dependencies").contains("Grid"));
+        assert(spawn.at("allOf").size()==6);
+        assert(spawn.at("allOf").at(0).at("then").at("properties").contains("AdditionalDrops"));
+        // Journal and lore: native UnlockType names, non-blank placement text, AddTo for new entries.
+        for(const auto* name:{"journal","lore"}) {
+            const auto& entry=schemas.at(name).at("patternProperties");
+            assert(entry.at("^[^$]").at("properties").at("UnlockCondition").at("properties").at("UnlockType").at("pattern").get<std::string>().find("NeverUnlock")!=std::string::npos);
+            assert(entry.at("^[^$]").at("properties").at("AddTo").at("properties").at("Group").at("then").at("required")==nlohmann::json::array({"DisplayName"}));
+            assert(entry.at("^[^$/]").at("then").at("required")==nlohmann::json::array({"AddTo"}));
+            assert(entry.at("^[^$]").at("allOf").size()==1);
+        }
+    }
     assert(questSchema["oneOf"].size()==2);
     assert(questSchema["properties"]["Category"]["enum"]==nlohmann::json::array({"Regular","Story","Task"}));
     assert(questSchema["properties"].contains("TimeOfDay"));

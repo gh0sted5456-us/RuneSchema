@@ -3,6 +3,38 @@
   "anyOf": [
     {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "Objective"
+            ]
+          },
+          "then": {
+            "properties": {
+              "Objective": {
+                "properties": {
+                  "Hidden": {
+                    "const": false
+                  },
+                  "Optional": {
+                    "const": false
+                  }
+                }
+              },
+              "ResultTiers": {
+                "items": {
+                  "not": {
+                    "required": [
+                      "RequiresObjectives"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
       "dependencies": {
         "Repeat": {
           "properties": {
@@ -78,6 +110,8 @@
           "type": "string"
         },
         "Description": {
+          "maxLength": 4096,
+          "minLength": 1,
           "type": "string"
         },
         "EntryOptions": {
@@ -95,7 +129,7 @@
                   "Item": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/",
+                    "pattern": "^/[^\\r\\n\\t]*$",
                     "type": "string"
                   }
                 },
@@ -106,6 +140,9 @@
                 "type": "object"
               },
               "Id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                 "type": "string"
               }
             },
@@ -130,6 +167,9 @@
           "type": "string"
         },
         "Id": {
+          "maxLength": 257,
+          "minLength": 1,
+          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
           "type": "string"
         },
         "Objective": {
@@ -139,6 +179,16 @@
               "dependencies": {
                 "RadiusMeters": [
                   "Location"
+                ]
+              },
+              "if": {
+                "properties": {
+                  "Hidden": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Hidden"
                 ]
               },
               "properties": {
@@ -168,12 +218,15 @@
                   "type": "string"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "Item": {
                   "maxLength": 1024,
                   "minLength": 1,
-                  "pattern": "^/",
+                  "pattern": "^/[^\\r\\n\\t]*$",
                   "type": "string"
                 },
                 "Location": {
@@ -214,6 +267,8 @@
                   "type": "string"
                 },
                 "Text": {
+                  "maxLength": 1024,
+                  "minLength": 1,
                   "type": "string"
                 },
                 "Type": {
@@ -226,6 +281,16 @@
                 "Item",
                 "Count"
               ],
+              "then": {
+                "properties": {
+                  "Optional": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Optional"
+                ]
+              },
               "type": "object"
             },
             {
@@ -239,11 +304,21 @@
                 ]
               },
               "description": "Kill objective: native counter keyed by objective Id; credited local authoritative player only. Candidate requires live death and reload verification.",
+              "if": {
+                "properties": {
+                  "Hidden": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Hidden"
+                ]
+              },
               "properties": {
                 "AIClasses": {
                   "items": {
                     "maxLength": 1024,
-                    "pattern": "^/",
+                    "pattern": "^/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "maxItems": 32,
@@ -280,6 +355,9 @@
                   "type": "string"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "IncludeDerived": {
@@ -327,6 +405,8 @@
                   "type": "string"
                 },
                 "Text": {
+                  "maxLength": 1024,
+                  "minLength": 1,
                   "type": "string"
                 },
                 "Type": {
@@ -340,6 +420,16 @@
                 "Type",
                 "AIClasses"
               ],
+              "then": {
+                "properties": {
+                  "Optional": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Optional"
+                ]
+              },
               "type": "object"
             },
             {
@@ -350,6 +440,16 @@
                 ]
               },
               "description": "Positive inventory additions after acceptance. Any source counts; AOR checks player location. No items consumed at turn-in. Candidate requires multiplayer verification.",
+              "if": {
+                "properties": {
+                  "Hidden": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Hidden"
+                ]
+              },
               "properties": {
                 "AnnounceProgress": {
                   "default": false,
@@ -377,12 +477,15 @@
                   "type": "string"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "Item": {
                   "maxLength": 1024,
                   "minLength": 1,
-                  "pattern": "^/",
+                  "pattern": "^/[^\\r\\n\\t]*$",
                   "type": "string"
                 },
                 "Location": {
@@ -423,6 +526,8 @@
                   "type": "string"
                 },
                 "Text": {
+                  "maxLength": 1024,
+                  "minLength": 1,
                   "type": "string"
                 },
                 "Type": {
@@ -436,6 +541,16 @@
                 "Count",
                 "Type"
               ],
+              "then": {
+                "properties": {
+                  "Optional": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "Optional"
+                ]
+              },
               "type": "object"
             }
           ]
@@ -446,6 +561,9 @@
         },
         "Prerequisites": {
           "items": {
+            "maxLength": 257,
+            "minLength": 1,
+            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
             "type": "string"
           },
           "maxItems": 32,
@@ -456,12 +574,22 @@
           "description": "Native EQuestRegion name, resolved by reflected enum rather than a numeric ID. Current names: Brynmoor, Ghornfell, Fellhollow, Dowdun_Reach, Umbral_Sands, Scorned_Wilderness. None/MAX are not regions. Omit for legacy behavior; no location is guessed.",
           "maxLength": 80,
           "minLength": 1,
-          "pattern": "^(EQuestRegion::)?[A-Za-z][A-Za-z0-9_]*$",
+          "pattern": "^(EQuestRegion::)?(?!(?:None|MAX)$)[A-Za-z0-9_]{1,64}$",
           "type": "string"
         },
         "Repeat": {
           "additionalProperties": false,
           "description": "Cooldown starts at completion. UTC daily/weekly reset may be used alone or combined; all specified gates must pass. Never starts a new run automatically.",
+          "if": {
+            "properties": {
+              "RewardMultiplierPerRun": {
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "RewardMultiplierPerRun"
+            ]
+          },
           "properties": {
             "CooldownSeconds": {
               "maximum": 31536000,
@@ -535,6 +663,11 @@
               "type": "number"
             }
           },
+          "then": {
+            "required": [
+              "MaximumRewardMultiplier"
+            ]
+          },
           "type": "object"
         },
         "RepeatReward": {
@@ -548,7 +681,7 @@
             "Item": {
               "maxLength": 1024,
               "minLength": 1,
-              "pattern": "^/",
+              "pattern": "^/[^\\r\\n\\t]*$",
               "type": "string"
             },
             "TimeOfDay": {
@@ -577,9 +710,15 @@
             "additionalProperties": false,
             "properties": {
               "EntryID": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                 "type": "string"
               },
               "Id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                 "type": "string"
               },
               "MaxElapsedSeconds": {
@@ -614,7 +753,7 @@
                   "Item": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/",
+                    "pattern": "^/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "TimeOfDay": {
@@ -656,7 +795,7 @@
             "Item": {
               "maxLength": 1024,
               "minLength": 1,
-              "pattern": "^/",
+              "pattern": "^/[^\\r\\n\\t]*$",
               "type": "string"
             },
             "TimeOfDay": {
@@ -703,315 +842,416 @@
                 ]
               },
               "Id": {
+                "not": {
+                  "const": "__ready"
+                },
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
                 "type": "string"
               },
               "Objectives": {
+                "contains": {
+                  "not": {
+                    "properties": {
+                      "Optional": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "Optional"
+                    ]
+                  }
+                },
                 "items": {
-                  "oneOf": [
+                  "allOf": [
                     {
-                      "additionalProperties": false,
-                      "dependencies": {
-                        "RadiusMeters": [
-                          "Location"
-                        ]
-                      },
-                      "properties": {
-                        "AnnounceProgress": {
-                          "default": false,
-                          "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
-                          "type": "boolean"
-                        },
-                        "CompleteText": {
-                          "description": "Optional text shown when this objective reaches its required count.",
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Count": {
-                          "maximum": 999,
-                          "minimum": 1,
-                          "type": "integer"
-                        },
-                        "Hidden": {
-                          "default": false,
-                          "type": "boolean"
-                        },
-                        "Hint": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Id": {
-                          "type": "string"
-                        },
-                        "Item": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "pattern": "^/",
-                          "type": "string"
-                        },
-                        "Location": {
-                          "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
-                          "items": {
-                            "maximum": 100000000,
-                            "minimum": -100000000,
-                            "type": "number"
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "dependencies": {
+                            "RadiusMeters": [
+                              "Location"
+                            ]
                           },
-                          "maxItems": 3,
-                          "minItems": 3,
-                          "type": "array"
+                          "if": {
+                            "properties": {
+                              "Hidden": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "Hidden"
+                            ]
+                          },
+                          "properties": {
+                            "AnnounceProgress": {
+                              "default": false,
+                              "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
+                              "type": "boolean"
+                            },
+                            "CompleteText": {
+                              "description": "Optional text shown when this objective reaches its required count.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Count": {
+                              "maximum": 999,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "Hidden": {
+                              "default": false,
+                              "type": "boolean"
+                            },
+                            "Hint": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Id": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "pattern": "^[^:\\r\\n\\t ]{1,128}$",
+                              "type": "string"
+                            },
+                            "Item": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "pattern": "^/[^\\r\\n\\t]*$",
+                              "type": "string"
+                            },
+                            "Location": {
+                              "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
+                              "items": {
+                                "maximum": 100000000,
+                                "minimum": -100000000,
+                                "type": "number"
+                              },
+                              "maxItems": 3,
+                              "minItems": 3,
+                              "type": "array"
+                            },
+                            "Optional": {
+                              "default": false,
+                              "type": "boolean"
+                            },
+                            "ProgressText": {
+                              "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "QuestDescriptionOverride": {
+                              "maxLength": 2048,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "RadiusMeters": {
+                              "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
+                              "maximum": 10000,
+                              "minimum": 0.01,
+                              "type": "number"
+                            },
+                            "SubobjectiveDescription": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Text": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Type": {
+                              "const": "Collect"
+                            }
+                          },
+                          "required": [
+                            "Id",
+                            "Text",
+                            "Item",
+                            "Count"
+                          ],
+                          "then": {
+                            "properties": {
+                              "Optional": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "Optional"
+                            ]
+                          },
+                          "type": "object"
                         },
-                        "Optional": {
-                          "default": false,
-                          "type": "boolean"
+                        {
+                          "additionalProperties": false,
+                          "dependencies": {
+                            "RadiusMeters": [
+                              "Location"
+                            ],
+                            "SpawnID": [
+                              "EventID"
+                            ]
+                          },
+                          "description": "Kill objective: native counter keyed by objective Id; credited local authoritative player only. Candidate requires live death and reload verification.",
+                          "if": {
+                            "properties": {
+                              "Hidden": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "Hidden"
+                            ]
+                          },
+                          "properties": {
+                            "AIClasses": {
+                              "items": {
+                                "maxLength": 1024,
+                                "pattern": "^/[^\\r\\n\\t]*$",
+                                "type": "string"
+                              },
+                              "maxItems": 32,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "AnnounceProgress": {
+                              "default": false,
+                              "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
+                              "type": "boolean"
+                            },
+                            "CompleteText": {
+                              "description": "Optional text shown when this objective reaches its required count.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Count": {
+                              "maximum": 999,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "EventID": {
+                              "type": "string"
+                            },
+                            "Hidden": {
+                              "default": false,
+                              "type": "boolean"
+                            },
+                            "Hint": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Id": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "pattern": "^[^:\\r\\n\\t ]{1,128}$",
+                              "type": "string"
+                            },
+                            "IncludeDerived": {
+                              "default": true,
+                              "type": "boolean"
+                            },
+                            "Location": {
+                              "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
+                              "items": {
+                                "maximum": 100000000,
+                                "minimum": -100000000,
+                                "type": "number"
+                              },
+                              "maxItems": 3,
+                              "minItems": 3,
+                              "type": "array"
+                            },
+                            "Optional": {
+                              "default": false,
+                              "type": "boolean"
+                            },
+                            "ProgressText": {
+                              "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "QuestDescriptionOverride": {
+                              "maxLength": 2048,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "RadiusMeters": {
+                              "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
+                              "maximum": 10000,
+                              "minimum": 0.01,
+                              "type": "number"
+                            },
+                            "SpawnID": {
+                              "type": "string"
+                            },
+                            "SubobjectiveDescription": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Text": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Type": {
+                              "const": "Kill"
+                            }
+                          },
+                          "required": [
+                            "Id",
+                            "Text",
+                            "Count",
+                            "Type",
+                            "AIClasses"
+                          ],
+                          "then": {
+                            "properties": {
+                              "Optional": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "Optional"
+                            ]
+                          },
+                          "type": "object"
                         },
-                        "ProgressText": {
-                          "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "QuestDescriptionOverride": {
-                          "maxLength": 2048,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "RadiusMeters": {
-                          "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
-                          "maximum": 10000,
-                          "minimum": 0.01,
-                          "type": "number"
-                        },
-                        "SubobjectiveDescription": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Text": {
-                          "type": "string"
-                        },
-                        "Type": {
-                          "const": "Collect"
+                        {
+                          "additionalProperties": false,
+                          "dependencies": {
+                            "RadiusMeters": [
+                              "Location"
+                            ]
+                          },
+                          "description": "Positive inventory additions after acceptance. Any source counts; AOR checks player location. No items consumed at turn-in. Candidate requires multiplayer verification.",
+                          "if": {
+                            "properties": {
+                              "Hidden": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "Hidden"
+                            ]
+                          },
+                          "properties": {
+                            "AnnounceProgress": {
+                              "default": false,
+                              "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
+                              "type": "boolean"
+                            },
+                            "CompleteText": {
+                              "description": "Optional text shown when this objective reaches its required count.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Count": {
+                              "maximum": 999,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "Hidden": {
+                              "default": false,
+                              "type": "boolean"
+                            },
+                            "Hint": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Id": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "pattern": "^[^:\\r\\n\\t ]{1,128}$",
+                              "type": "string"
+                            },
+                            "Item": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "pattern": "^/[^\\r\\n\\t]*$",
+                              "type": "string"
+                            },
+                            "Location": {
+                              "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
+                              "items": {
+                                "maximum": 100000000,
+                                "minimum": -100000000,
+                                "type": "number"
+                              },
+                              "maxItems": 3,
+                              "minItems": 3,
+                              "type": "array"
+                            },
+                            "Optional": {
+                              "default": false,
+                              "type": "boolean"
+                            },
+                            "ProgressText": {
+                              "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "QuestDescriptionOverride": {
+                              "maxLength": 2048,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "RadiusMeters": {
+                              "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
+                              "maximum": 10000,
+                              "minimum": 0.01,
+                              "type": "number"
+                            },
+                            "SubobjectiveDescription": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Text": {
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Type": {
+                              "const": "Acquire"
+                            }
+                          },
+                          "required": [
+                            "Id",
+                            "Text",
+                            "Item",
+                            "Count",
+                            "Type"
+                          ],
+                          "then": {
+                            "properties": {
+                              "Optional": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "Optional"
+                            ]
+                          },
+                          "type": "object"
                         }
-                      },
-                      "required": [
-                        "Id",
-                        "Text",
-                        "Item",
-                        "Count"
-                      ],
-                      "type": "object"
+                      ]
                     },
                     {
-                      "additionalProperties": false,
-                      "dependencies": {
-                        "RadiusMeters": [
-                          "Location"
-                        ],
-                        "SpawnID": [
-                          "EventID"
-                        ]
-                      },
-                      "description": "Kill objective: native counter keyed by objective Id; credited local authoritative player only. Candidate requires live death and reload verification.",
                       "properties": {
-                        "AIClasses": {
-                          "items": {
-                            "maxLength": 1024,
-                            "pattern": "^/",
-                            "type": "string"
-                          },
-                          "maxItems": 32,
-                          "minItems": 1,
-                          "type": "array",
-                          "uniqueItems": true
-                        },
-                        "AnnounceProgress": {
-                          "default": false,
-                          "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
-                          "type": "boolean"
-                        },
-                        "CompleteText": {
-                          "description": "Optional text shown when this objective reaches its required count.",
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Count": {
-                          "maximum": 999,
-                          "minimum": 1,
-                          "type": "integer"
-                        },
-                        "EventID": {
-                          "type": "string"
-                        },
-                        "Hidden": {
-                          "default": false,
-                          "type": "boolean"
-                        },
-                        "Hint": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
                         "Id": {
-                          "type": "string"
-                        },
-                        "IncludeDerived": {
-                          "default": true,
-                          "type": "boolean"
-                        },
-                        "Location": {
-                          "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
-                          "items": {
-                            "maximum": 100000000,
-                            "minimum": -100000000,
-                            "type": "number"
-                          },
-                          "maxItems": 3,
-                          "minItems": 3,
-                          "type": "array"
-                        },
-                        "Optional": {
-                          "default": false,
-                          "type": "boolean"
-                        },
-                        "ProgressText": {
-                          "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "QuestDescriptionOverride": {
-                          "maxLength": 2048,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "RadiusMeters": {
-                          "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
-                          "maximum": 10000,
-                          "minimum": 0.01,
-                          "type": "number"
-                        },
-                        "SpawnID": {
-                          "type": "string"
-                        },
-                        "SubobjectiveDescription": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Text": {
-                          "type": "string"
-                        },
-                        "Type": {
-                          "const": "Kill"
+                          "pattern": "^[A-Za-z0-9_-]{1,64}$"
                         }
-                      },
-                      "required": [
-                        "Id",
-                        "Text",
-                        "Count",
-                        "Type",
-                        "AIClasses"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "additionalProperties": false,
-                      "dependencies": {
-                        "RadiusMeters": [
-                          "Location"
-                        ]
-                      },
-                      "description": "Positive inventory additions after acceptance. Any source counts; AOR checks player location. No items consumed at turn-in. Candidate requires multiplayer verification.",
-                      "properties": {
-                        "AnnounceProgress": {
-                          "default": false,
-                          "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
-                          "type": "boolean"
-                        },
-                        "CompleteText": {
-                          "description": "Optional text shown when this objective reaches its required count.",
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Count": {
-                          "maximum": 999,
-                          "minimum": 1,
-                          "type": "integer"
-                        },
-                        "Hidden": {
-                          "default": false,
-                          "type": "boolean"
-                        },
-                        "Hint": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Id": {
-                          "type": "string"
-                        },
-                        "Item": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "pattern": "^/",
-                          "type": "string"
-                        },
-                        "Location": {
-                          "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
-                          "items": {
-                            "maximum": 100000000,
-                            "minimum": -100000000,
-                            "type": "number"
-                          },
-                          "maxItems": 3,
-                          "minItems": 3,
-                          "type": "array"
-                        },
-                        "Optional": {
-                          "default": false,
-                          "type": "boolean"
-                        },
-                        "ProgressText": {
-                          "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "QuestDescriptionOverride": {
-                          "maxLength": 2048,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "RadiusMeters": {
-                          "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
-                          "maximum": 10000,
-                          "minimum": 0.01,
-                          "type": "number"
-                        },
-                        "SubobjectiveDescription": {
-                          "maxLength": 1024,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "Text": {
-                          "type": "string"
-                        },
-                        "Type": {
-                          "const": "Acquire"
-                        }
-                      },
-                      "required": [
-                        "Id",
-                        "Text",
-                        "Item",
-                        "Count",
-                        "Type"
-                      ],
-                      "type": "object"
+                      }
                     }
                   ]
                 },
@@ -1058,7 +1298,7 @@
             "Item": {
               "maxLength": 1024,
               "minLength": 1,
-              "pattern": "^/",
+              "pattern": "^/[^\\r\\n\\t]*$",
               "type": "string"
             }
           },
@@ -1078,6 +1318,8 @@
           ]
         },
         "Title": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -1093,6 +1335,38 @@
     {
       "items": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "Objective"
+              ]
+            },
+            "then": {
+              "properties": {
+                "Objective": {
+                  "properties": {
+                    "Hidden": {
+                      "const": false
+                    },
+                    "Optional": {
+                      "const": false
+                    }
+                  }
+                },
+                "ResultTiers": {
+                  "items": {
+                    "not": {
+                      "required": [
+                        "RequiresObjectives"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ],
         "dependencies": {
           "Repeat": {
             "properties": {
@@ -1168,6 +1442,8 @@
             "type": "string"
           },
           "Description": {
+            "maxLength": 4096,
+            "minLength": 1,
             "type": "string"
           },
           "EntryOptions": {
@@ -1185,7 +1461,7 @@
                     "Item": {
                       "maxLength": 1024,
                       "minLength": 1,
-                      "pattern": "^/",
+                      "pattern": "^/[^\\r\\n\\t]*$",
                       "type": "string"
                     }
                   },
@@ -1196,6 +1472,9 @@
                   "type": "object"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 }
               },
@@ -1220,6 +1499,9 @@
             "type": "string"
           },
           "Id": {
+            "maxLength": 257,
+            "minLength": 1,
+            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
             "type": "string"
           },
           "Objective": {
@@ -1229,6 +1511,16 @@
                 "dependencies": {
                   "RadiusMeters": [
                     "Location"
+                  ]
+                },
+                "if": {
+                  "properties": {
+                    "Hidden": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "Hidden"
                   ]
                 },
                 "properties": {
@@ -1258,12 +1550,15 @@
                     "type": "string"
                   },
                   "Id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                     "type": "string"
                   },
                   "Item": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/",
+                    "pattern": "^/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Location": {
@@ -1304,6 +1599,8 @@
                     "type": "string"
                   },
                   "Text": {
+                    "maxLength": 1024,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "Type": {
@@ -1316,6 +1613,16 @@
                   "Item",
                   "Count"
                 ],
+                "then": {
+                  "properties": {
+                    "Optional": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "Optional"
+                  ]
+                },
                 "type": "object"
               },
               {
@@ -1329,11 +1636,21 @@
                   ]
                 },
                 "description": "Kill objective: native counter keyed by objective Id; credited local authoritative player only. Candidate requires live death and reload verification.",
+                "if": {
+                  "properties": {
+                    "Hidden": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "Hidden"
+                  ]
+                },
                 "properties": {
                   "AIClasses": {
                     "items": {
                       "maxLength": 1024,
-                      "pattern": "^/",
+                      "pattern": "^/[^\\r\\n\\t]*$",
                       "type": "string"
                     },
                     "maxItems": 32,
@@ -1370,6 +1687,9 @@
                     "type": "string"
                   },
                   "Id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                     "type": "string"
                   },
                   "IncludeDerived": {
@@ -1417,6 +1737,8 @@
                     "type": "string"
                   },
                   "Text": {
+                    "maxLength": 1024,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "Type": {
@@ -1430,6 +1752,16 @@
                   "Type",
                   "AIClasses"
                 ],
+                "then": {
+                  "properties": {
+                    "Optional": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "Optional"
+                  ]
+                },
                 "type": "object"
               },
               {
@@ -1440,6 +1772,16 @@
                   ]
                 },
                 "description": "Positive inventory additions after acceptance. Any source counts; AOR checks player location. No items consumed at turn-in. Candidate requires multiplayer verification.",
+                "if": {
+                  "properties": {
+                    "Hidden": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "Hidden"
+                  ]
+                },
                 "properties": {
                   "AnnounceProgress": {
                     "default": false,
@@ -1467,12 +1809,15 @@
                     "type": "string"
                   },
                   "Id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                     "type": "string"
                   },
                   "Item": {
                     "maxLength": 1024,
                     "minLength": 1,
-                    "pattern": "^/",
+                    "pattern": "^/[^\\r\\n\\t]*$",
                     "type": "string"
                   },
                   "Location": {
@@ -1513,6 +1858,8 @@
                     "type": "string"
                   },
                   "Text": {
+                    "maxLength": 1024,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "Type": {
@@ -1526,6 +1873,16 @@
                   "Count",
                   "Type"
                 ],
+                "then": {
+                  "properties": {
+                    "Optional": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "Optional"
+                  ]
+                },
                 "type": "object"
               }
             ]
@@ -1536,6 +1893,9 @@
           },
           "Prerequisites": {
             "items": {
+              "maxLength": 257,
+              "minLength": 1,
+              "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
               "type": "string"
             },
             "maxItems": 32,
@@ -1546,12 +1906,22 @@
             "description": "Native EQuestRegion name, resolved by reflected enum rather than a numeric ID. Current names: Brynmoor, Ghornfell, Fellhollow, Dowdun_Reach, Umbral_Sands, Scorned_Wilderness. None/MAX are not regions. Omit for legacy behavior; no location is guessed.",
             "maxLength": 80,
             "minLength": 1,
-            "pattern": "^(EQuestRegion::)?[A-Za-z][A-Za-z0-9_]*$",
+            "pattern": "^(EQuestRegion::)?(?!(?:None|MAX)$)[A-Za-z0-9_]{1,64}$",
             "type": "string"
           },
           "Repeat": {
             "additionalProperties": false,
             "description": "Cooldown starts at completion. UTC daily/weekly reset may be used alone or combined; all specified gates must pass. Never starts a new run automatically.",
+            "if": {
+              "properties": {
+                "RewardMultiplierPerRun": {
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "RewardMultiplierPerRun"
+              ]
+            },
             "properties": {
               "CooldownSeconds": {
                 "maximum": 31536000,
@@ -1625,6 +1995,11 @@
                 "type": "number"
               }
             },
+            "then": {
+              "required": [
+                "MaximumRewardMultiplier"
+              ]
+            },
             "type": "object"
           },
           "RepeatReward": {
@@ -1638,7 +2013,7 @@
               "Item": {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/",
+                "pattern": "^/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               "TimeOfDay": {
@@ -1667,9 +2042,15 @@
               "additionalProperties": false,
               "properties": {
                 "EntryID": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "MaxElapsedSeconds": {
@@ -1704,7 +2085,7 @@
                     "Item": {
                       "maxLength": 1024,
                       "minLength": 1,
-                      "pattern": "^/",
+                      "pattern": "^/[^\\r\\n\\t]*$",
                       "type": "string"
                     },
                     "TimeOfDay": {
@@ -1746,7 +2127,7 @@
               "Item": {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/",
+                "pattern": "^/[^\\r\\n\\t]*$",
                 "type": "string"
               },
               "TimeOfDay": {
@@ -1793,315 +2174,416 @@
                   ]
                 },
                 "Id": {
+                  "not": {
+                    "const": "__ready"
+                  },
                   "pattern": "^[A-Za-z0-9_-]{1,64}$",
                   "type": "string"
                 },
                 "Objectives": {
+                  "contains": {
+                    "not": {
+                      "properties": {
+                        "Optional": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "Optional"
+                      ]
+                    }
+                  },
                   "items": {
-                    "oneOf": [
+                    "allOf": [
                       {
-                        "additionalProperties": false,
-                        "dependencies": {
-                          "RadiusMeters": [
-                            "Location"
-                          ]
-                        },
-                        "properties": {
-                          "AnnounceProgress": {
-                            "default": false,
-                            "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
-                            "type": "boolean"
-                          },
-                          "CompleteText": {
-                            "description": "Optional text shown when this objective reaches its required count.",
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Count": {
-                            "maximum": 999,
-                            "minimum": 1,
-                            "type": "integer"
-                          },
-                          "Hidden": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "Hint": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Id": {
-                            "type": "string"
-                          },
-                          "Item": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "pattern": "^/",
-                            "type": "string"
-                          },
-                          "Location": {
-                            "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
-                            "items": {
-                              "maximum": 100000000,
-                              "minimum": -100000000,
-                              "type": "number"
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "dependencies": {
+                              "RadiusMeters": [
+                                "Location"
+                              ]
                             },
-                            "maxItems": 3,
-                            "minItems": 3,
-                            "type": "array"
+                            "if": {
+                              "properties": {
+                                "Hidden": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "Hidden"
+                              ]
+                            },
+                            "properties": {
+                              "AnnounceProgress": {
+                                "default": false,
+                                "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
+                                "type": "boolean"
+                              },
+                              "CompleteText": {
+                                "description": "Optional text shown when this objective reaches its required count.",
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Count": {
+                                "maximum": 999,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "Hidden": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "Hint": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Id": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
+                                "type": "string"
+                              },
+                              "Item": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "pattern": "^/[^\\r\\n\\t]*$",
+                                "type": "string"
+                              },
+                              "Location": {
+                                "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
+                                "items": {
+                                  "maximum": 100000000,
+                                  "minimum": -100000000,
+                                  "type": "number"
+                                },
+                                "maxItems": 3,
+                                "minItems": 3,
+                                "type": "array"
+                              },
+                              "Optional": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "ProgressText": {
+                                "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "QuestDescriptionOverride": {
+                                "maxLength": 2048,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "RadiusMeters": {
+                                "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
+                                "maximum": 10000,
+                                "minimum": 0.01,
+                                "type": "number"
+                              },
+                              "SubobjectiveDescription": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Text": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Type": {
+                                "const": "Collect"
+                              }
+                            },
+                            "required": [
+                              "Id",
+                              "Text",
+                              "Item",
+                              "Count"
+                            ],
+                            "then": {
+                              "properties": {
+                                "Optional": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "Optional"
+                              ]
+                            },
+                            "type": "object"
                           },
-                          "Optional": {
-                            "default": false,
-                            "type": "boolean"
+                          {
+                            "additionalProperties": false,
+                            "dependencies": {
+                              "RadiusMeters": [
+                                "Location"
+                              ],
+                              "SpawnID": [
+                                "EventID"
+                              ]
+                            },
+                            "description": "Kill objective: native counter keyed by objective Id; credited local authoritative player only. Candidate requires live death and reload verification.",
+                            "if": {
+                              "properties": {
+                                "Hidden": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "Hidden"
+                              ]
+                            },
+                            "properties": {
+                              "AIClasses": {
+                                "items": {
+                                  "maxLength": 1024,
+                                  "pattern": "^/[^\\r\\n\\t]*$",
+                                  "type": "string"
+                                },
+                                "maxItems": 32,
+                                "minItems": 1,
+                                "type": "array",
+                                "uniqueItems": true
+                              },
+                              "AnnounceProgress": {
+                                "default": false,
+                                "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
+                                "type": "boolean"
+                              },
+                              "CompleteText": {
+                                "description": "Optional text shown when this objective reaches its required count.",
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Count": {
+                                "maximum": 999,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "EventID": {
+                                "type": "string"
+                              },
+                              "Hidden": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "Hint": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Id": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
+                                "type": "string"
+                              },
+                              "IncludeDerived": {
+                                "default": true,
+                                "type": "boolean"
+                              },
+                              "Location": {
+                                "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
+                                "items": {
+                                  "maximum": 100000000,
+                                  "minimum": -100000000,
+                                  "type": "number"
+                                },
+                                "maxItems": 3,
+                                "minItems": 3,
+                                "type": "array"
+                              },
+                              "Optional": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "ProgressText": {
+                                "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "QuestDescriptionOverride": {
+                                "maxLength": 2048,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "RadiusMeters": {
+                                "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
+                                "maximum": 10000,
+                                "minimum": 0.01,
+                                "type": "number"
+                              },
+                              "SpawnID": {
+                                "type": "string"
+                              },
+                              "SubobjectiveDescription": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Text": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Type": {
+                                "const": "Kill"
+                              }
+                            },
+                            "required": [
+                              "Id",
+                              "Text",
+                              "Count",
+                              "Type",
+                              "AIClasses"
+                            ],
+                            "then": {
+                              "properties": {
+                                "Optional": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "Optional"
+                              ]
+                            },
+                            "type": "object"
                           },
-                          "ProgressText": {
-                            "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "QuestDescriptionOverride": {
-                            "maxLength": 2048,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "RadiusMeters": {
-                            "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
-                            "maximum": 10000,
-                            "minimum": 0.01,
-                            "type": "number"
-                          },
-                          "SubobjectiveDescription": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Text": {
-                            "type": "string"
-                          },
-                          "Type": {
-                            "const": "Collect"
+                          {
+                            "additionalProperties": false,
+                            "dependencies": {
+                              "RadiusMeters": [
+                                "Location"
+                              ]
+                            },
+                            "description": "Positive inventory additions after acceptance. Any source counts; AOR checks player location. No items consumed at turn-in. Candidate requires multiplayer verification.",
+                            "if": {
+                              "properties": {
+                                "Hidden": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "Hidden"
+                              ]
+                            },
+                            "properties": {
+                              "AnnounceProgress": {
+                                "default": false,
+                                "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
+                                "type": "boolean"
+                              },
+                              "CompleteText": {
+                                "description": "Optional text shown when this objective reaches its required count.",
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Count": {
+                                "maximum": 999,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "Hidden": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "Hint": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Id": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
+                                "type": "string"
+                              },
+                              "Item": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "pattern": "^/[^\\r\\n\\t]*$",
+                                "type": "string"
+                              },
+                              "Location": {
+                                "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
+                                "items": {
+                                  "maximum": 100000000,
+                                  "minimum": -100000000,
+                                  "type": "number"
+                                },
+                                "maxItems": 3,
+                                "minItems": 3,
+                                "type": "array"
+                              },
+                              "Optional": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "ProgressText": {
+                                "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "QuestDescriptionOverride": {
+                                "maxLength": 2048,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "RadiusMeters": {
+                                "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
+                                "maximum": 10000,
+                                "minimum": 0.01,
+                                "type": "number"
+                              },
+                              "SubobjectiveDescription": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Text": {
+                                "maxLength": 1024,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "Type": {
+                                "const": "Acquire"
+                              }
+                            },
+                            "required": [
+                              "Id",
+                              "Text",
+                              "Item",
+                              "Count",
+                              "Type"
+                            ],
+                            "then": {
+                              "properties": {
+                                "Optional": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "Optional"
+                              ]
+                            },
+                            "type": "object"
                           }
-                        },
-                        "required": [
-                          "Id",
-                          "Text",
-                          "Item",
-                          "Count"
-                        ],
-                        "type": "object"
+                        ]
                       },
                       {
-                        "additionalProperties": false,
-                        "dependencies": {
-                          "RadiusMeters": [
-                            "Location"
-                          ],
-                          "SpawnID": [
-                            "EventID"
-                          ]
-                        },
-                        "description": "Kill objective: native counter keyed by objective Id; credited local authoritative player only. Candidate requires live death and reload verification.",
                         "properties": {
-                          "AIClasses": {
-                            "items": {
-                              "maxLength": 1024,
-                              "pattern": "^/",
-                              "type": "string"
-                            },
-                            "maxItems": 32,
-                            "minItems": 1,
-                            "type": "array",
-                            "uniqueItems": true
-                          },
-                          "AnnounceProgress": {
-                            "default": false,
-                            "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
-                            "type": "boolean"
-                          },
-                          "CompleteText": {
-                            "description": "Optional text shown when this objective reaches its required count.",
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Count": {
-                            "maximum": 999,
-                            "minimum": 1,
-                            "type": "integer"
-                          },
-                          "EventID": {
-                            "type": "string"
-                          },
-                          "Hidden": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "Hint": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
                           "Id": {
-                            "type": "string"
-                          },
-                          "IncludeDerived": {
-                            "default": true,
-                            "type": "boolean"
-                          },
-                          "Location": {
-                            "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
-                            "items": {
-                              "maximum": 100000000,
-                              "minimum": -100000000,
-                              "type": "number"
-                            },
-                            "maxItems": 3,
-                            "minItems": 3,
-                            "type": "array"
-                          },
-                          "Optional": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "ProgressText": {
-                            "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "QuestDescriptionOverride": {
-                            "maxLength": 2048,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "RadiusMeters": {
-                            "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
-                            "maximum": 10000,
-                            "minimum": 0.01,
-                            "type": "number"
-                          },
-                          "SpawnID": {
-                            "type": "string"
-                          },
-                          "SubobjectiveDescription": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Text": {
-                            "type": "string"
-                          },
-                          "Type": {
-                            "const": "Kill"
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$"
                           }
-                        },
-                        "required": [
-                          "Id",
-                          "Text",
-                          "Count",
-                          "Type",
-                          "AIClasses"
-                        ],
-                        "type": "object"
-                      },
-                      {
-                        "additionalProperties": false,
-                        "dependencies": {
-                          "RadiusMeters": [
-                            "Location"
-                          ]
-                        },
-                        "description": "Positive inventory additions after acceptance. Any source counts; AOR checks player location. No items consumed at turn-in. Candidate requires multiplayer verification.",
-                        "properties": {
-                          "AnnounceProgress": {
-                            "default": false,
-                            "description": "Push the expanded progress text through the native player text-notification route whenever credited progress changes.",
-                            "type": "boolean"
-                          },
-                          "CompleteText": {
-                            "description": "Optional text shown when this objective reaches its required count.",
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Count": {
-                            "maximum": 999,
-                            "minimum": 1,
-                            "type": "integer"
-                          },
-                          "Hidden": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "Hint": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Id": {
-                            "type": "string"
-                          },
-                          "Item": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "pattern": "^/",
-                            "type": "string"
-                          },
-                          "Location": {
-                            "description": "Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental.",
-                            "items": {
-                              "maximum": 100000000,
-                              "minimum": -100000000,
-                              "type": "number"
-                            },
-                            "maxItems": 3,
-                            "minItems": 3,
-                            "type": "array"
-                          },
-                          "Optional": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "ProgressText": {
-                            "description": "Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins.",
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "QuestDescriptionOverride": {
-                            "maxLength": 2048,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "RadiusMeters": {
-                            "description": "Optional search-area radius in meters from Location; omit for the existing point marker.",
-                            "maximum": 10000,
-                            "minimum": 0.01,
-                            "type": "number"
-                          },
-                          "SubobjectiveDescription": {
-                            "maxLength": 1024,
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "Text": {
-                            "type": "string"
-                          },
-                          "Type": {
-                            "const": "Acquire"
-                          }
-                        },
-                        "required": [
-                          "Id",
-                          "Text",
-                          "Item",
-                          "Count",
-                          "Type"
-                        ],
-                        "type": "object"
+                        }
                       }
                     ]
                   },
@@ -2148,7 +2630,7 @@
               "Item": {
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^/",
+                "pattern": "^/[^\\r\\n\\t]*$",
                 "type": "string"
               }
             },
@@ -2168,6 +2650,8 @@
             ]
           },
           "Title": {
+            "maxLength": 256,
+            "minLength": 1,
             "type": "string"
           }
         },

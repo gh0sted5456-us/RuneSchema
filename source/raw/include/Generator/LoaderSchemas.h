@@ -20,6 +20,9 @@ inline nlohmann::json LoaderSchemas() {
     const json placementRotator={{"type","object"},{"additionalProperties",false},{"required",{"Pitch","Yaw","Roll"}},
         {"properties",{{"Pitch",number},{"Yaw",number},{"Roll",number}}},
         {"description","Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields."}};
+    // Dialogue::Reference ([Mod:]Id, 257 at most) and Dialogue::Id (local id), shared by dialogue, quests, events, spawns and NPCs.
+    const json reference={{"type","string"},{"minLength",1},{"maxLength",257},{"pattern",R"(^(?:[^:\r\n\t]{1,128}:)?[^:\r\n\t ]{1,128}$)"}};
+    const json localId={{"type","string"},{"minLength",1},{"maxLength",128},{"pattern",R"(^[^:\r\n\t ]{1,128}$)"}};
     json result=json::object();
     for(const auto* name:{"assets","journal","lore"}) result[name]=map(record);
     for (const auto* name : {"journal", "lore"}) {
@@ -32,13 +35,16 @@ inline nlohmann::json LoaderSchemas() {
         fields["PageDescriptions"]={{"type","array"},{"items",{{"type","object"},{"properties",{{"Description",localizedText}}},{"additionalProperties",true}}}};
         fields["Unlock"]={{"type","boolean"},{"description","Request immediate journal discovery, not a crafting-recipe grant. If omitted, runtime-created entries default to true unless UnlockOnAcquire or UnlockCondition is present; declared cooked entries default to false. False does not revoke previous discovery."}};
         fields["UnlockOnAcquire"]={{"type","boolean"},{"default",false},{"description","Unlock this entry when the owning player first receives its ItemData. If Unlock is omitted, acquisition mode suppresses the normal automatic unlock. Unlock delivery uses the active native journal/lore path; Safe Clean removes orphaned RuneSchema identities when supplying content is removed."}};
+        // Trigger references (JournalUnlockCondition::Validate): no "..", whitespace, control characters or backslashes.
+        const json unlockPath={{"type","string"},{"maxLength",1024},{"pattern",R"(^/(?!.*\.\.)[^\x00-\x20\x7f\\]*$)"}};
         fields["UnlockCondition"]={{"type","object"},{"required",{"UnlockType"}},
             {"description","Native Dominion discovery condition. RuneSchema validates known trigger references and writes the reflected struct; in-game event indexing and persistence require runtime verification."},
-            {"properties",{{"UnlockType",{{"type","string"},{"minLength",1}}},
-                {"UnlockingItemData",{{"type","string"},{"pattern","^/"}}},
-                {"UnlockingRecipe",{{"type","string"},{"pattern","^/"}}},
-                {"UnlockingInteractionActor",{{"type","string"},{"pattern","^/"}}},
-                {"AIData",{{"type","string"},{"pattern","^/"}}},
+            {"properties",{{"UnlockType",{{"type","string"},{"minLength",1},
+                    {"pattern","^(?:EJournalEntryUnlockType::)?(?:PlayerStart|ItemFirstPickup|RecipeUnlocked|Interaction|AIKill|RegionUnlocked|Manual|NeverUnlock)$"}}},
+                {"UnlockingItemData",unlockPath},
+                {"UnlockingRecipe",unlockPath},
+                {"UnlockingInteractionActor",unlockPath},
+                {"AIData",unlockPath},
                 {"RegionID",{{"type","integer"}}},
                 {"MapRegion",{{"type","string"},{"pattern","^/"}}}}},
             {"allOf",{
@@ -49,16 +55,28 @@ inline nlohmann::json LoaderSchemas() {
         fields["RecipeData"]={{"type",{"string","object"}},{"description","Required for Recipe entries; full asset path or unique loaded recipe name."}};
         fields["ItemData"]={{"type",{"string","object"}},{"description","Recipe output item. Inferred only when ItemsCreated has one distinct item."}};
         fields["StationTableRowHandle"]={{"type","object"},{"required",{"DataTable","RowName"}},{"properties",{{"DataTable",text},{"RowName",text}}},{"additionalProperties",false}};
+        // JournalPlacement::RequiredString: present, a string, not empty or whitespace-only.
+        const json placementText={{"type","string"},{"minLength",1},{"pattern","[^ \\t\\r\\n]"}};
         const json group={{"type","object"},{"required",{"Id"}},{"additionalProperties",false},
-            {"properties",{{"Id",text},{"DisplayName",text},{"CreateIfMissing",{{"type","boolean"},{"default",false}}}}}};
+            {"properties",{{"Id",placementText},{"DisplayName",placementText},{"CreateIfMissing",{{"type","boolean"},{"default",false}}}}},
+            {"if",{{"required",{"CreateIfMissing"}},{"properties",{{"CreateIfMissing",{{"const",true}}}}}}},{"then",{{"required",{"DisplayName"}}}}};
+        json subCategory=placementText;subCategory["description"]="Full cooked JournalSubCategoryData path or an unambiguous loaded category name.";
+        json section=placementText;section["description"]="Friendly native section name, used with Category.";
+        json category=placementText;category["description"]="Friendly native category name, used with Section.";
         fields["AddTo"]={{"type","object"},{"additionalProperties",false},
             {"oneOf",{json{{"required",{"SubCategory"}},{"not",{{"anyOf",{json{{"required",{"Section"}}},json{{"required",{"Category"}}}}}}}},
                 json{{"required",{"Section","Category"}},{"not",{{"required",{"SubCategory"}}}}}}},
-            {"properties",{{"SubCategory",{{"type","string"},{"minLength",1},{"description","Full cooked JournalSubCategoryData path or an unambiguous loaded category name."}}},
-                {"Section",{{"type","string"},{"minLength",1},{"description","Friendly native section name, used with Category."}}},
-                {"Category",{{"type","string"},{"minLength",1},{"description","Friendly native category name, used with Section."}}},
-                {"Key",text},{"Group",group}}},
+            {"properties",{{"SubCategory",subCategory},
+                {"Section",section},
+                {"Category",category},
+                {"Key",placementText},{"Group",group}}},
             {"description","Place into any loaded native subcategory. For categories that support groups, Group.CreateIfMissing creates a mod-owned visible category within that native section."}};
+        fields["PersistenceID"]={{"type","string"},{"pattern","^[A-Za-z0-9_-]{21}[AQgw]$"}};
+        fields["InternalName"]=text;
+        entry["allOf"].push_back({{"if",{{"required",{"UnlockOnAcquire"}},{"properties",{{"UnlockOnAcquire",{{"const",true}}}}}}},
+            {"then",{{"required",{"ItemData"}},{"properties",{{"ItemData",{{"type","string"}}}}}}}});
+        // New entries (keys that are not cooked "/..." paths) need AddTo unless the body is a $Patch envelope.
+        result[name]["patternProperties"]["^[^$/]"]={{"if",{{"not",{{"required",{"$Patch"}}}}}},{"then",{{"required",{"AddTo"}}}}};
     }
     result["lore"]["patternProperties"]["^[^$]"]["properties"]["Type"]={{"const","Lore"},{"default","Lore"}};
     json recipe=record;
@@ -673,15 +691,18 @@ inline nlohmann::json LoaderSchemas() {
     choice["allOf"].push_back({{"not",{{"anyOf",{
         json{{"required",{"RequirementUnlock","WhenQuest"}}},json{{"required",{"RequirementUnlock","WhenTimeOfDay"}}}}}}}});
     choice["oneOf"].push_back(json{{"required",{"VendorID"}}});
-    const json questItem={{"type","string"},{"pattern","^/"},{"minLength",1},{"maxLength",1024}};
+    const json questItem={{"type","string"},{"pattern",R"(^/[^\r\n\t]*$)"},{"minLength",1},{"maxLength",1024}};
     const json questCount={{"type","integer"},{"minimum",1},{"maximum",999}};
     const json questLocation={{"type","array"},{"minItems",3},{"maxItems",3},
         {"items",{{"type","number"},{"minimum",-100000000},{"maximum",100000000}}},
         {"description","Optional native quest objective position [X,Y,Z]. Marker lifecycle is experimental."}};
+    // Only Z may be the "$" ground shorthand; X and Y stay numeric.
     auto eventLocation=questLocation;
-    eventLocation["items"]={{"anyOf",json::array({questLocation["items"],json{{"type","string"},{"pattern","^\\$([+-][0-9]+(\\.[0-9]+)?)?$"}}})}};
-    const json eventMember={{"type","object"},{"additionalProperties",false},{"required",{"SpawnID","Location"}},
-        {"properties",{{"SpawnID",text},{"Location",eventLocation},
+    eventLocation["items"]=json::array({questLocation["items"],questLocation["items"],
+        json{{"anyOf",json::array({questLocation["items"],json{{"type","string"},{"pattern","^\\$([+-][0-9]+(\\.[0-9]+)?)?$"}}})}}});
+    eventLocation["additionalItems"]=false;
+    json eventMember={{"type","object"},{"additionalProperties",false},{"required",{"SpawnID","Location"}},
+        {"properties",{{"SpawnID",reference},{"Location",eventLocation},
             {"GroundToSurface",{{"type","boolean"},{"default",true},{"description","Trace this event member onto blocking ground. Disable only for an intentionally airborne actor and use a numeric Z."}}},
             {"GroundOffset",{{"type","number"},{"minimum",-100000},{"maximum",100000},{"default",0},{"description","Additional centimetres above or below RuneSchema's standard 10 cm ground clearance. Do not combine with the Location.Z $+offset shorthand."}}}}}};
     const json eventArea={{"type","object"},{"additionalProperties",false},{"required",{"Location","RadiusMeters"}},
@@ -689,17 +710,26 @@ inline nlohmann::json LoaderSchemas() {
             {"Visibility",{{"enum",{"Auto","Always","Never"}}}}}}};
     json eventMessages={{"type","object"},{"additionalProperties",false},{"properties",json::object()}};
     for(const auto* field:{"Started","WaveStarted","BossStarted","Completed","Failed","Cancelled"})
-        eventMessages["properties"][field]={{"type","string"},{"maxLength",512}};
+        eventMessages["properties"][field]={{"type","string"},{"minLength",1},{"maxLength",512}};
+    // A "$" Z already grounds the member: GroundOffset is refused and GroundToSurface must stay true.
+    eventMember["allOf"]=json::array({json{{"if",{{"required",{"Location"}},{"properties",{{"Location",{{"items",json::array({json::object(),json::object(),json{{"type","string"}}})}}}}}}},
+        {"then",{{"not",{{"required",{"GroundOffset"}}}},{"properties",{{"GroundToSurface",{{"const",true}}}}}}}}});
     const json healthStage={{"type","object"},{"additionalProperties",false},{"required",{"Percent","Message"}},
         {"properties",{{"Percent",{{"type","number"},{"exclusiveMinimum",0},{"exclusiveMaximum",100}}},
-            {"Message",{{"type","string"},{"minLength",1},{"maxLength",512}}},{"SpawnID",text}}}};
+            {"Message",{{"type","string"},{"minLength",1},{"maxLength",512}}},{"SpawnID",reference}}}};
+    // Pose and Emote must resolve to an animation (not the Equipment preset); Emote must play Once.
+    json concretePose=npc["properties"]["Pose"];
+    concretePose["allOf"].push_back({{"not",{{"required",{"Preset"}},{"properties",{{"Preset",{{"const","Equipment"}}}}}}}});
+    json oncePose=concretePose;
+    oncePose["allOf"].push_back({{"anyOf",{json{{"required",{"Preset"}},{"properties",{{"Preset",{{"enum",{"Yes","No","Wave","Point","NoWay","Celebrate"}}}}}}},
+        json{{"required",{"Asset","Playback"}},{"properties",{{"Playback",{{"const","Once"}}}}}}}}});
     json eventAction={{"type","object"},{"additionalProperties",false},{"required",{"AfterSeconds","SpawnID"}},
         {"oneOf",json::array({json{{"required",{"Pose"}}},json{{"required",{"Emote"}}}})},
-        {"properties",{{"AfterSeconds",{{"type","number"},{"minimum",0},{"maximum",900}}},{"SpawnID",text},
-            {"Pose",npc["properties"]["Pose"]},{"Emote",npc["properties"]["Pose"]}}}};
+        {"properties",{{"AfterSeconds",{{"type","number"},{"minimum",0},{"maximum",900}}},{"SpawnID",reference},
+            {"Pose",concretePose},{"Emote",oncePose}}}};
     eventAction["properties"]["Emote"]["description"]="One-shot human NPC animation applied after the event delay.";
     const json eventContract={{"type","object"},{"additionalProperties",false},{"required",{"QuestID"}},
-        {"properties",{{"QuestID",{{"type","string"},{"minLength",1},{"maxLength",257}}},
+        {"properties",{{"QuestID",reference},
             {"SpawnOrigin",{{"enum",{"World","Participant"}},{"default","World"}}},
             {"ActivationRadiusMeters",{{"type","number"},{"minimum",1},{"maximum",100},{"default",15}}},
             {"ExitGraceSeconds",{{"type","number"},{"minimum",0},{"maximum",60},{"default",10}}}}}};
@@ -712,14 +742,18 @@ inline nlohmann::json LoaderSchemas() {
             {"Area",eventArea},{"Contract",eventContract},{"Messages",eventMessages},{"HealthStages",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",healthStage},{"description","Health-threshold taunts sent through the native text-notification route. Optional SpawnID limits a threshold to one event spawn template."}}},
             {"Actions",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",eventAction},{"description","Delayed pose or emote actions applied to live event actors matching SpawnID."}}},
             {"Waves",{{"type","array"},{"minItems",1},{"maxItems",8},{"items",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",eventMember}}}}}}}});
-    result["events"]["items"]["allOf"]=json::array({{{"not",{{"required",{"TimeOfDay","SpawnTimeOfDay"}}}}}});
     const json contractCondition={{"if",{{"required",{"Contract"}}}},{"then",{{"required",{"Area"}},
         {"properties",{{"Scope",{{"const","Participant"}}}}},{"not",{{"required",{"DespawnTimeOfDay"}}}}}}};
-    result["events"]["anyOf"][0]["allOf"].push_back(contractCondition);
-    result["events"]["anyOf"][1]["items"]["allOf"].push_back(contractCondition);
-    const json eventSpawn={{"type","object"},{"additionalProperties",false},{"required",{"Id","Type","EventOnly","AIClass"}},
-        {"properties",{{"Id",text},{"Type",{{"const","AISpawnPoint"}}},{"EventOnly",{{"const",true}}},
-            {"AIClass",{{"type","string"},{"pattern","^/"}}},{"DisplayName",{{"type","string"},{"minLength",1},{"maxLength",128}}},{"BossName",{{"type","string"},{"minLength",1},{"maxLength",128}}},{"Scale",{{"type","number"},{"minimum",0.01},{"maximum",100}}}}}};
+    // Legacy TimeOfDay and SpawnTimeOfDay are exclusive in both the single-event and array forms.
+    const json oneSpawnTime={{"not",{{"required",{"TimeOfDay","SpawnTimeOfDay"}}}}};
+    for(auto* event:{&result["events"]["anyOf"][0],&result["events"]["anyOf"][1]["items"]}) {
+        (*event)["properties"]["Id"]=reference;
+        (*event)["allOf"].push_back(oneSpawnTime);
+        (*event)["allOf"].push_back(contractCondition);
+    }
+    json eventSpawn={{"type","object"},{"additionalProperties",false},{"required",{"Id","Type","EventOnly","AIClass"}},
+        {"properties",{{"Id",reference},{"Type",{{"const","AISpawnPoint"}}},{"EventOnly",{{"const",true}}},
+            {"AIClass",{{"type","string"},{"pattern","^/"},{"maxLength",1024}}},{"DisplayName",{{"type","string"},{"minLength",1},{"maxLength",128}}},{"BossName",{{"type","string"},{"minLength",1},{"maxLength",128}}},{"Scale",{{"type","number"},{"minimum",0.01},{"maximum",100}}}}}};
     result["spawns"]["items"]["allOf"]=json::array({{{"if",{{"required",{"EventOnly"}}}},{"then",eventSpawn}}});
     result["spawns"]["items"]["allOf"].push_back({{"if",{{"required",{"Type"}},{"properties",{{"Type",{{"const","BuildingPiece"}}}}}}},
         {"then",{{"required",{"Id","Type","Building","Location"}},
@@ -729,11 +763,51 @@ inline nlohmann::json LoaderSchemas() {
     result["spawns"]["items"]["allOf"][0]["then"]["properties"]["VisualEffect"]=ghostVisual;
     result["spawns"]["items"]["allOf"][0]["then"]["properties"]["PowerLevel"]={{"type","integer"},{"minimum",1},{"maximum",100}};
     result["spawns"]["items"]["allOf"][0]["then"]["properties"]["LootRow"]={{"type","string"},{"minLength",1},{"maxLength",256},{"pattern","^[^\\r\\n\\t]+$"}};
+    result["spawns"]["items"]["allOf"][0]["then"]["properties"]["AdditionalDrops"]=result["spawns"]["items"]["properties"]["AdditionalDrops"];
+    {
+        // DragonWildsSpawnLoader rules for ordinary placements.
+        auto& spawn=result["spawns"]["items"];
+        // Scale: a number or an {X,Y,Z} object (JsonHelpers::ParseVector); arrays are refused.
+        const json scaleComponent={{"type","number"},{"minimum",0.01},{"maximum",100}};
+        spawn["properties"]["Scale"]={{"anyOf",{scaleComponent,json{{"type","object"},{"additionalProperties",false},{"required",{"X","Y","Z"}},
+            {"properties",{{"X",scaleComponent},{"Y",scaleComponent},{"Z",scaleComponent}}}}}},
+            {"description","Uniform number or {X,Y,Z} actor scale. Every component accepts 0.01 through 100."}};
+        // AISpawnPoint keeps the native power level with -1 (AuthoringPolicy::ValidatePower); event templates do not.
+        spawn["properties"]["PowerLevel"]["anyOf"]=json::array({json{{"const",-1}},json{{"minimum",1},{"maximum",100}}});
+        spawn["properties"]["PowerLevel"].erase("minimum");spawn["properties"]["PowerLevel"].erase("maximum");
+        for(const auto* field:{"QuestCompleted","QuestActive","EventActive"})spawn["properties"][field]["pattern"]=reference["pattern"];
+        spawn["properties"]["Type"]={{"enum",{"AISpawnPoint","Actor","BuildingProp","BuildingPiece","StaticAssembly","RemoveActor"}}};
+        spawn["properties"]["Id"]={{"type","string"},{"minLength",1}};
+        spawn["properties"]["Radius"]={{"type","number"},{"exclusiveMinimum",0},{"description","RemoveActor search radius."}};
+        const json activeOnlyActor={{"required",{"Type"}},{"properties",{{"Type",{{"const","Actor"}}}}}};
+        spawn["dependencies"]["QuestActive"]=activeOnlyActor;
+        spawn["dependencies"]["QuestActive"]["not"]={{"anyOf",{json{{"required",{"EventActive"}}},json{{"required",{"QuestCompleted"}}},json{{"required",{"TimeOfDay"}}},json{{"required",{"UseNativeRespawn"}}}}}};
+        spawn["dependencies"]["EventActive"]=activeOnlyActor;
+        spawn["dependencies"]["EventActive"]["not"]={{"anyOf",{json{{"required",{"QuestActive"}}},json{{"required",{"QuestCompleted"}}},json{{"required",{"TimeOfDay"}}},json{{"required",{"UseNativeRespawn"}}}}}};
+        const json dropTypes={{"required",{"Type"}},{"properties",{{"Type",{{"enum",{"AISpawnPoint","Actor"}}}}}}};
+        spawn["dependencies"]["AdditionalDrops"]=dropTypes;
+        spawn["dependencies"]["Grid"]=dropTypes;
+        spawn["dependencies"]["Grid"]["not"]={{"required",{"EventOnly"}}};
+        // A "$" Z already resolves ground, so GroundOffset is refused with it.
+        spawn["allOf"].push_back({{"if",{{"required",{"Location"}},{"properties",{{"Location",{{"anyOf",{
+                json{{"type","array"},{"items",json::array({json::object(),json::object(),json{{"type","string"}}})}},
+                json{{"type","object"},{"required",{"Z"}},{"properties",{{"Z",{{"type","string"}}}}}}}}}}}}}},
+            {"then",{{"not",{{"required",{"GroundOffset"}}}}}}});
+        spawn["allOf"].push_back({{"if",{{"required",{"Type"}},{"properties",{{"Type",{{"const","RemoveActor"}}}}}}},
+            {"then",{{"required",{"Class"}},{"not",{{"anyOf",{json{{"required",{"GroundMigrationRadius"}}},json{{"required",{"GroundClearance"}}}}}}}}}});
+        json buildingProp={{"required",{"Id","Building"}},{"properties",{{"UseNativeRespawn",{{"const",false}}}}}};
+        buildingProp["properties"]["Properties"]["not"]["anyOf"]=json::array({json{{"required",{"BuildingPieceData"}}},json{{"required",{"BuildingData"}}},
+            json{{"required",{"BuildingPiece"}}},json{{"required",{"BuildingPieceDataIndex"}}}});
+        spawn["allOf"].push_back({{"if",{{"required",{"Type"}},{"properties",{{"Type",{{"const","BuildingProp"}}}}}}},{"then",buildingProp}});
+        spawn["allOf"].push_back({{"if",{{"required",{"Type","UseNativeRespawn"}},{"properties",{{"Type",{{"const","Actor"}}},{"UseNativeRespawn",{{"const",true}}}}}}},
+            {"then",{{"properties",{{"TimeOfDay",{{"const","Any"}}}}}}}});
+    }
     result["quests"]=many({{"type","object"},{"additionalProperties",false},{"required",{"Id","PersistenceID","Title","Description","Objective","Reward"}},
-        {"properties",{{"Id",text},{"PersistenceID",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{21}[AQgw]$"}}},{"Title",text},{"Description",text},
+        {"properties",{{"Id",reference},{"PersistenceID",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{21}[AQgw]$"}}},
+            {"Title",{{"type","string"},{"minLength",1},{"maxLength",256}}},{"Description",{{"type","string"},{"minLength",1},{"maxLength",4096}}},
             {"Objective",{{"type","object"},{"additionalProperties",false},{"required",{"Id","Text","Item","Count"}},
                 {"dependencies",{{"RadiusMeters",{"Location"}}}},
-                {"properties",{{"Id",text},{"Text",text},{"Item",questItem},{"Count",questCount},{"Location",questLocation},
+                {"properties",{{"Id",localId},{"Text",{{"type","string"},{"minLength",1},{"maxLength",1024}}},{"Item",questItem},{"Count",questCount},{"Location",questLocation},
                     {"RadiusMeters",{{"type","number"},{"minimum",0.01},{"maximum",10000},{"description","Optional search-area radius in meters from Location; omit for the existing point marker."}}}}}}},
             {"Reward",{{"type","object"},{"additionalProperties",false},{"required",{"Item","Count"}},
                 {"properties",{{"Item",questItem},{"Count",questCount},{"TimeOfDay",{{"enum",{"Any","Day","Night"}},{"default","Any"},{"description","Hold delivery until the authoritative native time phase matches; quest progress and the unclaimed receipt remain intact."}}}}}}}}}});
@@ -741,7 +815,7 @@ inline nlohmann::json LoaderSchemas() {
     killObjective["required"]={"Id","Text","Count","Type","AIClasses"};
     killObjective["properties"].erase("Item");
     killObjective["properties"]["Type"]={{"const","Kill"}};
-    killObjective["properties"]["AIClasses"]={{"type","array"},{"minItems",1},{"maxItems",32},{"uniqueItems",true},{"items",{{"type","string"},{"pattern","^/"},{"maxLength",1024}}}};
+    killObjective["properties"]["AIClasses"]={{"type","array"},{"minItems",1},{"maxItems",32},{"uniqueItems",true},{"items",{{"type","string"},{"pattern",R"(^/[^\r\n\t]*$)"},{"maxLength",1024}}}};
     killObjective["properties"]["IncludeDerived"]={{"type","boolean"},{"default",true}};
     killObjective["properties"]["EventID"]=text;
     killObjective["properties"]["SpawnID"]=text;
@@ -757,6 +831,9 @@ inline nlohmann::json LoaderSchemas() {
         (*objective)["properties"]["ProgressText"]={{"type","string"},{"minLength",1},{"maxLength",1024},{"description","Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins."}};
         (*objective)["properties"]["CompleteText"]={{"type","string"},{"minLength",1},{"maxLength",1024},{"description","Optional text shown when this objective reaches its required count."}};
         (*objective)["properties"]["AnnounceProgress"]={{"type","boolean"},{"default",false},{"description","Push the expanded progress text through the native player text-notification route whenever credited progress changes."}};
+        // A hidden objective must also be optional.
+        (*objective)["if"]={{"required",{"Hidden"}},{"properties",{{"Hidden",{{"const",true}}}}}};
+        (*objective)["then"]={{"required",{"Optional"}},{"properties",{{"Optional",{{"const",true}}}}}};
     }
     auto acquireObjective=collectObjective;
     acquireObjective["properties"]["Type"]={{"const","Acquire"}};
@@ -782,6 +859,14 @@ inline nlohmann::json LoaderSchemas() {
                     {"Completion",{{"enum",{"All","Any"}},{"default","All"},{"description","Any completes on the first successful alternative, consumes only that hand-in route, and uses one quest reward receipt. Any requires at least two visible mandatory objectives."}}},
                     {"Objectives",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",objectives}}}}}}}};
         auto& stageSchema=(*questSchema)["properties"]["Stages"]["items"];
+        stageSchema["properties"]["Id"]["not"]={{"const","__ready"}};
+        // Stage objective Ids are short tokens; every stage keeps at least one mandatory objective.
+        stageSchema["properties"]["Objectives"]["items"]={{"allOf",{objectives,json{{"properties",{{"Id",{{"pattern","^[A-Za-z0-9_-]{1,64}$"}}}}}}}}};
+        stageSchema["properties"]["Objectives"]["contains"]={{"not",{{"required",{"Optional"}},{"properties",{{"Optional",{{"const",true}}}}}}}};
+        // A single (non-staged) Objective cannot be Hidden or Optional, and ResultTiers cannot use RequiresObjectives.
+        (*questSchema)["allOf"].push_back({{"if",{{"required",{"Objective"}}}},{"then",{{"properties",{
+            {"Objective",{{"properties",{{"Hidden",{{"const",false}}},{"Optional",{{"const",false}}}}}}},
+            {"ResultTiers",{{"items",{{"not",{{"required",{"RequiresObjectives"}}}}}}}}}}}}});
         stageSchema["if"]={{"required",{"Completion"}},{"properties",{{"Completion",{{"const","Any"}}}}}};
         stageSchema["then"]["properties"]["Objectives"]={{"minItems",2},{"items",{{"properties",{{"Optional",{{"const",false}}},{"Hidden",{{"const",false}}}}}}}};
         (*questSchema)["properties"]["Category"]={{"enum",{"Regular","Story","Task"}},{"default","Regular"},{"description","Task uses the game's green task-quest presentation."}};
@@ -789,18 +874,20 @@ inline nlohmann::json LoaderSchemas() {
             {"pattern",R"(^(?:$|/(?!.*//)(?!.*[\\:\u0000-\u001f\u007f])[^.]+/[^/.]+\.[^/.]+)$)"},
             {"description","Optional quest-board texture object path. Empty uses fallback artwork; URLs and filesystem paths are unsupported."}};
         (*questSchema)["properties"]["CompletedDescription"]={{"type","string"},{"minLength",1},{"maxLength",2048},{"description","Native completed quest description; omitted values inherit Description."}};
-        (*questSchema)["properties"]["Region"]={{"type","string"},{"minLength",1},{"maxLength",80},{"pattern","^(EQuestRegion::)?[A-Za-z][A-Za-z0-9_]*$"},{"description","Native EQuestRegion name, resolved by reflected enum rather than a numeric ID. Current names: Brynmoor, Ghornfell, Fellhollow, Dowdun_Reach, Umbral_Sands, Scorned_Wilderness. None/MAX are not regions. Omit for legacy behavior; no location is guessed."}};
+        (*questSchema)["properties"]["Region"]={{"type","string"},{"minLength",1},{"maxLength",80},{"pattern","^(EQuestRegion::)?(?!(?:None|MAX)$)[A-Za-z0-9_]{1,64}$"},{"description","Native EQuestRegion name, resolved by reflected enum rather than a numeric ID. Current names: Brynmoor, Ghornfell, Fellhollow, Dowdun_Reach, Umbral_Sands, Scorned_Wilderness. None/MAX are not regions. Omit for legacy behavior; no location is guessed."}};
         (*questSchema)["properties"]["HideInQuestList"]={{"type","boolean"},{"default",false}};
         (*questSchema)["properties"]["ShowInCompletedQuestList"]={{"type","boolean"},{"default",true},{"description","Expose the quest in the native completed list after native completion. Does not complete it or grant rewards."}};
         (*questSchema)["properties"]["TimeOfDay"]={{"enum",{"Any","Day","Night"}},{"default","Any"},{"description","Acceptance gate evaluated from the game's native time state. Active quest progress remains intact across later day/night transitions."}};
-        (*questSchema)["properties"]["Prerequisites"]={{"type","array"},{"maxItems",32},{"uniqueItems",true},{"items",text}};
+        (*questSchema)["properties"]["Prerequisites"]={{"type","array"},{"maxItems",32},{"uniqueItems",true},{"items",reference}};
         (*questSchema)["properties"]["Repeatable"]={{"type","boolean"},{"default",false}};
         (*questSchema)["properties"]["Completion"]={{"type","string"},{"enum",{"ReturnToNPC","Automatic"}},{"default","ReturnToNPC"}};
         (*questSchema)["properties"]["Repeat"]={{"type","object"},{"additionalProperties",false},
             {"properties",{{"CooldownSeconds",{{"type","integer"},{"minimum",0},{"maximum",31536000}}},{"Reset",repeatReset},
                 {"RewardMultiplierPerRun",{{"type","number"},{"minimum",0},{"maximum",10},{"default",0},{"description","Additive multiplier applied for each run after the first."}}},
                 {"MaximumRewardMultiplier",{{"type","number"},{"minimum",1},{"maximum",100},{"default",1},{"description","Required cap when RewardMultiplierPerRun is greater than zero."}}}}},
-            {"description","Cooldown starts at completion. UTC daily/weekly reset may be used alone or combined; all specified gates must pass. Never starts a new run automatically."}};
+            {"description","Cooldown starts at completion. UTC daily/weekly reset may be used alone or combined; all specified gates must pass. Never starts a new run automatically."},
+            {"if",{{"required",{"RewardMultiplierPerRun"}},{"properties",{{"RewardMultiplierPerRun",{{"exclusiveMinimum",0}}}}}}},
+            {"then",{{"required",{"MaximumRewardMultiplier"}}}}};
         auto costAmount=(*questSchema)["properties"]["Reward"];
         costAmount["properties"].erase("TimeOfDay");
         (*questSchema)["properties"]["StartCost"]=costAmount;
@@ -808,9 +895,9 @@ inline nlohmann::json LoaderSchemas() {
         (*questSchema)["dependencies"]["RepeatReward"]={{"required",{"Repeatable"}},{"properties",{{"Repeatable",{{"const",true}}}}}};
         const auto amount=(*questSchema)["properties"]["Reward"];
         (*questSchema)["properties"]["EntryOptions"]={{"type","array"},{"minItems",1},{"maxItems",8},
-            {"items",{{"type","object"},{"additionalProperties",false},{"required",{"Id","Cost"}},{"properties",{{"Id",text},{"Cost",costAmount}}}}}};
+            {"items",{{"type","object"},{"additionalProperties",false},{"required",{"Id","Cost"}},{"properties",{{"Id",localId},{"Cost",costAmount}}}}}};
         json tier={{"type","object"},{"additionalProperties",false},{"required",{"Id","Priority","Reward"}}};
-        tier["properties"]["Id"]=text;tier["properties"]["EntryID"]=text;tier["properties"]["Reward"]=amount;
+        tier["properties"]["Id"]=localId;tier["properties"]["EntryID"]=localId;tier["properties"]["Reward"]=amount;
         tier["properties"]["RequiresObjectives"]={{"type","array"},{"minItems",1},{"maxItems",128},{"uniqueItems",true},
             {"items",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,64}$"}}}};
         tier["properties"]["Priority"]={{"type","integer"},{"minimum",-100000},{"maximum",100000}};
