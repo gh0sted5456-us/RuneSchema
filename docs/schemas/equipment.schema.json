@@ -21,15 +21,14 @@
             "type": "string"
           },
           "Weapons": {
-            "description": "Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it.",
+            "description": "Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it. Repeated paths are ignored.",
             "items": {
-              "maxLength": 1024,
-              "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+              "maxLength": 512,
+              "pattern": "^/[^*?:\\\\ \\x00-\\x1f]*\\.[^*?:\\\\ \\x00-\\x1f]*$",
               "type": "string"
             },
             "maxItems": 256,
-            "type": "array",
-            "uniqueItems": true
+            "type": "array"
           }
         },
         "required": [
@@ -48,6 +47,23 @@
     "GrantedEffects": {
       "additionalProperties": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "Effects": {
+              "minItems": 1
+            }
+          },
+          "required": [
+            "Effects"
+          ]
+        },
+        "if": {
+          "properties": {
+            "Mode": {
+              "const": "Clear"
+            }
+          }
+        },
         "properties": {
           "$Comment": {
             "type": "string"
@@ -56,17 +72,20 @@
             "items": {
               "anyOf": [
                 {
-                  "pattern": "^[A-Za-z0-9_-]+:Effects/[A-Za-z0-9_./-]+$"
+                  "not": {
+                    "pattern": "\\.\\.|//"
+                  },
+                  "pattern": "^[A-Za-z0-9_.-]+:(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$",
+                  "type": "string"
                 },
                 {
-                  "pattern": "^/.*\\..*_C$"
+                  "pattern": "^/[\\s\\S]*\\.[\\s\\S]*_C$"
                 }
               ],
-              "maxLength": 1024,
+              "description": "A gameplay-effect definition id (Mod:Category/Id) or a cooked class path ending in _C.",
               "type": "string"
             },
             "maxItems": 64,
-            "minItems": 1,
             "type": "array"
           },
           "Mode": {
@@ -80,11 +99,19 @@
         "required": [
           "Mode"
         ],
+        "then": {
+          "properties": {
+            "Effects": {
+              "maxItems": 0
+            }
+          }
+        },
         "type": "object"
       },
       "maxProperties": 256,
       "propertyNames": {
-        "pattern": "^/.*\\..+$"
+        "maxLength": 1024,
+        "pattern": "^/[\\s\\S]*\\."
       },
       "type": "object"
     },
@@ -98,11 +125,31 @@
           },
           "AssociatedSkill": {
             "maxLength": 1024,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
             "type": "string"
           },
           "GrantedEffects": {
             "additionalProperties": false,
+            "else": {
+              "properties": {
+                "Effects": {
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "Effects"
+              ]
+            },
+            "if": {
+              "properties": {
+                "Mode": {
+                  "const": "Clear"
+                }
+              }
+            },
             "properties": {
               "$Comment": {
                 "type": "string"
@@ -111,17 +158,20 @@
                 "items": {
                   "anyOf": [
                     {
-                      "pattern": "^[A-Za-z0-9_-]+:Effects/[A-Za-z0-9_./-]+$"
+                      "not": {
+                        "pattern": "\\.\\.|//"
+                      },
+                      "pattern": "^[A-Za-z0-9_.-]+:(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$",
+                      "type": "string"
                     },
                     {
-                      "pattern": "^/.*\\..*_C$"
+                      "pattern": "^/[\\s\\S]*\\.[\\s\\S]*_C$"
                     }
                   ],
-                  "maxLength": 1024,
+                  "description": "A gameplay-effect definition id (Mod:Category/Id) or a cooked class path ending in _C.",
                   "type": "string"
                 },
                 "maxItems": 64,
-                "minItems": 1,
                 "type": "array"
               },
               "Mode": {
@@ -135,6 +185,13 @@
             "required": [
               "Mode"
             ],
+            "then": {
+              "properties": {
+                "Effects": {
+                  "maxItems": 0
+                }
+              }
+            },
             "type": "object"
           },
           "Properties": {
@@ -143,18 +200,24 @@
             "maxProperties": 128,
             "minProperties": 1,
             "propertyNames": {
-              "pattern": "^(?!(?:PersistenceID|InternalName|GrantedEffects|AssociatedSkill|SkillUsed|SkillPerkRequiredToEquip)$)[A-Za-z0-9_]{1,256}$"
+              "pattern": "^(?!\\$)(?!(?:PersistenceID|InternalName|GrantedEffects|AssociatedSkill|SkillUsed|SkillPerkRequiredToEquip)$)[\\s\\S]{1,256}$"
             },
             "type": "object"
           },
           "SkillPerkRequiredToEquip": {
             "maxLength": 1024,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
             "type": "string"
           },
           "SkillUsed": {
             "maxLength": 1024,
-            "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
             "type": "string"
           }
         },
@@ -162,7 +225,11 @@
       },
       "maxProperties": 256,
       "propertyNames": {
-        "pattern": "^/.*\\..+$"
+        "maxLength": 1024,
+        "not": {
+          "pattern": "\\.\\."
+        },
+        "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$"
       },
       "type": "object"
     },
@@ -171,9 +238,49 @@
         "type": "boolean"
       },
       "maxProperties": 64,
+      "propertyNames": {
+        "maxLength": 512,
+        "pattern": "^/Game/[^*?:\\\\\\x00-\\x1f]*\\.[^*?:\\\\\\x00-\\x1f]*$"
+      },
       "type": "object"
     },
     "ShadowveilWearables": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "const": false
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "PreserveOn": {
+                "items": {
+                  "enum": [
+                    "MeleeAttack",
+                    "RangedAttack",
+                    "Evade",
+                    "MagicAttack",
+                    "UtilityCast"
+                  ]
+                },
+                "maxItems": 5,
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "PreserveOn"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "description": "Wearable path to false (no preservation) or {PreserveOn: [actions]}.",
+      "maxProperties": 64,
+      "propertyNames": {
+        "maxLength": 512,
+        "pattern": "^/Game/[^*?:\\\\\\x00-\\x1f]*\\.[^*?:\\\\\\x00-\\x1f]*$"
+      },
       "type": "object"
     },
     "SurgeEvadeLegs": {
@@ -181,6 +288,10 @@
         "type": "boolean"
       },
       "maxProperties": 64,
+      "propertyNames": {
+        "maxLength": 512,
+        "pattern": "^/Game/[^*?:\\\\\\x00-\\x1f]*\\.[^*?:\\\\\\x00-\\x1f]*$"
+      },
       "type": "object"
     }
   },

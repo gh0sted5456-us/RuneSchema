@@ -622,37 +622,53 @@ inline nlohmann::json LoaderSchemas() {
     const json replacement={{"anyOf",{text,textList}}};
     result["strings"]={{"type","object"},{"additionalProperties",{{"anyOf",{replacement,
         {{"type","object"},{"additionalProperties",replacement}}}}}}};
-    const json equipmentEffectReference={{"type","string"},{"maxLength",1024},
-        {"anyOf",json::array({json{{"pattern","^[A-Za-z0-9_-]+:Effects/[A-Za-z0-9_./-]+$"}},json{{"pattern","^/.*\\..*_C$"}}})}};
+    // A canonical virtual definition id (VirtualDefinitionId::IsCanonical): Mod:Category/Id, no "..", "//" or leading "/".
+    const json virtualDefinitionId={{"type","string"},{"pattern",R"(^[A-Za-z0-9_.-]+:(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$)"},{"not",{{"pattern",R"(\.\.|//)"}}}};
+    const json equipmentEffectReference={{"type","string"},
+        {"anyOf",json::array({virtualDefinitionId,json{{"pattern",R"(^/[\s\S]*\.[\s\S]*_C$)"}}})},
+        {"description","A gameplay-effect definition id (Mod:Category/Id) or a cooked class path ending in _C."}};
     json equipmentEffectRule={{"type","object"},{"additionalProperties",false},{"required",{"Mode"}}};
     equipmentEffectRule["properties"]["Mode"]={{"enum",{"Replace","Append","Clear"}}};
-    equipmentEffectRule["properties"]["Effects"]={{"type","array"},{"minItems",1},{"maxItems",64},{"items",equipmentEffectReference}};
+    equipmentEffectRule["properties"]["Effects"]={{"type","array"},{"maxItems",64},{"items",equipmentEffectReference}};
     equipmentEffectRule["properties"]["$Comment"]=text;
-    const json equipmentEffects={{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/.*\\..+$"}}},
+    // Clear takes no effects (an empty array is allowed); Replace and Append need 1..64.
+    equipmentEffectRule["if"]={{"properties",{{"Mode",{{"const","Clear"}}}}}};
+    equipmentEffectRule["then"]={{"properties",{{"Effects",{{"maxItems",0}}}}}};
+    equipmentEffectRule["else"]={{"required",{"Effects"}},{"properties",{{"Effects",{{"minItems",1}}}}}};
+    const json equipmentEffects={{"type","object"},{"maxProperties",256},{"propertyNames",{{"maxLength",1024},{"pattern",R"(^/[\s\S]*\.)"}}},
         {"additionalProperties",equipmentEffectRule}};
-    const json equipmentAssetReference={{"type","string"},{"pattern","^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$"},{"maxLength",1024}};
+    const json equipmentAssetReference={{"type","string"},{"pattern",R"(^/[^\r\n\t]*\.[^\r\n\t]*$)"},{"not",{{"pattern",R"(\.\.)"}}},{"maxLength",1024}};
+    // SurgeEvadeLegs and Shadowveil keys: exact /Game/Package.Asset paths of at most 512 bytes (SurgeEvadeRules.h, ShadowveilRules.h).
+    const json wearablePathKey={{"maxLength",512},{"pattern",R"(^/Game/[^*?:\\\x00-\x1f]*\.[^*?:\\\x00-\x1f]*$)"}};
+    json shadowveilPreserve={{"type","object"},{"additionalProperties",false},{"required",{"PreserveOn"}}};
+    shadowveilPreserve["properties"]["PreserveOn"]={{"type","array"},{"maxItems",5},{"uniqueItems",true},
+        {"items",{{"enum",{"MeleeAttack","RangedAttack","Evade","MagicAttack","UtilityCast"}}}}};
+    json shadowveilWearables={{"type","object"},{"maxProperties",64},{"propertyNames",wearablePathKey},
+        {"description","Wearable path to false (no preservation) or {PreserveOn: [actions]}."}};
+    shadowveilWearables["additionalProperties"]["anyOf"]=json::array({json{{"const",false}},shadowveilPreserve});
     json equipmentItemRule={{"type","object"},{"minProperties",1},{"additionalProperties",false},
         {"properties",{{"AssociatedSkill",equipmentAssetReference},{"SkillUsed",equipmentAssetReference},
             {"SkillPerkRequiredToEquip",equipmentAssetReference},{"GrantedEffects",equipmentEffectRule},
             {"Properties",{{"type","object"},{"minProperties",1},{"maxProperties",128},
-                {"propertyNames",{{"pattern","^(?!(?:PersistenceID|InternalName|GrantedEffects|AssociatedSkill|SkillUsed|SkillPerkRequiredToEquip)$)[A-Za-z0-9_]{1,256}$"}}},
+                {"propertyNames",{{"pattern",R"(^(?!\$)(?!(?:PersistenceID|InternalName|GrantedEffects|AssociatedSkill|SkillUsed|SkillPerkRequiredToEquip)$)[\s\S]{1,256}$)"}}},
                 {"additionalProperties",true},{"description","Additional reflected fields already exposed by the resolved equipment ItemData class. Use this for native PrimaryActionClass, SpecialActionClass, BuffDatas, GameplayEffectOnBlock, GrantedTags, action/projectile data, durability behavior and similar cooked fields. Identity and explicit convenience fields are protected."}}},
             {"$Comment",text}}}};
-    const json equipmentItems={{"type","object"},{"maxProperties",256},{"propertyNames",{{"pattern","^/.*\\..+$"}}},
+    const json equipmentItems={{"type","object"},{"maxProperties",256},{"propertyNames",{{"maxLength",1024},{"pattern",R"(^/[^\r\n\t]*\.[^\r\n\t]*$)"},{"not",{{"pattern",R"(\.\.)"}}}}},
         {"additionalProperties",equipmentItemRule}};
     // AmmoFamilies (AmmoFamilyRules.h): a new ammo tag branch; bows/crossbows with no RequiredAmmoCategory get their native one.
     const json ammoFamily={{"type","object"},{"additionalProperties",false},{"required",{"Tag"}},
         {"properties",{{"Tag",{{"type","string"},{"maxLength",128},
                 {"pattern","^Item\\.Equipment\\.Ammo\\.(?!(?:Arrow|Bolt|Bait)(?:\\.|$))[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"},
                 {"description","Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families."}}},
-            {"Weapons",{{"type","array"},{"maxItems",256},{"uniqueItems",true},{"items",equipmentAssetReference},
-                {"description","Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it."}}}}}};
+            {"Weapons",{{"type","array"},{"maxItems",256},{"items",{{"type","string"},{"maxLength",512},{"pattern",R"(^/[^*?:\\ \x00-\x1f]*\.[^*?:\\ \x00-\x1f]*$)"}}},
+                {"description","Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it. Repeated paths are ignored."}}}}}};
     const json ammoFamilies={{"type","object"},{"minProperties",1},{"maxProperties",32},
         {"propertyNames",{{"pattern","^[A-Za-z0-9_.-]{1,64}$"}}},{"additionalProperties",ammoFamily},
         {"description","New ranged-ammo families. Once any is registered, every bow and crossbow that leaves RequiredAmmoCategory empty requires its native Arrow or Bolt family, so the new ammo only fits weapons that ask for it."}};
     result["equipment"]={{"type","object"},{"minProperties",1},{"additionalProperties",false},
-        {"properties",{{"SurgeEvadeLegs",{{"type","object"},{"maxProperties",64},{"additionalProperties",{{"type","boolean"}}}}},
-            {"ShadowveilWearables",object},{"ShadowveilAttackEvadeWearables",{{"type","object"},{"maxProperties",64},{"additionalProperties",{{"type","boolean"}}}}},
+        {"properties",{{"SurgeEvadeLegs",{{"type","object"},{"maxProperties",64},{"propertyNames",wearablePathKey},{"additionalProperties",{{"type","boolean"}}}}},
+            {"ShadowveilWearables",shadowveilWearables},
+            {"ShadowveilAttackEvadeWearables",{{"type","object"},{"maxProperties",64},{"propertyNames",wearablePathKey},{"additionalProperties",{{"type","boolean"}}}}},
             {"GrantedEffects",equipmentEffects},{"Items",equipmentItems},{"AmmoFamilies",ammoFamilies}}},
         {"not",{{"required",{"ShadowveilWearables","ShadowveilAttackEvadeWearables"}}}}};
     const json scalar={{"anyOf",{json{{"type",{"number","boolean"}}},json{{"type","string"},{"minLength",1},{"maxLength",512},{"pattern","^/"}}}}};

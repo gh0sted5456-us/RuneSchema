@@ -193,6 +193,20 @@ int RunLoaderSchemas(int argc,char** argv) {
     const auto& itemProperties=schemas.at("equipment").at("properties").at("Items")
         .at("additionalProperties").at("properties").at("Properties");
     assert(itemProperties.at("type")=="object" && itemProperties.at("maxProperties")==128);
+    {
+        // Equipment follows EquipmentRules: Clear takes no effects, Replace/Append need 1..64, any canonical effect id.
+        const auto& equipment=schemas.at("equipment").at("properties");
+        const auto& effectRule=equipment.at("GrantedEffects").at("additionalProperties");
+        assert(!effectRule.at("properties").at("Effects").contains("minItems"));
+        assert(effectRule.at("then").at("properties").at("Effects").at("maxItems")==0);
+        assert(effectRule.at("else").at("required")==nlohmann::json::array({"Effects"}));
+        assert(effectRule.at("properties").at("Effects").at("items").at("anyOf").size()==2);
+        assert(equipment.at("ShadowveilWearables").at("additionalProperties").at("anyOf").at(1).at("properties").at("PreserveOn").at("maxItems")==5);
+        for(const auto* key:{"SurgeEvadeLegs","ShadowveilWearables","ShadowveilAttackEvadeWearables"})
+            assert(equipment.at(key).at("propertyNames").at("maxLength")==512);
+        const auto& weapons=equipment.at("AmmoFamilies").at("additionalProperties").at("properties").at("Weapons");
+        assert(weapons.at("items").at("maxLength")==512 && !weapons.contains("uniqueItems"));
+    }
     const auto& processing=schemas.at("buildings").at("anyOf").at(0).at("anyOf").at(0)
         .at("patternProperties").at("^[^$]")
         .at("properties").at("Overrides").at("properties").at("Processing").at("properties");
