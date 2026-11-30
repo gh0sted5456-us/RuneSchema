@@ -282,6 +282,35 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(recipePlacement.at("allOf").at(1).at("oneOf").size()==2);
     assert(recipePlacement.at("properties").at("Category").at("description").get<std::string>().find("crafting stations")!=std::string::npos);
     assert(recipePlacement.at("properties").at("Array").at("description").get<std::string>().find("processing-station")!=std::string::npos);
+    {
+        // Recipes: Discovery, store offers, $Patch envelopes and reserved generated identities.
+        const auto& recipe=schemas.at("recipes").at("patternProperties").at("^[^$]");
+        assert(recipe.at("properties").at("Discovery").at("oneOf").size()==3);
+        assert(recipe.at("dependencies").contains("Discovery"));
+        assert(recipePlacement.at("dependencies").at("Replaces")==nlohmann::json::array({"Array"}));
+        assert(recipe.at("allOf").size()==2);
+        assert(recipe.at("allOf").at(0).at("then").at("required")==nlohmann::json::array({"Item","Currency","Price"}));
+        assert(recipe.at("allOf").at(0).at("then").at("properties").at("Category").at("maxLength")==128);
+        assert(recipe.at("allOf").at(1).at("then").at("required")==nlohmann::json::array({"$Patch","$Target"}));
+        assert(recipe.at("properties").at("RuneSchemaVendors").at("items").at("maxLength")==257);
+        assert(schemas.at("recipes").at("propertyNames").at("not").at("pattern")=="^RS(?:Vendor|Merchant)_");
+        // Buildings: patch $Target fields, managed Properties, AcceptedFuels Clear with [], Base Builder imports.
+        const auto& buildings=schemas.at("buildings").at("anyOf").at(0).at("anyOf");
+        assert(buildings.size()==3);
+        assert(buildings.at(1).at("properties").at("$Target").at("additionalProperties")==false);
+        assert(buildings.at(2).at("properties").at("schema").at("const")=="rsdwtools.buildings.v1");
+        const auto& definition=buildings.at(0).at("patternProperties").at("^[^$]").at("properties");
+        assert(definition.at("Properties").at("not").at("anyOf").size()==4);
+        assert(!definition.at("Requirements").contains("maxItems"));
+        const auto& fuels=definition.at("Overrides").at("properties").at("Processing").at("properties").at("AcceptedFuels");
+        assert(fuels.at("oneOf").at(0).at("properties").at("Items").at("maxItems")==0 && !fuels.at("properties").at("Items").contains("minItems"));
+        // Courses: the documented course format and $Patch.
+        const auto& courses=schemas.at("courses").at("anyOf");
+        assert(courses.size()==3 && courses.at(0).at("required")==nlohmann::json::array({"Id","StarterLocation","Orbs"}));
+        assert(courses.at(0).at("properties").at("StarterLocation").at("type")=="object");
+        assert(courses.at(0).at("properties").at("Orbs").at("minItems")==1);
+        assert(courses.at(1).at("properties").at("$Target").at("not").at("required")==nlohmann::json::array({"Id"}));
+    }
     const auto& spheres=schemas.at("assets").at("patternProperties").at("^(?!(?:RuneSchema|Modded|schema|modId|profile|priority|patches)$)[^$]").at("properties").at("$DominionSpheres");
     assert(spheres.at("minProperties")==1 && spheres.at("maxProperties")==32);
     assert(spheres.at("additionalProperties").at("properties").at("Radius").at("maximum")==100000);

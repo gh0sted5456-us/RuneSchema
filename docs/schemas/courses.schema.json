@@ -2,13 +2,1679 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "anyOf": [
     {
-      "additionalProperties": true,
+      "not": {
+        "required": [
+          "$Patch"
+        ]
+      },
+      "properties": {
+        "Bronze": {
+          "properties": {
+            "FirstTime": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "properties": {
+                    "Buildings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "Items": {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Count": {
+                                "default": 1,
+                                "type": "integer"
+                              },
+                              "Path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Path"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "Recipes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "XP": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "XP as a number, or XP with Recipes, Buildings and Items."
+            },
+            "FirstTimeXP": {
+              "type": "integer"
+            },
+            "Repeat": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "properties": {
+                    "Buildings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "Items": {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Count": {
+                                "default": 1,
+                                "type": "integer"
+                              },
+                              "Path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Path"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "Recipes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "XP": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "XP as a number, or XP with Recipes, Buildings and Items."
+            },
+            "RepeatXP": {
+              "type": "integer"
+            },
+            "TimeSeconds": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "DisplayName": {
+          "type": "string"
+        },
+        "FirstTimeReward": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "properties": {
+                "Buildings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "Items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "properties": {
+                          "Count": {
+                            "default": 1,
+                            "type": "integer"
+                          },
+                          "Path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "Path"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "Recipes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "XP": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "XP as a number, or XP with Recipes, Buildings and Items."
+        },
+        "Gold": {
+          "properties": {
+            "FirstTime": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "properties": {
+                    "Buildings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "Items": {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Count": {
+                                "default": 1,
+                                "type": "integer"
+                              },
+                              "Path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Path"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "Recipes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "XP": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "XP as a number, or XP with Recipes, Buildings and Items."
+            },
+            "FirstTimeXP": {
+              "type": "integer"
+            },
+            "Repeat": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "properties": {
+                    "Buildings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "Items": {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Count": {
+                                "default": 1,
+                                "type": "integer"
+                              },
+                              "Path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Path"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "Recipes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "XP": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "XP as a number, or XP with Recipes, Buildings and Items."
+            },
+            "RepeatXP": {
+              "type": "integer"
+            },
+            "TimeSeconds": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "Id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "MinSkillLevel": {
+          "default": 0,
+          "type": "integer"
+        },
+        "NoMedal": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "properties": {
+                "Buildings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "Items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "properties": {
+                          "Count": {
+                            "default": 1,
+                            "type": "integer"
+                          },
+                          "Path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "Path"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "Recipes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "XP": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "XP as a number, or XP with Recipes, Buildings and Items."
+        },
+        "NoMedalXP": {
+          "type": "integer"
+        },
+        "OrbXP": {
+          "default": 10,
+          "type": "integer"
+        },
+        "Orbs": {
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              {
+                "properties": {
+                  "Location": {
+                    "properties": {
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "X",
+                      "Y",
+                      "Z"
+                    ],
+                    "type": "object"
+                  },
+                  "XP": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "Location"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "Props": {
+          "items": {
+            "properties": {
+              "ClassPath": {
+                "type": "string"
+              },
+              "Location": {
+                "properties": {
+                  "X": {
+                    "type": "number"
+                  },
+                  "Y": {
+                    "type": "number"
+                  },
+                  "Z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "X",
+                  "Y",
+                  "Z"
+                ],
+                "type": "object"
+              },
+              "Rotation": {
+                "additionalProperties": false,
+                "description": "Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields.",
+                "properties": {
+                  "Pitch": {
+                    "type": "number"
+                  },
+                  "Roll": {
+                    "type": "number"
+                  },
+                  "Yaw": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "Pitch",
+                  "Yaw",
+                  "Roll"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ClassPath",
+              "Location"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "RequiredSkills": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "Reward": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "properties": {
+                "Buildings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "Items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "properties": {
+                          "Count": {
+                            "default": 1,
+                            "type": "integer"
+                          },
+                          "Path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "Path"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "Recipes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "XP": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "XP as a number, or XP with Recipes, Buildings and Items."
+        },
+        "Silver": {
+          "properties": {
+            "FirstTime": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "properties": {
+                    "Buildings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "Items": {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Count": {
+                                "default": 1,
+                                "type": "integer"
+                              },
+                              "Path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Path"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "Recipes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "XP": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "XP as a number, or XP with Recipes, Buildings and Items."
+            },
+            "FirstTimeXP": {
+              "type": "integer"
+            },
+            "Repeat": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "properties": {
+                    "Buildings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "Items": {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Count": {
+                                "default": 1,
+                                "type": "integer"
+                              },
+                              "Path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Path"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "Recipes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "XP": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "XP as a number, or XP with Recipes, Buildings and Items."
+            },
+            "RepeatXP": {
+              "type": "integer"
+            },
+            "TimeSeconds": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "StaminaOrbs": {
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              {
+                "properties": {
+                  "Location": {
+                    "properties": {
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "X",
+                      "Y",
+                      "Z"
+                    ],
+                    "type": "object"
+                  },
+                  "Stamina": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "Location"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "StartLocation": {
+          "properties": {
+            "X": {
+              "type": "number"
+            },
+            "Y": {
+              "type": "number"
+            },
+            "Z": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "X",
+            "Y",
+            "Z"
+          ],
+          "type": "object"
+        },
+        "StartRotation": {
+          "additionalProperties": false,
+          "description": "Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields.",
+          "properties": {
+            "Pitch": {
+              "type": "number"
+            },
+            "Roll": {
+              "type": "number"
+            },
+            "Yaw": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "Pitch",
+            "Yaw",
+            "Roll"
+          ],
+          "type": "object"
+        },
+        "StarterLocation": {
+          "properties": {
+            "X": {
+              "type": "number"
+            },
+            "Y": {
+              "type": "number"
+            },
+            "Z": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "X",
+            "Y",
+            "Z"
+          ],
+          "type": "object"
+        },
+        "StarterRotation": {
+          "additionalProperties": false,
+          "description": "Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields.",
+          "properties": {
+            "Pitch": {
+              "type": "number"
+            },
+            "Roll": {
+              "type": "number"
+            },
+            "Yaw": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "Pitch",
+            "Yaw",
+            "Roll"
+          ],
+          "type": "object"
+        },
+        "Zone": {
+          "properties": {
+            "Padding": {
+              "default": 2500,
+              "type": "number"
+            },
+            "Points": {
+              "anyOf": [
+                {
+                  "maxItems": 0
+                },
+                {
+                  "minItems": 3
+                }
+              ],
+              "description": "Empty for an automatic box, otherwise at least three [x, y] or [x, y, z] points.",
+              "items": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "Id",
+        "StarterLocation",
+        "Orbs"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "$Patch": {
+          "description": "Course Id, or Mod:Id.",
+          "pattern": "^[^:]+(?::[^:]+)?$",
+          "type": "string"
+        },
+        "$Target": {
+          "not": {
+            "required": [
+              "Id"
+            ]
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$Patch",
+        "$Target"
+      ],
       "type": "object"
     },
     {
       "items": {
-        "additionalProperties": true,
-        "type": "object"
+        "anyOf": [
+          {
+            "not": {
+              "required": [
+                "$Patch"
+              ]
+            },
+            "properties": {
+              "Bronze": {
+                "properties": {
+                  "FirstTime": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "properties": {
+                          "Buildings": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "Items": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "Count": {
+                                      "default": 1,
+                                      "type": "integer"
+                                    },
+                                    "Path": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Path"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "Recipes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "XP": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "XP as a number, or XP with Recipes, Buildings and Items."
+                  },
+                  "FirstTimeXP": {
+                    "type": "integer"
+                  },
+                  "Repeat": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "properties": {
+                          "Buildings": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "Items": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "Count": {
+                                      "default": 1,
+                                      "type": "integer"
+                                    },
+                                    "Path": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Path"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "Recipes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "XP": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "XP as a number, or XP with Recipes, Buildings and Items."
+                  },
+                  "RepeatXP": {
+                    "type": "integer"
+                  },
+                  "TimeSeconds": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "DisplayName": {
+                "type": "string"
+              },
+              "FirstTimeReward": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "Buildings": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "Items": {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Count": {
+                                  "default": 1,
+                                  "type": "integer"
+                                },
+                                "Path": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Path"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      "Recipes": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "XP": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ],
+                "description": "XP as a number, or XP with Recipes, Buildings and Items."
+              },
+              "Gold": {
+                "properties": {
+                  "FirstTime": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "properties": {
+                          "Buildings": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "Items": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "Count": {
+                                      "default": 1,
+                                      "type": "integer"
+                                    },
+                                    "Path": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Path"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "Recipes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "XP": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "XP as a number, or XP with Recipes, Buildings and Items."
+                  },
+                  "FirstTimeXP": {
+                    "type": "integer"
+                  },
+                  "Repeat": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "properties": {
+                          "Buildings": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "Items": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "Count": {
+                                      "default": 1,
+                                      "type": "integer"
+                                    },
+                                    "Path": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Path"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "Recipes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "XP": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "XP as a number, or XP with Recipes, Buildings and Items."
+                  },
+                  "RepeatXP": {
+                    "type": "integer"
+                  },
+                  "TimeSeconds": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "Id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "MinSkillLevel": {
+                "default": 0,
+                "type": "integer"
+              },
+              "NoMedal": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "Buildings": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "Items": {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Count": {
+                                  "default": 1,
+                                  "type": "integer"
+                                },
+                                "Path": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Path"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      "Recipes": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "XP": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ],
+                "description": "XP as a number, or XP with Recipes, Buildings and Items."
+              },
+              "NoMedalXP": {
+                "type": "integer"
+              },
+              "OrbXP": {
+                "default": 10,
+                "type": "integer"
+              },
+              "Orbs": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    {
+                      "properties": {
+                        "Location": {
+                          "properties": {
+                            "X": {
+                              "type": "number"
+                            },
+                            "Y": {
+                              "type": "number"
+                            },
+                            "Z": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "X",
+                            "Y",
+                            "Z"
+                          ],
+                          "type": "object"
+                        },
+                        "XP": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "Location"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "Props": {
+                "items": {
+                  "properties": {
+                    "ClassPath": {
+                      "type": "string"
+                    },
+                    "Location": {
+                      "properties": {
+                        "X": {
+                          "type": "number"
+                        },
+                        "Y": {
+                          "type": "number"
+                        },
+                        "Z": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "X",
+                        "Y",
+                        "Z"
+                      ],
+                      "type": "object"
+                    },
+                    "Rotation": {
+                      "additionalProperties": false,
+                      "description": "Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields.",
+                      "properties": {
+                        "Pitch": {
+                          "type": "number"
+                        },
+                        "Roll": {
+                          "type": "number"
+                        },
+                        "Yaw": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "Pitch",
+                        "Yaw",
+                        "Roll"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "ClassPath",
+                    "Location"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "RequiredSkills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "Reward": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "Buildings": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "Items": {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Count": {
+                                  "default": 1,
+                                  "type": "integer"
+                                },
+                                "Path": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Path"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      "Recipes": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "XP": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ],
+                "description": "XP as a number, or XP with Recipes, Buildings and Items."
+              },
+              "Silver": {
+                "properties": {
+                  "FirstTime": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "properties": {
+                          "Buildings": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "Items": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "Count": {
+                                      "default": 1,
+                                      "type": "integer"
+                                    },
+                                    "Path": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Path"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "Recipes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "XP": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "XP as a number, or XP with Recipes, Buildings and Items."
+                  },
+                  "FirstTimeXP": {
+                    "type": "integer"
+                  },
+                  "Repeat": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "properties": {
+                          "Buildings": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "Items": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "Count": {
+                                      "default": 1,
+                                      "type": "integer"
+                                    },
+                                    "Path": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Path"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "Recipes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "XP": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "XP as a number, or XP with Recipes, Buildings and Items."
+                  },
+                  "RepeatXP": {
+                    "type": "integer"
+                  },
+                  "TimeSeconds": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "StaminaOrbs": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    {
+                      "properties": {
+                        "Location": {
+                          "properties": {
+                            "X": {
+                              "type": "number"
+                            },
+                            "Y": {
+                              "type": "number"
+                            },
+                            "Z": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "X",
+                            "Y",
+                            "Z"
+                          ],
+                          "type": "object"
+                        },
+                        "Stamina": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "Location"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "StartLocation": {
+                "properties": {
+                  "X": {
+                    "type": "number"
+                  },
+                  "Y": {
+                    "type": "number"
+                  },
+                  "Z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "X",
+                  "Y",
+                  "Z"
+                ],
+                "type": "object"
+              },
+              "StartRotation": {
+                "additionalProperties": false,
+                "description": "Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields.",
+                "properties": {
+                  "Pitch": {
+                    "type": "number"
+                  },
+                  "Roll": {
+                    "type": "number"
+                  },
+                  "Yaw": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "Pitch",
+                  "Yaw",
+                  "Roll"
+                ],
+                "type": "object"
+              },
+              "StarterLocation": {
+                "properties": {
+                  "X": {
+                    "type": "number"
+                  },
+                  "Y": {
+                    "type": "number"
+                  },
+                  "Z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "X",
+                  "Y",
+                  "Z"
+                ],
+                "type": "object"
+              },
+              "StarterRotation": {
+                "additionalProperties": false,
+                "description": "Unreal rotator in degrees. Use the named Pitch, Yaw and Roll fields.",
+                "properties": {
+                  "Pitch": {
+                    "type": "number"
+                  },
+                  "Roll": {
+                    "type": "number"
+                  },
+                  "Yaw": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "Pitch",
+                  "Yaw",
+                  "Roll"
+                ],
+                "type": "object"
+              },
+              "Zone": {
+                "properties": {
+                  "Padding": {
+                    "default": 2500,
+                    "type": "number"
+                  },
+                  "Points": {
+                    "anyOf": [
+                      {
+                        "maxItems": 0
+                      },
+                      {
+                        "minItems": 3
+                      }
+                    ],
+                    "description": "Empty for an automatic box, otherwise at least three [x, y] or [x, y, z] points.",
+                    "items": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "Id",
+              "StarterLocation",
+              "Orbs"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "$Patch": {
+                "description": "Course Id, or Mod:Id.",
+                "pattern": "^[^:]+(?::[^:]+)?$",
+                "type": "string"
+              },
+              "$Target": {
+                "not": {
+                  "required": [
+                    "Id"
+                  ]
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "$Patch",
+              "$Target"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "type": "array"
     }

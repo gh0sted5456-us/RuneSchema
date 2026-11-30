@@ -80,7 +80,8 @@ inline nlohmann::json LoaderSchemas() {
             {"Array",{{"type","string"},{"minLength",1},{"description","Direct RecipeData object-array field on the selected row. Dragonwilds processing-station rows use Recipes. RuneSchema gives authored recipes a stable runtime identity and admits registered /assets clone outputs only when their PersistenceID and retained lifetime are verified."}}},
             {"Category",{{"type","string"},{"minLength",1},{"description","LabeledRecipes category label used by native crafting stations and merchants."}}},
             {"Replaces",{{"type","string"},{"minLength",1},{"description","Optional existing recipe name to replace in Array instead of appending."}}}
-        }}};
+        }},
+        {"dependencies",{{"Replaces",{"Array"}}}}};
     recipe["properties"]["AddTo"]={{"type","array"},{"minItems",1},{"maxItems",128},{"items",recipePlacement},{"description","Place this recipe into station rows or merchant categories. Use exactly one of Table (legacy short name) or DataTable (exact cooked asset path)."}};
     recipe["properties"]["Unlock"]={{"type","boolean"},{"default",false},{"description","Opt into automatic grants. False does not revoke learned recipes; AddTo alone never grants them."}};
     recipe["properties"]["PersistenceID"]={{"type","string"},{"pattern","^[A-Za-z0-9_-]{21}[AQgw]$"},{"description","Optional canonical save identity for a newly authored recipe. When omitted, RuneSchema derives a stable ID from the owning mod and recipe key. It is verified and recorded in SafeSave after registration."}};
@@ -88,7 +89,54 @@ inline nlohmann::json LoaderSchemas() {
     recipe["properties"]["Order"]={{"type","integer"},{"minimum",0},{"maximum",1000000},{"description","Optional sort position within the offer Category for RuneSchema and vanilla vendors. Lower numbers appear first; equal/missing positions retain source order."}};
     recipe["properties"]["RuneSchemaVendors"]={{"type","array"},{"maxItems",128},{"items",{{"type","string"},{"minLength",1}}},{"description","Local store IDs or Mod:Id. Duplicate references collapse. Can be combined with VanillaVendors and legacy VendorID. Restart required."}};
     recipe["properties"]["VanillaVendors"]={{"type","array"},{"maxItems",128},{"items",{{"type","object"},{"required",{"Table","Row"}},{"additionalProperties",false},{"properties",{{"Table",{{"type","string"},{"minLength",1}}},{"Row",{{"type","string"},{"minLength",1}}}}}}},{"description","Native merchant Table object name and Row. Appends to the offer Category, never replaces native offers. Duplicate targets collapse."}};
+    // Store references (NpcCatalog::Reference / VanillaTargets) and offer fields (VendorOffers).
+    const json storeReference={{"type","string"},{"minLength",1},{"maxLength",257},{"pattern",R"(^(?:[^:\r\n\t]{1,128}:)?[^:\s]{1,128}$)"}};
+    recipe["properties"]["VendorID"]["pattern"]=storeReference["pattern"];
+    recipe["properties"]["VendorID"]["maxLength"]=257;
+    recipe["properties"]["RuneSchemaVendors"]["items"]=storeReference;
+    recipe["properties"]["VanillaVendors"]["items"]["properties"]["Table"]={{"type","string"},{"minLength",1},{"maxLength",256},{"pattern",R"(^[^/\\.\r\n\t]+$)"}};
+    recipe["properties"]["VanillaVendors"]["items"]["properties"]["Row"]={{"type","string"},{"minLength",1},{"maxLength",128},{"pattern",R"(^[^\r\n\t]+$)"}};
+    const json offerPath={{"type","string"},{"minLength",2},{"maxLength",1024},{"pattern",R"(^/[^\r\n\t]*$)"}};
+    recipe["properties"]["Properties"]={{"type","object"},{"additionalProperties",true},{"description","Reflected RecipeData fields. When present, only these are applied; top-level reflected keys are ignored."}};
+    // Discovery (RecipeDiscovery.h): Native, one operand, or All/Any of one or two operands.
+    const json discoveryPath={{"type","string"},{"maxLength",1024},
+        {"pattern",R"(^/(?!Script/|Engine/)[^\x00-\x20\x7f\\,\[\]]*/[^\x00-\x20\x7f\\,\[\]/]*\.[^\x00-\x20\x7f\\,\[\]./]+$)"},{"not",{{"pattern",R"(\.\.)"}}}};
+    const json discoveryPaths={{"type","array"},{"minItems",1},{"maxItems",64},{"uniqueItems",true},{"items",discoveryPath}};
+    json discoveryOperand={{"type","object"},{"minProperties",1},{"maxProperties",1},{"additionalProperties",false}};
+    discoveryOperand["properties"]={{"AllItems",discoveryPaths},{"AnyItems",discoveryPaths},{"AllActors",discoveryPaths},{"AnyActors",discoveryPaths}};
+    discoveryOperand["properties"]["SkillLevel"]={{"type","object"},{"additionalProperties",false},{"required",{"Skill","Level"}},
+        {"properties",{{"Skill",discoveryPath},{"Level",{{"type","integer"},{"minimum",1},{"maximum",100000}}}}}};
+    const json discoveryOperands={{"type","array"},{"minItems",1},{"maxItems",2},{"items",discoveryOperand}};
+    json discoveryGroup={{"type","object"},{"additionalProperties",false},{"properties",{{"All",discoveryOperands},{"Any",discoveryOperands}}}};
+    discoveryGroup["oneOf"]=json::array({json{{"required",{"All"}}},json{{"required",{"Any"}}}});
+    recipe["properties"]["Discovery"]={{"description","Native recipe discovery compiled to ProgressionBundleRow queries; see recipe-discovery.schema.json. Not with Unlock:true or store offers. Restart required."}};
+    recipe["properties"]["Discovery"]["oneOf"]=json::array({json{{"const","Native"}},discoveryOperand,discoveryGroup});
+    recipe["dependencies"]["Discovery"]={{"not",{{"required",{"Unlock"}},{"properties",{{"Unlock",{{"const",true}}}}}}}};
+    // Store offers (NpcCatalog::ParseStoreOffer) accept only offer keys and need a merchant target, Item, Currency and Price.
+    json storeOffer={{"required",{"Item","Currency","Price"}},
+        {"propertyNames",{{"enum",{"VendorID","RuneSchemaVendors","VanillaVendors","Item","Currency","Price","Count","Category","Order"}}}}};
+    storeOffer["anyOf"]=json::array({json{{"required",{"VendorID"}}},json{{"required",{"RuneSchemaVendors"}},{"properties",{{"RuneSchemaVendors",{{"minItems",1}}}}}},
+        json{{"required",{"VanillaVendors"}},{"properties",{{"VanillaVendors",{{"minItems",1}}}}}}});
+    storeOffer["properties"]["Item"]=offerPath;
+    storeOffer["properties"]["Item"]["description"]="The item sold.";
+    storeOffer["properties"]["Currency"]=offerPath;
+    storeOffer["properties"]["Currency"]["description"]="The item paid with.";
+    storeOffer["properties"]["Price"]={{"type","integer"},{"minimum",0},{"maximum",2147483647}};
+    storeOffer["properties"]["Count"]={{"type","integer"},{"minimum",1},{"maximum",2147483647},{"default",1}};
+    storeOffer["properties"]["Category"]={{"type","string"},{"minLength",1},{"maxLength",128},{"pattern",R"(\S)"},{"default","Items"}};
+    json storeKeys;storeKeys["anyOf"]=json::array({json{{"required",{"VendorID"}}},json{{"required",{"RuneSchemaVendors"}}},json{{"required",{"VanillaVendors"}}}});
+    recipe["allOf"].push_back({{"if",storeKeys},{"then",storeOffer}});
+    // A $Patch envelope (JsonPatchDirective): only $Patch, $Target and $Comment; InternalName stays protected.
+    json recipePatchTarget={{"type","object"},{"minProperties",1}};
+    recipePatchTarget["not"]["anyOf"]=json::array({json{{"required",{"InternalName"}}},json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}},
+        json{{"required",{"$Clone"}}},json{{"required",{"$Create"}}},json{{"required",{"$CloneFrom"}}},json{{"required",{"$clone"}}}});
+    json recipePatch={{"required",{"$Patch","$Target"}},{"propertyNames",{{"enum",{"$Patch","$Target","$Comment"}}}}};
+    recipePatch["properties"]={{"$Patch",{{"type","string"},{"pattern",R"(\S)"}}},{"$Comment",text},{"$Target",recipePatchTarget}};
+    json recipePatchKeys;recipePatchKeys["anyOf"]=json::array({json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}}});
+    recipe["allOf"].push_back({{"if",recipePatchKeys},{"then",recipePatch}});
     result["recipes"]=map(recipe);
+    // Generated vendor recipe identities are reserved; using one fails the whole file.
+    result["recipes"]["propertyNames"]={{"not",{{"pattern","^RS(?:Vendor|Merchant)_"}}}};
     {
         // DragonWildsBlueprintModLoader::LoadSafe: class-keyed bodies, $Patch envelopes (document or entry), nested arrays.
         const json blueprintTargetNot={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}},json{{"required",{"$Clone"}}},
@@ -212,19 +260,22 @@ inline nlohmann::json LoaderSchemas() {
         {"properties",json::object()},
         {"description","Mutate the processing row's AcceptedFuels array. Append preserves native fuels; authors should not repeat a fuel already present. Replace and Clear are explicit."}};
     buildingFuelRule["properties"]["Mode"]={{"enum",{"Replace","Append","Clear"}}};
-    buildingFuelRule["properties"]["Items"]={{"type","array"},{"minItems",1},{"maxItems",64},{"uniqueItems",true},
-        {"items",{{"type","string"},{"pattern","^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$"}}}};
+    buildingFuelRule["properties"]["Items"]={{"type","array"},{"maxItems",64},
+        {"items",{{"type","string"},{"minLength",1},{"pattern","^/"}}}};
     buildingFuelRule["oneOf"]=json::array();
-    json clearFuel={{"properties",json::object()},{"not",{{"required",{"Items"}}}}};
+    // Clear takes no Items or an empty array; Replace and Append need 1..64.
+    json clearFuel={{"properties",json::object()}};
     clearFuel["properties"]["Mode"]={{"const","Clear"}};
+    clearFuel["properties"]["Items"]={{"maxItems",0}};
     json assignedFuel={{"properties",json::object()},{"required",{"Items"}}};
     assignedFuel["properties"]["Mode"]={{"enum",{"Replace","Append"}}};
+    assignedFuel["properties"]["Items"]={{"minItems",1}};
     buildingFuelRule["oneOf"].push_back(std::move(clearFuel));
     buildingFuelRule["oneOf"].push_back(std::move(assignedFuel));
     buildingOverrides["properties"]["Processing"]={{"type","object"},{"additionalProperties",false},{"properties",{
         {"Rate",{{"type","number"},{"exclusiveMinimum",0},{"maximum",100},{"description","ProcessingRate multiplier on the single station row that references this building. Recipe Min/MaxProcessingTime still takes precedence for per-recipe duration."}}},
         {"AcceptedFuels",buildingFuelRule},
-        {"StartingFuelItem",{{"type",{"string","null"}},{"description","Optional starting FuelItemData object path; null preserves an explicitly empty starter slot."}}},
+        {"StartingFuelItem",{{"type",{"string","null"}},{"minLength",1},{"pattern","^/"},{"description","Optional starting FuelItemData object path; null preserves an explicitly empty starter slot."}}},
         {"StartingFuelCount",{{"type","integer"},{"minimum",0},{"maximum",100000}}},
         {"MaxResourceSlots",{{"type","integer"},{"minimum",1},{"maximum",64}}},
         {"MaxFuelSlots",{{"type","integer"},{"minimum",0},{"maximum",64}}},
@@ -234,19 +285,85 @@ inline nlohmann::json LoaderSchemas() {
         {"CanProcessBeStartedThroughUI",{{"type","boolean"},{"description","Writes native bCanProcessBeStartedThroughUI."}}},
         {"AutoStartProcess",{{"type","boolean"},{"description","Writes native bAutoStartProcess."}}}
     }}};
+    // Managed BuildingPieceData fields are refused in Properties; BuildableActor must be a string.
+    json buildingProperties={{"type","object"},{"additionalProperties",true},
+        {"description","Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child."}};
+    buildingProperties["properties"]["BuildableActor"]={{"type","string"},{"minLength",1}};
+    buildingProperties["not"]["anyOf"]=json::array({json{{"required",{"PersistenceID"}}},json{{"required",{"InternalName"}}},
+        json{{"required",{"BuildingPieceDataIndex"}}},json{{"required",{"Requirements"}}}});
+    const json buildingRequirements={{"type","array"},{"items",buildingRequirement},{"description","Complete replacement build cost. Every item must resolve before the clone is registered."}};
+    const json buildingAddTo={{"oneOf",{buildingPlacement,json{{"type","array"},{"minItems",1},{"items",buildingPlacement}}}},
+        {"description","Optional explicit placement(s). When omitted, RuneSchema appends the clone to every page/collection containing its $Clone source."}};
     const json buildingDefinition={{"type","object"},{"additionalProperties",false},
         {"oneOf",{json{{"required",{"$Clone"}},{"not",{{"required",{"Asset"}}}}},
                    json{{"required",{"Asset"}},{"not",{{"required",{"$Clone"}}}}}}},
         {"properties",{{"$Clone",{{"type","string"},{"pattern","^/"},{"description","Clone a cooked BuildingPieceData asset. The clone receives a new RuneSchema identity and remains a separate build-menu entry."}}},
             {"Asset",{{"type","string"},{"pattern","^/"},{"description","Register an existing BuildingPieceData asset; use $Clone when changing the actor or cost."}}},
-            {"Properties",{{"type","object"},{"additionalProperties",true},{"description","Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child."}}},
+            {"Properties",buildingProperties},
             {"Overrides",buildingOverrides},
-            {"Requirements",{{"type","array"},{"maxItems",64},{"items",buildingRequirement},{"description","Complete replacement build cost. Every item must resolve before the clone is registered."}}},
+            {"Requirements",buildingRequirements},
             {"Unlock",{{"type","boolean"},{"default",true},{"description","Session-unlock the separate cloned entry. False does not revoke an unlock already persisted by the game."}}},
-            {"AddTo",{{"oneOf",{buildingPlacement,json{{"type","array"},{"minItems",1},{"maxItems",32},{"items",buildingPlacement}}}},
-                {"description","Optional explicit placement(s). When omitted, RuneSchema appends the clone to every page/collection containing its $Clone source."}}}}}};
-    result["buildings"]=many({{"anyOf",{map(buildingDefinition),patch}}});
-    result["courses"]=many(record);
+            {"AddTo",buildingAddTo}}}};
+    // ApplyPatch: $Target may change only Properties, Requirements, Unlock, AddTo and Overrides.
+    json buildingPatch={{"type","object"},{"required",{"$Patch","$Target"}},
+        {"properties",{{"$Patch",{{"type","string"},{"minLength",1}}},
+            {"$Target",{{"type","object"},{"additionalProperties",false},{"properties",{{"Properties",buildingProperties},{"Requirements",buildingRequirements},
+                {"Unlock",{{"type","boolean"}}},{"AddTo",buildingAddTo},{"Overrides",buildingOverrides}}}}}}}};
+    // RSDW Base Builder export (rsdwtools.buildings.v1), placed through RuneSchemaPlacement.
+    const json baseNumber={{"type","number"}};
+    json basePiece={{"type","object"},{"required",{"piece_id","piece_data_name"}},
+        {"properties",{{"piece_id",{{"type","integer"}}},{"piece_data_name",{{"type","string"},{"pattern","^(?:BuildingPieceData )?/"}}},
+            {"is_ghosted",{{"type","boolean"}}},{"class_name",text}}}};
+    for(const auto* field:{"x","y","z","pitch","yaw","roll","scale_x","scale_y","scale_z"})basePiece["properties"][field]=baseNumber;
+    json basePlacement={{"type","object"},{"additionalProperties",false},{"properties",{
+        {"Location",{{"type","object"},{"additionalProperties",false},{"properties",{{"X",baseNumber},{"Y",baseNumber},{"Z",baseNumber}}}}},
+        {"Rotation",{{"type","object"},{"additionalProperties",false},{"properties",{{"Yaw",baseNumber}}}}},
+        {"OriginMode",{{"enum",{"LocalOrigin","BoundsCenter","AnchorPiece"}},{"default","LocalOrigin"}}},
+        {"ImportMode",{{"enum",{"NativeBuildingPieces","StaticAssembly"}},{"default","NativeBuildingPieces"}}},
+        {"AssemblyId",{{"type","string"},{"pattern","^[A-Za-z0-9._-]{0,128}$"}}},
+        {"NativePieceIds",{{"type","array"},{"maxItems",4096},{"items",{{"type","integer"}}}}},
+        {"AllowDeconstruction",{{"type","boolean"},{"default",false}}},{"IncludeGhosted",{{"type","boolean"},{"default",false}}}}}};
+    json baseBuilder={{"type","object"},{"required",{"schema","pieces"}},{"properties",{
+        {"schema",{{"const","rsdwtools.buildings.v1"}}},{"pieces",{{"type","array"},{"maxItems",4096},{"items",basePiece}}},
+        {"anchor_piece_id",{{"type","integer"}}},{"name",text},{"items",{{"type","array"}}},{"actors",{{"type","array"}}},
+        {"RuneSchemaPlacement",basePlacement}}},
+        {"description","RSDW Base Builder import. Items and actors are ignored; invalid pieces are rejected one at a time."}};
+    baseBuilder["if"]={{"required",{"RuneSchemaPlacement"}},{"properties",{{"RuneSchemaPlacement",{{"required",{"OriginMode"}},{"properties",{{"OriginMode",{{"const","AnchorPiece"}}}}}}}}}};
+    baseBuilder["then"]={{"required",{"anchor_piece_id"}}};
+    json buildingMap=map(buildingDefinition);
+    buildingMap["not"]={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"schema"}},{"properties",{{"schema",{{"const","rsdwtools.buildings.v1"}}}}}}}}};
+    result["buildings"]=many({{"anyOf",{buildingMap,buildingPatch,baseBuilder}}});
+    {
+        // DragonWildsCourseLoader::RegisterCourse / ApplyPatch. Unknown keys are ignored by the loader.
+        const json courseVector={{"type","object"},{"required",{"X","Y","Z"}},{"properties",{{"X",number},{"Y",number},{"Z",number}}}};
+        const json point3={{"type","array"},{"minItems",3},{"maxItems",3},{"items",number}};
+        const json courseOrb={{"anyOf",{point3,json{{"type","object"},{"required",{"Location"}},{"properties",{{"Location",courseVector},{"XP",{{"type","integer"}}}}}}}}};
+        const json staminaOrb={{"anyOf",{point3,json{{"type","object"},{"required",{"Location"}},{"properties",{{"Location",courseVector},{"Stamina",number}}}}}}};
+        json rewardObject={{"type","object"},{"properties",{{"XP",{{"type","integer"}}},{"Recipes",textList},{"Buildings",textList}}}};
+        rewardObject["properties"]["Items"]={{"type","array"},{"items",{{"anyOf",{text,json{{"type","object"},{"required",{"Path"}},
+            {"properties",{{"Path",text},{"Count",{{"type","integer"},{"default",1}}}}}}}}}}};
+        const json reward={{"anyOf",{json{{"type","integer"}},rewardObject}},{"description","XP as a number, or XP with Recipes, Buildings and Items."}};
+        const json medal={{"type","object"},{"properties",{{"TimeSeconds",{{"type","integer"}}},{"FirstTime",reward},{"Repeat",reward},
+            {"FirstTimeXP",{{"type","integer"}}},{"RepeatXP",{{"type","integer"}}}}}};
+        json course={{"type","object"},{"required",{"Id","StarterLocation","Orbs"}},{"not",{{"required",{"$Patch"}}}}};
+        course["properties"]={{"Id",{{"type","string"},{"minLength",1}}},{"DisplayName",text},
+            {"MinSkillLevel",{{"type","integer"},{"default",0}}},{"OrbXP",{{"type","integer"},{"default",10}}},{"RequiredSkills",textList},
+            {"StarterLocation",courseVector},{"StarterRotation",placementRotator},{"StartLocation",courseVector},{"StartRotation",placementRotator},
+            {"Orbs",{{"type","array"},{"minItems",1},{"items",courseOrb}}},{"StaminaOrbs",{{"type","array"},{"items",staminaOrb}}},
+            {"Gold",medal},{"Silver",medal},{"Bronze",medal},{"NoMedal",reward},{"NoMedalXP",{{"type","integer"}}},
+            {"Reward",reward},{"FirstTimeReward",reward}};
+        course["properties"]["Props"]={{"type","array"},{"items",{{"type","object"},{"required",{"ClassPath","Location"}},
+            {"properties",{{"ClassPath",text},{"Location",courseVector},{"Rotation",placementRotator}}}}}};
+        course["properties"]["Zone"]={{"type","object"},{"properties",{{"Padding",{{"type","number"},{"default",2500}}},
+            {"Points",{{"type","array"},{"anyOf",{json{{"maxItems",0}},json{{"minItems",3}}}},
+                {"items",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",number}}},
+                {"description","Empty for an automatic box, otherwise at least three [x, y] or [x, y, z] points."}}}}}};
+        // $Target is deep-merged into the stored course (arrays replace) and re-validated, so nested objects may be partial.
+        json coursePatch={{"type","object"},{"required",{"$Patch","$Target"}},
+            {"properties",{{"$Patch",{{"type","string"},{"pattern","^[^:]+(?::[^:]+)?$"},{"description","Course Id, or Mod:Id."}}},
+                {"$Target",{{"type","object"},{"not",{{"required",{"Id"}}}}}}}}};
+        result["courses"]={{"anyOf",{course,coursePatch,json{{"type","array"},{"items",{{"anyOf",{course,coursePatch}}}}}}}};
+    }
     result["spawns"]={{"type","array"},{"items",record}};
     const json groundZ={{"anyOf",{json{{"type","number"}},json{{"type","string"},{"pattern","^\\$([+-][0-9]+(?:\\.[0-9]+)?)?$"}}}}};
     const json groundLocation={{"oneOf",{

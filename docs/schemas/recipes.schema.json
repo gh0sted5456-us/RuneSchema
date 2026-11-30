@@ -5,6 +5,205 @@
   "patternProperties": {
     "^[^$]": {
       "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "VendorID"
+                ]
+              },
+              {
+                "required": [
+                  "RuneSchemaVendors"
+                ]
+              },
+              {
+                "required": [
+                  "VanillaVendors"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "VendorID"
+                ]
+              },
+              {
+                "properties": {
+                  "RuneSchemaVendors": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "RuneSchemaVendors"
+                ]
+              },
+              {
+                "properties": {
+                  "VanillaVendors": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "VanillaVendors"
+                ]
+              }
+            ],
+            "properties": {
+              "Category": {
+                "default": "Items",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "Count": {
+                "default": 1,
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "Currency": {
+                "description": "The item paid with.",
+                "maxLength": 1024,
+                "minLength": 2,
+                "pattern": "^/[^\\r\\n\\t]*$",
+                "type": "string"
+              },
+              "Item": {
+                "description": "The item sold.",
+                "maxLength": 1024,
+                "minLength": 2,
+                "pattern": "^/[^\\r\\n\\t]*$",
+                "type": "string"
+              },
+              "Price": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "propertyNames": {
+              "enum": [
+                "VendorID",
+                "RuneSchemaVendors",
+                "VanillaVendors",
+                "Item",
+                "Currency",
+                "Price",
+                "Count",
+                "Category",
+                "Order"
+              ]
+            },
+            "required": [
+              "Item",
+              "Currency",
+              "Price"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "$Patch"
+                ]
+              },
+              {
+                "required": [
+                  "$Target"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "$Patch": {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "$Target": {
+                "minProperties": 1,
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "InternalName"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "$Patch"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "$Target"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "$Clone"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "$Create"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "$CloneFrom"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "$clone"
+                      ]
+                    }
+                  ]
+                },
+                "type": "object"
+              }
+            },
+            "propertyNames": {
+              "enum": [
+                "$Patch",
+                "$Target",
+                "$Comment"
+              ]
+            },
+            "required": [
+              "$Patch",
+              "$Target"
+            ]
+          }
+        }
+      ],
+      "dependencies": {
+        "Discovery": {
+          "not": {
+            "properties": {
+              "Unlock": {
+                "const": true
+              }
+            },
+            "required": [
+              "Unlock"
+            ]
+          }
+        }
+      },
       "properties": {
         "AddTo": {
           "description": "Place this recipe into station rows or merchant categories. Use exactly one of Table (legacy short name) or DataTable (exact cooked asset path).",
@@ -60,6 +259,11 @@
                 ]
               }
             ],
+            "dependencies": {
+              "Replaces": [
+                "Array"
+              ]
+            },
             "properties": {
               "Array": {
                 "description": "Direct RecipeData object-array field on the selected row. Dragonwilds processing-station rows use Recipes. RuneSchema gives authored recipes a stable runtime identity and admits registered /assets clone outputs only when their PersistenceID and retained lifetime are verified.",
@@ -100,6 +304,303 @@
           "minItems": 1,
           "type": "array"
         },
+        "Discovery": {
+          "description": "Native recipe discovery compiled to ProgressionBundleRow queries; see recipe-discovery.schema.json. Not with Unlock:true or store offers. Restart required.",
+          "oneOf": [
+            {
+              "const": "Native"
+            },
+            {
+              "additionalProperties": false,
+              "maxProperties": 1,
+              "minProperties": 1,
+              "properties": {
+                "AllActors": {
+                  "items": {
+                    "maxLength": 1024,
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "AllItems": {
+                  "items": {
+                    "maxLength": 1024,
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "AnyActors": {
+                  "items": {
+                    "maxLength": 1024,
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "AnyItems": {
+                  "items": {
+                    "maxLength": 1024,
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "SkillLevel": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "Level": {
+                      "maximum": 100000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "Skill": {
+                      "maxLength": 1024,
+                      "not": {
+                        "pattern": "\\.\\."
+                      },
+                      "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "Skill",
+                    "Level"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "All"
+                  ]
+                },
+                {
+                  "required": [
+                    "Any"
+                  ]
+                }
+              ],
+              "properties": {
+                "All": {
+                  "items": {
+                    "additionalProperties": false,
+                    "maxProperties": 1,
+                    "minProperties": 1,
+                    "properties": {
+                      "AllActors": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "AllItems": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "AnyActors": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "AnyItems": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "SkillLevel": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "Level": {
+                            "maximum": 100000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "Skill": {
+                            "maxLength": 1024,
+                            "not": {
+                              "pattern": "\\.\\."
+                            },
+                            "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "Skill",
+                          "Level"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "maxItems": 2,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "Any": {
+                  "items": {
+                    "additionalProperties": false,
+                    "maxProperties": 1,
+                    "minProperties": 1,
+                    "properties": {
+                      "AllActors": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "AllItems": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "AnyActors": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "AnyItems": {
+                        "items": {
+                          "maxLength": 1024,
+                          "not": {
+                            "pattern": "\\.\\."
+                          },
+                          "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "SkillLevel": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "Level": {
+                            "maximum": 100000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "Skill": {
+                            "maxLength": 1024,
+                            "not": {
+                              "pattern": "\\.\\."
+                            },
+                            "pattern": "^/(?!Script/|Engine/)[^\\x00-\\x20\\x7f\\\\,\\[\\]]*/[^\\x00-\\x20\\x7f\\\\,\\[\\]/]*\\.[^\\x00-\\x20\\x7f\\\\,\\[\\]./]+$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "Skill",
+                          "Level"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "maxItems": 2,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            }
+          ]
+        },
         "Order": {
           "description": "Optional sort position within the offer Category for RuneSchema and vanilla vendors. Lower numbers appear first; equal/missing positions retain source order.",
           "maximum": 1000000,
@@ -111,10 +612,17 @@
           "pattern": "^[A-Za-z0-9_-]{21}[AQgw]$",
           "type": "string"
         },
+        "Properties": {
+          "additionalProperties": true,
+          "description": "Reflected RecipeData fields. When present, only these are applied; top-level reflected keys are ignored.",
+          "type": "object"
+        },
         "RuneSchemaVendors": {
           "description": "Local store IDs or Mod:Id. Duplicate references collapse. Can be combined with VanillaVendors and legacy VendorID. Restart required.",
           "items": {
+            "maxLength": 257,
             "minLength": 1,
+            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\s]{1,128}$",
             "type": "string"
           },
           "maxItems": 128,
@@ -131,11 +639,15 @@
             "additionalProperties": false,
             "properties": {
               "Row": {
+                "maxLength": 128,
                 "minLength": 1,
+                "pattern": "^[^\\r\\n\\t]+$",
                 "type": "string"
               },
               "Table": {
+                "maxLength": 256,
                 "minLength": 1,
+                "pattern": "^[^/\\\\.\\r\\n\\t]+$",
                 "type": "string"
               }
             },
@@ -150,11 +662,18 @@
         },
         "VendorID": {
           "description": "Contribute a store offer using a local store Id or Mod:Id. Requires Item, Currency and Price; permits Count and Category. Cannot be combined with ordinary recipe properties or Unlock. Restart required.",
+          "maxLength": 257,
           "minLength": 1,
+          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\s]{1,128}$",
           "type": "string"
         }
       },
       "type": "object"
+    }
+  },
+  "propertyNames": {
+    "not": {
+      "pattern": "^RS(?:Vendor|Merchant)_"
     }
   },
   "title": "RuneSchema /recipes",

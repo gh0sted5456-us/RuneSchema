@@ -5,6 +5,25 @@
       "anyOf": [
         {
           "additionalProperties": true,
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "$Patch"
+                ]
+              },
+              {
+                "properties": {
+                  "schema": {
+                    "const": "rsdwtools.buildings.v1"
+                  }
+                },
+                "required": [
+                  "schema"
+                ]
+              }
+            ]
+          },
           "patternProperties": {
             "^[^$]": {
               "additionalProperties": false,
@@ -74,7 +93,6 @@
                         ],
                         "type": "object"
                       },
-                      "maxItems": 32,
                       "minItems": 1,
                       "type": "array"
                     }
@@ -303,12 +321,10 @@
                           "description": "Mutate the processing row's AcceptedFuels array. Append preserves native fuels; authors should not repeat a fuel already present. Replace and Clear are explicit.",
                           "oneOf": [
                             {
-                              "not": {
-                                "required": [
-                                  "Items"
-                                ]
-                              },
                               "properties": {
+                                "Items": {
+                                  "maxItems": 0
+                                },
                                 "Mode": {
                                   "const": "Clear"
                                 }
@@ -316,6 +332,9 @@
                             },
                             {
                               "properties": {
+                                "Items": {
+                                  "minItems": 1
+                                },
                                 "Mode": {
                                   "enum": [
                                     "Replace",
@@ -331,13 +350,12 @@
                           "properties": {
                             "Items": {
                               "items": {
-                                "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+                                "minLength": 1,
+                                "pattern": "^/",
                                 "type": "string"
                               },
                               "maxItems": 64,
-                              "minItems": 1,
-                              "type": "array",
-                              "uniqueItems": true
+                              "type": "array"
                             },
                             "Mode": {
                               "enum": [
@@ -392,6 +410,8 @@
                         },
                         "StartingFuelItem": {
                           "description": "Optional starting FuelItemData object path; null preserves an explicitly empty starter slot.",
+                          "minLength": 1,
+                          "pattern": "^/",
                           "type": [
                             "string",
                             "null"
@@ -563,6 +583,36 @@
                 "Properties": {
                   "additionalProperties": true,
                   "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "PersistenceID"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "InternalName"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "BuildingPieceDataIndex"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Requirements"
+                        ]
+                      }
+                    ]
+                  },
+                  "properties": {
+                    "BuildableActor": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
                   "type": "object"
                 },
                 "Requirements": {
@@ -585,7 +635,6 @@
                     ],
                     "type": "object"
                   },
-                  "maxItems": 64,
                   "type": "array"
                 },
                 "Unlock": {
@@ -602,9 +651,593 @@
         {
           "properties": {
             "$Patch": {
+              "minLength": 1,
               "type": "string"
             },
             "$Target": {
+              "additionalProperties": false,
+              "properties": {
+                "AddTo": {
+                  "description": "Optional explicit placement(s). When omitted, RuneSchema appends the clone to every page/collection containing its $Clone source.",
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Collection": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "PageIndex": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "Collection"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "Collection": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "PageIndex": {
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "Collection"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ]
+                },
+                "Overrides": {
+                  "additionalProperties": false,
+                  "description": "Optional direct-building presentation, placement, shelter and station-row overrides. Omitted fields preserve cooked values; every requested runtime target is verified before registration.",
+                  "properties": {
+                    "DerivedData": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "PhysicalSurfaceExtentNeg": {
+                          "maximum": 100000,
+                          "minimum": -100000,
+                          "type": "number"
+                        },
+                        "PhysicalSurfaceExtentPos": {
+                          "maximum": 100000,
+                          "minimum": -100000,
+                          "type": "number"
+                        },
+                        "PlacementZOffset": {
+                          "maximum": 100000,
+                          "minimum": -100000,
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Health": {
+                      "additionalProperties": false,
+                      "description": "HealthComponent defaults. On $Clone, requires a private cooked BuildableActor.",
+                      "properties": {
+                        "MaxHealth": {
+                          "exclusiveMinimum": 0,
+                          "maximum": 100000000,
+                          "type": "number"
+                        },
+                        "bCanDie": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Names": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Catalogue": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "Interact": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "Menu": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "World": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Placement": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "AcceptedPhysicalSurfaces": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "MagnetizingMultiplier": {
+                          "maximum": 100,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "OverlapExceptionFilter": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "OverlappingBoundsMultiplier": {
+                          "maximum": 100,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "OverrideProjectionNormal": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "X": {
+                              "type": "number"
+                            },
+                            "Y": {
+                              "type": "number"
+                            },
+                            "Z": {
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "Profile": {
+                          "description": "Existing row in the building's cooked placement-profile table. PropProfile is the standard terrain-capable station profile.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "RegionBlockList": {
+                          "description": "Advanced native GameplayTagQuery object. Prefer copying a known-good FModel value.",
+                          "type": "object"
+                        },
+                        "RequiresFoundation": {
+                          "description": "False selects Profile, or PropProfile when Profile is omitted. True requires an explicit verified profile.",
+                          "type": "boolean"
+                        },
+                        "RequiresRoof": {
+                          "description": "Compatibility alias. True selects InteractInShelterOnly; false selects InteractAnywhere.",
+                          "type": "boolean"
+                        },
+                        "RequiresShelter": {
+                          "description": "Compatibility alias. True selects InteractInShelterOnly; false selects InteractAnywhere.",
+                          "type": "boolean"
+                        },
+                        "SnappingModeOverride": {
+                          "enum": [
+                            "Basic",
+                            "Advanced",
+                            "Free",
+                            "EBuildSnappingMode::Basic",
+                            "EBuildSnappingMode::Advanced",
+                            "EBuildSnappingMode::Free"
+                          ]
+                        },
+                        "SurfacePlacementNormal": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "X": {
+                              "type": "number"
+                            },
+                            "Y": {
+                              "type": "number"
+                            },
+                            "Z": {
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "SurfaceRotationOffset": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "Pitch": {
+                              "type": "number"
+                            },
+                            "Roll": {
+                              "type": "number"
+                            },
+                            "Yaw": {
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "bAllowOverlappingWithBuildingPieces": {
+                          "type": "boolean"
+                        },
+                        "bAllowUserHeightModification": {
+                          "type": "boolean"
+                        },
+                        "bAllowUserRotationModification": {
+                          "type": "boolean"
+                        },
+                        "bCanOnlyBePlacedOnCertainPhysicalSurfaces": {
+                          "type": "boolean"
+                        },
+                        "bCanOnlyBePlacedOnDefinedSurface": {
+                          "type": "boolean"
+                        },
+                        "bCanOnlyBePlacedOnGround": {
+                          "type": "boolean"
+                        },
+                        "bCanOnlyBeSnapped": {
+                          "type": "boolean"
+                        },
+                        "bCanSharePlugWithSamePieces": {
+                          "type": "boolean"
+                        },
+                        "bForceBuildingBlockerOverlapDuringPlacement": {
+                          "type": "boolean"
+                        },
+                        "bForcePlugRotation": {
+                          "type": "boolean"
+                        },
+                        "bOverrideProjectionNormal": {
+                          "type": "boolean"
+                        },
+                        "bOverrideRotationFromHitSurface": {
+                          "type": "boolean"
+                        },
+                        "bOverrideSnappingMode": {
+                          "type": "boolean"
+                        },
+                        "bShouldOffsetFromNonBuildingSurface": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Processing": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "AcceptedFuels": {
+                          "additionalProperties": false,
+                          "description": "Mutate the processing row's AcceptedFuels array. Append preserves native fuels; authors should not repeat a fuel already present. Replace and Clear are explicit.",
+                          "oneOf": [
+                            {
+                              "properties": {
+                                "Items": {
+                                  "maxItems": 0
+                                },
+                                "Mode": {
+                                  "const": "Clear"
+                                }
+                              }
+                            },
+                            {
+                              "properties": {
+                                "Items": {
+                                  "minItems": 1
+                                },
+                                "Mode": {
+                                  "enum": [
+                                    "Replace",
+                                    "Append"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "Items"
+                              ]
+                            }
+                          ],
+                          "properties": {
+                            "Items": {
+                              "items": {
+                                "minLength": 1,
+                                "pattern": "^/",
+                                "type": "string"
+                              },
+                              "maxItems": 64,
+                              "type": "array"
+                            },
+                            "Mode": {
+                              "enum": [
+                                "Replace",
+                                "Append",
+                                "Clear"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "Mode"
+                          ],
+                          "type": "object"
+                        },
+                        "AutoStartProcess": {
+                          "description": "Writes native bAutoStartProcess.",
+                          "type": "boolean"
+                        },
+                        "CanProcessBeStartedThroughUI": {
+                          "description": "Writes native bCanProcessBeStartedThroughUI.",
+                          "type": "boolean"
+                        },
+                        "IgnitesBurning": {
+                          "description": "Writes native bIgnitesBurning.",
+                          "type": "boolean"
+                        },
+                        "InfluenceRange": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "MaxFuelSlots": {
+                          "maximum": 64,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "MaxResourceSlots": {
+                          "maximum": 64,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "Rate": {
+                          "description": "ProcessingRate multiplier on the single station row that references this building. Recipe Min/MaxProcessingTime still takes precedence for per-recipe duration.",
+                          "exclusiveMinimum": 0,
+                          "maximum": 100,
+                          "type": "number"
+                        },
+                        "StartingFuelCount": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "StartingFuelItem": {
+                          "description": "Optional starting FuelItemData object path; null preserves an explicitly empty starter slot.",
+                          "minLength": 1,
+                          "pattern": "^/",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "StopsWhenRecipeChanges": {
+                          "description": "Writes native bStopsWhenRecipeChanges.",
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Shelter": {
+                      "additionalProperties": false,
+                      "description": "Actor-component settings. On $Clone, these require Properties.BuildableActor to name a private cooked actor.",
+                      "properties": {
+                        "InteractionRequirements": {
+                          "enum": [
+                            "InteractInShelterOnly",
+                            "InteractExternallyOnly",
+                            "InteractAnywhere",
+                            "EBuildingRequirements::InteractInShelterOnly",
+                            "EBuildingRequirements::InteractExternallyOnly",
+                            "EBuildingRequirements::InteractAnywhere"
+                          ]
+                        },
+                        "RequiresNoRoofText": {
+                          "type": "string"
+                        },
+                        "RequiresNoShelterText": {
+                          "type": "string"
+                        },
+                        "RequiresRoofText": {
+                          "type": "string"
+                        },
+                        "RequiresShelterText": {
+                          "type": "string"
+                        },
+                        "RoofRays": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "X": {
+                                "type": "number"
+                              },
+                              "Y": {
+                                "type": "number"
+                              },
+                              "Z": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "RoofTraceExclusionFilter": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "ShelterRays": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "X": {
+                                "type": "number"
+                              },
+                              "Y": {
+                                "type": "number"
+                              },
+                              "Z": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "ShelterTraceExclusionFilter": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "SweepRayDistance": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "SweepRayThickness": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "ValidityPercentage": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "bIncludeNonBuildingPartActors": {
+                          "type": "boolean"
+                        },
+                        "bShelterCheckedOnPlacement": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Snapping": {
+                      "additionalProperties": false,
+                      "description": "BuildingSnapComponent defaults. On $Clone, requires a private cooked BuildableActor.",
+                      "properties": {
+                        "SnappingRadius": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "SnappingRadiusInBasicSnappingMode": {
+                          "maximum": 100000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "bUseSocketsForPlugGeneration": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "Stability": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "HorizontalLoss": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "MaxStability": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "MinStability": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "Profile": {
+                          "description": "Existing DT_StabilityProfile row used as the source.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "VerticalLoss": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "Properties": {
+                  "additionalProperties": true,
+                  "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "PersistenceID"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "InternalName"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "BuildingPieceDataIndex"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Requirements"
+                        ]
+                      }
+                    ]
+                  },
+                  "properties": {
+                    "BuildableActor": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "Requirements": {
+                  "description": "Complete replacement build cost. Every item must resolve before the clone is registered.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "Amount": {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "ItemData": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "ItemData",
+                      "Amount"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "Unlock": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             }
           },
@@ -612,6 +1245,170 @@
             "$Patch",
             "$Target"
           ],
+          "type": "object"
+        },
+        {
+          "description": "RSDW Base Builder import. Items and actors are ignored; invalid pieces are rejected one at a time.",
+          "if": {
+            "properties": {
+              "RuneSchemaPlacement": {
+                "properties": {
+                  "OriginMode": {
+                    "const": "AnchorPiece"
+                  }
+                },
+                "required": [
+                  "OriginMode"
+                ]
+              }
+            },
+            "required": [
+              "RuneSchemaPlacement"
+            ]
+          },
+          "properties": {
+            "RuneSchemaPlacement": {
+              "additionalProperties": false,
+              "properties": {
+                "AllowDeconstruction": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "AssemblyId": {
+                  "pattern": "^[A-Za-z0-9._-]{0,128}$",
+                  "type": "string"
+                },
+                "ImportMode": {
+                  "default": "NativeBuildingPieces",
+                  "enum": [
+                    "NativeBuildingPieces",
+                    "StaticAssembly"
+                  ]
+                },
+                "IncludeGhosted": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "Location": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "X": {
+                      "type": "number"
+                    },
+                    "Y": {
+                      "type": "number"
+                    },
+                    "Z": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "NativePieceIds": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "maxItems": 4096,
+                  "type": "array"
+                },
+                "OriginMode": {
+                  "default": "LocalOrigin",
+                  "enum": [
+                    "LocalOrigin",
+                    "BoundsCenter",
+                    "AnchorPiece"
+                  ]
+                },
+                "Rotation": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "Yaw": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "actors": {
+              "type": "array"
+            },
+            "anchor_piece_id": {
+              "type": "integer"
+            },
+            "items": {
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "pieces": {
+              "items": {
+                "properties": {
+                  "class_name": {
+                    "type": "string"
+                  },
+                  "is_ghosted": {
+                    "type": "boolean"
+                  },
+                  "piece_data_name": {
+                    "pattern": "^(?:BuildingPieceData )?/",
+                    "type": "string"
+                  },
+                  "piece_id": {
+                    "type": "integer"
+                  },
+                  "pitch": {
+                    "type": "number"
+                  },
+                  "roll": {
+                    "type": "number"
+                  },
+                  "scale_x": {
+                    "type": "number"
+                  },
+                  "scale_y": {
+                    "type": "number"
+                  },
+                  "scale_z": {
+                    "type": "number"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "yaw": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "piece_id",
+                  "piece_data_name"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4096,
+              "type": "array"
+            },
+            "schema": {
+              "const": "rsdwtools.buildings.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "pieces"
+          ],
+          "then": {
+            "required": [
+              "anchor_piece_id"
+            ]
+          },
           "type": "object"
         }
       ]
@@ -621,6 +1418,25 @@
         "anyOf": [
           {
             "additionalProperties": true,
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "properties": {
+                    "schema": {
+                      "const": "rsdwtools.buildings.v1"
+                    }
+                  },
+                  "required": [
+                    "schema"
+                  ]
+                }
+              ]
+            },
             "patternProperties": {
               "^[^$]": {
                 "additionalProperties": false,
@@ -690,7 +1506,6 @@
                           ],
                           "type": "object"
                         },
-                        "maxItems": 32,
                         "minItems": 1,
                         "type": "array"
                       }
@@ -919,12 +1734,10 @@
                             "description": "Mutate the processing row's AcceptedFuels array. Append preserves native fuels; authors should not repeat a fuel already present. Replace and Clear are explicit.",
                             "oneOf": [
                               {
-                                "not": {
-                                  "required": [
-                                    "Items"
-                                  ]
-                                },
                                 "properties": {
+                                  "Items": {
+                                    "maxItems": 0
+                                  },
                                   "Mode": {
                                     "const": "Clear"
                                   }
@@ -932,6 +1745,9 @@
                               },
                               {
                                 "properties": {
+                                  "Items": {
+                                    "minItems": 1
+                                  },
                                   "Mode": {
                                     "enum": [
                                       "Replace",
@@ -947,13 +1763,12 @@
                             "properties": {
                               "Items": {
                                 "items": {
-                                  "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
+                                  "minLength": 1,
+                                  "pattern": "^/",
                                   "type": "string"
                                 },
                                 "maxItems": 64,
-                                "minItems": 1,
-                                "type": "array",
-                                "uniqueItems": true
+                                "type": "array"
                               },
                               "Mode": {
                                 "enum": [
@@ -1008,6 +1823,8 @@
                           },
                           "StartingFuelItem": {
                             "description": "Optional starting FuelItemData object path; null preserves an explicitly empty starter slot.",
+                            "minLength": 1,
+                            "pattern": "^/",
                             "type": [
                               "string",
                               "null"
@@ -1179,6 +1996,36 @@
                   "Properties": {
                     "additionalProperties": true,
                     "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "PersistenceID"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "InternalName"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "BuildingPieceDataIndex"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "Requirements"
+                          ]
+                        }
+                      ]
+                    },
+                    "properties": {
+                      "BuildableActor": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
                     "type": "object"
                   },
                   "Requirements": {
@@ -1201,7 +2048,6 @@
                       ],
                       "type": "object"
                     },
-                    "maxItems": 64,
                     "type": "array"
                   },
                   "Unlock": {
@@ -1218,9 +2064,593 @@
           {
             "properties": {
               "$Patch": {
+                "minLength": 1,
                 "type": "string"
               },
               "$Target": {
+                "additionalProperties": false,
+                "properties": {
+                  "AddTo": {
+                    "description": "Optional explicit placement(s). When omitted, RuneSchema appends the clone to every page/collection containing its $Clone source.",
+                    "oneOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "Collection": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "PageIndex": {
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "Collection"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "Collection": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "PageIndex": {
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "Collection"
+                          ],
+                          "type": "object"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ]
+                  },
+                  "Overrides": {
+                    "additionalProperties": false,
+                    "description": "Optional direct-building presentation, placement, shelter and station-row overrides. Omitted fields preserve cooked values; every requested runtime target is verified before registration.",
+                    "properties": {
+                      "DerivedData": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "PhysicalSurfaceExtentNeg": {
+                            "maximum": 100000,
+                            "minimum": -100000,
+                            "type": "number"
+                          },
+                          "PhysicalSurfaceExtentPos": {
+                            "maximum": 100000,
+                            "minimum": -100000,
+                            "type": "number"
+                          },
+                          "PlacementZOffset": {
+                            "maximum": 100000,
+                            "minimum": -100000,
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Health": {
+                        "additionalProperties": false,
+                        "description": "HealthComponent defaults. On $Clone, requires a private cooked BuildableActor.",
+                        "properties": {
+                          "MaxHealth": {
+                            "exclusiveMinimum": 0,
+                            "maximum": 100000000,
+                            "type": "number"
+                          },
+                          "bCanDie": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Names": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "Catalogue": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "Interact": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "Menu": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "World": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Placement": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "AcceptedPhysicalSurfaces": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                          },
+                          "MagnetizingMultiplier": {
+                            "maximum": 100,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "OverlapExceptionFilter": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                          },
+                          "OverlappingBoundsMultiplier": {
+                            "maximum": 100,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "OverrideProjectionNormal": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "X": {
+                                "type": "number"
+                              },
+                              "Y": {
+                                "type": "number"
+                              },
+                              "Z": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "Profile": {
+                            "description": "Existing row in the building's cooked placement-profile table. PropProfile is the standard terrain-capable station profile.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "RegionBlockList": {
+                            "description": "Advanced native GameplayTagQuery object. Prefer copying a known-good FModel value.",
+                            "type": "object"
+                          },
+                          "RequiresFoundation": {
+                            "description": "False selects Profile, or PropProfile when Profile is omitted. True requires an explicit verified profile.",
+                            "type": "boolean"
+                          },
+                          "RequiresRoof": {
+                            "description": "Compatibility alias. True selects InteractInShelterOnly; false selects InteractAnywhere.",
+                            "type": "boolean"
+                          },
+                          "RequiresShelter": {
+                            "description": "Compatibility alias. True selects InteractInShelterOnly; false selects InteractAnywhere.",
+                            "type": "boolean"
+                          },
+                          "SnappingModeOverride": {
+                            "enum": [
+                              "Basic",
+                              "Advanced",
+                              "Free",
+                              "EBuildSnappingMode::Basic",
+                              "EBuildSnappingMode::Advanced",
+                              "EBuildSnappingMode::Free"
+                            ]
+                          },
+                          "SurfacePlacementNormal": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "X": {
+                                "type": "number"
+                              },
+                              "Y": {
+                                "type": "number"
+                              },
+                              "Z": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "SurfaceRotationOffset": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "Pitch": {
+                                "type": "number"
+                              },
+                              "Roll": {
+                                "type": "number"
+                              },
+                              "Yaw": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "bAllowOverlappingWithBuildingPieces": {
+                            "type": "boolean"
+                          },
+                          "bAllowUserHeightModification": {
+                            "type": "boolean"
+                          },
+                          "bAllowUserRotationModification": {
+                            "type": "boolean"
+                          },
+                          "bCanOnlyBePlacedOnCertainPhysicalSurfaces": {
+                            "type": "boolean"
+                          },
+                          "bCanOnlyBePlacedOnDefinedSurface": {
+                            "type": "boolean"
+                          },
+                          "bCanOnlyBePlacedOnGround": {
+                            "type": "boolean"
+                          },
+                          "bCanOnlyBeSnapped": {
+                            "type": "boolean"
+                          },
+                          "bCanSharePlugWithSamePieces": {
+                            "type": "boolean"
+                          },
+                          "bForceBuildingBlockerOverlapDuringPlacement": {
+                            "type": "boolean"
+                          },
+                          "bForcePlugRotation": {
+                            "type": "boolean"
+                          },
+                          "bOverrideProjectionNormal": {
+                            "type": "boolean"
+                          },
+                          "bOverrideRotationFromHitSurface": {
+                            "type": "boolean"
+                          },
+                          "bOverrideSnappingMode": {
+                            "type": "boolean"
+                          },
+                          "bShouldOffsetFromNonBuildingSurface": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Processing": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "AcceptedFuels": {
+                            "additionalProperties": false,
+                            "description": "Mutate the processing row's AcceptedFuels array. Append preserves native fuels; authors should not repeat a fuel already present. Replace and Clear are explicit.",
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "Items": {
+                                    "maxItems": 0
+                                  },
+                                  "Mode": {
+                                    "const": "Clear"
+                                  }
+                                }
+                              },
+                              {
+                                "properties": {
+                                  "Items": {
+                                    "minItems": 1
+                                  },
+                                  "Mode": {
+                                    "enum": [
+                                      "Replace",
+                                      "Append"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "Items"
+                                ]
+                              }
+                            ],
+                            "properties": {
+                              "Items": {
+                                "items": {
+                                  "minLength": 1,
+                                  "pattern": "^/",
+                                  "type": "string"
+                                },
+                                "maxItems": 64,
+                                "type": "array"
+                              },
+                              "Mode": {
+                                "enum": [
+                                  "Replace",
+                                  "Append",
+                                  "Clear"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "Mode"
+                            ],
+                            "type": "object"
+                          },
+                          "AutoStartProcess": {
+                            "description": "Writes native bAutoStartProcess.",
+                            "type": "boolean"
+                          },
+                          "CanProcessBeStartedThroughUI": {
+                            "description": "Writes native bCanProcessBeStartedThroughUI.",
+                            "type": "boolean"
+                          },
+                          "IgnitesBurning": {
+                            "description": "Writes native bIgnitesBurning.",
+                            "type": "boolean"
+                          },
+                          "InfluenceRange": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "MaxFuelSlots": {
+                            "maximum": 64,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "MaxResourceSlots": {
+                            "maximum": 64,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "Rate": {
+                            "description": "ProcessingRate multiplier on the single station row that references this building. Recipe Min/MaxProcessingTime still takes precedence for per-recipe duration.",
+                            "exclusiveMinimum": 0,
+                            "maximum": 100,
+                            "type": "number"
+                          },
+                          "StartingFuelCount": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "StartingFuelItem": {
+                            "description": "Optional starting FuelItemData object path; null preserves an explicitly empty starter slot.",
+                            "minLength": 1,
+                            "pattern": "^/",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "StopsWhenRecipeChanges": {
+                            "description": "Writes native bStopsWhenRecipeChanges.",
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Shelter": {
+                        "additionalProperties": false,
+                        "description": "Actor-component settings. On $Clone, these require Properties.BuildableActor to name a private cooked actor.",
+                        "properties": {
+                          "InteractionRequirements": {
+                            "enum": [
+                              "InteractInShelterOnly",
+                              "InteractExternallyOnly",
+                              "InteractAnywhere",
+                              "EBuildingRequirements::InteractInShelterOnly",
+                              "EBuildingRequirements::InteractExternallyOnly",
+                              "EBuildingRequirements::InteractAnywhere"
+                            ]
+                          },
+                          "RequiresNoRoofText": {
+                            "type": "string"
+                          },
+                          "RequiresNoShelterText": {
+                            "type": "string"
+                          },
+                          "RequiresRoofText": {
+                            "type": "string"
+                          },
+                          "RequiresShelterText": {
+                            "type": "string"
+                          },
+                          "RoofRays": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "X": {
+                                  "type": "number"
+                                },
+                                "Y": {
+                                  "type": "number"
+                                },
+                                "Z": {
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                          },
+                          "RoofTraceExclusionFilter": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                          },
+                          "ShelterRays": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "X": {
+                                  "type": "number"
+                                },
+                                "Y": {
+                                  "type": "number"
+                                },
+                                "Z": {
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                          },
+                          "ShelterTraceExclusionFilter": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "maxItems": 128,
+                            "type": "array"
+                          },
+                          "SweepRayDistance": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "SweepRayThickness": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "ValidityPercentage": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "bIncludeNonBuildingPartActors": {
+                            "type": "boolean"
+                          },
+                          "bShelterCheckedOnPlacement": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Snapping": {
+                        "additionalProperties": false,
+                        "description": "BuildingSnapComponent defaults. On $Clone, requires a private cooked BuildableActor.",
+                        "properties": {
+                          "SnappingRadius": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "SnappingRadiusInBasicSnappingMode": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "bUseSocketsForPlugGeneration": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "Stability": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "HorizontalLoss": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "MaxStability": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "MinStability": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          "Profile": {
+                            "description": "Existing DT_StabilityProfile row used as the source.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "VerticalLoss": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "Properties": {
+                    "additionalProperties": true,
+                    "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "PersistenceID"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "InternalName"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "BuildingPieceDataIndex"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "Requirements"
+                          ]
+                        }
+                      ]
+                    },
+                    "properties": {
+                      "BuildableActor": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "Requirements": {
+                    "description": "Complete replacement build cost. Every item must resolve before the clone is registered.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "Amount": {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "ItemData": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "ItemData",
+                        "Amount"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "Unlock": {
+                    "type": "boolean"
+                  }
+                },
                 "type": "object"
               }
             },
@@ -1228,6 +2658,170 @@
               "$Patch",
               "$Target"
             ],
+            "type": "object"
+          },
+          {
+            "description": "RSDW Base Builder import. Items and actors are ignored; invalid pieces are rejected one at a time.",
+            "if": {
+              "properties": {
+                "RuneSchemaPlacement": {
+                  "properties": {
+                    "OriginMode": {
+                      "const": "AnchorPiece"
+                    }
+                  },
+                  "required": [
+                    "OriginMode"
+                  ]
+                }
+              },
+              "required": [
+                "RuneSchemaPlacement"
+              ]
+            },
+            "properties": {
+              "RuneSchemaPlacement": {
+                "additionalProperties": false,
+                "properties": {
+                  "AllowDeconstruction": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "AssemblyId": {
+                    "pattern": "^[A-Za-z0-9._-]{0,128}$",
+                    "type": "string"
+                  },
+                  "ImportMode": {
+                    "default": "NativeBuildingPieces",
+                    "enum": [
+                      "NativeBuildingPieces",
+                      "StaticAssembly"
+                    ]
+                  },
+                  "IncludeGhosted": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "Location": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "NativePieceIds": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "maxItems": 4096,
+                    "type": "array"
+                  },
+                  "OriginMode": {
+                    "default": "LocalOrigin",
+                    "enum": [
+                      "LocalOrigin",
+                      "BoundsCenter",
+                      "AnchorPiece"
+                    ]
+                  },
+                  "Rotation": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "Yaw": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "actors": {
+                "type": "array"
+              },
+              "anchor_piece_id": {
+                "type": "integer"
+              },
+              "items": {
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "pieces": {
+                "items": {
+                  "properties": {
+                    "class_name": {
+                      "type": "string"
+                    },
+                    "is_ghosted": {
+                      "type": "boolean"
+                    },
+                    "piece_data_name": {
+                      "pattern": "^(?:BuildingPieceData )?/",
+                      "type": "string"
+                    },
+                    "piece_id": {
+                      "type": "integer"
+                    },
+                    "pitch": {
+                      "type": "number"
+                    },
+                    "roll": {
+                      "type": "number"
+                    },
+                    "scale_x": {
+                      "type": "number"
+                    },
+                    "scale_y": {
+                      "type": "number"
+                    },
+                    "scale_z": {
+                      "type": "number"
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "yaw": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "piece_id",
+                    "piece_data_name"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 4096,
+                "type": "array"
+              },
+              "schema": {
+                "const": "rsdwtools.buildings.v1"
+              }
+            },
+            "required": [
+              "schema",
+              "pieces"
+            ],
+            "then": {
+              "required": [
+                "anchor_piece_id"
+              ]
+            },
             "type": "object"
           }
         ]
