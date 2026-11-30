@@ -56,10 +56,11 @@
                 "Function": {
                   "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                   "maxLength": 512,
+                  "minLength": 6,
                   "not": {
                     "pattern": "\\.\\."
                   },
-                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                  "pattern": "^/[!-9;-\\[\\]-~]*\\.[!-9;-\\[\\]-~]*:[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
@@ -115,16 +116,25 @@
       "maxProperties": 64,
       "minProperties": 1,
       "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
         "not": {
-          "pattern": "/[Dd]eprecated[Ss]kills/"
+          "pattern": "/[Dd][Ee][Pp][Rr][Ee][Cc][Aa][Tt][Ee][Dd][Ss][Kk][Ii][Ll][Ll][Ss]/"
         },
-        "pattern": "^/(?![Ss]cript/|[Ee]ngine/)[^\\r\\n\\t :]+\\.[^\\r\\n\\t :.]+$"
+        "pattern": "^(?!.*\\.\\.)/(?![Ss][Cc][Rr][Ii][Pp][Tt]/|[Ee][Nn][Gg][Ii][Nn][Ee]/)(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$"
       },
       "type": "object"
     },
     "NewSkills": {
       "additionalProperties": {
         "additionalProperties": false,
+        "if": {
+          "not": {
+            "required": [
+              "MaxLevel"
+            ]
+          }
+        },
         "properties": {
           "$Comment": {
             "type": "string"
@@ -148,15 +158,27 @@
                 "type": "string"
               },
               "Background": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               },
               "Icon": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               },
               "Symbol": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               },
               "Tag": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               }
             },
@@ -175,6 +197,9 @@
           },
           "MenuAfter": {
             "description": "A SkillData path: this skill is listed right after it in the Skills menu.",
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "MinorPerks": {
@@ -188,6 +213,9 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "$Comment": {
+                      "type": "string"
+                    },
                     "Amount": {
                       "type": "number"
                     },
@@ -214,10 +242,16 @@
                 "type": "array"
               },
               "Effect": {
-                "pattern": "_C$",
+                "description": "DominionGameplayEffectData class path ending in _C.",
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]*_C$",
                 "type": "string"
               },
               "Image": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               }
             },
@@ -248,13 +282,20 @@
                 },
                 "Effects": {
                   "items": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                     "type": "string"
                   },
                   "maxItems": 8,
                   "minItems": 1,
-                  "type": "array"
+                  "type": "array",
+                  "uniqueItems": true
                 },
                 "Icon": {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                   "type": "string"
                 },
                 "Id": {
@@ -283,13 +324,20 @@
                 },
                 "Recipes": {
                   "items": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                     "type": "string"
                   },
                   "maxItems": 16,
                   "minItems": 1,
-                  "type": "array"
+                  "type": "array",
+                  "uniqueItems": true
                 },
                 "Spell": {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                   "type": "string"
                 },
                 "Triggers": {
@@ -338,7 +386,8 @@
                               "Effect": {
                                 "description": "DominionGameplayEffectData class path ending in _C.",
                                 "maxLength": 1024,
-                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
+                                "minLength": 4,
+                                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]*_C$",
                                 "type": "string"
                               },
                               "EndOn": {
@@ -372,7 +421,8 @@
                               "Effect": {
                                 "description": "DominionGameplayEffectData class path ending in _C.",
                                 "maxLength": 1024,
-                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
+                                "minLength": 4,
+                                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]*_C$",
                                 "type": "string"
                               },
                               "Type": {
@@ -397,7 +447,8 @@
                               },
                               "Item": {
                                 "maxLength": 1024,
-                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                                "minLength": 4,
+                                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                                 "type": "string"
                               },
                               "Type": {
@@ -417,7 +468,8 @@
                               },
                               "Skill": {
                                 "maxLength": 1024,
-                                "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                                "minLength": 4,
+                                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                                 "type": "string"
                               },
                               "Type": {
@@ -453,12 +505,13 @@
                         "type": "number"
                       },
                       "Function": {
-                        "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                        "description": "Full game function path. The trigger is checked after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                         "maxLength": 512,
+                        "minLength": 6,
                         "not": {
                           "pattern": "\\.\\."
                         },
-                        "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                        "pattern": "^/[!-9;-\\[\\]-~]*\\.[!-9;-\\[\\]-~]*:[A-Za-z0-9_-]{1,128}$",
                         "type": "string"
                       },
                       "Id": {
@@ -536,6 +589,12 @@
           },
           "Template": {
             "description": "A cooked SkillData the new skill starts as a copy of. Default: the game's Magic.",
+            "maxLength": 1024,
+            "minLength": 4,
+            "not": {
+              "pattern": "^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/"
+            },
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
             "type": "string"
           },
           "XPFromSkills": {
@@ -543,12 +602,21 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
                 "Share": {
                   "exclusiveMinimum": 0,
                   "maximum": 100,
                   "type": "number"
                 },
                 "Skill": {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "not": {
+                    "pattern": "^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/"
+                  },
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                   "type": "string"
                 }
               },
@@ -577,10 +645,11 @@
                 "Function": {
                   "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                   "maxLength": 512,
+                  "minLength": 6,
                   "not": {
                     "pattern": "\\.\\."
                   },
-                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                  "pattern": "^/[!-9;-\\[\\]-~]*\\.[!-9;-\\[\\]-~]*:[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
@@ -629,6 +698,32 @@
         "required": [
           "Name"
         ],
+        "then": {
+          "properties": {
+            "MinorPerks": {
+              "properties": {
+                "Bands": {
+                  "items": {
+                    "properties": {
+                      "To": {
+                        "maximum": 99
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Perks": {
+              "items": {
+                "properties": {
+                  "Level": {
+                    "maximum": 99
+                  }
+                }
+              }
+            }
+          }
+        },
         "type": "object"
       },
       "description": "Skills made from JSON alone, keyed by a short name. RuneSchema builds each SkillData at startup as /Game/RuneSchema/<Mod>/Skills/SKILL_<Name> and enrolls it.",
@@ -692,7 +787,8 @@
                         "Effect": {
                           "description": "DominionGameplayEffectData class path ending in _C.",
                           "maxLength": 1024,
-                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
+                          "minLength": 4,
+                          "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]*_C$",
                           "type": "string"
                         },
                         "EndOn": {
@@ -726,7 +822,8 @@
                         "Effect": {
                           "description": "DominionGameplayEffectData class path ending in _C.",
                           "maxLength": 1024,
-                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+_C$",
+                          "minLength": 4,
+                          "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]*_C$",
                           "type": "string"
                         },
                         "Type": {
@@ -751,7 +848,8 @@
                         },
                         "Item": {
                           "maxLength": 1024,
-                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "minLength": 4,
+                          "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                           "type": "string"
                         },
                         "Type": {
@@ -771,7 +869,8 @@
                         },
                         "Skill": {
                           "maxLength": 1024,
-                          "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                          "minLength": 4,
+                          "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                           "type": "string"
                         },
                         "Type": {
@@ -807,12 +906,13 @@
                   "type": "number"
                 },
                 "Function": {
-                  "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
+                  "description": "Full game function path. The trigger is checked after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                   "maxLength": 512,
+                  "minLength": 6,
                   "not": {
                     "pattern": "\\.\\."
                   },
-                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                  "pattern": "^/[!-9;-\\[\\]-~]*\\.[!-9;-\\[\\]-~]*:[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
@@ -872,7 +972,9 @@
       "description": "Cooked SkillPerkData owned by this mod, keyed by full object path, with trigger rules. Triggers run only for players whose level meets the perk's PerkUnlockInfo.",
       "maxProperties": 256,
       "propertyNames": {
-        "pattern": "^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"
+        "maxLength": 1024,
+        "pattern": "^(?!.*\\.\\.)/(?:[Gg][Aa][Mm][Ee]/[Mm][Oo][Dd][Ss]/|(?!(?:[Gg][Aa][Mm][Ee]|[Ee][Nn][Gg][Ii][Nn][Ee]|[Ss][Cc][Rr][Ii][Pp][Tt]|[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]|[Ff][Mm][Oo][Dd][Ee][Ll])/))[A-Za-z0-9_.-]{1,96}/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+        "type": "string"
       },
       "type": "object"
     },
@@ -920,10 +1022,11 @@
                 "Function": {
                   "description": "Full game function path. XP is awarded after the function runs through ProcessEvent (Blueprint events, RPCs and script-callable functions).",
                   "maxLength": 512,
+                  "minLength": 6,
                   "not": {
                     "pattern": "\\.\\."
                   },
-                  "pattern": "^/[^\\s:\\\\]+\\.[^\\s:\\\\]+:[A-Za-z0-9_-]{1,128}$",
+                  "pattern": "^/[!-9;-\\[\\]-~]*\\.[!-9;-\\[\\]-~]*:[A-Za-z0-9_-]{1,128}$",
                   "type": "string"
                 },
                 "Id": {
@@ -974,7 +1077,9 @@
       "description": "Cooked SkillData owned by this mod (/<Mod>/... or /Game/Mods/<Mod>/...), keyed by full object path. Enrolled at startup as new skills.",
       "maxProperties": 256,
       "propertyNames": {
-        "pattern": "^/[^\\r\\n\\t ]+\\.[^\\r\\n\\t ]+$"
+        "maxLength": 1024,
+        "pattern": "^(?!.*\\.\\.)/(?:[Gg][Aa][Mm][Ee]/[Mm][Oo][Dd][Ss]/|(?!(?:[Gg][Aa][Mm][Ee]|[Ee][Nn][Gg][Ii][Nn][Ee]|[Ss][Cc][Rr][Ii][Pp][Tt]|[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]|[Ff][Mm][Oo][Dd][Ee][Ll])/))[A-Za-z0-9_.-]{1,96}/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+        "type": "string"
       },
       "type": "object"
     },
@@ -994,7 +1099,7 @@
             "description": "Cooked items owned by this mod. While the player wears any one, their spell-damage XP uses XPEvent.",
             "items": {
               "maxLength": 1024,
-              "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+              "pattern": "^(?!.*\\.\\.)/(?:[Gg][Aa][Mm][Ee]/[Mm][Oo][Dd][Ss]/|(?!(?:[Gg][Aa][Mm][Ee]|[Ee][Nn][Gg][Ii][Nn][Ee]|[Ss][Cc][Rr][Ii][Pp][Tt]|[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]|[Ff][Mm][Oo][Dd][Ee][Ll])/))[A-Za-z0-9_.-]{1,96}/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
               "type": "string"
             },
             "maxItems": 64,
@@ -1011,7 +1116,7 @@
               },
               "DataTable": {
                 "maxLength": 1024,
-                "pattern": "^/[^\\s:]+\\.[^\\s:.]+$",
+                "pattern": "^(?!.*\\.\\.)/(?:[Gg][Aa][Mm][Ee]/[Mm][Oo][Dd][Ss]/|(?!(?:[Gg][Aa][Mm][Ee]|[Ee][Nn][Gg][Ii][Nn][Ee]|[Ss][Cc][Rr][Ii][Pp][Tt]|[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]|[Ff][Mm][Oo][Dd][Ee][Ll])/))[A-Za-z0-9_.-]{1,96}/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
                 "type": "string"
               },
               "RowName": {

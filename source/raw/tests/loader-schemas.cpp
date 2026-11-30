@@ -91,6 +91,21 @@ int RunLoaderSchemas(int argc,char** argv) {
         const auto& trigger=properties.at("Perks").at("additionalProperties").at("properties").at("Triggers").at("items");
         assert(trigger.at("anyOf").size()==2 && !trigger.at("properties").contains("XP"));
         assert(trigger.at("properties").at("Action").at("oneOf")[0].at("properties").at("Effect").at("pattern").get<std::string>().ends_with("_C$"));
+        // Paths follow SkillDefinitions.h: ObjectPath for references, OwnedObjectPath for Skills/Perks keys and SpellXP.
+        const auto& newBody=created.at("additionalProperties");
+        const auto& objectPathSchema=newBody.at("properties").at("MenuAfter");
+        assert(objectPathSchema.at("minLength")==4 && objectPathSchema.at("pattern").get<std::string>().starts_with("^(?!.*\\.\\.)/"));
+        assert(newBody.at("properties").at("Icons").at("properties").at("Icon").at("pattern")==objectPathSchema.at("pattern"));
+        assert(perkItems.at("properties").at("Effects").at("items").at("pattern")==objectPathSchema.at("pattern"));
+        assert(perkItems.at("properties").at("Recipes").at("uniqueItems")==true);
+        assert(newBody.at("properties").at("Template").contains("not"));
+        assert(newBody.at("properties").at("XPFromSkills").at("items").at("properties").contains("$Comment"));
+        assert(minor.at("properties").at("Bands").at("items").at("properties").contains("$Comment"));
+        assert(newBody.at("then").at("properties").at("Perks").at("items").at("properties").at("Level").at("maximum")==99);
+        assert(properties.at("Skills").at("propertyNames")==properties.at("Perks").at("propertyNames"));
+        assert(properties.at("SpellXP").at("items").at("properties").at("WhileEquipped").at("items")==properties.at("Skills").at("propertyNames"));
+        assert(source.at("properties").at("Function").at("minLength")==6);
+        assert(game.at("propertyNames").at("not").at("pattern").get<std::string>().find("[Dd][Ee][Pp]")!=std::string::npos);
         assert(properties.at("SpellXP").at("items").at("properties").at("XPEvent").at("properties").at("RowName").at("pattern")=="^[!-~]{1,128}$");
     }
     assert(schemas.contains("events"));
