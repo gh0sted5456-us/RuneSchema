@@ -5,7 +5,7 @@
 set(RSSAVES_VERSION "1.3.2")
 
 add_library(RSSavesStore STATIC
-    src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp)
+    src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp)
 target_include_directories(RSSavesStore PUBLIC src)
 target_compile_features(RSSavesStore PUBLIC cxx_std_23)
 target_compile_definitions(RSSavesStore PUBLIC _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
@@ -58,6 +58,8 @@ function(rssaves_test name source)
 endfunction()
 rssaves_test(rssaves-native-load tests/NativeLoadTest.cpp)
 add_test(NAME rssaves-native-load COMMAND rssaves-native-load "${RSSAVES_TEST_ROOT}/native-load-test")
+rssaves_test(rssaves-loadout-retry tests/LoadoutRetryTest.cpp)
+add_test(NAME rssaves-loadout-retry COMMAND rssaves-loadout-retry "${RSSAVES_TEST_ROOT}/loadout-retry-test")
 rssaves_test(rssaves-skill-retention tests/SkillRetentionTest.cpp)
 add_test(NAME rssaves-skill-retention COMMAND rssaves-skill-retention "${RSSAVES_TEST_ROOT}/skill-retention-test")
 rssaves_test(rssaves-save-store tests/StoreTest.cpp)

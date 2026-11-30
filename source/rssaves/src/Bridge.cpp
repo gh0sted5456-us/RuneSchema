@@ -19,6 +19,7 @@
 #include "RSSaves.h"
 #include "RuneSchemaSettings.h"
 #include "SkillRetention.h"
+#include "LoadoutRetry.h"
 
 // The save code reads its options from RuneSchema settings.ini [rssaves] (PortableExport.h).
 saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
@@ -684,6 +685,22 @@ extern "C" __declspec(dllexport) int J4SSavesWriteV1(const char* character, cons
     try {
         return static_cast<int>(Write(character, owner, expected, schema,
                                       {static_cast<const char*>(payload), size}, *revision));
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+// RuneSchema calls this when the game refused the character RSSaves last supplied (its native
+// player-state load failed). The next load of that character is retried with its hand, ammo and quick
+// slots unequipped. Returns J4S_OK when that retry was recorded, J4S_CONFLICT when the refused load
+// already was the unequipped retry, and J4S_MISSING when RSSaves supplied no load in this process.
+extern "C" __declspec(dllexport) int RSSavesPlayerStateRefusedV1() {
+    try {
+        switch (saves::native::NoteRefused(DatabasePath(true))) {
+            case saves::native::Refusal::Recorded: return J4S_OK;
+            case saves::native::Refusal::RetryFailed: return J4S_CONFLICT;
+            default: return J4S_MISSING;
+        }
     } catch (...) {
         return J4S_STORAGE_ERROR;
     }

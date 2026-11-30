@@ -33,6 +33,23 @@ void ReportPlayerStateKept()noexcept{try{
     if(PlayerStateKept.exchange(true))return;
     PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] The game could not load this character's saved state and kept it out of the world. RuneSchema left that in place so the character is not entered with default progress and saved over. Save Bypass enters anyway; keep a backup first.\n"));
 }catch(...){}}
+// The refusals seen so far come from re-equipping the loadout. RSSaves records the character it just
+// supplied and retries its next load with hand, ammo and quick slots unequipped (items stay in the inventory).
+// Returns true when a retry is queued; the refusal then stays in place even with Save Bypass, because a
+// bypassed entry would save default progress over the character before the retry could run.
+bool ReportRefusalToRSSaves()noexcept{try{
+    auto* module=GetModuleHandleW(L"RSSaves.dll");if(!module)return false;
+    using Refused=int(*)();
+    const auto refused=reinterpret_cast<Refused>(GetProcAddress(module,"RSSavesPlayerStateRefusedV1"));
+    if(!refused)return false;
+    const auto status=refused();
+    if(status==0){
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state. Load the character again: RSSaves will supply it with its weapons, ammo and quick slots unequipped. Those items stay in the inventory; nothing is deleted.\n"));
+        return true;
+    }
+    if(status==2)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY-FAILED] The game also refused this character with its weapons, ammo and quick slots unequipped. Something else in the save is the cause.\n"));
+    return false;
+}catch(...){return false;}}
 bool StandaloneBypassEnabledOrLoaded() {
     // enabled.txt starts after mods.txt, regardless of a mods.txt :0 entry.
     const auto mods=PS::HostServices::WorkingDirectory()/"Mods";
@@ -138,6 +155,7 @@ void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
 }
 void CharacterEntryRecovery::AcceptPlayerState(SafetyHookContext& context) {
     if(context.rax&0xffu)return;
+    if(ReportRefusalToRSSaves())return;
     if(!MayBypass())return;
     if(!MayBypassPlayerState()){ReportPlayerStateKept();return;}
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
