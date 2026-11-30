@@ -6,47 +6,56 @@
 #include <string_view>
 #include <vector>
 
-// Correlates a Game Pass character save that J4SSaves staged into an Xbox save update with the
-// game's own disk result for that character. A save counts only after:
+// Correlates a Game Pass character save that RSSaves staged into an Xbox save update with the game's own
+// disk result for that character. A staged save is confirmed when:
 //   1. Xbox accepted the staged blob write (Submitted),
-//   2. Xbox reported that same update committed (Committed, from XGameSaveSubmitUpdate or
-//      XGameSaveSubmitUpdateResult) and the game closed it (Closed), and then
-//   3. the game reported a successful disk result for the same character (Result).
-// The disk result alone is never proof: without observed commits (ObserveCommits) there is no
-// receipt, and a successful disk result before a successful commit stops receipts until restart.
-// Every other character save is tracked too (Observed), so its result can never confirm a J4SSaves
-// save. A newer save of a character supersedes an older one that Xbox already committed and the game
-// closed (the game saves a character twice and reports one result). Anything else ambiguous (a failed
-// result, a result before the close, an overlap with an unfinished save, a character save whose GUID
-// is unknown) stops all confirmations until restart. Nothing here touches
-// the store.
+//   2. Xbox reported that same update committed successfully (Committed) and the game closed it (Closed),
+//   3. it is the last write of that character that Xbox committed: no other write of the character, and no
+//      write of an unknown character, committed after it (so it is what is on disk), and
+//   4. the game then reported a successful disk result for the character (Result).
+// The game writes a character twice per save (its plain write and the RSSaves write), sometimes with both
+// updates open at once; the commit order decides which one is on disk. Anything ambiguous leaves only that
+// save unconfirmed: the next save of the character confirms again, without a restart. Without observed
+// commits (ObserveCommits) there is never a receipt. Nothing here touches the store.
 namespace j4s::receipt {
 struct Staged {
     const void* update = nullptr;
-    std::string guid;
+    std::string guid;          // Empty for a character write whose GUID could not be read.
     std::int64_t generation = 0;
-    std::string envelope; // The J4SSaves section envelope embedded in the staged document.
+    std::string envelope;      // The RSSaves section envelope embedded in the staged document.
     bool closed = false;
-    bool ours = true; // False for a character save J4SSaves did not stage; its result confirms nothing.
-    bool declined = false; // The Xbox write of the J4SSaves blob failed for this update.
-    int commit = 0;   // 0 not yet observed, 1 Xbox committed this update, -1 the commit failed or repeated
+    bool ours = true;          // False for a character save RSSaves did not stage; it confirms nothing.
+    bool declined = false;     // The Xbox write of the RSSaves blob failed for this update.
+    int commit = 0;            // 0 not yet observed, 1 Xbox committed this update, -1 failed, repeated or unprovable
+    std::uint64_t order = 0;   // Position of the successful commit among all observed commits.
 };
 
 class GamePassTracker {
 public:
-    static constexpr size_t maxStaged = 16;
+    static constexpr size_t maxStaged = 32;
 
-    // The Xbox write of a J4SSaves-composed character document succeeded for this update.
+    // The Xbox write of an RSSaves-composed character document succeeded for this update.
     void Submitted(const void* update, std::string guid, std::int64_t generation, std::string envelope) {
-        if (generation < 0) { Lost(); return; }
+        if (generation < 0 || guid.empty()) { Unknown(update); return; }
         Track({update, std::move(guid), generation, std::move(envelope), false, true});
     }
     // Any other write of a character document: declined, passed through, filtered or a transfer.
     void Observed(const void* update, std::string guid) {
+        if (guid.empty()) { Unknown(update); return; }
         Track({update, std::move(guid), 0, {}, false, false});
     }
-    // A character document whose update or GUID is unknown: its result could belong to any save.
-    void Lost() { uncertain = true; staged.clear(); }
+    // A character write whose GUID could not be read: it may be any character's, so if it commits after a
+    // staged save, that save is not confirmed.
+    void Unknown(const void* update) {
+        uncertain = true;
+        if (!update) { Lost(); return; }
+        Track({update, {}, 0, {}, false, false});
+    }
+    // Commit results that cannot be matched to their updates: the saves now in flight stay unconfirmed.
+    void Lost() {
+        uncertain = true;
+        for (auto& entry : staged) entry.commit = -1;
+    }
     // The Xbox write failed. The update still holds a character save, so keep it, unconfirmable.
     void Declined(const void* update) {
         for (auto& entry : staged)
@@ -56,8 +65,12 @@ public:
     void ObserveCommits() { commits = true; }
     // Xbox finished committing this update (true = success). Updates without a character save are ignored.
     void Committed(const void* update, bool success) {
+        const auto order = ++clock;
         for (auto& entry : staged)
-            if (entry.update == update) entry.commit = success && entry.commit == 0 ? 1 : -1;
+            if (entry.update == update) {
+                if (success && entry.commit == 0) { entry.commit = 1; entry.order = order; }
+                else { entry.commit = -1; uncertain = true; }
+            }
     }
     void Closed(const void* update) {
         for (auto& entry : staged)
@@ -65,50 +78,60 @@ public:
     }
     // The game's disk result for the character with this GUID. Returns the save to record, if any.
     std::optional<Staged> Result(std::string_view guid, bool success) {
-        std::vector<Staged> mine;
-        std::erase_if(staged, [&](Staged& entry) {
-            if (entry.guid != guid) return false;
-            mine.push_back(std::move(entry));
-            return true;
+        if (guid.empty()) return std::nullopt;
+        const auto mine = [&](const Staged& entry) { return entry.guid == guid; };
+        if (!std::any_of(staged.begin(), staged.end(), mine)) return std::nullopt;
+        // The character's writes Xbox has finished: committed (or failed) and closed. Writes still open
+        // belong to a save in progress and wait for their own result.
+        const auto finished = [&](const Staged& entry) { return mine(entry) && entry.closed && entry.commit != 0; };
+        const Staged* last = nullptr;
+        for (const auto& entry : staged)
+            if (finished(entry) && entry.commit == 1 && (!last || entry.order > last->order)) last = &entry;
+        std::optional<Staged> receipt;
+        const bool confirmable = success && commits && last && last->ours && !last->declined &&
+            !std::any_of(staged.begin(), staged.end(), [&](const Staged& entry) {
+                // A failed or unprovable commit of this character, any unknown write that committed after it,
+                // or a write of this character or an unknown one still in flight could be (or become) what is on disk.
+                return (finished(entry) && entry.commit == -1) ||
+                       (entry.guid.empty() && entry.commit == 1 && entry.order > last->order) ||
+                       ((mine(entry) || entry.guid.empty()) && !finished(entry) && entry.commit != -1 &&
+                        !(entry.guid.empty() && entry.closed && entry.commit == 1));
+            });
+        if (confirmable) receipt = *last;
+        else if (success && commits) uncertain = true;
+        // This result settles the character's finished writes, and unknown writes that committed before them.
+        const auto settled = last ? last->order : 0;
+        std::erase_if(staged, [&](const Staged& entry) {
+            return finished(entry) || (entry.guid.empty() && entry.closed && entry.commit == 1 && entry.order <= settled);
         });
-        if (mine.empty()) return std::nullopt;
-        if (!success || mine.size() != 1 || !mine.front().closed) {
-            uncertain = true; staged.clear(); return std::nullopt;
-        }
-        if (!mine.front().ours) return std::nullopt;
-        if (!commits) return std::nullopt; // no commit evidence this session: never a receipt
-        if (mine.front().commit != 1) { uncertain = true; staged.clear(); return std::nullopt; }
-        return std::move(mine.front());
+        return receipt;
     }
     size_t Pending() const { return staged.size(); }
+    // Whether any save this session was left unconfirmed (for the log; it does not block later receipts).
     bool Uncertain() const { return uncertain; }
     bool ObservingCommits() const { return commits; }
 
 private:
     void Track(Staged next) {
-        if (uncertain) return;
-        if (!next.update || next.guid.empty()) { Lost(); return; }
-        // Game Pass writes a character twice per save (a plain write, then the J4SSaves one) and reports
-        // one disk result. An older save of the same character that Xbox already committed and the game
-        // closed is complete on its own: the newer save supersedes it, and the result can only count for
-        // the newer save once that one is committed and closed too. An older save still open, declined,
-        // or without a successful commit keeps the overlap ambiguous.
-        if (next.update && !next.guid.empty())
-            std::erase_if(staged, [&](const Staged& entry) {
-                return entry.guid == next.guid && entry.update != next.update && entry.closed && entry.commit == 1 &&
-                       !entry.declined;
-            });
-        // Once callbacks are ambiguous, later results could belong to an older save. Fail closed until restart.
-        const auto conflict = std::any_of(staged.begin(), staged.end(), [&](const Staged& entry) {
-            return (entry.guid == next.guid && entry.update != next.update) ||
-                   (entry.update == next.update && (entry.closed || entry.commit != 0 || entry.guid != next.guid));
-        });
-        if (conflict) { Lost(); return; }
+        if (!next.update) { Lost(); return; }
+        // A newer write into an update replaces its draft; a write into an update Xbox already committed or
+        // the game closed is a new write the earlier commit does not cover.
+        for (auto& entry : staged)
+            if (entry.update == next.update && (entry.commit != 0 || entry.closed)) {
+                entry.commit = -1; entry.closed = true; entry.update = nullptr; uncertain = true;
+            }
         std::erase_if(staged, [&](const Staged& entry) { return entry.update == next.update; });
-        if (staged.size() >= maxStaged) { Lost(); return; }
+        // Bounded: drop the oldest finished writes first; never let an unfinished one look absent.
+        while (staged.size() >= maxStaged) {
+            const auto oldest = std::find_if(staged.begin(), staged.end(),
+                                             [](const Staged& entry) { return entry.closed && entry.commit != 0; });
+            if (oldest == staged.end()) { staged.erase(staged.begin()); uncertain = true; }
+            else staged.erase(oldest);
+        }
         staged.push_back(std::move(next));
     }
     std::vector<Staged> staged;
+    std::uint64_t clock = 0;
     bool uncertain = false, commits = false;
 };
 }

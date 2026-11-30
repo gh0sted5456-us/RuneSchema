@@ -42,6 +42,9 @@ int main(int argc, char** argv) try {
     NoteSupplied(guid, true);                                            // the unequipped retry
     CHECK(NoteRefused(db) == Refusal::RetryFailed);
     CHECK(!TakeRefused(db, guid));                                       // no endless retries
+    NoteSupplied(guid, false);                                           // the character list reloads it
+    CHECK(NoteRefused(db) == Refusal::RetryFailed);                      // still one retry per session
+    CHECK(!TakeRefused(db, guid));
     NoteSupplied("bad id!", false);
     CHECK(NoteRefused(db) == Refusal::None);
 

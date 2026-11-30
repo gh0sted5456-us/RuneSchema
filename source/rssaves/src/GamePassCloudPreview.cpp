@@ -235,13 +235,13 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
         if (!characterSave) return;
         try {
             std::lock_guard lock(receiptMutex);
-            if (characterGuid.empty()) receipts.Lost();
+            if (characterGuid.empty()) receipts.Unknown(update);
             else if (!staged) receipts.Observed(update, characterGuid);
             else if (SUCCEEDED(result) && !stagedGuid.empty())
                 receipts.Submitted(update, std::move(stagedGuid), generation, std::move(stagedEnvelope));
             else receipts.Observed(update, characterGuid);
         } catch (...) {
-            try { std::lock_guard lock(receiptMutex); receipts.Lost(); } catch (...) {}
+            try { std::lock_guard lock(receiptMutex); receipts.Unknown(update); } catch (...) {}
         }
     };
     if (primaryFailed) {
@@ -550,15 +550,16 @@ void StartGamePassCloudPreview(const std::string& localDatabase) {
             Log("Game Pass Xbox save API unavailable; preview disabled");
             return;
         }
+        // Observe-only commit hooks are always on: without them no RSSaves write is ever confirmed on Game Pass.
+        // gamepass-commit-trace.txt beside gamepass-preview.txt only adds the per-event trace lines.
         const auto traceRequest = fs::path(path).parent_path().parent_path() / L"gamepass-commit-trace.txt";
-        if (GetFileAttributesW(traceRequest.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            if (j4s::xbox::InstallCommitObservers({Commit, CommitAsync, CommitResult}, originalCommits)) {
-                { std::lock_guard lock(receiptMutex); receipts.ObserveCommits(); }
-                commitTrace = true;
+        if (j4s::xbox::InstallCommitObservers({Commit, CommitAsync, CommitResult}, originalCommits)) {
+            { std::lock_guard lock(receiptMutex); receipts.ObserveCommits(); }
+            commitTrace = GetFileAttributesW(traceRequest.c_str()) != INVALID_FILE_ATTRIBUTES;
+            if (commitTrace)
                 Log(std::format("Game Pass commit trace on: SubmitUpdate 0x{:x}, SubmitUpdateAsync 0x{:x}, SubmitUpdateResult 0x{:x}",
                                 originalCommits.rva[0], originalCommits.rva[1], originalCommits.rva[2]));
-            } else Log("Game Pass commit hooks unavailable; saving continues and Game Pass records no receipts");
-        }
+        } else Log("Game Pass commit hooks unavailable; saving continues and Game Pass records no receipts");
         if (!transfer) {
             importRequest = folder / L"import-character.json";
             if (GetFileAttributesW(importRequest.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -712,10 +713,9 @@ std::string GamePassSaveResult(std::string_view controllerPath, bool success) {
         Trace("disk-result", nullptr, nullptr, success ? S_OK : E_FAIL,
               std::format("guid={} receipt={} uncertain={}", guid, staged ? staged->generation : -1, uncertain));
         if (!staged) {
-            if (uncertain) Log("Game Pass save receipts are off until restart: save results could not be matched to one committed save");
-            else if (!observing) return "no receipt: Xbox commits are not observed";
-            else if (success) Log("Game Pass save result was not for a closed RSSaves update of its character; no receipt");
-            return uncertain ? "no receipt: receipts off until restart" : "no receipt";
+            if (!observing) return "no receipt: Xbox commits are not observed";
+            if (success) Log("Game Pass save result could not be matched to one committed RSSaves write of its character; this save is unconfirmed, the next one confirms again");
+            return "no receipt";
         }
         Require(staged->guid == guid, "Game Pass save result names a different character");
         const auto status = saves::RecordEmbedded(modDatabase.c_str(), guid, static_cast<int>(j4s::SaveRuntime::GamePass),

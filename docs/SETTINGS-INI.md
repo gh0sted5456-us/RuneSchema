@@ -140,13 +140,21 @@ client modes or character/world selectors. The server still auto-starts its
 configured world. It requests session-long native tolerant loading by default
 and uses acceptance fallback only after native rejection.
 
-Fallback covers the character check only. When the game refuses a character's
-saved state, it has already skipped the later loading steps, so entering anyway
-starts the character with default quests and recipes and the next save writes
-over the real file. RuneSchema leaves that refusal in place and logs
-`[SAVE-ENTRY][PLAYER-STATE][KEPT]`; the character stays out of the world and its
-save is untouched. Only the explicit **Save Bypass** setting enters anyway, so
-keep a backup before turning it on.
+When the game refuses a character's saved state, it has already skipped the
+later loading steps. RuneSchema then works through these steps in order:
+
+1. RSSaves retries the load once, with the character's weapons, ammo and quick
+   slots unequipped. The items stay in the inventory.
+2. If that is refused too, the character enters anyway, but only once RSSaves
+   has kept the document it supplied. The character's next save gets its
+   unaffected progress back (recipes, quests, journal, map, inventory); only the
+   failing data is lost.
+3. Without RSSaves, or if RSSaves cannot keep that copy, the refusal stays in
+   place and RuneSchema logs `[SAVE-ENTRY][PLAYER-STATE][KEPT]`. The character
+   stays out of the world and its save is untouched.
+
+The explicit **Save Bypass** setting enters a refused character in every case,
+also without that protection.
 Pruning runs in either case. Client `quickLaunch.mode` is ignored on servers.
 
 Vanilla Load does not disable RuneSchema's registry-based orphan pruning.

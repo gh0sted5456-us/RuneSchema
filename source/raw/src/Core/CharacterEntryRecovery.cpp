@@ -66,6 +66,14 @@ void ReportBypassToRSSaves()noexcept{try{
     else
         PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] Save Bypass entered a refused character and RSSaves could not keep its earlier progress. Quit without saving and restore a backup if progress is missing.\n"));
 }catch(...){}}
+// Without the explicit setting, a refused player state may still enter when RSSaves has kept the document
+// it supplied: its next save then gets the unaffected progress back, so only the failing data is lost.
+bool ProtectedByRSSaves()noexcept{try{
+    auto* module=GetModuleHandleW(L"RSSaves.dll");
+    using Bypassed=int(*)();
+    const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
+    return bypassed&&bypassed()==0;
+}catch(...){return false;}}
 bool StandaloneBypassEnabledOrLoaded() {
     // enabled.txt starts after mods.txt, regardless of a mods.txt :0 entry.
     const auto mods=PS::HostServices::WorkingDirectory()/"Mods";
@@ -174,7 +182,7 @@ void CharacterEntryRecovery::AcceptPlayerState(SafetyHookContext& context) {
     if(context.rax&0xffu)return;
     if(ReportRefusalToRSSaves())return;
     if(!MayBypass())return;
-    if(!MayBypassPlayerState()){ReportPlayerStateKept();return;}
+    if(!MayBypassPlayerState()&&!ProtectedByRSSaves()){ReportPlayerStateKept();return;}
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
     ReportBypassToRSSaves();
     const auto token=PS::CharacterLoadAudit::Token();

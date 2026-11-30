@@ -39,9 +39,6 @@ private:
     RC::Unreal::UObject* Resolve(const std::string& path);
     struct Resolved { PS::WeakObjectHandle Handle; double RetryAt = 0; };
     std::map<std::string, Resolved> m_resolved;
-    // Perk effect classes pinned at start-up so garbage collection never unloads them mid-session; a reload
-    // inside the triggering game call can fail. Unpinned when the loader is destroyed.
-    std::vector<RC::Unreal::UObject*> m_pinnedEffects;
     // First call of each binding: warns once when its Where names or Subject are not usable parameters.
     void CheckShape(const std::string& label, RC::Unreal::UFunction* function, void* parameters, const nlohmann::json& where, const std::string& subject);
     std::set<std::string> m_shapeChecked;
