@@ -9,6 +9,7 @@
 #include "Unreal/Property/FStructProperty.hpp"
 #include <memory>
 #include <mutex>
+#include <atomic>
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -21,6 +22,7 @@ std::mutex gate;
 std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> prepared, armed;
 PS::ProcessEventDispatch::Route route;
 Hook::GlobalCallbackId tick = Hook::ERROR_ID;
+std::atomic<bool> pending{false}, unrealReady{false};
 
 // Deep-copies this result's save slot into a LoadPlayerState call on the same subsystem.
 void Prepare(UObject* subsystem, UFunction* function, void* parameters) {
@@ -35,7 +37,10 @@ void Prepare(UObject* subsystem, UFunction* function, void* parameters) {
 }
 }
 
+// Character entry recovery starts during early startup, before Unreal is initialized; installing the
+// ProcessEvent route or engine tick callback then corrupts the heap. Defer them to OnUnrealInit().
 void Start() {
+    if (!unrealReady.load(std::memory_order_acquire)) { pending.store(true, std::memory_order_release); return; }
     if (route) return;
     route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, {STR("OnPersistentStoreLoadPlayerResult")}, "PlayerStateRetry",
         [](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
@@ -60,7 +65,13 @@ void Start() {
     }, options);
 }
 
+void OnUnrealInit() {
+    unrealReady.store(true, std::memory_order_release);
+    if (pending.exchange(false, std::memory_order_acq_rel)) Start();
+}
+
 void Stop() {
+    pending.store(false, std::memory_order_release);
     PS::ProcessEventDispatch::Remove(route);
     if (tick != Hook::ERROR_ID) { Hook::UnregisterCallback(tick); tick = Hook::ERROR_ID; }
     std::scoped_lock lock{gate};
