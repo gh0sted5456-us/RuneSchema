@@ -15,6 +15,7 @@
 #include "Core/UsmapIndex.h"
 #include "Generator/ToolRequest.h"
 #include "Generator/IconSubmitBatch.h"
+#include "Runtime/MapRegistry.h"
 #include "Generator/AssetSearch.h"
 #include "Generator/HelpyQueryService.h"
 #include "Core/QuestPresentationCatalog.h"
@@ -249,6 +250,8 @@ int32_t RS_PLUGIN_CALL CoreTools(void*,const char* requestJson,char* response,ui
         else if(action=="MapGroundSubmit") result={{"Accepted",SpawnToolRequests::SubmitMapGround(request.at("Request"))}};
         else if(action=="QueryCancel") {HelpyQueryService::Cancel(request.value("Category",-1),request.value("CancelGeneration",uint64_t{}));result={{"Accepted",true}};}
         else if(action=="IconSubmit") result=IconSubmitBatch::Reply(request);
+        // Mod map additions: {Action:"MapRegistry", Op, Owner, Body}. See docs/experimental/MAP-REGISTRY.md.
+        else if(action=="MapRegistry") result=MapRegistry::Exchange(request);
         else if(action=="Completed") {nlohmann::json receipt;const bool found=SpawnToolRequests::TakeCompleted(request.value("RequestId",uint64_t{}),receipt);result={{"Found",found}};if(found)result["Receipt"]=std::move(receipt);}
         else if(action=="Search") {SpawnToolRequests::PrioritizeSearch(request.value("Query",std::string{}));result={{"Accepted",true}};}
         else if(action=="Cancel") {SpawnToolRequests::CancelRequested=true;result={{"Accepted",true}};}

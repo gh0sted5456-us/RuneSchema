@@ -58,6 +58,7 @@ RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE
   - Saved icons load in batches of 32 on one reader thread, and stay queued for 0.5 s while scrolling.
   - Icon files' timestamps are touched once per session.
 - **Game-side item queries** reuse the source plan, plugin roots, scope strings and per-class item facts between pages, and skip repeated path and object lookups for items already seen.
+- **World map additions:** mods can register map areas (for example islands beyond the vanilla map, with an optional PNG) and markers, from Lua (`RuneSchemaMap`) or plugins (`MapRegistry`). Helpy shows each area as a map tab, widens the overview to include it, shows the markers, and accepts travel and map placement inside registered areas. The game's own map is unchanged. See [World map additions](MAP-REGISTRY.md).
 - **HUD and plugin pages:**
   - A plugin page opened while Helpy is still starting opens once its window exists.
   - Companions bind to the window of the process Helpy started, falling back to class and title. They receive `--helpy-session <pid>.<nonce>`.
