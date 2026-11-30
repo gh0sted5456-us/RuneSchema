@@ -7,6 +7,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <set>
 
 namespace saves::native {
 namespace {
@@ -70,6 +71,9 @@ void WriteRefused(const std::filesystem::path& file, const std::vector<std::stri
 std::mutex gate;
 std::string lastSupplied;
 bool lastWasRetry = false;
+// Characters already supplied unequipped in this process. The character list reloads a character between
+// attempts, so "the last document was the retry" alone forgets it; one retry per character per session.
+std::set<std::string> retriedThisSession;
 }
 
 LoadoutPass UnequipInventoryLoadout(std::string_view document) {
@@ -107,12 +111,13 @@ void NoteSupplied(std::string_view character, bool retried) {
     std::lock_guard lock(gate);
     lastSupplied = ValidCharacter(character) ? Fold(character) : std::string{};
     lastWasRetry = retried && !lastSupplied.empty();
+    if (lastWasRetry) retriedThisSession.insert(lastSupplied);
 }
 
 Refusal NoteRefused(const std::string& sections) {
     std::lock_guard lock(gate);
     if (lastSupplied.empty()) return Refusal::None;
-    if (lastWasRetry) return Refusal::RetryFailed;
+    if (lastWasRetry || retriedThisSession.count(lastSupplied)) return Refusal::RetryFailed;
     const auto file = RefusedFile(sections);
     auto characters = ReadRefused(file);
     if (std::find(characters.begin(), characters.end(), lastSupplied) == characters.end()) {
