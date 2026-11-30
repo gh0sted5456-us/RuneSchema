@@ -10,6 +10,9 @@
 namespace PS::HelpyStartupProgress {
 using Json=nlohmann::json;using Clock=std::chrono::steady_clock;
 inline ProcessExitFuture<Json> Work;inline uint32_t Pid=0,RequestPid=0;
+// The last game process that finished starting. Helpy can lose and regain the
+// game for a moment during later loading screens; that is not a new startup.
+inline uint32_t FinishedPid=0;
 inline bool Finished=false;inline Clock::time_point Next{},Started{},FinishedAt{};
 inline std::string Stage="Starting Dragonwilds";
 inline std::vector<std::string> Tips;
@@ -29,7 +32,7 @@ inline double ReadyElapsed(){return Finished?std::chrono::duration<double>(Clock
 inline bool Visible(){return Pid&&(!Finished||ReadyElapsed()<ReadySeconds);}
 inline void Apply(const Json& doc){
     if(!doc.is_object())return;
-    if(doc.value("Complete",false)&&doc.value("FrontendReady",true)){Finished=true;FinishedAt=Clock::now();Stage="Ready";return;}
+    if(doc.value("Complete",false)&&doc.value("FrontendReady",true)){if(!Finished)FinishedAt=Clock::now();Finished=true;FinishedPid=Pid;Stage="Ready";return;}
     Stage=doc.value("Complete",false)?"Waiting for the game menu":"Starting Dragonwilds";
     const auto rows=doc.find("Checkpoints");if(rows==doc.end()||!rows->is_array()||rows->empty())return;
     const auto step=rows->back().value("Stage",std::string{});
@@ -42,7 +45,12 @@ inline void Apply(const Json& doc){
 }
 inline void Poll(bool enabled,uint32_t pid,const std::function<bool(const Json&,Json&)>& read){
     if(!enabled)pid=0;
-    if(pid!=Pid){Pid=pid;Finished=false;Next={};Started=Clock::now();Stage="Starting Dragonwilds";}
+    if(pid!=Pid){
+        Pid=pid;Next={};Started=Clock::now();
+        // Back to a game that already finished starting: stay hidden (initial load only).
+        if(pid&&pid==FinishedPid){Finished=true;FinishedAt=Started-std::chrono::hours(1);Stage="Ready";}
+        else {Finished=false;Stage="Starting Dragonwilds";}
+    }
     if(Work.valid()&&Work.wait_for(std::chrono::seconds(0))==std::future_status::ready){try{const auto doc=Work.get();if(pid&&RequestPid==pid)Apply(doc);}catch(...){Stage="Waiting for the game";}}
     if(!pid||Finished||!read||Work.valid()||Clock::now()<Next)return;
     Next=Clock::now()+std::chrono::seconds(1);RequestPid=pid;

@@ -75,5 +75,16 @@ int main(){
     HelpyStartupProgress::Poll(true,42,startup);while(HelpyStartupProgress::Work.valid()){HelpyStartupProgress::Poll(true,42,startup);Check(std::chrono::steady_clock::now()<startupDeadline);std::this_thread::sleep_for(1ms);}
     Check(HelpyStartupProgress::Visible()&&!HelpyStartupProgress::Finished);for(int i=0;i<50;++i)HelpyStartupProgress::Poll(true,42,startup);Check(startupReads==1);
     HelpyStartupProgress::Poll(false,42,startup);Check(!HelpyStartupProgress::Visible());HelpyStartupProgress::Shutdown();
+    {
+        // The startup indicator is for the initial load only: losing the game for a
+        // moment during a later loading screen must not bring it back.
+        const auto none=[](const nlohmann::json&,nlohmann::json&){return false;};
+        HelpyStartupProgress::Poll(true,42,none);HelpyStartupProgress::Apply({{"Complete",true},{"FrontendReady",true}});
+        Check(HelpyStartupProgress::Finished&&HelpyStartupProgress::FinishedPid==42);
+        HelpyStartupProgress::Poll(true,0,none);Check(!HelpyStartupProgress::Visible());
+        HelpyStartupProgress::Poll(true,42,none);Check(HelpyStartupProgress::Finished&&!HelpyStartupProgress::Visible());
+        HelpyStartupProgress::Poll(true,43,none);Check(!HelpyStartupProgress::Finished&&HelpyStartupProgress::Visible());
+        HelpyStartupProgress::Shutdown();
+    }
     HelpyStartupProgress::SetTips(nlohmann::json::array());Check(HelpyStartupProgress::Tip(0).empty());
 }
