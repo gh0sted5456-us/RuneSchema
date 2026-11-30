@@ -19,6 +19,7 @@
 #include "Unreal/Hooks.hpp"
 #include "Mod/CppUserModBase.hpp"
 #include "LuaMadeSimple/LuaMadeSimple.hpp"
+#include "Core/PlayerStateRetry.h"
 #include "Runtime/HostServices.h"
 #include "Generator/JsonSchemaGenerator.h"
 #include "Generator/InspectionTools.h"
@@ -933,6 +934,7 @@ public:
                 m_pluginHost.LoadOwned(PS::HostServices::ModDirectory(),MainLoader.EnabledModRoots());
             });
             MainLoader.Initialize();
+            PS::PlayerStateRetry::OnUnrealInit();
             m_buildingPolicy.Start();
             PS::ModHealthService::Initialize();
             PS::QuickLoad::Initialize();
