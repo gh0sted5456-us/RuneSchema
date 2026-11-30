@@ -1074,7 +1074,7 @@ json Capture(const json& entry,const std::string& loader,bool readValues) {
     if(loader=="players") {
         if(PlayerName(object)!=entry.at("Name").get<std::string>())throw std::runtime_error("Player changed. Search again.");
         return {{"Values",{{"Nameplate",{{"Mode","Name"},{"Client","Yes"},{"Server","Yes"}}}}},
-            {"Available",JsonSchemaGenerator::LoaderSchemas().at("players").at("items").at("properties")}};
+            {"Available",JsonSchemaGenerator::LoaderSchemas().at("players").at("items").at("anyOf").at(0).at("properties")}};
     }
     UStruct* type=object->GetClassPrivate();void* data=object;
     if(loader=="raw" || loader=="blueprints") {
