@@ -209,16 +209,28 @@
               "Component": {
                 "additionalProperties": true,
                 "maxProperties": 64,
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
                 "type": "object"
               },
               "Text": {
                 "additionalProperties": true,
                 "maxProperties": 64,
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
                 "type": "object"
               },
               "Widget": {
                 "additionalProperties": true,
                 "maxProperties": 64,
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
                 "type": "object"
               }
             },
@@ -263,10 +275,20 @@
           },
           "SkillXP": {
             "additionalProperties": {
+              "not": {
+                "const": "Dead"
+              },
+              "pattern": "^[A-Za-z0-9_]{1,64}$",
               "type": "string"
             },
+            "description": "Gameplay effect path to a configured state name (not Dead).",
             "maxProperties": 64,
             "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 512,
+              "pattern": "^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$",
+              "type": "string"
+            },
             "type": "object"
           },
           "States": {
@@ -274,9 +296,21 @@
             "patternProperties": {
               "^[^$]": {
                 "additionalProperties": false,
-                "minProperties": 1,
+                "anyOf": [
+                  {
+                    "required": [
+                      "Icon"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Native"
+                    ]
+                  }
+                ],
                 "properties": {
                   "Icon": {
+                    "minLength": 1,
                     "type": "string"
                   },
                   "InactivitySeconds": {
@@ -290,16 +324,28 @@
                       "Component": {
                         "additionalProperties": true,
                         "maxProperties": 64,
+                        "propertyNames": {
+                          "maxLength": 128,
+                          "minLength": 1
+                        },
                         "type": "object"
                       },
                       "Text": {
                         "additionalProperties": true,
                         "maxProperties": 64,
+                        "propertyNames": {
+                          "maxLength": 128,
+                          "minLength": 1
+                        },
                         "type": "object"
                       },
                       "Widget": {
                         "additionalProperties": true,
                         "maxProperties": 64,
+                        "propertyNames": {
+                          "maxLength": 128,
+                          "minLength": 1
+                        },
                         "type": "object"
                       }
                     },
@@ -320,7 +366,7 @@
                     "properties": {
                       "GameplayEffect": {
                         "maxLength": 512,
-                        "pattern": "^/[^:]+[.][^:]+$",
+                        "pattern": "^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$",
                         "type": "string"
                       }
                     },
@@ -332,6 +378,10 @@
                 },
                 "type": "object"
               }
+            },
+            "propertyNames": {
+              "pattern": "^[A-Za-z0-9_]{1,64}$",
+              "type": "string"
             },
             "type": "object"
           }
@@ -550,16 +600,28 @@
                   "Component": {
                     "additionalProperties": true,
                     "maxProperties": 64,
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
                     "type": "object"
                   },
                   "Text": {
                     "additionalProperties": true,
                     "maxProperties": 64,
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
                     "type": "object"
                   },
                   "Widget": {
                     "additionalProperties": true,
                     "maxProperties": 64,
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
                     "type": "object"
                   }
                 },
@@ -604,10 +666,20 @@
               },
               "SkillXP": {
                 "additionalProperties": {
+                  "not": {
+                    "const": "Dead"
+                  },
+                  "pattern": "^[A-Za-z0-9_]{1,64}$",
                   "type": "string"
                 },
+                "description": "Gameplay effect path to a configured state name (not Dead).",
                 "maxProperties": 64,
                 "minProperties": 1,
+                "propertyNames": {
+                  "maxLength": 512,
+                  "pattern": "^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$",
+                  "type": "string"
+                },
                 "type": "object"
               },
               "States": {
@@ -615,9 +687,21 @@
                 "patternProperties": {
                   "^[^$]": {
                     "additionalProperties": false,
-                    "minProperties": 1,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Icon"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Native"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "Icon": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "InactivitySeconds": {
@@ -631,16 +715,28 @@
                           "Component": {
                             "additionalProperties": true,
                             "maxProperties": 64,
+                            "propertyNames": {
+                              "maxLength": 128,
+                              "minLength": 1
+                            },
                             "type": "object"
                           },
                           "Text": {
                             "additionalProperties": true,
                             "maxProperties": 64,
+                            "propertyNames": {
+                              "maxLength": 128,
+                              "minLength": 1
+                            },
                             "type": "object"
                           },
                           "Widget": {
                             "additionalProperties": true,
                             "maxProperties": 64,
+                            "propertyNames": {
+                              "maxLength": 128,
+                              "minLength": 1
+                            },
                             "type": "object"
                           }
                         },
@@ -661,7 +757,7 @@
                         "properties": {
                           "GameplayEffect": {
                             "maxLength": 512,
-                            "pattern": "^/[^:]+[.][^:]+$",
+                            "pattern": "^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$",
                             "type": "string"
                           }
                         },
@@ -673,6 +769,10 @@
                     },
                     "type": "object"
                   }
+                },
+                "propertyNames": {
+                  "pattern": "^[A-Za-z0-9_]{1,64}$",
+                  "type": "string"
                 },
                 "type": "object"
               }

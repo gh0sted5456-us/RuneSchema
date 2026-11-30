@@ -10,6 +10,9 @@
       },
       "properties": {
         "CompletedEntry": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^:\\r\\n\\t ]{1,128}$",
           "type": "string"
         },
         "Completion": {
@@ -21,11 +24,14 @@
               "type": "integer"
             },
             "Flag": {
+              "maxLength": 257,
+              "minLength": 1,
+              "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
               "type": "string"
             },
             "Item": {
               "maxLength": 1024,
-              "pattern": "^/",
+              "pattern": "^/[^\\r\\n\\t]*$",
               "type": "string"
             }
           },
@@ -37,9 +43,15 @@
           "type": "object"
         },
         "Entry": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^:\\r\\n\\t ]{1,128}$",
           "type": "string"
         },
         "Id": {
+          "maxLength": 257,
+          "minLength": 1,
+          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
           "type": "string"
         },
         "Nodes": {
@@ -47,6 +59,27 @@
             "additionalProperties": false,
             "properties": {
               "Choices": {
+                "contains": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "WhenQuest"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "WhenTimeOfDay"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RequirementUnlock"
+                        ]
+                      }
+                    ]
+                  }
+                },
                 "items": {
                   "additionalProperties": false,
                   "allOf": [
@@ -116,6 +149,22 @@
                     },
                     {
                       "not": {
+                        "required": [
+                          "Quest",
+                          "VendorID"
+                        ]
+                      }
+                    },
+                    {
+                      "not": {
+                        "required": [
+                          "Event",
+                          "VendorID"
+                        ]
+                      }
+                    },
+                    {
+                      "not": {
                         "anyOf": [
                           {
                             "required": [
@@ -172,6 +221,9 @@
                           ]
                         },
                         "Id": {
+                          "maxLength": 257,
+                          "minLength": 1,
+                          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                           "type": "string"
                         }
                       },
@@ -182,15 +234,22 @@
                       "type": "object"
                     },
                     "Id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                       "type": "string"
                     },
                     "Next": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                       "type": "string"
                     },
                     "NpcGoAway": {
                       "description": "Retire this mod NPC for the current server session after the choice executes. Use its Id or ModId:Id.",
                       "maxLength": 257,
                       "minLength": 1,
+                      "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                       "type": "string"
                     },
                     "Quest": {
@@ -213,9 +272,15 @@
                           ]
                         },
                         "EntryID": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                           "type": "string"
                         },
                         "Id": {
+                          "maxLength": 257,
+                          "minLength": 1,
+                          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                           "type": "string"
                         }
                       },
@@ -236,6 +301,7 @@
                             "Id": {
                               "maxLength": 257,
                               "minLength": 1,
+                              "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                               "type": "string"
                             },
                             "ObjectivesComplete": {
@@ -247,6 +313,7 @@
                             "Stage": {
                               "maxLength": 128,
                               "minLength": 1,
+                              "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                               "type": "string"
                             },
                             "States": {
@@ -285,6 +352,9 @@
                       "type": "string"
                     },
                     "VendorID": {
+                      "maxLength": 257,
+                      "minLength": 1,
+                      "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                       "type": "string"
                     },
                     "VisualEffect": {
@@ -336,12 +406,18 @@
                               "additionalProperties": false,
                               "properties": {
                                 "X": {
+                                  "maximum": 100000,
+                                  "minimum": -100000,
                                   "type": "number"
                                 },
                                 "Y": {
+                                  "maximum": 100000,
+                                  "minimum": -100000,
                                   "type": "number"
                                 },
                                 "Z": {
+                                  "maximum": 100000,
+                                  "minimum": -100000,
                                   "type": "number"
                                 }
                               },
@@ -353,11 +429,87 @@
                               "type": "object"
                             },
                             "Parameters": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "maximum": 100000,
+                                    "minimum": -100000,
+                                    "type": "number"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "X": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      },
+                                      "Y": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      },
+                                      "Z": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      }
+                                    },
+                                    "required": [
+                                      "X",
+                                      "Y",
+                                      "Z"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "A": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      },
+                                      "B": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      },
+                                      "G": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      },
+                                      "R": {
+                                        "maximum": 100000,
+                                        "minimum": -100000,
+                                        "type": "number"
+                                      }
+                                    },
+                                    "required": [
+                                      "R",
+                                      "G",
+                                      "B",
+                                      "A"
+                                    ],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
                               "maxProperties": 32,
+                              "propertyNames": {
+                                "maxLength": 128,
+                                "pattern": "^User\\.[^\\r\\n\\t]*$"
+                              },
                               "type": "object"
                             },
                             "System": {
-                              "pattern": "^/.+\\..+$",
+                              "maxLength": 1024,
+                              "minLength": 3,
+                              "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
                               "type": "string"
                             },
                             "Type": {
@@ -382,6 +534,7 @@
                         "Id": {
                           "maxLength": 257,
                           "minLength": 1,
+                          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                           "type": "string"
                         },
                         "ObjectivesComplete": {
@@ -393,6 +546,7 @@
                         "Stage": {
                           "maxLength": 128,
                           "minLength": 1,
+                          "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                           "type": "string"
                         },
                         "States": {
@@ -435,6 +589,52 @@
               },
               "Emote": {
                 "additionalProperties": false,
+                "allOf": [
+                  {
+                    "not": {
+                      "properties": {
+                        "Preset": {
+                          "const": "Equipment"
+                        }
+                      },
+                      "required": [
+                        "Preset"
+                      ]
+                    }
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "Preset": {
+                            "enum": [
+                              "Yes",
+                              "No",
+                              "Wave",
+                              "Point",
+                              "NoWay",
+                              "Celebrate"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "Preset"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "Playback": {
+                            "const": "Once"
+                          }
+                        },
+                        "required": [
+                          "Asset",
+                          "Playback"
+                        ]
+                      }
+                    ]
+                  }
+                ],
                 "description": "Human NPC animation played once when this node is entered. Asset cues must use Playback Once.",
                 "if": {
                   "required": [
@@ -569,6 +769,20 @@
               },
               "Pose": {
                 "additionalProperties": false,
+                "allOf": [
+                  {
+                    "not": {
+                      "properties": {
+                        "Preset": {
+                          "const": "Equipment"
+                        }
+                      },
+                      "required": [
+                        "Preset"
+                      ]
+                    }
+                  }
+                ],
                 "description": "Human only. Equipment preserves the held item's pose, or uses Relaxed when empty-handed. Time samples held poses in seconds; must be below the loaded clip duration. IdleAnimation and Pose are mutually exclusive. Full-body idles/emotes do not preserve every weapon grip.",
                 "if": {
                   "required": [
@@ -715,6 +929,9 @@
           },
           "maxProperties": 128,
           "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[^:\\r\\n\\t ]{1,128}$"
+          },
           "type": "object"
         }
       },
@@ -735,6 +952,9 @@
         },
         "properties": {
           "CompletedEntry": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^:\\r\\n\\t ]{1,128}$",
             "type": "string"
           },
           "Completion": {
@@ -746,11 +966,14 @@
                 "type": "integer"
               },
               "Flag": {
+                "maxLength": 257,
+                "minLength": 1,
+                "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                 "type": "string"
               },
               "Item": {
                 "maxLength": 1024,
-                "pattern": "^/",
+                "pattern": "^/[^\\r\\n\\t]*$",
                 "type": "string"
               }
             },
@@ -762,9 +985,15 @@
             "type": "object"
           },
           "Entry": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^:\\r\\n\\t ]{1,128}$",
             "type": "string"
           },
           "Id": {
+            "maxLength": 257,
+            "minLength": 1,
+            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
             "type": "string"
           },
           "Nodes": {
@@ -772,6 +1001,27 @@
               "additionalProperties": false,
               "properties": {
                 "Choices": {
+                  "contains": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "WhenQuest"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "WhenTimeOfDay"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "RequirementUnlock"
+                          ]
+                        }
+                      ]
+                    }
+                  },
                   "items": {
                     "additionalProperties": false,
                     "allOf": [
@@ -841,6 +1091,22 @@
                       },
                       {
                         "not": {
+                          "required": [
+                            "Quest",
+                            "VendorID"
+                          ]
+                        }
+                      },
+                      {
+                        "not": {
+                          "required": [
+                            "Event",
+                            "VendorID"
+                          ]
+                        }
+                      },
+                      {
+                        "not": {
                           "anyOf": [
                             {
                               "required": [
@@ -897,6 +1163,9 @@
                             ]
                           },
                           "Id": {
+                            "maxLength": 257,
+                            "minLength": 1,
+                            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                             "type": "string"
                           }
                         },
@@ -907,15 +1176,22 @@
                         "type": "object"
                       },
                       "Id": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                         "type": "string"
                       },
                       "Next": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                         "type": "string"
                       },
                       "NpcGoAway": {
                         "description": "Retire this mod NPC for the current server session after the choice executes. Use its Id or ModId:Id.",
                         "maxLength": 257,
                         "minLength": 1,
+                        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                         "type": "string"
                       },
                       "Quest": {
@@ -938,9 +1214,15 @@
                             ]
                           },
                           "EntryID": {
+                            "maxLength": 128,
+                            "minLength": 1,
+                            "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                             "type": "string"
                           },
                           "Id": {
+                            "maxLength": 257,
+                            "minLength": 1,
+                            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                             "type": "string"
                           }
                         },
@@ -961,6 +1243,7 @@
                               "Id": {
                                 "maxLength": 257,
                                 "minLength": 1,
+                                "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                                 "type": "string"
                               },
                               "ObjectivesComplete": {
@@ -972,6 +1255,7 @@
                               "Stage": {
                                 "maxLength": 128,
                                 "minLength": 1,
+                                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                                 "type": "string"
                               },
                               "States": {
@@ -1010,6 +1294,9 @@
                         "type": "string"
                       },
                       "VendorID": {
+                        "maxLength": 257,
+                        "minLength": 1,
+                        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                         "type": "string"
                       },
                       "VisualEffect": {
@@ -1061,12 +1348,18 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "X": {
+                                    "maximum": 100000,
+                                    "minimum": -100000,
                                     "type": "number"
                                   },
                                   "Y": {
+                                    "maximum": 100000,
+                                    "minimum": -100000,
                                     "type": "number"
                                   },
                                   "Z": {
+                                    "maximum": 100000,
+                                    "minimum": -100000,
                                     "type": "number"
                                   }
                                 },
@@ -1078,11 +1371,87 @@
                                 "type": "object"
                               },
                               "Parameters": {
+                                "additionalProperties": {
+                                  "anyOf": [
+                                    {
+                                      "type": "boolean"
+                                    },
+                                    {
+                                      "maximum": 100000,
+                                      "minimum": -100000,
+                                      "type": "number"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "X": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        },
+                                        "Y": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        },
+                                        "Z": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "X",
+                                        "Y",
+                                        "Z"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "A": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        },
+                                        "B": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        },
+                                        "G": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        },
+                                        "R": {
+                                          "maximum": 100000,
+                                          "minimum": -100000,
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "R",
+                                        "G",
+                                        "B",
+                                        "A"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
                                 "maxProperties": 32,
+                                "propertyNames": {
+                                  "maxLength": 128,
+                                  "pattern": "^User\\.[^\\r\\n\\t]*$"
+                                },
                                 "type": "object"
                               },
                               "System": {
-                                "pattern": "^/.+\\..+$",
+                                "maxLength": 1024,
+                                "minLength": 3,
+                                "pattern": "^/[^\\r\\n\\t]+\\.[^\\r\\n\\t]+$",
                                 "type": "string"
                               },
                               "Type": {
@@ -1107,6 +1476,7 @@
                           "Id": {
                             "maxLength": 257,
                             "minLength": 1,
+                            "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                             "type": "string"
                           },
                           "ObjectivesComplete": {
@@ -1118,6 +1488,7 @@
                           "Stage": {
                             "maxLength": 128,
                             "minLength": 1,
+                            "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                             "type": "string"
                           },
                           "States": {
@@ -1160,6 +1531,52 @@
                 },
                 "Emote": {
                   "additionalProperties": false,
+                  "allOf": [
+                    {
+                      "not": {
+                        "properties": {
+                          "Preset": {
+                            "const": "Equipment"
+                          }
+                        },
+                        "required": [
+                          "Preset"
+                        ]
+                      }
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "Preset": {
+                              "enum": [
+                                "Yes",
+                                "No",
+                                "Wave",
+                                "Point",
+                                "NoWay",
+                                "Celebrate"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "Preset"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "Playback": {
+                              "const": "Once"
+                            }
+                          },
+                          "required": [
+                            "Asset",
+                            "Playback"
+                          ]
+                        }
+                      ]
+                    }
+                  ],
                   "description": "Human NPC animation played once when this node is entered. Asset cues must use Playback Once.",
                   "if": {
                     "required": [
@@ -1294,6 +1711,20 @@
                 },
                 "Pose": {
                   "additionalProperties": false,
+                  "allOf": [
+                    {
+                      "not": {
+                        "properties": {
+                          "Preset": {
+                            "const": "Equipment"
+                          }
+                        },
+                        "required": [
+                          "Preset"
+                        ]
+                      }
+                    }
+                  ],
                   "description": "Human only. Equipment preserves the held item's pose, or uses Relaxed when empty-handed. Time samples held poses in seconds; must be below the loaded clip duration. IdleAnimation and Pose are mutually exclusive. Full-body idles/emotes do not preserve every weapon grip.",
                   "if": {
                     "required": [
@@ -1440,6 +1871,9 @@
             },
             "maxProperties": 128,
             "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[^:\\r\\n\\t ]{1,128}$"
+            },
             "type": "object"
           }
         },

@@ -122,6 +122,11 @@ add_library(${TARGET} SHARED
     src/Core/CharacterEntryRecovery.cpp
     src/Core/PlayerStateRetry.cpp
     src/Core/PersistencePruner.cpp)
+# The sources that include Generator/LoaderSchemas.h exceed the default COFF section limit.
+if(MSVC)
+    set_source_files_properties(src/Generator/JsonSchemaGenerator.cpp src/Generator/InspectionTools.cpp src/Generator/AssetSearch.cpp
+        PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
 
 add_library(RuneSchemaUE4SSBridgePlugin SHARED plugins/SisterContentPlugin.cpp)
 target_include_directories(RuneSchemaUE4SSBridgePlugin PRIVATE include)

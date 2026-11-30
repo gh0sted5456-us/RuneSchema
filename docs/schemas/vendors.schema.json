@@ -10,6 +10,46 @@
               "description": "Per-player category visibility. Offers in a matching Category appear only when native power level, time, and completed-quest gates pass. Unlisted categories remain visible.",
               "items": {
                 "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "MinPowerLevel"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "MaxPowerLevel"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "QuestCompleted"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "QuestID"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "TimeOfDay": {
+                        "enum": [
+                          "Day",
+                          "Night"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "TimeOfDay"
+                    ]
+                  }
+                ],
+                "dependencies": {
+                  "QuestState": [
+                    "QuestID"
+                  ]
+                },
                 "properties": {
                   "Category": {
                     "maxLength": 128,
@@ -27,9 +67,13 @@
                     "type": "integer"
                   },
                   "QuestCompleted": {
+                    "maxLength": 512,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "QuestID": {
+                    "maxLength": 512,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "QuestState": {
@@ -59,12 +103,49 @@
               "type": "boolean"
             },
             "Id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[^:\\r\\n\\t ]{1,128}$",
               "type": "string"
             },
             "Items": {
               "items": {
                 "additionalProperties": true,
+                "dependencies": {
+                  "QuestState": [
+                    "QuestID"
+                  ]
+                },
+                "not": {
+                  "required": [
+                    "_RecipeSlot"
+                  ]
+                },
                 "properties": {
+                  "Category": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  "Count": {
+                    "default": 1,
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "Currency": {
+                    "maxLength": 1024,
+                    "minLength": 2,
+                    "pattern": "^/[^\\r\\n\\t]*$",
+                    "type": "string"
+                  },
+                  "Item": {
+                    "maxLength": 1024,
+                    "minLength": 2,
+                    "pattern": "^/[^\\r\\n\\t]*$",
+                    "type": "string"
+                  },
                   "MaxPowerLevel": {
                     "maximum": 100,
                     "minimum": 0,
@@ -81,10 +162,19 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "Price": {
+                    "maximum": 2147483647,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "QuestCompleted": {
+                    "maxLength": 512,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "QuestID": {
+                    "maxLength": 512,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "QuestState": {
@@ -98,8 +188,14 @@
                     ]
                   }
                 },
+                "required": [
+                  "Item",
+                  "Currency",
+                  "Price"
+                ],
                 "type": "object"
               },
+              "maxItems": 128,
               "type": "array"
             },
             "Masterworkable": {
@@ -126,7 +222,7 @@
                 {
                   "maxLength": 1024,
                   "minLength": 2,
-                  "pattern": "^/",
+                  "pattern": "^/[^\\r\\n\\t]*$",
                   "type": "string"
                 }
               ],
@@ -152,6 +248,46 @@
                 "description": "Per-player category visibility. Offers in a matching Category appear only when native power level, time, and completed-quest gates pass. Unlisted categories remain visible.",
                 "items": {
                   "additionalProperties": false,
+                  "anyOf": [
+                    {
+                      "required": [
+                        "MinPowerLevel"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "MaxPowerLevel"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "QuestCompleted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "QuestID"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "TimeOfDay": {
+                          "enum": [
+                            "Day",
+                            "Night"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "TimeOfDay"
+                      ]
+                    }
+                  ],
+                  "dependencies": {
+                    "QuestState": [
+                      "QuestID"
+                    ]
+                  },
                   "properties": {
                     "Category": {
                       "maxLength": 128,
@@ -169,9 +305,13 @@
                       "type": "integer"
                     },
                     "QuestCompleted": {
+                      "maxLength": 512,
+                      "minLength": 1,
                       "type": "string"
                     },
                     "QuestID": {
+                      "maxLength": 512,
+                      "minLength": 1,
                       "type": "string"
                     },
                     "QuestState": {
@@ -201,12 +341,49 @@
                 "type": "boolean"
               },
               "Id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                 "type": "string"
               },
               "Items": {
                 "items": {
                   "additionalProperties": true,
+                  "dependencies": {
+                    "QuestState": [
+                      "QuestID"
+                    ]
+                  },
+                  "not": {
+                    "required": [
+                      "_RecipeSlot"
+                    ]
+                  },
                   "properties": {
+                    "Category": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "type": "string"
+                    },
+                    "Count": {
+                      "default": 1,
+                      "maximum": 2147483647,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "Currency": {
+                      "maxLength": 1024,
+                      "minLength": 2,
+                      "pattern": "^/[^\\r\\n\\t]*$",
+                      "type": "string"
+                    },
+                    "Item": {
+                      "maxLength": 1024,
+                      "minLength": 2,
+                      "pattern": "^/[^\\r\\n\\t]*$",
+                      "type": "string"
+                    },
                     "MaxPowerLevel": {
                       "maximum": 100,
                       "minimum": 0,
@@ -223,10 +400,19 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "Price": {
+                      "maximum": 2147483647,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "QuestCompleted": {
+                      "maxLength": 512,
+                      "minLength": 1,
                       "type": "string"
                     },
                     "QuestID": {
+                      "maxLength": 512,
+                      "minLength": 1,
                       "type": "string"
                     },
                     "QuestState": {
@@ -240,8 +426,14 @@
                       ]
                     }
                   },
+                  "required": [
+                    "Item",
+                    "Currency",
+                    "Price"
+                  ],
                   "type": "object"
                 },
+                "maxItems": 128,
                 "type": "array"
               },
               "Masterworkable": {
@@ -268,7 +460,7 @@
                   {
                     "maxLength": 1024,
                     "minLength": 2,
-                    "pattern": "^/",
+                    "pattern": "^/[^\\r\\n\\t]*$",
                     "type": "string"
                   }
                 ],
@@ -302,6 +494,46 @@
                   "description": "Per-player category visibility. Offers in a matching Category appear only when native power level, time, and completed-quest gates pass. Unlisted categories remain visible.",
                   "items": {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "MinPowerLevel"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "MaxPowerLevel"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "QuestCompleted"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "QuestID"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "TimeOfDay": {
+                            "enum": [
+                              "Day",
+                              "Night"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "TimeOfDay"
+                        ]
+                      }
+                    ],
+                    "dependencies": {
+                      "QuestState": [
+                        "QuestID"
+                      ]
+                    },
                     "properties": {
                       "Category": {
                         "maxLength": 128,
@@ -319,9 +551,13 @@
                         "type": "integer"
                       },
                       "QuestCompleted": {
+                        "maxLength": 512,
+                        "minLength": 1,
                         "type": "string"
                       },
                       "QuestID": {
+                        "maxLength": 512,
+                        "minLength": 1,
                         "type": "string"
                       },
                       "QuestState": {
@@ -351,12 +587,49 @@
                   "type": "boolean"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "Items": {
                   "items": {
                     "additionalProperties": true,
+                    "dependencies": {
+                      "QuestState": [
+                        "QuestID"
+                      ]
+                    },
+                    "not": {
+                      "required": [
+                        "_RecipeSlot"
+                      ]
+                    },
                     "properties": {
+                      "Category": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "\\S",
+                        "type": "string"
+                      },
+                      "Count": {
+                        "default": 1,
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "Currency": {
+                        "maxLength": 1024,
+                        "minLength": 2,
+                        "pattern": "^/[^\\r\\n\\t]*$",
+                        "type": "string"
+                      },
+                      "Item": {
+                        "maxLength": 1024,
+                        "minLength": 2,
+                        "pattern": "^/[^\\r\\n\\t]*$",
+                        "type": "string"
+                      },
                       "MaxPowerLevel": {
                         "maximum": 100,
                         "minimum": 0,
@@ -373,10 +646,19 @@
                         "minimum": 0,
                         "type": "integer"
                       },
+                      "Price": {
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
                       "QuestCompleted": {
+                        "maxLength": 512,
+                        "minLength": 1,
                         "type": "string"
                       },
                       "QuestID": {
+                        "maxLength": 512,
+                        "minLength": 1,
                         "type": "string"
                       },
                       "QuestState": {
@@ -390,8 +672,14 @@
                         ]
                       }
                     },
+                    "required": [
+                      "Item",
+                      "Currency",
+                      "Price"
+                    ],
                     "type": "object"
                   },
+                  "maxItems": 128,
                   "type": "array"
                 },
                 "Masterworkable": {
@@ -418,7 +706,7 @@
                     {
                       "maxLength": 1024,
                       "minLength": 2,
-                      "pattern": "^/",
+                      "pattern": "^/[^\\r\\n\\t]*$",
                       "type": "string"
                     }
                   ],
@@ -444,6 +732,46 @@
                     "description": "Per-player category visibility. Offers in a matching Category appear only when native power level, time, and completed-quest gates pass. Unlisted categories remain visible.",
                     "items": {
                       "additionalProperties": false,
+                      "anyOf": [
+                        {
+                          "required": [
+                            "MinPowerLevel"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "MaxPowerLevel"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "QuestCompleted"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "QuestID"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "TimeOfDay": {
+                              "enum": [
+                                "Day",
+                                "Night"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "TimeOfDay"
+                          ]
+                        }
+                      ],
+                      "dependencies": {
+                        "QuestState": [
+                          "QuestID"
+                        ]
+                      },
                       "properties": {
                         "Category": {
                           "maxLength": 128,
@@ -461,9 +789,13 @@
                           "type": "integer"
                         },
                         "QuestCompleted": {
+                          "maxLength": 512,
+                          "minLength": 1,
                           "type": "string"
                         },
                         "QuestID": {
+                          "maxLength": 512,
+                          "minLength": 1,
                           "type": "string"
                         },
                         "QuestState": {
@@ -493,12 +825,49 @@
                     "type": "boolean"
                   },
                   "Id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                     "type": "string"
                   },
                   "Items": {
                     "items": {
                       "additionalProperties": true,
+                      "dependencies": {
+                        "QuestState": [
+                          "QuestID"
+                        ]
+                      },
+                      "not": {
+                        "required": [
+                          "_RecipeSlot"
+                        ]
+                      },
                       "properties": {
+                        "Category": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "\\S",
+                          "type": "string"
+                        },
+                        "Count": {
+                          "default": 1,
+                          "maximum": 2147483647,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "Currency": {
+                          "maxLength": 1024,
+                          "minLength": 2,
+                          "pattern": "^/[^\\r\\n\\t]*$",
+                          "type": "string"
+                        },
+                        "Item": {
+                          "maxLength": 1024,
+                          "minLength": 2,
+                          "pattern": "^/[^\\r\\n\\t]*$",
+                          "type": "string"
+                        },
                         "MaxPowerLevel": {
                           "maximum": 100,
                           "minimum": 0,
@@ -515,10 +884,19 @@
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "Price": {
+                          "maximum": 2147483647,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
                         "QuestCompleted": {
+                          "maxLength": 512,
+                          "minLength": 1,
                           "type": "string"
                         },
                         "QuestID": {
+                          "maxLength": 512,
+                          "minLength": 1,
                           "type": "string"
                         },
                         "QuestState": {
@@ -532,8 +910,14 @@
                           ]
                         }
                       },
+                      "required": [
+                        "Item",
+                        "Currency",
+                        "Price"
+                      ],
                       "type": "object"
                     },
+                    "maxItems": 128,
                     "type": "array"
                   },
                   "Masterworkable": {
@@ -560,7 +944,7 @@
                       {
                         "maxLength": 1024,
                         "minLength": 2,
-                        "pattern": "^/",
+                        "pattern": "^/[^\\r\\n\\t]*$",
                         "type": "string"
                       }
                     ],

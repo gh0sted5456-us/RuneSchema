@@ -238,6 +238,35 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(nameplate.at("properties").at("States").at("patternProperties").at("^[^$]").at("properties").contains("While"));
     assert(nameplate.at("properties").contains("SkillXP"));
     assert(nameplate.at("properties").at("Events").at("items").at("properties").contains("Action"));
+    {
+        // Nameplates and players follow PlayerRules: state names, Icon or Native, activity paths, multipliers, appearance rows.
+        const auto& states=nameplate.at("properties").at("States");
+        assert(states.at("propertyNames").at("pattern")=="^[A-Za-z0-9_]{1,64}$");
+        assert(states.at("patternProperties").at("^[^$]").at("anyOf").size()==2);
+        assert(nameplate.at("properties").at("SkillXP").at("additionalProperties").at("not").at("const")=="Dead");
+        assert(playerProperties.at("HealthMultiplier").at("minimum")==0.1 && playerProperties.at("RunSpeedMultiplier").at("maximum")==10);
+        assert(playerProperties.at("Attributes").at("additionalProperties").at("properties").at("Set").at("maximum")==1000000);
+        const auto& row=playerProperties.at("Appearance").at("properties").at("HairPreset").at("anyOf").at(1);
+        assert(row.at("anyOf").size()==3 && !row.contains("required") && row.at("properties").contains("Name"));
+        assert(schemas.at("players").at("items").at("anyOf")[0].at("allOf").size()==5);
+        assert(playerProperties.at("VisualEffect").at("properties").at("Target").at("enum").size()==2);
+        // NPCs: LorePresentation, object Scale, Human-only HideWeapon, Prop-only HideMesh, concrete DialoguePose.
+        assert(npcProperties.at("LorePresentation").at("additionalProperties")==false);
+        assert(npcProperties.at("Scale").at("anyOf").size()==3);
+        assert(npcProperties.at("Id").at("maxLength")==128 && npcProperties.contains("Multiplayer"));
+        assert(npcProperties.at("DialoguePose").at("not").at("properties").at("Preset").at("const")=="Equipment");
+        assert(npcProperties.at("VisualEffect").at("anyOf")[0].contains("not"));
+        // Dialogue: references, ungated fallback choice, Quest/Event cannot open a store, full Niagara effect.
+        const auto& dialogue=schemas.at("dialogue").at("anyOf")[0].at("properties");
+        assert(dialogue.at("Id").at("maxLength")==257 && dialogue.at("Nodes").contains("propertyNames"));
+        const auto& node=dialogue.at("Nodes").at("additionalProperties");
+        assert(node.at("properties").at("Choices").contains("contains"));
+        assert(node.at("properties").at("Choices").at("items").at("properties").at("VisualEffect").at("properties").at("Effect")==npcProperties.at("VisualEffect").at("anyOf")[1]);
+        // Vendors: store offers and category rule gates.
+        const auto& offers=vendorProperties.at("Items");
+        assert(offers.at("maxItems")==128 && offers.at("items").at("required")==nlohmann::json::array({"Item","Currency","Price"}));
+        assert(vendorProperties.at("CategoryRules").at("items").at("anyOf").size()==5);
+    }
     assert(schemas.at("effects").at("x-runeschema-definition-id")=="ModName:Category/Id");
     assert(schemas.at("effects").at("x-runeschema-reference-forms").size()==2);
     {

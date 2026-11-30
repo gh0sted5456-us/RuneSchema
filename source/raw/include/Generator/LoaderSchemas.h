@@ -595,13 +595,62 @@ inline nlohmann::json LoaderSchemas() {
         json{{"required",{"LoreID","VendorID"}}},json{{"required",{"LoreEntry","DialogueID"}}},
         json{{"required",{"LoreEntry","VendorID"}}}}}}}});
     npc["allOf"].push_back({{"if",{{"required",{"Type"}},{"properties",{{"Type",{{"enum",{"Resource","Prop"}}}}}}}},
-        {"then",{{"required",{"Mesh"}},{"not",{{"anyOf",{json{{"required",{"VisualSource"}}},json{{"required",{"IdleAnimation"}}}}}}}}}});
+        {"then",{{"required",{"Mesh"}},{"properties",{{"Mesh",{{"type","string"},{"pattern","^/"}}}}},{"not",{{"anyOf",{json{{"required",{"VisualSource"}}},json{{"required",{"IdleAnimation"}}}}}}}}}});
+    // NpcCatalog::AddNpc / HumanNpc::Validate rules.
+    npc["properties"]["Id"]=localId;
+    npc["properties"]["Scale"]["anyOf"].push_back({{"type","object"},{"additionalProperties",false},{"required",{"X","Y","Z"}},
+        {"properties",{{"X",positiveNumber},{"Y",positiveNumber},{"Z",positiveNumber}}}});
+    npc["properties"]["Multiplayer"]={{"description","Ignored pre-0.7.9 flag; one definition serves standalone and multiplayer."}};
+    npc["properties"]["DialoguePose"]["not"]={{"required",{"Preset"}},{"properties",{{"Preset",{{"const","Equipment"}}}}}};
+    npc["properties"]["EquipmentWhen"]["items"]["properties"]["QuestCompleted"]=reference;
+    npc["properties"]["JournalEntries"]["items"]={{"type","string"},{"minLength",1},{"maxLength",1024},
+        {"anyOf",{json{{"pattern",R"(^/[^\r\n\t]*$)"}},json{{"maxLength",257},{"pattern",reference["pattern"]}}}}};
+    // Ghost Glow needs Overlay or BodyMaterial.
+    npc["properties"]["VisualEffect"]["anyOf"][0]["not"]={{"properties",{{"Overlay",{{"const",false}}},{"BodyMaterial",{{"const",false}}}}},{"required",{"Overlay"}}};
+    // LorePresentation (LoreBookPresentation::Parse): mesh/system object paths; Enabled needs a Prop lore book.
+    const json lorePath={{"type","string"},{"minLength",1},{"maxLength",1024},{"pattern",R"(^/(?!.*\.\.)[^\r\n\t\\:\x00]*\.[^\r\n\t\\:\x00]*$)"}};
+    npc["properties"]["LorePresentation"]={{"type","object"},{"additionalProperties",false},
+        {"properties",{{"Enabled",{{"type","boolean"}}},{"UnreadMesh",lorePath},{"ReadMesh",lorePath},{"GlowSystem",{{"anyOf",{json{{"const",""}},lorePath}}}}}},
+        {"description","Lore-book prop presentation: unread/read meshes and glow system. Enabled requires Type Prop with LoreID or LoreEntry."}};
+    npc["allOf"].push_back({{"if",{{"required",{"LorePresentation"}},{"properties",{{"LorePresentation",{{"required",{"Enabled"}},{"properties",{{"Enabled",{{"const",true}}}}}}}}}}},
+        {"then",{{"required",{"Type"}},{"properties",{{"Type",{{"const","Prop"}}}}},{"anyOf",{json{{"required",{"LoreID"}}},json{{"required",{"LoreEntry"}}}}}}}});
+    // HideWeapon is Human-only; HideMesh is Prop-only; Human NPCs cannot use MeshCollision Pawn.
+    npc["allOf"][0]["else"]["not"]["anyOf"].push_back({{"required",{"HideWeapon"}}});
+    npc["allOf"][0]["then"]["properties"]["MeshCollision"]={{"not",{{"const","Pawn"}}}};
+    npc["allOf"].push_back({{"if",{{"required",{"HideMesh"}}}},{"then",{{"required",{"Type"}},{"properties",{{"Type",{{"const","Prop"}}}}}}}});
     result["npc"]={{"anyOf",{many(npc),json{{"type","object"},{"required",{"Npcs"}},{"properties",{{"Npcs",many(npc)}}}}}}};
     json store={{"type","object"},{"additionalProperties",false},{"required",{"Id","Items"}},
         {"properties",json::object()}};
     for(const auto* field:{"Id","Items","MerchantName","VendorHeaderImage","Repairable","Masterworkable","DataTable","RowName","VendorProperties","CategoryRules"})
         store["properties"][field]=vendor["properties"][field];
     store["properties"]["Enabled"]={{"type","boolean"}};
+    // NpcCatalog::AddStore and VendorOffers: store Id, at most 128 offers, each with Item, Currency and Price.
+    store["properties"]["Id"]=localId;
+    {
+        const json questGate={{"type","string"},{"minLength",1},{"maxLength",512}};
+        auto& items=store["properties"]["Items"];
+        items["maxItems"]=128;
+        auto& offer=items["items"];
+        offer["required"]={"Item","Currency","Price"};
+        offer["not"]={{"required",{"_RecipeSlot"}}};
+        offer["dependencies"]["QuestState"]={"QuestID"};
+        const json offerAsset={{"type","string"},{"minLength",2},{"maxLength",1024},{"pattern",R"(^/[^\r\n\t]*$)"}};
+        offer["properties"]["Item"]=offerAsset;
+        offer["properties"]["Currency"]=offerAsset;
+        offer["properties"]["Price"]={{"type","integer"},{"minimum",0},{"maximum",2147483647}};
+        offer["properties"]["Count"]={{"type","integer"},{"minimum",1},{"maximum",2147483647},{"default",1}};
+        offer["properties"]["Category"]={{"type","string"},{"minLength",1},{"maxLength",128},{"pattern",R"(\S)"}};
+        offer["properties"]["QuestCompleted"]=questGate;
+        offer["properties"]["QuestID"]=questGate;
+        auto& rule=store["properties"]["CategoryRules"]["items"];
+        rule["properties"]["QuestCompleted"]=questGate;
+        rule["properties"]["QuestID"]=questGate;
+        rule["dependencies"]["QuestState"]={"QuestID"};
+        // A rule needs a power, time (not Any) or completed-quest gate.
+        rule["anyOf"]=json::array({json{{"required",{"MinPowerLevel"}}},json{{"required",{"MaxPowerLevel"}}},json{{"required",{"QuestCompleted"}}},
+            json{{"required",{"QuestID"}}},json{{"required",{"TimeOfDay"}},{"properties",{{"TimeOfDay",{{"enum",{"Day","Night"}}}}}}}});
+        store["properties"]["VendorHeaderImage"]["anyOf"][1]["pattern"]=R"(^/[^\r\n\t]*$)";
+    }
     result["vendors"]={{"anyOf",json::array({many(store),
         json{{"type","object"},{"required",{"Vendors"}},{"additionalProperties",false},{"properties",{{"Vendors",many(store)}}}}})}};
     {
@@ -644,7 +693,7 @@ inline nlohmann::json LoaderSchemas() {
             {"definitions",{{"tables",rawTables},{"table",rawTable},{"row",rawRow}}}};
     }
     json choice={{"type","object"},{"additionalProperties",false},{"required",{"Id","Text"}},
-        {"properties",{{"Id",text},{"Text",{{"type","string"},{"minLength",1},{"maxLength",512}}},{"Next",text},{"End",{{"const",true}}},{"Complete",{{"const",true}}}}},
+        {"properties",{{"Id",localId},{"Text",{{"type","string"},{"minLength",1},{"maxLength",512}}},{"Next",localId},{"End",{{"const",true}}},{"Complete",{{"const",true}}}}},
         {"dependencies",{{"Complete",{"Next"}}}},
         {"oneOf",{json{{"required",{"Next"}}},json{{"required",{"End"}}}}}};
     choice["properties"]["Quest"]={{"type","object"},{"additionalProperties",false},{"required",{"Id","Action"}},
@@ -665,25 +714,26 @@ inline nlohmann::json LoaderSchemas() {
     combined["then"]["anyOf"].push_back(paired("Accept","Start"));
     combined["then"]["anyOf"].push_back(paired("Abandon","Cancel"));
     choice["allOf"].push_back(std::move(combined));
-    choice["properties"]["VendorID"]=text;
-    choice["properties"]["NpcGoAway"]={{"type","string"},{"minLength",1},{"maxLength",257},
+    choice["properties"]["VendorID"]=reference;
+    choice["properties"]["Quest"]["properties"]["Id"]=reference;
+    choice["properties"]["Quest"]["properties"]["EntryID"]=localId;
+    choice["properties"]["Event"]["properties"]["Id"]=reference;
+    // Quest and Event choices need Next or End, so they cannot open a store.
+    choice["allOf"].push_back({{"not",{{"required",{"Quest","VendorID"}}}}});
+    choice["allOf"].push_back({{"not",{{"required",{"Event","VendorID"}}}}});
+    choice["properties"]["NpcGoAway"]={{"type","string"},{"minLength",1},{"maxLength",257},{"pattern",reference["pattern"]},
         {"description","Retire this mod NPC for the current server session after the choice executes. Use its Id or ModId:Id."}};
-    const json dialogueNiagara={{"type","object"},{"additionalProperties",false},{"required",{"Type","System"}},
-        {"properties",{{"Type",{{"const","Niagara"}}},{"System",{{"type","string"},{"pattern","^/.+\\..+$"}}},
-            {"LocationOffset",{{"type","object"},{"additionalProperties",false},{"required",{"X","Y","Z"}},
-                {"properties",{{"X",{{"type","number"}}},{"Y",{{"type","number"}}},{"Z",{{"type","number"}}}}}}},
-            {"Parameters",{{"type","object"},{"maxProperties",32}}}}}};
     choice["properties"]["VisualEffect"]={{"type","object"},{"additionalProperties",false},{"required",{"Action"}},
-        {"properties",{{"Action",{{"enum",{"Activate","Deactivate"}}}},{"Effect",dialogueNiagara}}},
+        {"properties",{{"Action",{{"enum",{"Activate","Deactivate"}}}},{"Effect",npcNiagara}}},
         {"allOf",json::array({
             json{{"if",{{"properties",{{"Action",{{"const","Activate"}}}}}}},{"then",{{"required",{"Effect"}}}}},
             json{{"if",{{"properties",{{"Action",{{"const","Deactivate"}}}}}}},{"then",{{"not",{{"required",{"Effect"}}}}}}}
         })},
         {"description","Server-authoritative Niagara side effect. Activate attaches the effect after the choice action succeeds; Deactivate removes the prior dialogue effect. The revision is presented locally by every client."}};
     choice["properties"]["WhenQuest"]={{"type","object"},{"additionalProperties",false},{"required",{"Id","States"}},
-        {"properties",{{"Id",{{"type","string"},{"minLength",1},{"maxLength",257}}},
+        {"properties",{{"Id",reference},
             {"States",{{"type","array"},{"minItems",1},{"maxItems",3},{"uniqueItems",true},{"items",{{"enum",{"NotStarted","Active","Completed"}}}}}},
-            {"Stage",{{"type","string"},{"minLength",1},{"maxLength",128}}},{"ObjectivesComplete",{{"type","boolean"}}},{"RepeatReady",{{"type","boolean"}}}}}};
+            {"Stage",localId},{"ObjectivesComplete",{{"type","boolean"}}},{"RepeatReady",{{"type","boolean"}}}}}};
     choice["properties"]["WhenTimeOfDay"]={{"enum",{"Day","Night"}},{"description","Hide this branch unless the game's native time state matches."}};
     choice["properties"]["RequirementUnlock"]={{"type","object"},{"additionalProperties",false},{"minProperties",1},
         {"properties",{{"Quest",choice["properties"]["WhenQuest"]},{"TimeOfDay",choice["properties"]["WhenTimeOfDay"]}}},
@@ -910,14 +960,16 @@ inline nlohmann::json LoaderSchemas() {
     }
     json dialogueNode={{"type","object"},{"additionalProperties",false},{"required",{"Text","Choices"}},
         {"properties",{{"Text",{{"type","string"},{"minLength",1},{"maxLength",4096}}},{"Choices",{{"type","array"},{"minItems",1},{"maxItems",4},{"items",choice}}}}}};
-    dialogueNode["properties"]["Pose"]=npc["properties"]["Pose"];
-    dialogueNode["properties"]["Emote"]=npc["properties"]["Pose"];
+    dialogueNode["properties"]["Pose"]=concretePose;
+    dialogueNode["properties"]["Emote"]=oncePose;
     dialogueNode["properties"]["Emote"]["description"]="Human NPC animation played once when this node is entered. Asset cues must use Playback Once.";
+    // Every node keeps at least one ungated choice.
+    dialogueNode["properties"]["Choices"]["contains"]={{"not",{{"anyOf",{json{{"required",{"WhenQuest"}}},json{{"required",{"WhenTimeOfDay"}}},json{{"required",{"RequirementUnlock"}}}}}}}};
     result["dialogue"]=many({{"type","object"},{"additionalProperties",false},{"required",{"Id","Entry","Nodes"}},
-        {"properties",{{"Id",text},{"Entry",text},{"CompletedEntry",text},
+        {"properties",{{"Id",reference},{"Entry",localId},{"CompletedEntry",localId},
             {"Completion",{{"type","object"},{"additionalProperties",false},{"required",{"Flag","Item","Count"}},
-                {"properties",{{"Flag",text},{"Item",{{"type","string"},{"pattern","^/"},{"maxLength",1024}}},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}}}}}},
-            {"Nodes",{{"type","object"},{"minProperties",1},{"maxProperties",128},{"additionalProperties",dialogueNode}}}}},
+                {"properties",{{"Flag",reference},{"Item",{{"type","string"},{"pattern",R"(^/[^\r\n\t]*$)"},{"maxLength",1024}}},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}}}}}},
+            {"Nodes",{{"type","object"},{"minProperties",1},{"maxProperties",128},{"propertyNames",{{"pattern",R"(^[^:\r\n\t ]{1,128}$)"}}},{"additionalProperties",dialogueNode}}}}},
         {"dependencies",{{"CompletedEntry",{"Completion"}}}}});
     // Enums: names are appended to an existing enum, without the "Enum::" prefix; ESkill belongs to the skills loader.
     result["enums"]=map({{"type","array"},{"items",{{"type","string"},{"pattern","^[^:]*$"}}}});
@@ -997,16 +1049,23 @@ inline nlohmann::json LoaderSchemas() {
     event["properties"]["Parameters"]={{"type","array"},{"maxItems",8},{"items",condition}};
     event["properties"]["Action"]={{"enum",{"Pulse","Activate","Deactivate"}}};
     const json events={{"type","array"},{"minItems",1},{"maxItems",64},{"items",event}};
-    const json nameplateState={{"type","object"},{"additionalProperties",false},{"minProperties",1},{"properties",{
-            {"Icon",text},{"Scale",{{"type","number"},{"minimum",0.1},{"maximum",4}}},
+    // Reflected native patches (ValidateReflectedPatch): property names of 1..128 characters.
+    const json nativePatch={{"type","object"},{"maxProperties",64},{"propertyNames",{{"minLength",1},{"maxLength",128}}},{"additionalProperties",true}};
+    // PlayerActivityEvents::ActivityObjectPath: [A-Za-z0-9_/.] only, a leading '/', a dot, 512 at most.
+    const json activityObjectPath={{"type","string"},{"maxLength",512},{"pattern","^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$"}};
+    const json activityState={{"type","string"},{"pattern","^[A-Za-z0-9_]{1,64}$"}};
+    const json nameplateState={{"type","object"},{"additionalProperties",false},
+        {"anyOf",{json{{"required",{"Icon"}}},json{{"required",{"Native"}}}}},{"properties",{
+            {"Icon",{{"type","string"},{"minLength",1}}},{"Scale",{{"type","number"},{"minimum",0.1},{"maximum",4}}},
             {"InactivitySeconds",{{"type","number"},{"minimum",0},{"maximum",3600}}},
             {"Priority",{{"type","integer"},{"minimum",-10000},{"maximum",10000}}},
             {"While",{{"type","object"},{"additionalProperties",false},{"required",{"GameplayEffect"}},
-                {"properties",{{"GameplayEffect",{{"type","string"},{"maxLength",512},{"pattern","^/[^:]+[.][^:]+$"}}}}}}},
+                {"properties",{{"GameplayEffect",activityObjectPath}}}}},
             {"Native",{{"type","object"},{"additionalProperties",false},{"properties",{
-                {"Component",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}},
-                {"Widget",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}},
-                {"Text",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}}}}}}}}};
+                {"Component",nativePatch},{"Widget",nativePatch},{"Text",nativePatch}}}}}}}};
+    json nameplateStates=map(nameplateState);
+    nameplateStates["propertyNames"]=activityState;
+    json skillXPState=activityState;skillXPState["not"]={{"const","Dead"}};
     const json yesNo={{"anyOf",{json{{"type","boolean"}},json{{"enum",{"Yes","No","yes","no"}}}}}};
     const json nameplate={{"type","object"},{"additionalProperties",false},{"properties",{
         {"Definition",{{"type","string"},{"minLength",1},{"maxLength",192},{"description","Reusable /nameplates Id. Local Id or Mod:Id; inline fields override the resolved definition."}}},
@@ -1019,12 +1078,11 @@ inline nlohmann::json LoaderSchemas() {
         {"AlwaysFaceCamera",{{"type","boolean"},{"description","Keep the native world-space nameplate facing the local camera."}}},
         {"OnlyShowNearby",{{"type","boolean"},{"description","Use the game's native distance visibility check with Distance as its range."}}},
         {"ShowSelf",{{"type","boolean"}}},{"Client",yesNo},{"Server",yesNo},
-        {"States",map(nameplateState)},{"Events",events},
-        {"SkillXP",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"additionalProperties",text}}},
+        {"States",nameplateStates},{"Events",events},
+        {"SkillXP",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",activityObjectPath},{"additionalProperties",skillXPState},
+            {"description","Gameplay effect path to a configured state name (not Dead)."}}},
         {"Native",{{"type","object"},{"additionalProperties",false},{"properties",{
-            {"Component",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}},
-            {"Widget",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}},
-            {"Text",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}}}}}}}}};
+            {"Component",nativePatch},{"Widget",nativePatch},{"Text",nativePatch}}}}}}}};
     json archetype=object;
     archetype["required"]={"Name","Icon"};
     archetype["additionalProperties"]=false;
@@ -1076,6 +1134,49 @@ inline nlohmann::json LoaderSchemas() {
         {"Components",{{"type","object"},{"maxProperties",128},{"additionalProperties",{{"type","object"},{"maxProperties",128},{"additionalProperties",true}}}}}}}};
     player["properties"]["VisualEffect"]=visualEffect({"Load","Respawn"});
     player["properties"]["Archetype"]=archetype;
+    {
+        // ParsePlayerRulesDocument: core multipliers start at 0.1 (walk/run stop at 10).
+        for(const auto* field:{"HealthMultiplier","DefenseMultiplier","DamageMultiplier","StaminaMultiplier","CarryWeightMultiplier"})
+            player["properties"][field]={{"type","number"},{"minimum",0.1},{"maximum",100}};
+        for(const auto* field:{"WalkSpeedMultiplier","RunSpeedMultiplier"})
+            player["properties"][field]={{"type","number"},{"minimum",0.1},{"maximum",10}};
+        const json attributeValue={{"type","number"},{"minimum",-1000000},{"maximum",1000000}};
+        player["properties"]["Attributes"]["additionalProperties"]["properties"]["Set"]=attributeValue;
+        player["properties"]["Attributes"]["additionalProperties"]["properties"]["Add"]=attributeValue;
+        for(const auto* field:{"Attributes","AttributeMultipliers"})player["properties"][field]["propertyNames"]={{"minLength",1}};
+        // Appearance rows: a non-empty string, or an object naming the row as Name, Row or RowName.
+        for(auto& [field,selection]:player["properties"]["Appearance"]["properties"].items()) {
+            (void)field;
+            selection["anyOf"][0]={{"type","string"},{"minLength",1}};
+            auto& row=selection["anyOf"][1];
+            row.erase("required");
+            for(const auto* key:{"Name","Row","RowName","DataTable"})row["properties"][key]={{"type","string"},{"minLength",1}};
+            row["anyOf"]=json::array({json{{"required",{"Name"}}},json{{"required",{"Row"}}},json{{"required",{"RowName"}}}});
+        }
+        // Multipliers and absolute values for the same stat are exclusive.
+        player["allOf"]=json::array({json{{"not",{{"required",{"HealthMultiplier","MaxHealth"}}}}},json{{"not",{{"required",{"HealthMultiplier","BaseHealth"}}}}},
+            json{{"not",{{"required",{"StaminaMultiplier","MaxStamina"}}}}},json{{"not",{{"required",{"CarryWeightMultiplier","MaxCarryWeight"}}}}}});
+        // An archetype always draws an icon nameplate.
+        player["allOf"].push_back({{"if",{{"required",{"Archetype","Nameplate"}}}},{"then",{{"properties",{{"Nameplate",{{"properties",{{"Mode",{{"const","Icon"}}}}}}}}}}}});
+        // VisualEffect: Ghost or Niagara (or a Niagara Definition id); a Niagara Target must be EntirePerson or PlayerMesh.
+        auto& visual=player["properties"]["VisualEffect"];
+        visual["properties"]["Type"]={{"enum",{"Ghost","Niagara"}}};
+        visual["properties"]["Definition"]={{"type","string"},{"minLength",1}};
+        visual["properties"]["Target"]={{"enum",{"EntirePerson","PlayerMesh"}}};
+        visual["anyOf"]=json::array({json{{"required",{"Type"}}},json{{"required",{"Definition"}}}});
+        // PlayerArchetype: icon object path without "..", whitespace, control characters or backslashes; plain-text name.
+        player["properties"]["Archetype"]["properties"]["Icon"]={{"type","string"},{"maxLength",2048},{"pattern",R"(^/(?!.*\.\.)[^\x00-\x20\x7f\\]*\.[^\x00-\x20\x7f\\]*$)"}};
+        player["properties"]["Archetype"]["properties"]["Name"]["pattern"]=R"(^[^\x00-\x1f\x7f]+$)";
+        // Native components and reflected patch names are 1..128 characters.
+        auto& native=player["properties"]["Native"]["properties"];
+        native["Pawn"]["propertyNames"]={{"minLength",1},{"maxLength",128}};
+        native["Components"]["propertyNames"]={{"minLength",1},{"maxLength",128}};
+        native["Components"]["additionalProperties"]["propertyNames"]={{"minLength",1},{"maxLength",128}};
+        // "*" is every player; "*N" (1..9999) the Nth; other names cannot start with "*".
+        const json playerName={{"type","string"},{"anyOf",{json{{"pattern","^[^*]"}},json{{"const",""}},json{{"const","*"}},json{{"pattern","^\\*0*[1-9][0-9]{0,3}$"}}}}};
+        player["properties"]["PlayerName"]=playerName;
+        player["properties"]["PlayerNames"]={{"type","array"},{"items",playerName}};
+    }
     result["players"]={{"type","array"},{"items",{{"anyOf",{player,patch}}}}};
     const json assetReferenceObject={{"type","object"},{"additionalProperties",false},
         {"properties",{{"ObjectPath",text},{"AssetPathName",text},{"ObjectName",text},{"SubPathString",text}}}};

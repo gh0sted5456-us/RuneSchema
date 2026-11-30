@@ -761,6 +761,12 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME ammo-family-rules COMMAND ammo-family-rules
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsEquipmentLoader.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/EquipmentAmmoFamilies.cpp")
+    # Like event-contract-integration, these tests compile LoaderSchemas.h and need /bigobj.
+    if(MSVC)
+        foreach(schemaTest loader-schemas starter-preflight ammo-family-rules)
+            target_compile_options(${schemaTest} PRIVATE /bigobj)
+        endforeach()
+    endif()
     add_executable(equipment-storefront-lane ../tests/equipment-storefront-lane.cpp)
     add_test(NAME equipment-storefront-lane COMMAND equipment-storefront-lane
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsEquipmentLoader.cpp"

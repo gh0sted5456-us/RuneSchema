@@ -39,6 +39,11 @@
                       "required": [
                         "Ghost"
                       ]
+                    },
+                    {
+                      "required": [
+                        "HideWeapon"
+                      ]
                     }
                   ]
                 }
@@ -72,6 +77,13 @@
                       ]
                     }
                   ]
+                },
+                "properties": {
+                  "MeshCollision": {
+                    "not": {
+                      "const": "Pawn"
+                    }
+                  }
                 },
                 "required": [
                   "Appearance"
@@ -151,8 +163,72 @@
                     }
                   ]
                 },
+                "properties": {
+                  "Mesh": {
+                    "pattern": "^/",
+                    "type": "string"
+                  }
+                },
                 "required": [
                   "Mesh"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "LorePresentation": {
+                    "properties": {
+                      "Enabled": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "Enabled"
+                    ]
+                  }
+                },
+                "required": [
+                  "LorePresentation"
+                ]
+              },
+              "then": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "LoreID"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "LoreEntry"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "Type": {
+                    "const": "Prop"
+                  }
+                },
+                "required": [
+                  "Type"
+                ]
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "HideMesh"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "Type": {
+                    "const": "Prop"
+                  }
+                },
+                "required": [
+                  "Type"
                 ]
               }
             }
@@ -258,6 +334,16 @@
               "if": {
                 "required": [
                   "Time"
+                ]
+              },
+              "not": {
+                "properties": {
+                  "Preset": {
+                    "const": "Equipment"
+                  }
+                },
+                "required": [
+                  "Preset"
                 ]
               },
               "oneOf": [
@@ -657,6 +743,9 @@
                     "const": "WorldEverCompleted"
                   },
                   "QuestCompleted": {
+                    "maxLength": 257,
+                    "minLength": 1,
+                    "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                     "type": "string"
                   }
                 },
@@ -736,6 +825,9 @@
               "type": "boolean"
             },
             "Id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[^:\\r\\n\\t ]{1,128}$",
               "type": "string"
             },
             "IdleAnimation": {
@@ -744,6 +836,15 @@
             "JournalEntries": {
               "description": "Unlock these registered journal/lore entries when this NPC is interacted with. Use local entry IDs, Mod:Id, or full cooked asset paths. Works alongside dialogue and shops; native player unlock confirmation is required.",
               "items": {
+                "anyOf": [
+                  {
+                    "pattern": "^/[^\\r\\n\\t]*$"
+                  },
+                  {
+                    "maxLength": 257,
+                    "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$"
+                  }
+                ],
                 "maxLength": 1024,
                 "minLength": 1,
                 "type": "string"
@@ -824,6 +925,41 @@
               "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
               "type": "string"
             },
+            "LorePresentation": {
+              "additionalProperties": false,
+              "description": "Lore-book prop presentation: unread/read meshes and glow system. Enabled requires Type Prop with LoreID or LoreEntry.",
+              "properties": {
+                "Enabled": {
+                  "type": "boolean"
+                },
+                "GlowSystem": {
+                  "anyOf": [
+                    {
+                      "const": ""
+                    },
+                    {
+                      "maxLength": 1024,
+                      "minLength": 1,
+                      "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "ReadMesh": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                  "type": "string"
+                },
+                "UnreadMesh": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
             "Map": {
               "additionalProperties": false,
               "properties": {
@@ -874,6 +1010,9 @@
                 "Pawn",
                 "None"
               ]
+            },
+            "Multiplayer": {
+              "description": "Ignored pre-0.7.9 flag; one definition serves standalone and multiplayer."
             },
             "NoInteract": {
               "default": false,
@@ -1105,6 +1244,32 @@
                   "maxItems": 3,
                   "minItems": 3,
                   "type": "array"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "X": {
+                      "maximum": 100,
+                      "minimum": 0.01,
+                      "type": "number"
+                    },
+                    "Y": {
+                      "maximum": 100,
+                      "minimum": 0.01,
+                      "type": "number"
+                    },
+                    "Z": {
+                      "maximum": 100,
+                      "minimum": 0.01,
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "X",
+                    "Y",
+                    "Z"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -1140,6 +1305,19 @@
                 {
                   "additionalProperties": false,
                   "description": "All NPC visual types. Applies to meshes, including human equipment/weapons, not nameplate widgets. Enable Overlay or BodyMaterial.",
+                  "not": {
+                    "properties": {
+                      "BodyMaterial": {
+                        "const": false
+                      },
+                      "Overlay": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "Overlay"
+                    ]
+                  },
                   "properties": {
                     "BodyMaterial": {
                       "default": false,
@@ -1394,6 +1572,11 @@
                         "required": [
                           "Ghost"
                         ]
+                      },
+                      {
+                        "required": [
+                          "HideWeapon"
+                        ]
                       }
                     ]
                   }
@@ -1427,6 +1610,13 @@
                         ]
                       }
                     ]
+                  },
+                  "properties": {
+                    "MeshCollision": {
+                      "not": {
+                        "const": "Pawn"
+                      }
+                    }
                   },
                   "required": [
                     "Appearance"
@@ -1506,8 +1696,72 @@
                       }
                     ]
                   },
+                  "properties": {
+                    "Mesh": {
+                      "pattern": "^/",
+                      "type": "string"
+                    }
+                  },
                   "required": [
                     "Mesh"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "LorePresentation": {
+                      "properties": {
+                        "Enabled": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "Enabled"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "LorePresentation"
+                  ]
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "LoreID"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "LoreEntry"
+                      ]
+                    }
+                  ],
+                  "properties": {
+                    "Type": {
+                      "const": "Prop"
+                    }
+                  },
+                  "required": [
+                    "Type"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "HideMesh"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "Type": {
+                      "const": "Prop"
+                    }
+                  },
+                  "required": [
+                    "Type"
                   ]
                 }
               }
@@ -1613,6 +1867,16 @@
                 "if": {
                   "required": [
                     "Time"
+                  ]
+                },
+                "not": {
+                  "properties": {
+                    "Preset": {
+                      "const": "Equipment"
+                    }
+                  },
+                  "required": [
+                    "Preset"
                   ]
                 },
                 "oneOf": [
@@ -2012,6 +2276,9 @@
                       "const": "WorldEverCompleted"
                     },
                     "QuestCompleted": {
+                      "maxLength": 257,
+                      "minLength": 1,
+                      "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                       "type": "string"
                     }
                   },
@@ -2091,6 +2358,9 @@
                 "type": "boolean"
               },
               "Id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                 "type": "string"
               },
               "IdleAnimation": {
@@ -2099,6 +2369,15 @@
               "JournalEntries": {
                 "description": "Unlock these registered journal/lore entries when this NPC is interacted with. Use local entry IDs, Mod:Id, or full cooked asset paths. Works alongside dialogue and shops; native player unlock confirmation is required.",
                 "items": {
+                  "anyOf": [
+                    {
+                      "pattern": "^/[^\\r\\n\\t]*$"
+                    },
+                    {
+                      "maxLength": 257,
+                      "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$"
+                    }
+                  ],
                   "maxLength": 1024,
                   "minLength": 1,
                   "type": "string"
@@ -2179,6 +2458,41 @@
                 "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                 "type": "string"
               },
+              "LorePresentation": {
+                "additionalProperties": false,
+                "description": "Lore-book prop presentation: unread/read meshes and glow system. Enabled requires Type Prop with LoreID or LoreEntry.",
+                "properties": {
+                  "Enabled": {
+                    "type": "boolean"
+                  },
+                  "GlowSystem": {
+                    "anyOf": [
+                      {
+                        "const": ""
+                      },
+                      {
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "ReadMesh": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                    "type": "string"
+                  },
+                  "UnreadMesh": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
               "Map": {
                 "additionalProperties": false,
                 "properties": {
@@ -2229,6 +2543,9 @@
                   "Pawn",
                   "None"
                 ]
+              },
+              "Multiplayer": {
+                "description": "Ignored pre-0.7.9 flag; one definition serves standalone and multiplayer."
               },
               "NoInteract": {
                 "default": false,
@@ -2460,6 +2777,32 @@
                     "maxItems": 3,
                     "minItems": 3,
                     "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "X": {
+                        "maximum": 100,
+                        "minimum": 0.01,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 100,
+                        "minimum": 0.01,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 100,
+                        "minimum": 0.01,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "X",
+                      "Y",
+                      "Z"
+                    ],
+                    "type": "object"
                   }
                 ]
               },
@@ -2495,6 +2838,19 @@
                   {
                     "additionalProperties": false,
                     "description": "All NPC visual types. Applies to meshes, including human equipment/weapons, not nameplate widgets. Enable Overlay or BodyMaterial.",
+                    "not": {
+                      "properties": {
+                        "BodyMaterial": {
+                          "const": false
+                        },
+                        "Overlay": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "Overlay"
+                      ]
+                    },
                     "properties": {
                       "BodyMaterial": {
                         "default": false,
@@ -2756,6 +3112,11 @@
                           "required": [
                             "Ghost"
                           ]
+                        },
+                        {
+                          "required": [
+                            "HideWeapon"
+                          ]
                         }
                       ]
                     }
@@ -2789,6 +3150,13 @@
                           ]
                         }
                       ]
+                    },
+                    "properties": {
+                      "MeshCollision": {
+                        "not": {
+                          "const": "Pawn"
+                        }
+                      }
                     },
                     "required": [
                       "Appearance"
@@ -2868,8 +3236,72 @@
                         }
                       ]
                     },
+                    "properties": {
+                      "Mesh": {
+                        "pattern": "^/",
+                        "type": "string"
+                      }
+                    },
                     "required": [
                       "Mesh"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "LorePresentation": {
+                        "properties": {
+                          "Enabled": {
+                            "const": true
+                          }
+                        },
+                        "required": [
+                          "Enabled"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "LorePresentation"
+                    ]
+                  },
+                  "then": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "LoreID"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "LoreEntry"
+                        ]
+                      }
+                    ],
+                    "properties": {
+                      "Type": {
+                        "const": "Prop"
+                      }
+                    },
+                    "required": [
+                      "Type"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "HideMesh"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "Type": {
+                        "const": "Prop"
+                      }
+                    },
+                    "required": [
+                      "Type"
                     ]
                   }
                 }
@@ -2975,6 +3407,16 @@
                   "if": {
                     "required": [
                       "Time"
+                    ]
+                  },
+                  "not": {
+                    "properties": {
+                      "Preset": {
+                        "const": "Equipment"
+                      }
+                    },
+                    "required": [
+                      "Preset"
                     ]
                   },
                   "oneOf": [
@@ -3374,6 +3816,9 @@
                         "const": "WorldEverCompleted"
                       },
                       "QuestCompleted": {
+                        "maxLength": 257,
+                        "minLength": 1,
+                        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                         "type": "string"
                       }
                     },
@@ -3453,6 +3898,9 @@
                   "type": "boolean"
                 },
                 "Id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                   "type": "string"
                 },
                 "IdleAnimation": {
@@ -3461,6 +3909,15 @@
                 "JournalEntries": {
                   "description": "Unlock these registered journal/lore entries when this NPC is interacted with. Use local entry IDs, Mod:Id, or full cooked asset paths. Works alongside dialogue and shops; native player unlock confirmation is required.",
                   "items": {
+                    "anyOf": [
+                      {
+                        "pattern": "^/[^\\r\\n\\t]*$"
+                      },
+                      {
+                        "maxLength": 257,
+                        "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$"
+                      }
+                    ],
                     "maxLength": 1024,
                     "minLength": 1,
                     "type": "string"
@@ -3541,6 +3998,41 @@
                   "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                   "type": "string"
                 },
+                "LorePresentation": {
+                  "additionalProperties": false,
+                  "description": "Lore-book prop presentation: unread/read meshes and glow system. Enabled requires Type Prop with LoreID or LoreEntry.",
+                  "properties": {
+                    "Enabled": {
+                      "type": "boolean"
+                    },
+                    "GlowSystem": {
+                      "anyOf": [
+                        {
+                          "const": ""
+                        },
+                        {
+                          "maxLength": 1024,
+                          "minLength": 1,
+                          "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "ReadMesh": {
+                      "maxLength": 1024,
+                      "minLength": 1,
+                      "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                      "type": "string"
+                    },
+                    "UnreadMesh": {
+                      "maxLength": 1024,
+                      "minLength": 1,
+                      "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
                 "Map": {
                   "additionalProperties": false,
                   "properties": {
@@ -3591,6 +4083,9 @@
                     "Pawn",
                     "None"
                   ]
+                },
+                "Multiplayer": {
+                  "description": "Ignored pre-0.7.9 flag; one definition serves standalone and multiplayer."
                 },
                 "NoInteract": {
                   "default": false,
@@ -3822,6 +4317,32 @@
                       "maxItems": 3,
                       "minItems": 3,
                       "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "X": {
+                          "maximum": 100,
+                          "minimum": 0.01,
+                          "type": "number"
+                        },
+                        "Y": {
+                          "maximum": 100,
+                          "minimum": 0.01,
+                          "type": "number"
+                        },
+                        "Z": {
+                          "maximum": 100,
+                          "minimum": 0.01,
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "X",
+                        "Y",
+                        "Z"
+                      ],
+                      "type": "object"
                     }
                   ]
                 },
@@ -3857,6 +4378,19 @@
                     {
                       "additionalProperties": false,
                       "description": "All NPC visual types. Applies to meshes, including human equipment/weapons, not nameplate widgets. Enable Overlay or BodyMaterial.",
+                      "not": {
+                        "properties": {
+                          "BodyMaterial": {
+                            "const": false
+                          },
+                          "Overlay": {
+                            "const": false
+                          }
+                        },
+                        "required": [
+                          "Overlay"
+                        ]
+                      },
                       "properties": {
                         "BodyMaterial": {
                           "default": false,
@@ -4111,6 +4645,11 @@
                             "required": [
                               "Ghost"
                             ]
+                          },
+                          {
+                            "required": [
+                              "HideWeapon"
+                            ]
                           }
                         ]
                       }
@@ -4144,6 +4683,13 @@
                             ]
                           }
                         ]
+                      },
+                      "properties": {
+                        "MeshCollision": {
+                          "not": {
+                            "const": "Pawn"
+                          }
+                        }
                       },
                       "required": [
                         "Appearance"
@@ -4223,8 +4769,72 @@
                           }
                         ]
                       },
+                      "properties": {
+                        "Mesh": {
+                          "pattern": "^/",
+                          "type": "string"
+                        }
+                      },
                       "required": [
                         "Mesh"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "LorePresentation": {
+                          "properties": {
+                            "Enabled": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "Enabled"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "LorePresentation"
+                      ]
+                    },
+                    "then": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "LoreID"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "LoreEntry"
+                          ]
+                        }
+                      ],
+                      "properties": {
+                        "Type": {
+                          "const": "Prop"
+                        }
+                      },
+                      "required": [
+                        "Type"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "required": [
+                        "HideMesh"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "Type": {
+                          "const": "Prop"
+                        }
+                      },
+                      "required": [
+                        "Type"
                       ]
                     }
                   }
@@ -4330,6 +4940,16 @@
                     "if": {
                       "required": [
                         "Time"
+                      ]
+                    },
+                    "not": {
+                      "properties": {
+                        "Preset": {
+                          "const": "Equipment"
+                        }
+                      },
+                      "required": [
+                        "Preset"
                       ]
                     },
                     "oneOf": [
@@ -4729,6 +5349,9 @@
                           "const": "WorldEverCompleted"
                         },
                         "QuestCompleted": {
+                          "maxLength": 257,
+                          "minLength": 1,
+                          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$",
                           "type": "string"
                         }
                       },
@@ -4808,6 +5431,9 @@
                     "type": "boolean"
                   },
                   "Id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^:\\r\\n\\t ]{1,128}$",
                     "type": "string"
                   },
                   "IdleAnimation": {
@@ -4816,6 +5442,15 @@
                   "JournalEntries": {
                     "description": "Unlock these registered journal/lore entries when this NPC is interacted with. Use local entry IDs, Mod:Id, or full cooked asset paths. Works alongside dialogue and shops; native player unlock confirmation is required.",
                     "items": {
+                      "anyOf": [
+                        {
+                          "pattern": "^/[^\\r\\n\\t]*$"
+                        },
+                        {
+                          "maxLength": 257,
+                          "pattern": "^(?:[^:\\r\\n\\t]{1,128}:)?[^:\\r\\n\\t ]{1,128}$"
+                        }
+                      ],
                       "maxLength": 1024,
                       "minLength": 1,
                       "type": "string"
@@ -4896,6 +5531,41 @@
                     "pattern": "^([^:\\r\\n\\t]+:)?[^:\\s]+$",
                     "type": "string"
                   },
+                  "LorePresentation": {
+                    "additionalProperties": false,
+                    "description": "Lore-book prop presentation: unread/read meshes and glow system. Enabled requires Type Prop with LoreID or LoreEntry.",
+                    "properties": {
+                      "Enabled": {
+                        "type": "boolean"
+                      },
+                      "GlowSystem": {
+                        "anyOf": [
+                          {
+                            "const": ""
+                          },
+                          {
+                            "maxLength": 1024,
+                            "minLength": 1,
+                            "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "ReadMesh": {
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                        "type": "string"
+                      },
+                      "UnreadMesh": {
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "pattern": "^/(?!.*\\.\\.)[^\\r\\n\\t\\\\:\\x00]*\\.[^\\r\\n\\t\\\\:\\x00]*$",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "Map": {
                     "additionalProperties": false,
                     "properties": {
@@ -4946,6 +5616,9 @@
                       "Pawn",
                       "None"
                     ]
+                  },
+                  "Multiplayer": {
+                    "description": "Ignored pre-0.7.9 flag; one definition serves standalone and multiplayer."
                   },
                   "NoInteract": {
                     "default": false,
@@ -5177,6 +5850,32 @@
                         "maxItems": 3,
                         "minItems": 3,
                         "type": "array"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "X": {
+                            "maximum": 100,
+                            "minimum": 0.01,
+                            "type": "number"
+                          },
+                          "Y": {
+                            "maximum": 100,
+                            "minimum": 0.01,
+                            "type": "number"
+                          },
+                          "Z": {
+                            "maximum": 100,
+                            "minimum": 0.01,
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "X",
+                          "Y",
+                          "Z"
+                        ],
+                        "type": "object"
                       }
                     ]
                   },
@@ -5212,6 +5911,19 @@
                       {
                         "additionalProperties": false,
                         "description": "All NPC visual types. Applies to meshes, including human equipment/weapons, not nameplate widgets. Enable Overlay or BodyMaterial.",
+                        "not": {
+                          "properties": {
+                            "BodyMaterial": {
+                              "const": false
+                            },
+                            "Overlay": {
+                              "const": false
+                            }
+                          },
+                          "required": [
+                            "Overlay"
+                          ]
+                        },
                         "properties": {
                           "BodyMaterial": {
                             "default": false,

@@ -5,6 +5,59 @@
     "anyOf": [
       {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "HealthMultiplier",
+                "MaxHealth"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "HealthMultiplier",
+                "BaseHealth"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "StaminaMultiplier",
+                "MaxStamina"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "CarryWeightMultiplier",
+                "MaxCarryWeight"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "Archetype",
+                "Nameplate"
+              ]
+            },
+            "then": {
+              "properties": {
+                "Nameplate": {
+                  "properties": {
+                    "Mode": {
+                      "const": "Icon"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ],
         "properties": {
           "$Id": {
             "type": "string"
@@ -15,12 +68,31 @@
               "BeardStyle": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -45,16 +117,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -62,12 +140,31 @@
               "BodyType": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -92,16 +189,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -109,12 +212,31 @@
               "EyeColor": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -139,16 +261,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -156,12 +284,31 @@
               "EyebrowColor": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -186,16 +333,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -203,12 +356,31 @@
               "FaceType": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -233,16 +405,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -250,12 +428,31 @@
               "FacialHairPreset": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -280,16 +477,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -297,12 +500,31 @@
               "HairColor": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -327,16 +549,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -344,12 +572,31 @@
               "HairPreset": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -374,16 +621,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -391,12 +644,31 @@
               "HairStyle": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -421,16 +693,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -438,12 +716,31 @@
               "Head": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -468,16 +765,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -485,12 +788,31 @@
               "SkinColor": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -515,16 +837,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -532,12 +860,31 @@
               "SkinTone": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Name"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Row"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "RowName"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "DataTable": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Fallback": {
@@ -562,16 +909,22 @@
                           }
                         ]
                       },
+                      "Name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "Row": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "RowName": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "Source": {
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "RowName"
-                    ],
                     "type": "object"
                   }
                 ]
@@ -583,11 +936,14 @@
             "additionalProperties": false,
             "properties": {
               "Icon": {
+                "maxLength": 2048,
+                "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]*\\.[^\\x00-\\x20\\x7f\\\\]*$",
                 "type": "string"
               },
               "Name": {
                 "maxLength": 64,
                 "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
                 "type": "string"
               },
               "Scale": {
@@ -607,6 +963,9 @@
               "maximum": 100,
               "minimum": 0,
               "type": "number"
+            },
+            "propertyNames": {
+              "minLength": 1
             },
             "type": "object"
           },
@@ -632,6 +991,8 @@
               ],
               "properties": {
                 "Add": {
+                  "maximum": 1000000,
+                  "minimum": -1000000,
                   "type": "number"
                 },
                 "Multiply": {
@@ -640,10 +1001,15 @@
                   "type": "number"
                 },
                 "Set": {
+                  "maximum": 1000000,
+                  "minimum": -1000000,
                   "type": "number"
                 }
               },
               "type": "object"
+            },
+            "propertyNames": {
+              "minLength": 1
             },
             "type": "object"
           },
@@ -654,22 +1020,22 @@
           },
           "CarryWeightMultiplier": {
             "maximum": 100,
-            "minimum": 0,
+            "minimum": 0.1,
             "type": "number"
           },
           "DamageMultiplier": {
             "maximum": 100,
-            "minimum": 0,
+            "minimum": 0.1,
             "type": "number"
           },
           "DefenseMultiplier": {
             "maximum": 100,
-            "minimum": 0,
+            "minimum": 0.1,
             "type": "number"
           },
           "HealthMultiplier": {
             "maximum": 100,
-            "minimum": 0,
+            "minimum": 0.1,
             "type": "number"
           },
           "Id": {
@@ -945,16 +1311,28 @@
                   "Component": {
                     "additionalProperties": true,
                     "maxProperties": 64,
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
                     "type": "object"
                   },
                   "Text": {
                     "additionalProperties": true,
                     "maxProperties": 64,
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
                     "type": "object"
                   },
                   "Widget": {
                     "additionalProperties": true,
                     "maxProperties": 64,
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
                     "type": "object"
                   }
                 },
@@ -999,10 +1377,20 @@
               },
               "SkillXP": {
                 "additionalProperties": {
+                  "not": {
+                    "const": "Dead"
+                  },
+                  "pattern": "^[A-Za-z0-9_]{1,64}$",
                   "type": "string"
                 },
+                "description": "Gameplay effect path to a configured state name (not Dead).",
                 "maxProperties": 64,
                 "minProperties": 1,
+                "propertyNames": {
+                  "maxLength": 512,
+                  "pattern": "^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$",
+                  "type": "string"
+                },
                 "type": "object"
               },
               "States": {
@@ -1010,9 +1398,21 @@
                 "patternProperties": {
                   "^[^$]": {
                     "additionalProperties": false,
-                    "minProperties": 1,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "Icon"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "Native"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "Icon": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "InactivitySeconds": {
@@ -1026,16 +1426,28 @@
                           "Component": {
                             "additionalProperties": true,
                             "maxProperties": 64,
+                            "propertyNames": {
+                              "maxLength": 128,
+                              "minLength": 1
+                            },
                             "type": "object"
                           },
                           "Text": {
                             "additionalProperties": true,
                             "maxProperties": 64,
+                            "propertyNames": {
+                              "maxLength": 128,
+                              "minLength": 1
+                            },
                             "type": "object"
                           },
                           "Widget": {
                             "additionalProperties": true,
                             "maxProperties": 64,
+                            "propertyNames": {
+                              "maxLength": 128,
+                              "minLength": 1
+                            },
                             "type": "object"
                           }
                         },
@@ -1056,7 +1468,7 @@
                         "properties": {
                           "GameplayEffect": {
                             "maxLength": 512,
-                            "pattern": "^/[^:]+[.][^:]+$",
+                            "pattern": "^/[A-Za-z0-9_/.]*\\.[A-Za-z0-9_/.]*$",
                             "type": "string"
                           }
                         },
@@ -1068,6 +1480,10 @@
                     },
                     "type": "object"
                   }
+                },
+                "propertyNames": {
+                  "pattern": "^[A-Za-z0-9_]{1,64}$",
+                  "type": "string"
                 },
                 "type": "object"
               }
@@ -1081,14 +1497,26 @@
                 "additionalProperties": {
                   "additionalProperties": true,
                   "maxProperties": 128,
+                  "propertyNames": {
+                    "maxLength": 128,
+                    "minLength": 1
+                  },
                   "type": "object"
                 },
                 "maxProperties": 128,
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
                 "type": "object"
               },
               "Pawn": {
                 "additionalProperties": true,
                 "maxProperties": 128,
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
                 "type": "object"
               }
             },
@@ -1114,10 +1542,38 @@
             "type": "array"
           },
           "PlayerName": {
+            "anyOf": [
+              {
+                "pattern": "^[^*]"
+              },
+              {
+                "const": ""
+              },
+              {
+                "const": "*"
+              },
+              {
+                "pattern": "^\\*0*[1-9][0-9]{0,3}$"
+              }
+            ],
             "type": "string"
           },
           "PlayerNames": {
             "items": {
+              "anyOf": [
+                {
+                  "pattern": "^[^*]"
+                },
+                {
+                  "const": ""
+                },
+                {
+                  "const": "*"
+                },
+                {
+                  "pattern": "^\\*0*[1-9][0-9]{0,3}$"
+                }
+              ],
               "type": "string"
             },
             "type": "array"
@@ -1148,8 +1604,8 @@
             "type": "number"
           },
           "RunSpeedMultiplier": {
-            "maximum": 100,
-            "minimum": 0,
+            "maximum": 10,
+            "minimum": 0.1,
             "type": "number"
           },
           "Scale": {
@@ -1159,7 +1615,7 @@
           },
           "StaminaMultiplier": {
             "maximum": 100,
-            "minimum": 0,
+            "minimum": 0.1,
             "type": "number"
           },
           "StaminaRecoveryMultiplier": {
@@ -1169,7 +1625,23 @@
           },
           "VisualEffect": {
             "additionalProperties": true,
+            "anyOf": [
+              {
+                "required": [
+                  "Type"
+                ]
+              },
+              {
+                "required": [
+                  "Definition"
+                ]
+              }
+            ],
             "properties": {
+              "Definition": {
+                "minLength": 1,
+                "type": "string"
+              },
               "DurationSeconds": {
                 "anyOf": [
                   {
@@ -1182,18 +1654,30 @@
                   }
                 ]
               },
+              "Target": {
+                "enum": [
+                  "EntirePerson",
+                  "PlayerMesh"
+                ]
+              },
               "Trigger": {
                 "enum": [
                   "Load",
                   "Respawn"
+                ]
+              },
+              "Type": {
+                "enum": [
+                  "Ghost",
+                  "Niagara"
                 ]
               }
             },
             "type": "object"
           },
           "WalkSpeedMultiplier": {
-            "maximum": 100,
-            "minimum": 0,
+            "maximum": 10,
+            "minimum": 0.1,
             "type": "number"
           }
         },
