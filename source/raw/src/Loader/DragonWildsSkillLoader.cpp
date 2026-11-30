@@ -167,8 +167,6 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_indexRoute);
     PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
-    for (auto* effect : m_pinnedEffects) try { if (effect && effect->IsRootSet()) effect->ClearRootSet(); } catch (...) {}
-    m_pinnedEffects.clear();
     // Undo what perks applied, through the same path as RemoveEffect.
     if (m_active) {
         std::vector<UObject*> pawns;
@@ -327,14 +325,11 @@ void DragonWildsSkillLoader::InstallXPSources() {
         std::size_t ready = 0;
         for (const auto& asset : effects) {
             auto* effect = Resolve(asset);
-            if (const auto problem = EffectProblem(effect); problem.empty()) {
-                ++ready;
-                // Only pin what this loader pins; something already rooted stays as its owner left it.
-                if (!effect->IsRootSet()) { effect->SetRootSet(); m_pinnedEffects.push_back(effect); }
-            }
+            // Not pinned with SetRootSet: pinning them made world loads very slow (bisect 2026-11-30, 7601672b).
+            if (const auto problem = EffectProblem(effect); problem.empty()) ++ready;
             else PS::Log<LogLevel::Warning>(STR("[SKILLS][PERK] Effect {} {}. Perk triggers that apply it fail.\n"), PS::ToWideSafe(asset), PS::ToWideSafe(problem));
         }
-        if (!effects.empty()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {} of {} perk effects loaded and kept loaded at start-up.\n"), ready, effects.size());
+        if (!effects.empty()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {} of {} perk effects loaded at start-up.\n"), ready, effects.size());
     }
     // Routed by function name through the shared dispatcher; Observe checks the full path.
     m_route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillXP",
