@@ -880,6 +880,28 @@ void PumpItemCatalog(bool passiveRefresh){
     struct ResetPump{~ResetPump(){ItemRefreshPumping=false;}} reset;
     try{(void)AlphabeticalItemWindow("","",1,"BasicRow",BrowsePolicy);}catch(...){ItemRefreshPending=false;}
 }
+namespace {
+// Game-first browsing reads only the rows of the requested window from the game: the saved catalogue gives
+// the order, then each row present in this session is refreshed from its live ItemData. Only fields the
+// row already carries are updated, so the reply keeps its BasicRow shape. Rows not loaded keep their saved
+// values and are still validated live when used.
+thread_local bool GameFirstWindow=false;
+json LiveWindowRows(json page){
+    if(!page.contains("Rows")||!page["Rows"].is_array())return page;
+    std::size_t live=0;
+    for(auto& row:page["Rows"]){
+        if(!row.is_object()||row.value("RuntimeClone",false))continue;
+        const auto path=row.value("Path",std::string{});if(path.empty())continue;
+        try{
+            const auto fresh=ItemMetadata(path);if(!fresh.value("Available",true))continue;
+            for(const auto& [key,value]:fresh.items())if(key!="Path"&&row.contains(key))row[key]=value;
+            ++live;
+        }catch(...){}
+    }
+    page["LiveRows"]=live;
+    return page;
+}
+}
 json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,std::size_t limit,const std::string& fieldSet,HelpyBrowsePolicy::Policy policy){
     if(fieldSet!="BasicRow"&&fieldSet!="Detail")throw std::runtime_error("Unsupported item catalog field projection.");
     const auto focused=[&](size_t offset){
@@ -892,10 +914,15 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
         size_t offset=0;const auto text=std::string_view(cursor).substr(2);const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),offset);
         if(text.empty()||error!=std::errc{}||end!=text.data()+text.size())throw std::runtime_error("Invalid focused item search cursor");return focused(offset);
     }
-    if(!ItemRefreshPumping&&fieldSet=="BasicRow"){
+    if(!ItemRefreshPumping&&fieldSet=="BasicRow"&&!GameFirstWindow){
         static bool reported=false;
         if(!reported||BrowsePolicy!=policy){CodedLog<LogLevel::Normal>(Diagnostics::Id::CacheLoadPolicy,STR("Helpy item browsing: {} first; passive refresh {}.\n"),policy.CacheFirst?STR("cache"):STR("game"),policy.PassiveRefresh?STR("enabled"):STR("disabled"));reported=true;}
         BrowsePolicy=policy;
+    }
+    if(!policy.CacheFirst&&fieldSet=="BasicRow"&&!ItemRefreshPumping&&!GameFirstWindow){
+        GameFirstWindow=true;struct Reset{~Reset(){GameFirstWindow=false;}} reset;
+        auto ordered=policy;ordered.CacheFirst=true;
+        return LiveWindowRows(AlphabeticalItemWindow(query,cursor,limit,fieldSet,ordered));
     }
     if(ImportedCacheChanged.exchange(false))BundleItems.Invalidate();
     // Two consumers must not evict each other's in-progress source snapshot.
