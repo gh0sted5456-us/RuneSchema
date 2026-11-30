@@ -81,9 +81,10 @@ LoadoutPass UnequipInventoryLoadout(std::string_view document) {
     Bind(check.get(), 2, loadoutPath);
     if (sqlite3_step(check.get()) != SQLITE_ROW || sqlite3_column_int(check.get(), 0) != 1) return pass;
     auto each = Prepare(db.get(), R"SQL(
-        SELECT key FROM json_each(?1, ?2)
-        WHERE type = 'object' AND json_type(value, '$.PlayerInventoryItemIndex') = 'integer'
-          AND (SELECT count(*) FROM json_each(value)) = 1)SQL");
+        SELECT slot.key FROM json_each(?1, ?2) AS slot
+        WHERE slot.type = 'object' AND json_type(slot.value, '$.PlayerInventoryItemIndex') = 'integer'
+          AND (SELECT count(*) FROM json_each(slot.value) AS field) = 1
+        ORDER BY CAST(slot.key AS INTEGER))SQL");
     Bind(each.get(), 1, document);
     Bind(each.get(), 2, loadoutPath);
     while (sqlite3_step(each.get()) == SQLITE_ROW) pass.slots.push_back(Column(each.get(), 0));
