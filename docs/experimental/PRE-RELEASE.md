@@ -106,7 +106,7 @@ Built against UE4SS v4.0.0. Not yet tested in game.
 
 ## 0.9.0.8 pre-release
 
-[Downloads and verification limits](../RELEASE-0.9.0.8.md). This includes the
+[Downloads and verification limits](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/RELEASE-0.9.0.8.md). This includes the
 0.9.0.7HF settings and saved Helpy authorization changes below.
 
 - Settings Menu's verified server PIN unlock saves full Helpy authorization for
@@ -116,7 +116,7 @@ Built against UE4SS v4.0.0. Not yet tested in game.
   same world. Native game-owner checks remain separate.
 - Existing settings notifications push updated permissions to connected clients.
 
-See the [hotfix downloads and changelog](../RELEASE-0.9.0.7HF.md) and
+See the [hotfix downloads and changelog](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/RELEASE-0.9.0.7HF.md) and
 [setup and verification limits](SETTINGS-MENU-ACCESS.md).
 
 ## Changes since 0.8.0.3

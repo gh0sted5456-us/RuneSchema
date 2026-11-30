@@ -4,7 +4,7 @@ promote_to: SETTINGS-MENU-ACCESS.md
 ---
 
 !!! info "0.9.0.7HF hotfix prerelease"
-    This integration requires [RuneSchema 0.9.0.7HF and the paired Settings Menu build](../RELEASE-0.9.0.7HF.md) together.
+    This integration requires [RuneSchema 0.9.0.7HF and the paired Settings Menu build](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/RELEASE-0.9.0.7HF.md) together.
     Signed-request, persistence and configuration tests pass locally. A real
     dedicated-server PIN unlock, restart and rejoin remain to be tested.
 
