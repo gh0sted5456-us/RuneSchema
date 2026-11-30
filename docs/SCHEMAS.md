@@ -8,16 +8,19 @@ field types determine which changes it can use.
 |---|---|
 | [`asset-patch-v2.schema.json`](schemas/asset-patch-v2.schema.json) | Direct DataAsset and class-default changes |
 | [`character-customization-v1.schema.json`](schemas/character-customization-v1.schema.json) | Character customization definitions |
+| [`cooked-registry.schema.json`](schemas/cooked-registry.schema.json) | Registry declarations cooked into a PAK |
+| [`recipe-discovery.schema.json`](schemas/recipe-discovery.schema.json) | A recipe's `Discovery` rule |
 | [`registry-patch-v1.schema.json`](schemas/registry-patch-v1.schema.json) | Controlled registry and DataTable changes |
 
 Current loader schemas are available for `assets`, `blueprints`,
 `buildings`, `courses`, `dialogue`, `effects`, `enums`, `equipment`, `events`,
 `journal`, `lore`, `nameplates`, `niagara`, `npc`, `players`, `quests`, `raw`,
-`recipes`, `registry`, `spawns`, `strings`, and `vendors`. They describe their
-supported document shapes, including station placement, building fuel controls,
-recipe identity and equipment effects. Reflected game properties are not an
-exhaustive schema field database. The Pages build keeps
-these generated files and adds the three focused schemas above.
+`recipes`, `registry`, `skills`, `spawns`, `strings`, and `vendors`. They
+describe their supported document shapes, including station placement, building
+fuel controls, recipe identity and discovery, store offers, skills and perks,
+and equipment effects. Reflected game properties are not an exhaustive schema
+field database. The Pages build keeps these generated files and adds the five
+focused schemas above.
 
 ## Check your definitions {#validation-expectations}
 
