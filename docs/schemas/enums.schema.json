@@ -5,10 +5,17 @@
   "patternProperties": {
     "^[^$]": {
       "items": {
+        "pattern": "^[^:]*$",
         "type": "string"
       },
       "type": "array"
     }
+  },
+  "properties": {
+    "ESkill": false
+  },
+  "propertyNames": {
+    "minLength": 1
   },
   "title": "RuneSchema /enums",
   "type": "object",

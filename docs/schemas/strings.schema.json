@@ -5,12 +5,24 @@
       {
         "anyOf": [
           {
+            "minLength": 1,
             "type": "string"
           },
           {
+            "anyOf": [
+              {
+                "minItems": 2
+              },
+              {
+                "items": {
+                  "minLength": 1
+                }
+              }
+            ],
             "items": {
               "type": "string"
             },
+            "minItems": 1,
             "type": "array"
           }
         ]
@@ -19,21 +31,39 @@
         "additionalProperties": {
           "anyOf": [
             {
+              "minLength": 1,
               "type": "string"
             },
             {
+              "anyOf": [
+                {
+                  "minItems": 2
+                },
+                {
+                  "items": {
+                    "minLength": 1
+                  }
+                }
+              ],
               "items": {
                 "type": "string"
               },
+              "minItems": 1,
               "type": "array"
             }
           ]
+        },
+        "propertyNames": {
+          "minLength": 1
         },
         "type": "object"
       }
     ]
   },
   "description": "Structural authoring hints, not an exhaustive runtime validator. Asset paths, identities, reflected properties and event compatibility must be validated in game.",
+  "propertyNames": {
+    "minLength": 1
+  },
   "title": "RuneSchema /strings",
   "type": "object",
   "x-runeschema-coverage": "structural",

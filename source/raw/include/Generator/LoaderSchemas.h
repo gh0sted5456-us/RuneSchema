@@ -410,7 +410,45 @@ inline nlohmann::json LoaderSchemas() {
     store["properties"]["Enabled"]={{"type","boolean"}};
     result["vendors"]={{"anyOf",json::array({many(store),
         json{{"type","object"},{"required",{"Vendors"}},{"additionalProperties",false},{"properties",{{"Vendors",many(store)}}}}})}};
-    result["raw"]=many(map(map(record)));
+    {
+        // DragonWildsRawTableLoader::LoadDocument: table maps, a $Patch envelope, registry-patch and
+        // character-customization documents, or arrays of any of these.
+        json rawRow={{"type","object"},{"additionalProperties",true},
+            {"propertyNames",{{"pattern",R"(^(?:[^$]|\$(?:PatchOnly|Append|Filters|Comment)$))"}}},
+            {"description","Reflected row fields plus the row directives $PatchOnly, $Append, $Filters (wildcard keys only) and $Comment."}};
+        rawRow["properties"]["$PatchOnly"]={{"type","boolean"},{"description","Only change an existing row; never add one."}};
+        rawRow["properties"]["$Append"]={{"type","object"},{"additionalProperties",{{"type","array"}}},{"description","Array fields whose items are appended."}};
+        rawRow["properties"]["$Comment"]=json::object();
+        json wildcardFilter={{"type","object"},{"required",{"FieldName","Operation"}},
+            {"anyOf",{json{{"required",{"Value"}}},json{{"required",{"Values"}}}}},
+            {"description","Numeric fields take every operation; booleans and enums only Equals; text fields Equals, Contains, StartsWith and EndsWith."}};
+        wildcardFilter["properties"]={{"FieldName",{{"type","string"},{"minLength",1}}},
+            {"Operation",{{"enum",{"Equals","Equal","==","GreaterThan",">","GreaterThanOrEqual",">=","LessThan","<","LessThanOrEqual","<=","Contains","StartsWith","EndsWith"}}}},
+            {"Value",{{"not",{{"type","array"}}}}},{"Values",{{"type","array"}}}};
+        rawRow["properties"]["$Filters"]={{"type","array"},{"items",wildcardFilter},
+            {"description","Wildcard row keys only: a matching row must pass every filter."}};
+        json rawTable={{"type","object"},{"properties",{{"Rows",false}}},
+            {"additionalProperties",{{"anyOf",{json{{"type","null"}},json{{"$ref","#/definitions/row"}}}}}},
+            {"description","Row name (or a pattern containing '*', matched case-insensitively; '*' alone is every row) to row fields; null deletes the row. Copy rows directly, not FModel's Rows wrapper."}};
+        json rawTables={{"type","object"},{"properties",{{"schema",false}}},
+            {"not",{{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}}}}}},
+            {"patternProperties",{{"^[^$]",{{"$ref","#/definitions/table"}}}}},{"additionalProperties",true},
+            {"description","DataTable name to rows. Top-level keys starting with $ are ignored."}};
+        json rawPatch={{"type","object"},{"additionalProperties",false},{"required",{"$Patch","$Target"}},
+            {"properties",{{"$Patch",{{"type","string"},{"pattern","^[^:]+:.+$"},{"description","DataTable:RowName of an existing row."}}},
+                {"$Comment",text},{"$Target",{{"allOf",{json{{"$ref","#/definitions/row"}},json{{"minProperties",1}}}}}}}}};
+        rawPatch["properties"]["$Target"]["not"]={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}},json{{"required",{"$Clone"}}},
+            json{{"required",{"$Create"}}},json{{"required",{"$CloneFrom"}}},json{{"required",{"$clone"}}}}}};
+        const json registryPatchDocument={{"type","object"},{"required",{"schema","modId","patches"}},
+            {"properties",{{"schema",{{"const","runeschema.registry-patch/v1"}}},{"patches",{{"type","array"},{"minItems",1},{"maxItems",4096}}}}},
+            {"description","Registry patch document; see registry-patch-v1.schema.json."}};
+        const json customizationDocument={{"type","object"},{"required",{"schema","modId","entries"}},
+            {"properties",{{"schema",{{"const","runeschema.character-customization/v1"}}},{"entries",{{"type","array"},{"maxItems",1024}}}}},
+            {"description","Character customization document; see character-customization-v1.schema.json."}};
+        result["raw"]={{"anyOf",{json{{"$ref","#/definitions/tables"}},rawPatch,registryPatchDocument,customizationDocument,
+            json{{"type","array"},{"items",{{"$ref","#"}}}}}},
+            {"definitions",{{"tables",rawTables},{"table",rawTable},{"row",rawRow}}}};
+    }
     json choice={{"type","object"},{"additionalProperties",false},{"required",{"Id","Text"}},
         {"properties",{{"Id",text},{"Text",{{"type","string"},{"minLength",1},{"maxLength",512}}},{"Next",text},{"End",{{"const",true}}},{"Complete",{{"const",true}}}}},
         {"dependencies",{{"Complete",{"Next"}}}},
@@ -618,10 +656,16 @@ inline nlohmann::json LoaderSchemas() {
                 {"properties",{{"Flag",text},{"Item",{{"type","string"},{"pattern","^/"},{"maxLength",1024}}},{"Count",{{"type","integer"},{"minimum",1},{"maximum",999}}}}}}},
             {"Nodes",{{"type","object"},{"minProperties",1},{"maxProperties",128},{"additionalProperties",dialogueNode}}}}},
         {"dependencies",{{"CompletedEntry",{"Completion"}}}}});
-    result["enums"]=map(textList);
-    const json replacement={{"anyOf",{text,textList}}};
-    result["strings"]={{"type","object"},{"additionalProperties",{{"anyOf",{replacement,
-        {{"type","object"},{"additionalProperties",replacement}}}}}}};
+    // Enums: names are appended to an existing enum, without the "Enum::" prefix; ESkill belongs to the skills loader.
+    result["enums"]=map({{"type","array"},{"items",{{"type","string"},{"pattern","^[^:]*$"}}}});
+    result["enums"]["propertyNames"]={{"minLength",1}};
+    result["enums"]["properties"]["ESkill"]=false;
+    // Strings (StringReplacementRules.h): replacements are non-empty; an array joins its lines with CRLF.
+    const json replacementLines={{"type","array"},{"minItems",1},{"items",text},
+        {"anyOf",{json{{"minItems",2}},json{{"items",{{"minLength",1}}}}}}};
+    const json replacement={{"anyOf",{json{{"type","string"},{"minLength",1}},replacementLines}}};
+    result["strings"]={{"type","object"},{"propertyNames",{{"minLength",1}}},{"additionalProperties",{{"anyOf",{replacement,
+        {{"type","object"},{"propertyNames",{{"minLength",1}}},{"additionalProperties",replacement}}}}}}};
     // A canonical virtual definition id (VirtualDefinitionId::IsCanonical): Mod:Category/Id, no "..", "//" or leading "/".
     const json virtualDefinitionId={{"type","string"},{"pattern",R"(^[A-Za-z0-9_.-]+:(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$)"},{"not",{{"pattern",R"(\.\.|//)"}}}};
     const json equipmentEffectReference={{"type","string"},
@@ -824,22 +868,34 @@ inline nlohmann::json LoaderSchemas() {
     json wrappedNameplate={{"type","object"},{"additionalProperties",false},{"required",{"Id","Nameplate"}},
         {"properties",{{"Id",flatNameplate["properties"]["Id"]},{"Nameplate",nameplate}}}};
     result["nameplates"]={{"type","array"},{"items",{{"oneOf",{flatNameplate,wrappedNameplate}}}}};
-    const json vector3={{"type","object"},{"additionalProperties",false},{"required",{"X","Y","Z"}},
-        {"properties",{{"X",{{"type","number"}}},{"Y",{{"type","number"}}},{"Z",{{"type","number"}}}}}};
-    const json rotator={{"type","object"},{"additionalProperties",false},{"required",{"Pitch","Yaw","Roll"}},
-        {"properties",{{"Pitch",{{"type","number"}}},{"Yaw",{{"type","number"}}},{"Roll",{{"type","number"}}}}}};
-    const json color={{"type","object"},{"additionalProperties",false},{"required",{"R","G","B","A"}},
-        {"properties",{{"R",{{"type","number"}}},{"G",{{"type","number"}}},{"B",{{"type","number"}}},{"A",{{"type","number"}}}}}};
-    const json niagaraParameter={{"anyOf",{{{"type","boolean"}},{{"type","number"}},vector3,color}}};
-    const json niagara={{"type","object"},{"additionalProperties",false},{"required",{"System"}},
-        {"properties",{{"System",{{"type","string"},{"pattern","^/[^.]+\\.[^/]+$"}}},
-            {"Socket",text},{"AutoActivate",{{"type","boolean"}}},{"LocationOffset",vector3},
-            {"RotationOffset",rotator},{"Emitters",{{"type","object"},{"maxProperties",16},{"additionalProperties",{{"type","boolean"}}}}},
-            {"Parameters",{{"type","object"},{"maxProperties",32},{"patternProperties",{{"^User\\.",niagaraParameter}}},{"additionalProperties",false}}}}}};
-    result["niagara"]=map(niagara);
+    // Niagara definitions go through SpawnRuntime::ValidateVisualEffect with Type forced to Niagara.
+    const json niagaraNumber={{"type","number"}};
+    const json niagaraParameter={{"anyOf",{{{"type","boolean"}},{{"type","number"}},
+        json{{"type","object"},{"required",{"R","G","B","A"}},{"properties",{{"R",niagaraNumber},{"G",niagaraNumber},{"B",niagaraNumber},{"A",niagaraNumber}}}},
+        json{{"type","object"},{"required",{"X","Y","Z"}},{"not",{{"required",{"R"}}}},{"properties",{{"X",niagaraNumber},{"Y",niagaraNumber},{"Z",niagaraNumber}}}}}}};
+    const json niagaraOffset={{"type","number"},{"minimum",-100000},{"maximum",100000}};
+    const json niagaraAngle={{"type","number"},{"minimum",-360000},{"maximum",360000}};
+    json niagara={{"type","object"},{"additionalProperties",false},{"required",{"System"}},
+        {"properties",{{"System",{{"type","string"},{"maxLength",1024},{"pattern",R"(^/[\s\S]*\.)"}}},
+            {"Socket",{{"type","string"},{"maxLength",128}}},{"AutoActivate",{{"type","boolean"}}},
+            {"LocationOffset",{{"type","object"},{"additionalProperties",false},{"required",{"X","Y","Z"}},{"properties",{{"X",niagaraOffset},{"Y",niagaraOffset},{"Z",niagaraOffset}}}}},
+            {"RotationOffset",{{"type","object"},{"additionalProperties",false},{"required",{"Pitch","Yaw","Roll"}},{"properties",{{"Pitch",niagaraAngle},{"Yaw",niagaraAngle},{"Roll",niagaraAngle}}}}},
+            {"Emitters",{{"type","object"},{"maxProperties",16},{"propertyNames",{{"minLength",1},{"maxLength",96},{"pattern",R"(^[^\x00-\x1f\x7f]+$)"}}},{"additionalProperties",{{"type","boolean"}}}}},
+            {"Parameters",{{"type","object"},{"maxProperties",32},{"propertyNames",{{"maxLength",128},{"pattern",R"(^User\.[^\x00-\x1f\x7f]*$)"}}},
+                {"additionalProperties",niagaraParameter}}},
+            {"TimeOfDay",{{"enum",{"Any","Day","Night",""}}}},
+            {"Target",{{"enum",{"ItemMesh","EntirePerson","PlayerMesh","ActorRoot","ActorMesh"}},{"description","Where a referencing loader attaches the system; each loader accepts its own subset."}}},
+            {"Type",{{"const","Niagara"},{"description","Optional; the loader always sets Niagara."}}},
+            {"Definition",false}}}};
+    // Keys are definition ids (Mod:Category/Id or Category/Id in the owning mod); only $Comment is skipped.
+    const json definitionKey={{"pattern",R"(^(?:[A-Za-z0-9_.-]+:)?(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$)"},{"not",{{"pattern",R"(\.\.|//)"}}}};
+    result["niagara"]={{"type","object"},{"properties",{{"$Comment",json::object()}}},
+        {"propertyNames",{{"anyOf",{json{{"const","$Comment"}},definitionKey}}}},
+        {"patternProperties",{{"^[^$]",niagara}}},{"additionalProperties",false}};
     const json effect={{"type","object"},{"additionalProperties",false},{"required",{"Class"}},
-        {"properties",{{"Class",{{"type","string"},{"pattern","^/[^.]+\\.[^/]+_C$"}}},{"$Comment",text}}}};
+        {"properties",{{"Class",{{"type","string"},{"pattern",R"(^/[\s\S]*\.[\s\S]*_C$)"}}},{"$Comment",json::object()}}}};
     result["effects"]={{"type","object"},{"patternProperties",{{"^[^$]",effect}}},{"additionalProperties",false},
+        {"properties",{{"$Comment",json::object()}}},{"propertyNames",{{"anyOf",{json{{"const","$Comment"}},definitionKey}}}},
         {"description","Gameplay-effect definitions alias verified cooked Blueprint classes under virtual IDs. They do not clone or patch class defaults."},
         {"x-runeschema-definition-id","ModName:Category/Id"},
         {"x-runeschema-reference-forms",{"ModName:Category/Id","/Game/.../Effect.Effect_C"}}};

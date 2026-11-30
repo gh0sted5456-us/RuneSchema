@@ -6,11 +6,9 @@
     "^[^$]": {
       "additionalProperties": false,
       "properties": {
-        "$Comment": {
-          "type": "string"
-        },
+        "$Comment": {},
         "Class": {
-          "pattern": "^/[^.]+\\.[^/]+_C$",
+          "pattern": "^/[\\s\\S]*\\.[\\s\\S]*_C$",
           "type": "string"
         }
       },
@@ -19,6 +17,22 @@
       ],
       "type": "object"
     }
+  },
+  "properties": {
+    "$Comment": {}
+  },
+  "propertyNames": {
+    "anyOf": [
+      {
+        "const": "$Comment"
+      },
+      {
+        "not": {
+          "pattern": "\\.\\.|//"
+        },
+        "pattern": "^(?:[A-Za-z0-9_.-]+:)?(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$"
+      }
+    ]
   },
   "title": "RuneSchema /effects",
   "type": "object",

@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "additionalProperties": true,
+  "additionalProperties": false,
   "description": "Structural authoring hints, not an exhaustive runtime validator. Asset paths, identities, reflected properties and event compatibility must be validated in game.",
   "patternProperties": {
     "^[^$]": {
@@ -9,23 +9,35 @@
         "AutoActivate": {
           "type": "boolean"
         },
+        "Definition": false,
         "Emitters": {
           "additionalProperties": {
             "type": "boolean"
           },
           "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 96,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+          },
           "type": "object"
         },
         "LocationOffset": {
           "additionalProperties": false,
           "properties": {
             "X": {
+              "maximum": 100000,
+              "minimum": -100000,
               "type": "number"
             },
             "Y": {
+              "maximum": 100000,
+              "minimum": -100000,
               "type": "number"
             },
             "Z": {
+              "maximum": 100000,
+              "minimum": -100000,
               "type": "number"
             }
           },
@@ -37,63 +49,67 @@
           "type": "object"
         },
         "Parameters": {
-          "additionalProperties": false,
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "properties": {
+                  "A": {
+                    "type": "number"
+                  },
+                  "B": {
+                    "type": "number"
+                  },
+                  "G": {
+                    "type": "number"
+                  },
+                  "R": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "R",
+                  "G",
+                  "B",
+                  "A"
+                ],
+                "type": "object"
+              },
+              {
+                "not": {
+                  "required": [
+                    "R"
+                  ]
+                },
+                "properties": {
+                  "X": {
+                    "type": "number"
+                  },
+                  "Y": {
+                    "type": "number"
+                  },
+                  "Z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "X",
+                  "Y",
+                  "Z"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "maxProperties": 32,
-          "patternProperties": {
-            "^User\\.": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "number"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "X": {
-                      "type": "number"
-                    },
-                    "Y": {
-                      "type": "number"
-                    },
-                    "Z": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "X",
-                    "Y",
-                    "Z"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "A": {
-                      "type": "number"
-                    },
-                    "B": {
-                      "type": "number"
-                    },
-                    "G": {
-                      "type": "number"
-                    },
-                    "R": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "R",
-                    "G",
-                    "B",
-                    "A"
-                  ],
-                  "type": "object"
-                }
-              ]
-            }
+          "propertyNames": {
+            "maxLength": 128,
+            "pattern": "^User\\.[^\\x00-\\x1f\\x7f]*$"
           },
           "type": "object"
         },
@@ -101,12 +117,18 @@
           "additionalProperties": false,
           "properties": {
             "Pitch": {
+              "maximum": 360000,
+              "minimum": -360000,
               "type": "number"
             },
             "Roll": {
+              "maximum": 360000,
+              "minimum": -360000,
               "type": "number"
             },
             "Yaw": {
+              "maximum": 360000,
+              "minimum": -360000,
               "type": "number"
             }
           },
@@ -118,11 +140,35 @@
           "type": "object"
         },
         "Socket": {
+          "maxLength": 128,
           "type": "string"
         },
         "System": {
-          "pattern": "^/[^.]+\\.[^/]+$",
+          "maxLength": 1024,
+          "pattern": "^/[\\s\\S]*\\.",
           "type": "string"
+        },
+        "Target": {
+          "description": "Where a referencing loader attaches the system; each loader accepts its own subset.",
+          "enum": [
+            "ItemMesh",
+            "EntirePerson",
+            "PlayerMesh",
+            "ActorRoot",
+            "ActorMesh"
+          ]
+        },
+        "TimeOfDay": {
+          "enum": [
+            "Any",
+            "Day",
+            "Night",
+            ""
+          ]
+        },
+        "Type": {
+          "const": "Niagara",
+          "description": "Optional; the loader always sets Niagara."
         }
       },
       "required": [
@@ -130,6 +176,22 @@
       ],
       "type": "object"
     }
+  },
+  "properties": {
+    "$Comment": {}
+  },
+  "propertyNames": {
+    "anyOf": [
+      {
+        "const": "$Comment"
+      },
+      {
+        "not": {
+          "pattern": "\\.\\.|//"
+        },
+        "pattern": "^(?:[A-Za-z0-9_.-]+:)?(?!/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]$"
+      }
+    ]
   },
   "title": "RuneSchema /niagara",
   "type": "object",

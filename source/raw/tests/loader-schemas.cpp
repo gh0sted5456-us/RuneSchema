@@ -202,6 +202,35 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(nameplate.at("properties").at("Events").at("items").at("properties").contains("Action"));
     assert(schemas.at("effects").at("x-runeschema-definition-id")=="ModName:Category/Id");
     assert(schemas.at("effects").at("x-runeschema-reference-forms").size()==2);
+    {
+        // Effects and Niagara: top-level $Comment, definition-id keys, the loaders' path and range checks.
+        const auto& effects=schemas.at("effects");
+        assert(effects.at("properties").contains("$Comment") && effects.at("propertyNames").at("anyOf").size()==2);
+        assert(effects.at("patternProperties").at("^[^$]").at("properties").at("Class").at("pattern")=="^/[\\s\\S]*\\.[\\s\\S]*_C$");
+        const auto& niagara=schemas.at("niagara");
+        assert(niagara.at("additionalProperties")==false && niagara.at("propertyNames")==effects.at("propertyNames"));
+        const auto& body=niagara.at("patternProperties").at("^[^$]").at("properties");
+        assert(body.at("Definition")==false && body.at("Type").at("const")=="Niagara");
+        assert(body.at("TimeOfDay").at("enum").size()==4 && body.at("Target").at("enum").size()==5);
+        assert(body.at("Socket").at("maxLength")==128 && body.at("LocationOffset").at("properties").at("X").at("maximum")==100000);
+        assert(body.at("Parameters").at("propertyNames").at("maxLength")==128 && body.at("Emitters").at("propertyNames").at("maxLength")==96);
+        // Raw: table maps, $Patch envelopes, registry/customization documents and nested arrays; null rows; row directives.
+        const auto& raw=schemas.at("raw");
+        assert(raw.at("anyOf").size()==5 && raw.at("anyOf").at(4).at("items").at("$ref")=="#");
+        assert(raw.at("anyOf").at(1).at("required")==nlohmann::json::array({"$Patch","$Target"}));
+        assert(raw.at("anyOf").at(2).at("properties").at("schema").at("const")=="runeschema.registry-patch/v1");
+        assert(raw.at("anyOf").at(3).at("properties").at("schema").at("const")=="runeschema.character-customization/v1");
+        const auto& definitions=raw.at("definitions");
+        assert(definitions.at("table").at("properties").at("Rows")==false);
+        assert(definitions.at("table").at("additionalProperties").at("anyOf").at(0).at("type")=="null");
+        assert(definitions.at("row").at("properties").at("$Filters").at("items").at("required")==nlohmann::json::array({"FieldName","Operation"}));
+        assert(definitions.at("row").at("properties").at("$Filters").at("items").at("properties").at("Operation").at("enum").size()==14);
+        assert(definitions.at("row").at("properties").at("$PatchOnly").at("type")=="boolean");
+        // Enums and strings.
+        assert(schemas.at("enums").at("properties").at("ESkill")==false);
+        assert(schemas.at("enums").at("patternProperties").at("^[^$]").at("items").at("pattern")=="^[^:]*$");
+        assert(schemas.at("strings").at("propertyNames").at("minLength")==1);
+    }
     assert(schemas.at("equipment").at("additionalProperties")==false);
     assert(schemas.at("equipment").at("properties").contains("GrantedEffects"));
     assert(schemas.at("equipment").at("properties").contains("Items"));

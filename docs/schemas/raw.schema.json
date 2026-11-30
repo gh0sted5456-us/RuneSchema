@@ -2,41 +2,238 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "anyOf": [
     {
-      "additionalProperties": true,
-      "patternProperties": {
-        "^[^$]": {
-          "additionalProperties": true,
-          "patternProperties": {
-            "^[^$]": {
-              "additionalProperties": true,
-              "type": "object"
+      "$ref": "#/definitions/tables"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$Comment": {
+          "type": "string"
+        },
+        "$Patch": {
+          "description": "DataTable:RowName of an existing row.",
+          "pattern": "^[^:]+:.+$",
+          "type": "string"
+        },
+        "$Target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/row"
+            },
+            {
+              "minProperties": 1
             }
-          },
-          "type": "object"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "$Patch"
+                ]
+              },
+              {
+                "required": [
+                  "$Target"
+                ]
+              },
+              {
+                "required": [
+                  "$Clone"
+                ]
+              },
+              {
+                "required": [
+                  "$Create"
+                ]
+              },
+              {
+                "required": [
+                  "$CloneFrom"
+                ]
+              },
+              {
+                "required": [
+                  "$clone"
+                ]
+              }
+            ]
+          }
         }
       },
+      "required": [
+        "$Patch",
+        "$Target"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Registry patch document; see registry-patch-v1.schema.json.",
+      "properties": {
+        "patches": {
+          "maxItems": 4096,
+          "minItems": 1,
+          "type": "array"
+        },
+        "schema": {
+          "const": "runeschema.registry-patch/v1"
+        }
+      },
+      "required": [
+        "schema",
+        "modId",
+        "patches"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Character customization document; see character-customization-v1.schema.json.",
+      "properties": {
+        "entries": {
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "schema": {
+          "const": "runeschema.character-customization/v1"
+        }
+      },
+      "required": [
+        "schema",
+        "modId",
+        "entries"
+      ],
       "type": "object"
     },
     {
       "items": {
-        "additionalProperties": true,
-        "patternProperties": {
-          "^[^$]": {
-            "additionalProperties": true,
-            "patternProperties": {
-              "^[^$]": {
-                "additionalProperties": true,
-                "type": "object"
-              }
-            },
-            "type": "object"
-          }
-        },
-        "type": "object"
+        "$ref": "#"
       },
       "type": "array"
     }
   ],
+  "definitions": {
+    "row": {
+      "additionalProperties": true,
+      "description": "Reflected row fields plus the row directives $PatchOnly, $Append, $Filters (wildcard keys only) and $Comment.",
+      "properties": {
+        "$Append": {
+          "additionalProperties": {
+            "type": "array"
+          },
+          "description": "Array fields whose items are appended.",
+          "type": "object"
+        },
+        "$Comment": {},
+        "$Filters": {
+          "description": "Wildcard row keys only: a matching row must pass every filter.",
+          "items": {
+            "anyOf": [
+              {
+                "required": [
+                  "Value"
+                ]
+              },
+              {
+                "required": [
+                  "Values"
+                ]
+              }
+            ],
+            "description": "Numeric fields take every operation; booleans and enums only Equals; text fields Equals, Contains, StartsWith and EndsWith.",
+            "properties": {
+              "FieldName": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "Operation": {
+                "enum": [
+                  "Equals",
+                  "Equal",
+                  "==",
+                  "GreaterThan",
+                  ">",
+                  "GreaterThanOrEqual",
+                  ">=",
+                  "LessThan",
+                  "<",
+                  "LessThanOrEqual",
+                  "<=",
+                  "Contains",
+                  "StartsWith",
+                  "EndsWith"
+                ]
+              },
+              "Value": {
+                "not": {
+                  "type": "array"
+                }
+              },
+              "Values": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "FieldName",
+              "Operation"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "$PatchOnly": {
+          "description": "Only change an existing row; never add one.",
+          "type": "boolean"
+        }
+      },
+      "propertyNames": {
+        "pattern": "^(?:[^$]|\\$(?:PatchOnly|Append|Filters|Comment)$)"
+      },
+      "type": "object"
+    },
+    "table": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "null"
+          },
+          {
+            "$ref": "#/definitions/row"
+          }
+        ]
+      },
+      "description": "Row name (or a pattern containing '*', matched case-insensitively; '*' alone is every row) to row fields; null deletes the row. Copy rows directly, not FModel's Rows wrapper.",
+      "properties": {
+        "Rows": false
+      },
+      "type": "object"
+    },
+    "tables": {
+      "additionalProperties": true,
+      "description": "DataTable name to rows. Top-level keys starting with $ are ignored.",
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "$Patch"
+            ]
+          },
+          {
+            "required": [
+              "$Target"
+            ]
+          }
+        ]
+      },
+      "patternProperties": {
+        "^[^$]": {
+          "$ref": "#/definitions/table"
+        }
+      },
+      "properties": {
+        "schema": false
+      },
+      "type": "object"
+    }
+  },
   "description": "Structural authoring hints, not an exhaustive runtime validator. Asset paths, identities, reflected properties and event compatibility must be validated in game.",
   "title": "RuneSchema /raw",
   "x-runeschema-coverage": "structural",
