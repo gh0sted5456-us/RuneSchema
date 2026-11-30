@@ -89,7 +89,66 @@ inline nlohmann::json LoaderSchemas() {
     recipe["properties"]["RuneSchemaVendors"]={{"type","array"},{"maxItems",128},{"items",{{"type","string"},{"minLength",1}}},{"description","Local store IDs or Mod:Id. Duplicate references collapse. Can be combined with VanillaVendors and legacy VendorID. Restart required."}};
     recipe["properties"]["VanillaVendors"]={{"type","array"},{"maxItems",128},{"items",{{"type","object"},{"required",{"Table","Row"}},{"additionalProperties",false},{"properties",{{"Table",{{"type","string"},{"minLength",1}}},{"Row",{{"type","string"},{"minLength",1}}}}}}},{"description","Native merchant Table object name and Row. Appends to the offer Category, never replaces native offers. Duplicate targets collapse."}};
     result["recipes"]=map(recipe);
-    result["blueprints"]=many(map(record));
+    {
+        // DragonWildsBlueprintModLoader::LoadSafe: class-keyed bodies, $Patch envelopes (document or entry), nested arrays.
+        const json blueprintTargetNot={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}},json{{"required",{"$Clone"}}},
+            json{{"required",{"$Create"}}},json{{"required",{"$CloneFrom"}}},json{{"required",{"$clone"}}}}}};
+        json blueprintPatch={{"type","object"},{"additionalProperties",false},{"required",{"$Patch","$Target"}},
+            {"properties",{{"$Patch",{{"type","string"},{"pattern",R"(^(?:[^/.\s][^/.]*_C|/Game/[^.]+(?:\.[^.]+_C)?)$)"},
+                    {"description","A generated class name ending _C, or a /Game/ class path."}}},
+                {"$Comment",text},{"$Target",{{"type","object"},{"minProperties",1},{"not",blueprintTargetNot}}}}}};
+        const json storefrontToken={{"type","string"},{"description","Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown."}};
+        const json storefront={{"anyOf",{storefrontToken,json{{"type","array"},{"minItems",1},{"items",storefrontToken}}}}};
+        const json when={{"anyOf",{text,json{{"type","object"},{"required",{"Function"}},
+            {"properties",{{"Function",{{"anyOf",{text,json{{"type","array"},{"minItems",1},{"items",text}}}}}}}}}}}};
+        const json call={{"type","object"},{"required",{"Function"}},{"properties",{{"Function",{{"type","string"},{"minLength",1}}},{"Target",text},{"Args",object}}}};
+        const json calls={{"anyOf",{call,json{{"type","array"},{"minItems",1},{"items",call}}}}};
+        const json bind={{"type","object"},{"required",{"Event","Function"}},
+            {"properties",{{"Event",{{"type","string"},{"minLength",1}}},{"Function",{{"type","string"},{"minLength",1}}},{"Target",text}}}};
+        const json find={{"type","object"},{"required",{"Scope"}},{"anyOf",{json{{"required",{"Name"}}},json{{"required",{"Class"}}}}},
+            {"properties",{{"Scope",{{"type","string"},{"description","Case-insensitive WidgetTree (needs Name), HUD, CommonUI or activatable."}}},{"Name",text},{"Class",text}}}};
+        json widgetRule={{"type","object"},{"additionalProperties",true},
+            {"properties",{{"$Find",find},{"$Activate",{{"type","boolean"}}},{"$Call",calls},{"$TextStyle",{{"type","object"},{"minProperties",1}}},
+                {"$Bind",bind},{"$When",when},{"$Once",{{"type","boolean"}}}}}};
+        json runtimeWidget={{"type","object"},{"properties",{{"$Storefront",storefront},{"$SkipMessage",text}}},
+            {"propertyNames",{{"anyOf",{json{{"enum",{"$Storefront","$SkipMessage"}}},json{{"pattern","^[^$]"}}}}}},
+            {"patternProperties",{{"^[^$]",widgetRule}}},
+            {"description","Runtime widget rules keyed by widget path; the entry key must be a _C class name or a /Game/ class path."}};
+        // $RuntimeUI trees: depth 8, at most 32 children per node; text and image nodes have none, Border and Button one.
+        std::function<json(int)> uiNode=[&](int depth)->json {
+            json node={{"type","object"},{"required",{"Type"}},{"properties",{
+                {"Type",{{"type","string"},{"pattern","^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$"}}},
+                {"Name",{{"type","string"},{"pattern","^[A-Za-z0-9_]{1,64}$"}}},{"Slot",object},{"$Bind",bind},{"$Call",calls}}}};
+            node["properties"]["Children"]={{"type","array"},{"maxItems",depth<8?32:0}};
+            if(depth<8)node["properties"]["Children"]["items"]=uiNode(depth+1);
+            node["allOf"]={json{{"if",{{"properties",{{"Type",{{"pattern","^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"}}}}}}},
+                    {"then",{{"properties",{{"Children",{{"maxItems",0}}}}}}}},
+                json{{"if",{{"properties",{{"Type",{{"pattern","^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"}}}}}}},
+                    {"then",{{"properties",{{"Children",{{"maxItems",1}}}}}}}}};
+            return node;
+        };
+        json uiRule={{"type","object"},{"required",{"Root"}},{"properties",{{"ZOrder",{{"type","integer"},{"minimum",-1000},{"maximum",10000},{"default",95}}},
+            {"Properties",object},{"$When",when}}}};
+        uiRule["properties"]["Root"]=uiNode(0);
+        json runtimeUi={{"type","object"},{"maxProperties",18},{"properties",{{"$Storefront",storefront},{"$SkipMessage",text}}},
+            {"propertyNames",{{"anyOf",{json{{"enum",{"$Storefront","$SkipMessage"}}},json{{"pattern","^[A-Za-z0-9_]{1,64}$"}}}}}},
+            {"patternProperties",{{"^[A-Za-z0-9_]{1,64}$",uiRule}}},
+            {"description","At most 16 named runtime widgets; the entry key must be a _C class name or a /Game/ class path."}};
+        json blueprintBody={{"type","object"},{"additionalProperties",true},{"properties",{
+            {"$Append",{{"type","object"},{"additionalProperties",{{"type","array"}}}}},
+            {"$VisualEffect",{{"type",{"object","null"}},{"additionalProperties",true},
+                {"properties",{{"Type",{{"enum",{"Ghost","Niagara"}}}},{"Definition",{{"type","string"},{"minLength",1}}}}},
+                {"description","Load-order merged visual effect fragment; null resets it."}}},
+            {"$RuntimeWidget",runtimeWidget},{"$RuntimeUI",runtimeUi}}}};
+        json blueprintEntryPatch=blueprintPatch;
+        blueprintEntryPatch["properties"]["$RuntimeWidget"]=runtimeWidget;
+        blueprintEntryPatch["properties"]["$RuntimeUI"]=runtimeUi;
+        const json patchKeys={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}}}}};
+        const json blueprintEntry={{"if",patchKeys},{"then",blueprintEntryPatch},{"else",blueprintBody}};
+        const json blueprintDocument={{"if",patchKeys},{"then",blueprintPatch},
+            {"else",{{"type","object"},{"patternProperties",{{"^[^$]",blueprintEntry}}},{"additionalProperties",true}}}};
+        result["blueprints"]={{"anyOf",{blueprintDocument,json{{"type","array"},{"items",{{"$ref","#"}}}}}}};
+    }
     const json buildingPlacement={{"type","object"},{"additionalProperties",false},{"required",{"Collection"}},
         {"properties",{{"Collection",{{"type","string"},{"minLength",1}}},{"PageIndex",{{"type","integer"},{"minimum",0}}}}}};
     const json buildingRequirement={{"type","object"},{"additionalProperties",false},{"required",{"ItemData","Amount"}},
@@ -819,19 +878,48 @@ inline nlohmann::json LoaderSchemas() {
     const json assetReference={{"anyOf",{text,assetReferenceObject}}};
     json asset=record;
     asset["description"]="Reflected asset fields are accepted. Unlockable item assets may set RecipesToUnlock, or BuildingPieceToUnlock; $Clone inherits these fields before applying overrides. $DominionSpheres patches validated named sphere subobjects owned by the target asset.";
-    asset["properties"]["$Clone"]=text;
+    asset["properties"]["$Clone"]={{"type","string"},{"minLength",1},{"description","Baked ItemData object path to copy. A new clone also needs InternalName and a canonical PersistenceID."}};
     asset["properties"]["InternalName"]=text;
     asset["properties"]["PersistenceID"]=text;
+    asset["properties"]["$InheritEquipmentStats"]={{"type","boolean"},{"default",false},
+        {"description","With $Clone: keep the source equipment stats row instead of renaming it to InternalName."}};
+    asset["properties"]["$Append"]={{"type","object"},{"additionalProperties",{{"type","array"}}},{"description","Reflected array fields whose items are appended."}};
+    // Module imports (ParseModuleImportSettings): every $Imp* directive needs $ImpModule.
+    const json importTarget={{"anyOf",{json{{"type","string"},{"minLength",1}},
+        json{{"type","array"},{"minItems",1},{"maxItems",64},{"items",{{"type","string"},{"minLength",1}}}}}}};
+    asset["properties"]["$ImpModule"]={{"anyOf",{json{{"type","string"},{"minLength",1}},
+        json{{"type","array"},{"minItems",1},{"maxItems",256},{"items",{{"type","string"},{"minLength",1}}}}}}};
+    asset["properties"]["$ImpPolicy"]={{"enum",{"Explicit","Required","Closure"}},{"default","Explicit"}};
+    asset["properties"]["$ImpConflict"]={{"enum",{"Error","Reuse","Replace","AllowDuplicate"}},{"default","Error"}};
+    asset["properties"]["$ImpAtomic"]={{"type","boolean"},{"default",true}};
+    asset["properties"]["$ImpDry"]={{"type","boolean"},{"default",false}};
+    asset["properties"]["$ImpVerbose"]={{"type","boolean"},{"default",false}};
+    asset["properties"]["$ImpExternal"]={{"enum",{"Off","Plan"}},{"default","Off"}};
+    asset["properties"]["$ImpRemap"]={{"type","object"},{"propertyNames",{{"minLength",1}}},
+        {"additionalProperties",{{"anyOf",{importTarget,json{{"type","object"},{"propertyNames",{{"minLength",1}}},{"additionalProperties",importTarget}}}}}}};
+    for(const auto* directive:{"$ImpPolicy","$ImpConflict","$ImpAtomic","$ImpDry","$ImpVerbose","$ImpExternal","$ImpRemap"})
+        asset["dependencies"][directive]={"$ImpModule"};
+    asset["dependencies"]["$Clone"]={{"required",{"InternalName","PersistenceID"}},
+        {"properties",{{"InternalName",{{"type","string"},{"minLength",1}}},{"PersistenceID",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{21}[AQgw]$"}}}}}};
+    // DA_ field patches (IsDirectDataAssetPatch / RuneSchema.AssetPatch.v2) use a string $Target and these directives.
+    asset["properties"]["$ExpectedClass"]={{"type","string"},{"description","DA_ field patches: the class the target must have."}};
+    asset["properties"]["$Operations"]={{"type","array"},{"minItems",1},{"maxItems",1024},{"items",{{"type","object"},{"required",{"Op","Path","Value"}},
+        {"properties",{{"Op",{{"enum",{"Set","Merge","Append","AppendUnique","MergeWhere"}}}},{"Path",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"IdentityPath",text},{"TemplateIndex",{{"type","integer"},{"minimum",0}}},{"SelectorPath",text},{"SelectorValues",{{"type","array"},{"minItems",1}}}}}}},
+        {"description","DA_ field patches: explicit operations; field keys are ignored when present."}};
     asset["properties"]["bSoftDeleted"]={{"type","boolean"},{"description","Native item retirement flag, including wearable/cape data. Applies only when the target exposes this reflected Boolean. It is not proof of save exclusion and is not injected into ordinary asset patches."}};
     asset["properties"]["BuildingPieceToUnlock"]=assetReference;
     asset["properties"]["RecipesToUnlock"]={{"type","array"},{"items",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
         {"description","Recipes learned when this native recipe-unlocker consumable is used. Accepts any authored local /recipes JSON name (no RECIPE_ prefix required), ModID:RecipeName, a globally unique authored name, or a full cooked RecipeData path. Ambiguous bare names are rejected."}};
-    asset["properties"]["$VisualEffect"]={{"type","object"},{"additionalProperties",true},
+    asset["properties"]["$VisualEffect"]={{"type",{"object","null"}},{"additionalProperties",true},
         {"properties",{{"Trigger",{{"const","Equip"}}},
-            {"DurationSeconds",{{"const","INFINITE"}}}}}};
+            {"DurationSeconds",{{"const","INFINITE"}}},{"Type",{{"enum",{"Ghost","Niagara"}}}},
+            {"Definition",{{"type","string"},{"minLength",1}}},{"Target",{{"const","ItemMesh"}}}}},
+        {"anyOf",{json{{"type","null"}},json{{"required",{"Type"}}},json{{"required",{"Definition"}}}}},
+        {"description","Ghost or Niagara effect while the item is equipped (Type, or a Niagara Definition id); null removes the item's effect."}};
     asset["properties"]["$WearableBridge"]={{"type","boolean"},{"description","Request native wearable enumeration/cache enrollment after successful field writes. Supports cooked, PAK and RuneSchema-cloned WearableEquipmentData. Does not allocate item/network identities or fabricate mesh data; false is a no-op, not a global bridge disable."}};
     asset["properties"]["$QuestScroll"]={{"type","object"},{"additionalProperties",false},{"required",{"QuestID","PersistenceID"}},
-        {"properties",{{"QuestID",{{"type","string"},{"minLength",1},{"maxLength",257},{"pattern","^[^:/\\r\\n\\t ]+(?::[^:/\\r\\n\\t ]+)?$"}}},
+        {"properties",{{"QuestID",{{"type","string"},{"minLength",1},{"maxLength",257},{"pattern",R"(^[^:/\\\r\n\t ]{1,128}(?::[^:/\\\r\n\t ]{1,128})?$)"}}},
             {"PersistenceID",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{21}[AQgw]$"}}},
             {"EntryID",{{"type","string"},{"minLength",1},{"maxLength",128},{"pattern","^[^:\\r\\n\\t ]+$"}}}}},
         {"description","Replace a cooked Blueprint ConsumableItemData UseItem override with authoritative acceptance of an existing local quest Id or Mod:Id. Requires an inert impure script UseItem override returning false (BlueprintPure=false); native-only C++ consumables are not supported. PersistenceID is the expected item identity (not the quest ID). One scroll plus any normal quest start cost is charged only after native acceptance; active/cooldown/prerequisite/missing-quest rejection leaves the scroll. EntryID selects an existing quest entry option. Original cooked use callbacks are not also executed. Restart required."}};
@@ -839,7 +927,7 @@ inline nlohmann::json LoaderSchemas() {
     asset["properties"]["$QuestScroll"]["dependencies"]["EntryID"]={{"properties",{{"Action",{{"const","Accept"}}}}}};
     asset["properties"]["$QuestScroll"]["description"]="An authoritative Accept (default) or Abandon action for the bound quest. Requires an inert impure Blueprint UseItem override returning false and the exact stable item identity. EntryID applies only to Accept. Abandon consumes one scroll only after cancelling an active quest; inactive/completed/pending quests consume nothing. Cancelling clears active progress and stops its contract encounter without rewards or refunds. Quest Board acceptance recipes automatically generate a matching cancellation scroll in Quest Cancellations. Original cooked callbacks are not also executed. Restart required.";
     asset["properties"]["$DominionSpheres"]={{"type","object"},{"minProperties",1},{"maxProperties",32},
-        {"propertyNames",{{"pattern","^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"}}},
+        {"propertyNames",{{"maxLength",512},{"pattern","^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"}}},
         {"additionalProperties",{{"type","object"},{"additionalProperties",false},{"required",{"Radius"}},
             {"properties",{{"Radius",{{"type","number"},{"exclusiveMinimum",0},{"maximum",100000},
                 {"description","Sphere radius in Unreal centimeters."}}}}}}}};
@@ -859,8 +947,31 @@ inline nlohmann::json LoaderSchemas() {
     const json moddedValue={{"anyOf",{authorFlag,moddedBlock}}};
     asset["properties"]["RuneSchema"]=authorFlag;
     asset["properties"]["Modded"]=moddedValue;
-    result["assets"]={{"type","object"},{"patternProperties",{{"^(?!(?:RuneSchema|Modded)$)[^$]",asset}}},
+    asset["properties"]["$clone"]=false;
+    asset["properties"]["$CloneFrom"]=false;
+    // Ordinary bodies: reflected fields plus the directives the field loop skips; any other "$" key is not a property.
+    asset["propertyNames"]={{"anyOf",{json{{"pattern","^[^$]"}},json{{"enum",{"$Clone","$Append","$InheritEquipmentStats","$WearableBridge","$QuestScroll",
+        "$DominionSpheres","$VisualEffect","$ImpModule","$ImpPolicy","$ImpRemap","$ImpConflict","$ImpAtomic","$ImpDry","$ImpVerbose","$ImpExternal",
+        "$Target","$ExpectedClass","$Operations","$Patch","$Comment"}}}}}};
+    // A $Patch envelope (JsonPatchDirective) carries only $Patch, $Target and $Comment; identity fields stay protected.
+    json assetPatch={{"additionalProperties",false},{"required",{"$Patch","$Target"}},
+        {"properties",{{"$Patch",{{"type","string"},{"pattern","\\S"}}},{"$Comment",text},{"$Target",{{"type","object"},{"minProperties",1}}}}}};
+    assetPatch["properties"]["$Target"]["not"]={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}}},json{{"required",{"$Clone"}}},
+        json{{"required",{"$Create"}}},json{{"required",{"$CloneFrom"}}},json{{"required",{"$clone"}}},json{{"required",{"PersistenceID"}}},json{{"required",{"InternalName"}}}}}};
+    asset["if"]={{"anyOf",{json{{"required",{"$Patch"}}},json{{"required",{"$Target"}},{"properties",{{"$Target",{{"type","object"}}}}}}}}};
+    asset["then"]=assetPatch;
+    asset["else"]={{"properties",{{"$Target",{{"enum",{"Object","ClassDefaultObject"}},{"description","DA_ field patches only."}}},
+        {"$Comment",false},{"$Patch",false}}}};
+    // Registry patch documents (RegistryPatch::Schema) are read from /assets too; their object operations need objectPath targets.
+    const json assetsRegistryDocument={{"$schema",text},{"schema",{{"const","runeschema.registry-patch/v1"}}},
+        {"modId",{{"type","string"},{"pattern","^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}}},{"profile",text},
+        {"priority",{{"type","integer"},{"minimum",-100000},{"maximum",100000}}},
+        {"patches",{{"type","array"},{"minItems",1},{"maxItems",4096},{"items",{{"type","object"}}},{"description","See registry-patch-v1.schema.json. Row operations are ignored here."}}}};
+    result["assets"]={{"type","object"},{"patternProperties",{{"^(?!(?:RuneSchema|Modded|schema|modId|profile|priority|patches)$)[^$]",asset}}},
         {"properties",{{"RuneSchema",authorFlag},{"Modded",moddedValue}}},{"additionalProperties",true}};
+    for(const auto& [key,value]:assetsRegistryDocument.items())if(key!="$schema")result["assets"]["properties"][key]=value;
+    for(const auto* key:{"modId","profile","priority","patches"})result["assets"]["dependencies"][key]={"schema"};
+    result["assets"]["dependencies"]["schema"]={"modId","patches"};
 
     json flatNameplate=nameplate;
     flatNameplate["required"]={"Id"};

@@ -2,25 +2,2900 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "anyOf": [
     {
-      "additionalProperties": true,
-      "patternProperties": {
-        "^[^$]": {
-          "additionalProperties": true,
-          "type": "object"
-        }
-      },
-      "type": "object"
-    },
-    {
-      "items": {
+      "else": {
         "additionalProperties": true,
         "patternProperties": {
           "^[^$]": {
-            "additionalProperties": true,
-            "type": "object"
+            "else": {
+              "additionalProperties": true,
+              "properties": {
+                "$Append": {
+                  "additionalProperties": {
+                    "type": "array"
+                  },
+                  "type": "object"
+                },
+                "$RuntimeUI": {
+                  "description": "At most 16 named runtime widgets; the entry key must be a _C class name or a /Game/ class path.",
+                  "maxProperties": 18,
+                  "patternProperties": {
+                    "^[A-Za-z0-9_]{1,64}$": {
+                      "properties": {
+                        "$When": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Function": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "minItems": 1,
+                                      "type": "array"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "Function"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "Properties": {
+                          "type": "object"
+                        },
+                        "Root": {
+                          "allOf": [
+                            {
+                              "if": {
+                                "properties": {
+                                  "Type": {
+                                    "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                  }
+                                }
+                              },
+                              "then": {
+                                "properties": {
+                                  "Children": {
+                                    "maxItems": 0
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "if": {
+                                "properties": {
+                                  "Type": {
+                                    "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                  }
+                                }
+                              },
+                              "then": {
+                                "properties": {
+                                  "Children": {
+                                    "maxItems": 1
+                                  }
+                                }
+                              }
+                            }
+                          ],
+                          "properties": {
+                            "$Bind": {
+                              "properties": {
+                                "Event": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "Function": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "Target": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Event",
+                                "Function"
+                              ],
+                              "type": "object"
+                            },
+                            "$Call": {
+                              "anyOf": [
+                                {
+                                  "properties": {
+                                    "Args": {
+                                      "type": "object"
+                                    },
+                                    "Function": {
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "Target": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Function"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "items": {
+                                    "properties": {
+                                      "Args": {
+                                        "type": "object"
+                                      },
+                                      "Function": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "Target": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "Function"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array"
+                                }
+                              ]
+                            },
+                            "Children": {
+                              "items": {
+                                "allOf": [
+                                  {
+                                    "if": {
+                                      "properties": {
+                                        "Type": {
+                                          "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                        }
+                                      }
+                                    },
+                                    "then": {
+                                      "properties": {
+                                        "Children": {
+                                          "maxItems": 0
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "if": {
+                                      "properties": {
+                                        "Type": {
+                                          "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                        }
+                                      }
+                                    },
+                                    "then": {
+                                      "properties": {
+                                        "Children": {
+                                          "maxItems": 1
+                                        }
+                                      }
+                                    }
+                                  }
+                                ],
+                                "properties": {
+                                  "$Bind": {
+                                    "properties": {
+                                      "Event": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "Function": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "Target": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "Event",
+                                      "Function"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "$Call": {
+                                    "anyOf": [
+                                      {
+                                        "properties": {
+                                          "Args": {
+                                            "type": "object"
+                                          },
+                                          "Function": {
+                                            "minLength": 1,
+                                            "type": "string"
+                                          },
+                                          "Target": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "Function"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      {
+                                        "items": {
+                                          "properties": {
+                                            "Args": {
+                                              "type": "object"
+                                            },
+                                            "Function": {
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "Target": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "Function"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                      }
+                                    ]
+                                  },
+                                  "Children": {
+                                    "items": {
+                                      "allOf": [
+                                        {
+                                          "if": {
+                                            "properties": {
+                                              "Type": {
+                                                "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                              }
+                                            }
+                                          },
+                                          "then": {
+                                            "properties": {
+                                              "Children": {
+                                                "maxItems": 0
+                                              }
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "if": {
+                                            "properties": {
+                                              "Type": {
+                                                "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                              }
+                                            }
+                                          },
+                                          "then": {
+                                            "properties": {
+                                              "Children": {
+                                                "maxItems": 1
+                                              }
+                                            }
+                                          }
+                                        }
+                                      ],
+                                      "properties": {
+                                        "$Bind": {
+                                          "properties": {
+                                            "Event": {
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "Function": {
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "Target": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "Event",
+                                            "Function"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "$Call": {
+                                          "anyOf": [
+                                            {
+                                              "properties": {
+                                                "Args": {
+                                                  "type": "object"
+                                                },
+                                                "Function": {
+                                                  "minLength": 1,
+                                                  "type": "string"
+                                                },
+                                                "Target": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "Function"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            {
+                                              "items": {
+                                                "properties": {
+                                                  "Args": {
+                                                    "type": "object"
+                                                  },
+                                                  "Function": {
+                                                    "minLength": 1,
+                                                    "type": "string"
+                                                  },
+                                                  "Target": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "Function"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              "minItems": 1,
+                                              "type": "array"
+                                            }
+                                          ]
+                                        },
+                                        "Children": {
+                                          "items": {
+                                            "allOf": [
+                                              {
+                                                "if": {
+                                                  "properties": {
+                                                    "Type": {
+                                                      "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                    }
+                                                  }
+                                                },
+                                                "then": {
+                                                  "properties": {
+                                                    "Children": {
+                                                      "maxItems": 0
+                                                    }
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "if": {
+                                                  "properties": {
+                                                    "Type": {
+                                                      "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                    }
+                                                  }
+                                                },
+                                                "then": {
+                                                  "properties": {
+                                                    "Children": {
+                                                      "maxItems": 1
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            ],
+                                            "properties": {
+                                              "$Bind": {
+                                                "properties": {
+                                                  "Event": {
+                                                    "minLength": 1,
+                                                    "type": "string"
+                                                  },
+                                                  "Function": {
+                                                    "minLength": 1,
+                                                    "type": "string"
+                                                  },
+                                                  "Target": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "Event",
+                                                  "Function"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              "$Call": {
+                                                "anyOf": [
+                                                  {
+                                                    "properties": {
+                                                      "Args": {
+                                                        "type": "object"
+                                                      },
+                                                      "Function": {
+                                                        "minLength": 1,
+                                                        "type": "string"
+                                                      },
+                                                      "Target": {
+                                                        "type": "string"
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "Function"
+                                                    ],
+                                                    "type": "object"
+                                                  },
+                                                  {
+                                                    "items": {
+                                                      "properties": {
+                                                        "Args": {
+                                                          "type": "object"
+                                                        },
+                                                        "Function": {
+                                                          "minLength": 1,
+                                                          "type": "string"
+                                                        },
+                                                        "Target": {
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "Function"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "minItems": 1,
+                                                    "type": "array"
+                                                  }
+                                                ]
+                                              },
+                                              "Children": {
+                                                "items": {
+                                                  "allOf": [
+                                                    {
+                                                      "if": {
+                                                        "properties": {
+                                                          "Type": {
+                                                            "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                          }
+                                                        }
+                                                      },
+                                                      "then": {
+                                                        "properties": {
+                                                          "Children": {
+                                                            "maxItems": 0
+                                                          }
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "if": {
+                                                        "properties": {
+                                                          "Type": {
+                                                            "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                          }
+                                                        }
+                                                      },
+                                                      "then": {
+                                                        "properties": {
+                                                          "Children": {
+                                                            "maxItems": 1
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  ],
+                                                  "properties": {
+                                                    "$Bind": {
+                                                      "properties": {
+                                                        "Event": {
+                                                          "minLength": 1,
+                                                          "type": "string"
+                                                        },
+                                                        "Function": {
+                                                          "minLength": 1,
+                                                          "type": "string"
+                                                        },
+                                                        "Target": {
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "Event",
+                                                        "Function"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "$Call": {
+                                                      "anyOf": [
+                                                        {
+                                                          "properties": {
+                                                            "Args": {
+                                                              "type": "object"
+                                                            },
+                                                            "Function": {
+                                                              "minLength": 1,
+                                                              "type": "string"
+                                                            },
+                                                            "Target": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "Function"
+                                                          ],
+                                                          "type": "object"
+                                                        },
+                                                        {
+                                                          "items": {
+                                                            "properties": {
+                                                              "Args": {
+                                                                "type": "object"
+                                                              },
+                                                              "Function": {
+                                                                "minLength": 1,
+                                                                "type": "string"
+                                                              },
+                                                              "Target": {
+                                                                "type": "string"
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "Function"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "minItems": 1,
+                                                          "type": "array"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "Children": {
+                                                      "items": {
+                                                        "allOf": [
+                                                          {
+                                                            "if": {
+                                                              "properties": {
+                                                                "Type": {
+                                                                  "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                }
+                                                              }
+                                                            },
+                                                            "then": {
+                                                              "properties": {
+                                                                "Children": {
+                                                                  "maxItems": 0
+                                                                }
+                                                              }
+                                                            }
+                                                          },
+                                                          {
+                                                            "if": {
+                                                              "properties": {
+                                                                "Type": {
+                                                                  "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                }
+                                                              }
+                                                            },
+                                                            "then": {
+                                                              "properties": {
+                                                                "Children": {
+                                                                  "maxItems": 1
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        ],
+                                                        "properties": {
+                                                          "$Bind": {
+                                                            "properties": {
+                                                              "Event": {
+                                                                "minLength": 1,
+                                                                "type": "string"
+                                                              },
+                                                              "Function": {
+                                                                "minLength": 1,
+                                                                "type": "string"
+                                                              },
+                                                              "Target": {
+                                                                "type": "string"
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "Event",
+                                                              "Function"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "$Call": {
+                                                            "anyOf": [
+                                                              {
+                                                                "properties": {
+                                                                  "Args": {
+                                                                    "type": "object"
+                                                                  },
+                                                                  "Function": {
+                                                                    "minLength": 1,
+                                                                    "type": "string"
+                                                                  },
+                                                                  "Target": {
+                                                                    "type": "string"
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "Function"
+                                                                ],
+                                                                "type": "object"
+                                                              },
+                                                              {
+                                                                "items": {
+                                                                  "properties": {
+                                                                    "Args": {
+                                                                      "type": "object"
+                                                                    },
+                                                                    "Function": {
+                                                                      "minLength": 1,
+                                                                      "type": "string"
+                                                                    },
+                                                                    "Target": {
+                                                                      "type": "string"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "Function"
+                                                                  ],
+                                                                  "type": "object"
+                                                                },
+                                                                "minItems": 1,
+                                                                "type": "array"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "Children": {
+                                                            "items": {
+                                                              "allOf": [
+                                                                {
+                                                                  "if": {
+                                                                    "properties": {
+                                                                      "Type": {
+                                                                        "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                      }
+                                                                    }
+                                                                  },
+                                                                  "then": {
+                                                                    "properties": {
+                                                                      "Children": {
+                                                                        "maxItems": 0
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                },
+                                                                {
+                                                                  "if": {
+                                                                    "properties": {
+                                                                      "Type": {
+                                                                        "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                      }
+                                                                    }
+                                                                  },
+                                                                  "then": {
+                                                                    "properties": {
+                                                                      "Children": {
+                                                                        "maxItems": 1
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                }
+                                                              ],
+                                                              "properties": {
+                                                                "$Bind": {
+                                                                  "properties": {
+                                                                    "Event": {
+                                                                      "minLength": 1,
+                                                                      "type": "string"
+                                                                    },
+                                                                    "Function": {
+                                                                      "minLength": 1,
+                                                                      "type": "string"
+                                                                    },
+                                                                    "Target": {
+                                                                      "type": "string"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "Event",
+                                                                    "Function"
+                                                                  ],
+                                                                  "type": "object"
+                                                                },
+                                                                "$Call": {
+                                                                  "anyOf": [
+                                                                    {
+                                                                      "properties": {
+                                                                        "Args": {
+                                                                          "type": "object"
+                                                                        },
+                                                                        "Function": {
+                                                                          "minLength": 1,
+                                                                          "type": "string"
+                                                                        },
+                                                                        "Target": {
+                                                                          "type": "string"
+                                                                        }
+                                                                      },
+                                                                      "required": [
+                                                                        "Function"
+                                                                      ],
+                                                                      "type": "object"
+                                                                    },
+                                                                    {
+                                                                      "items": {
+                                                                        "properties": {
+                                                                          "Args": {
+                                                                            "type": "object"
+                                                                          },
+                                                                          "Function": {
+                                                                            "minLength": 1,
+                                                                            "type": "string"
+                                                                          },
+                                                                          "Target": {
+                                                                            "type": "string"
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "Function"
+                                                                        ],
+                                                                        "type": "object"
+                                                                      },
+                                                                      "minItems": 1,
+                                                                      "type": "array"
+                                                                    }
+                                                                  ]
+                                                                },
+                                                                "Children": {
+                                                                  "items": {
+                                                                    "allOf": [
+                                                                      {
+                                                                        "if": {
+                                                                          "properties": {
+                                                                            "Type": {
+                                                                              "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                            }
+                                                                          }
+                                                                        },
+                                                                        "then": {
+                                                                          "properties": {
+                                                                            "Children": {
+                                                                              "maxItems": 0
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      },
+                                                                      {
+                                                                        "if": {
+                                                                          "properties": {
+                                                                            "Type": {
+                                                                              "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                            }
+                                                                          }
+                                                                        },
+                                                                        "then": {
+                                                                          "properties": {
+                                                                            "Children": {
+                                                                              "maxItems": 1
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                    ],
+                                                                    "properties": {
+                                                                      "$Bind": {
+                                                                        "properties": {
+                                                                          "Event": {
+                                                                            "minLength": 1,
+                                                                            "type": "string"
+                                                                          },
+                                                                          "Function": {
+                                                                            "minLength": 1,
+                                                                            "type": "string"
+                                                                          },
+                                                                          "Target": {
+                                                                            "type": "string"
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "Event",
+                                                                          "Function"
+                                                                        ],
+                                                                        "type": "object"
+                                                                      },
+                                                                      "$Call": {
+                                                                        "anyOf": [
+                                                                          {
+                                                                            "properties": {
+                                                                              "Args": {
+                                                                                "type": "object"
+                                                                              },
+                                                                              "Function": {
+                                                                                "minLength": 1,
+                                                                                "type": "string"
+                                                                              },
+                                                                              "Target": {
+                                                                                "type": "string"
+                                                                              }
+                                                                            },
+                                                                            "required": [
+                                                                              "Function"
+                                                                            ],
+                                                                            "type": "object"
+                                                                          },
+                                                                          {
+                                                                            "items": {
+                                                                              "properties": {
+                                                                                "Args": {
+                                                                                  "type": "object"
+                                                                                },
+                                                                                "Function": {
+                                                                                  "minLength": 1,
+                                                                                  "type": "string"
+                                                                                },
+                                                                                "Target": {
+                                                                                  "type": "string"
+                                                                                }
+                                                                              },
+                                                                              "required": [
+                                                                                "Function"
+                                                                              ],
+                                                                              "type": "object"
+                                                                            },
+                                                                            "minItems": 1,
+                                                                            "type": "array"
+                                                                          }
+                                                                        ]
+                                                                      },
+                                                                      "Children": {
+                                                                        "items": {
+                                                                          "allOf": [
+                                                                            {
+                                                                              "if": {
+                                                                                "properties": {
+                                                                                  "Type": {
+                                                                                    "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                                  }
+                                                                                }
+                                                                              },
+                                                                              "then": {
+                                                                                "properties": {
+                                                                                  "Children": {
+                                                                                    "maxItems": 0
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            },
+                                                                            {
+                                                                              "if": {
+                                                                                "properties": {
+                                                                                  "Type": {
+                                                                                    "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                                  }
+                                                                                }
+                                                                              },
+                                                                              "then": {
+                                                                                "properties": {
+                                                                                  "Children": {
+                                                                                    "maxItems": 1
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            }
+                                                                          ],
+                                                                          "properties": {
+                                                                            "$Bind": {
+                                                                              "properties": {
+                                                                                "Event": {
+                                                                                  "minLength": 1,
+                                                                                  "type": "string"
+                                                                                },
+                                                                                "Function": {
+                                                                                  "minLength": 1,
+                                                                                  "type": "string"
+                                                                                },
+                                                                                "Target": {
+                                                                                  "type": "string"
+                                                                                }
+                                                                              },
+                                                                              "required": [
+                                                                                "Event",
+                                                                                "Function"
+                                                                              ],
+                                                                              "type": "object"
+                                                                            },
+                                                                            "$Call": {
+                                                                              "anyOf": [
+                                                                                {
+                                                                                  "properties": {
+                                                                                    "Args": {
+                                                                                      "type": "object"
+                                                                                    },
+                                                                                    "Function": {
+                                                                                      "minLength": 1,
+                                                                                      "type": "string"
+                                                                                    },
+                                                                                    "Target": {
+                                                                                      "type": "string"
+                                                                                    }
+                                                                                  },
+                                                                                  "required": [
+                                                                                    "Function"
+                                                                                  ],
+                                                                                  "type": "object"
+                                                                                },
+                                                                                {
+                                                                                  "items": {
+                                                                                    "properties": {
+                                                                                      "Args": {
+                                                                                        "type": "object"
+                                                                                      },
+                                                                                      "Function": {
+                                                                                        "minLength": 1,
+                                                                                        "type": "string"
+                                                                                      },
+                                                                                      "Target": {
+                                                                                        "type": "string"
+                                                                                      }
+                                                                                    },
+                                                                                    "required": [
+                                                                                      "Function"
+                                                                                    ],
+                                                                                    "type": "object"
+                                                                                  },
+                                                                                  "minItems": 1,
+                                                                                  "type": "array"
+                                                                                }
+                                                                              ]
+                                                                            },
+                                                                            "Children": {
+                                                                              "maxItems": 0,
+                                                                              "type": "array"
+                                                                            },
+                                                                            "Name": {
+                                                                              "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                                              "type": "string"
+                                                                            },
+                                                                            "Slot": {
+                                                                              "type": "object"
+                                                                            },
+                                                                            "Type": {
+                                                                              "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                                              "type": "string"
+                                                                            }
+                                                                          },
+                                                                          "required": [
+                                                                            "Type"
+                                                                          ],
+                                                                          "type": "object"
+                                                                        },
+                                                                        "maxItems": 32,
+                                                                        "type": "array"
+                                                                      },
+                                                                      "Name": {
+                                                                        "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                                        "type": "string"
+                                                                      },
+                                                                      "Slot": {
+                                                                        "type": "object"
+                                                                      },
+                                                                      "Type": {
+                                                                        "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                                        "type": "string"
+                                                                      }
+                                                                    },
+                                                                    "required": [
+                                                                      "Type"
+                                                                    ],
+                                                                    "type": "object"
+                                                                  },
+                                                                  "maxItems": 32,
+                                                                  "type": "array"
+                                                                },
+                                                                "Name": {
+                                                                  "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                                  "type": "string"
+                                                                },
+                                                                "Slot": {
+                                                                  "type": "object"
+                                                                },
+                                                                "Type": {
+                                                                  "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                                  "type": "string"
+                                                                }
+                                                              },
+                                                              "required": [
+                                                                "Type"
+                                                              ],
+                                                              "type": "object"
+                                                            },
+                                                            "maxItems": 32,
+                                                            "type": "array"
+                                                          },
+                                                          "Name": {
+                                                            "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                            "type": "string"
+                                                          },
+                                                          "Slot": {
+                                                            "type": "object"
+                                                          },
+                                                          "Type": {
+                                                            "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                            "type": "string"
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "Type"
+                                                        ],
+                                                        "type": "object"
+                                                      },
+                                                      "maxItems": 32,
+                                                      "type": "array"
+                                                    },
+                                                    "Name": {
+                                                      "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                      "type": "string"
+                                                    },
+                                                    "Slot": {
+                                                      "type": "object"
+                                                    },
+                                                    "Type": {
+                                                      "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "Type"
+                                                  ],
+                                                  "type": "object"
+                                                },
+                                                "maxItems": 32,
+                                                "type": "array"
+                                              },
+                                              "Name": {
+                                                "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                "type": "string"
+                                              },
+                                              "Slot": {
+                                                "type": "object"
+                                              },
+                                              "Type": {
+                                                "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "Type"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "Name": {
+                                          "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                          "type": "string"
+                                        },
+                                        "Slot": {
+                                          "type": "object"
+                                        },
+                                        "Type": {
+                                          "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "Type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "maxItems": 32,
+                                    "type": "array"
+                                  },
+                                  "Name": {
+                                    "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                    "type": "string"
+                                  },
+                                  "Slot": {
+                                    "type": "object"
+                                  },
+                                  "Type": {
+                                    "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "Type"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 32,
+                              "type": "array"
+                            },
+                            "Name": {
+                              "pattern": "^[A-Za-z0-9_]{1,64}$",
+                              "type": "string"
+                            },
+                            "Slot": {
+                              "type": "object"
+                            },
+                            "Type": {
+                              "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "Type"
+                          ],
+                          "type": "object"
+                        },
+                        "ZOrder": {
+                          "default": 95,
+                          "maximum": 10000,
+                          "minimum": -1000,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "Root"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "properties": {
+                    "$SkipMessage": {
+                      "type": "string"
+                    },
+                    "$Storefront": {
+                      "anyOf": [
+                        {
+                          "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ]
+                    }
+                  },
+                  "propertyNames": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "$Storefront",
+                          "$SkipMessage"
+                        ]
+                      },
+                      {
+                        "pattern": "^[A-Za-z0-9_]{1,64}$"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "$RuntimeWidget": {
+                  "description": "Runtime widget rules keyed by widget path; the entry key must be a _C class name or a /Game/ class path.",
+                  "patternProperties": {
+                    "^[^$]": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "$Activate": {
+                          "type": "boolean"
+                        },
+                        "$Bind": {
+                          "properties": {
+                            "Event": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Function": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Target": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "Event",
+                            "Function"
+                          ],
+                          "type": "object"
+                        },
+                        "$Call": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "Args": {
+                                  "type": "object"
+                                },
+                                "Function": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "Target": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Function"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "items": {
+                                "properties": {
+                                  "Args": {
+                                    "type": "object"
+                                  },
+                                  "Function": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "Target": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "Function"
+                                ],
+                                "type": "object"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          ]
+                        },
+                        "$Find": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "Name"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "Class"
+                              ]
+                            }
+                          ],
+                          "properties": {
+                            "Class": {
+                              "type": "string"
+                            },
+                            "Name": {
+                              "type": "string"
+                            },
+                            "Scope": {
+                              "description": "Case-insensitive WidgetTree (needs Name), HUD, CommonUI or activatable.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "Scope"
+                          ],
+                          "type": "object"
+                        },
+                        "$Once": {
+                          "type": "boolean"
+                        },
+                        "$TextStyle": {
+                          "minProperties": 1,
+                          "type": "object"
+                        },
+                        "$When": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Function": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "minItems": 1,
+                                      "type": "array"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "Function"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "properties": {
+                    "$SkipMessage": {
+                      "type": "string"
+                    },
+                    "$Storefront": {
+                      "anyOf": [
+                        {
+                          "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ]
+                    }
+                  },
+                  "propertyNames": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "$Storefront",
+                          "$SkipMessage"
+                        ]
+                      },
+                      {
+                        "pattern": "^[^$]"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "$VisualEffect": {
+                  "additionalProperties": true,
+                  "description": "Load-order merged visual effect fragment; null resets it.",
+                  "properties": {
+                    "Definition": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "Type": {
+                      "enum": [
+                        "Ghost",
+                        "Niagara"
+                      ]
+                    }
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Target"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "$Patch": {
+                  "description": "A generated class name ending _C, or a /Game/ class path.",
+                  "pattern": "^(?:[^/.\\s][^/.]*_C|/Game/[^.]+(?:\\.[^.]+_C)?)$",
+                  "type": "string"
+                },
+                "$RuntimeUI": {
+                  "description": "At most 16 named runtime widgets; the entry key must be a _C class name or a /Game/ class path.",
+                  "maxProperties": 18,
+                  "patternProperties": {
+                    "^[A-Za-z0-9_]{1,64}$": {
+                      "properties": {
+                        "$When": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Function": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "minItems": 1,
+                                      "type": "array"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "Function"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "Properties": {
+                          "type": "object"
+                        },
+                        "Root": {
+                          "allOf": [
+                            {
+                              "if": {
+                                "properties": {
+                                  "Type": {
+                                    "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                  }
+                                }
+                              },
+                              "then": {
+                                "properties": {
+                                  "Children": {
+                                    "maxItems": 0
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "if": {
+                                "properties": {
+                                  "Type": {
+                                    "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                  }
+                                }
+                              },
+                              "then": {
+                                "properties": {
+                                  "Children": {
+                                    "maxItems": 1
+                                  }
+                                }
+                              }
+                            }
+                          ],
+                          "properties": {
+                            "$Bind": {
+                              "properties": {
+                                "Event": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "Function": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "Target": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Event",
+                                "Function"
+                              ],
+                              "type": "object"
+                            },
+                            "$Call": {
+                              "anyOf": [
+                                {
+                                  "properties": {
+                                    "Args": {
+                                      "type": "object"
+                                    },
+                                    "Function": {
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "Target": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "Function"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "items": {
+                                    "properties": {
+                                      "Args": {
+                                        "type": "object"
+                                      },
+                                      "Function": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "Target": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "Function"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array"
+                                }
+                              ]
+                            },
+                            "Children": {
+                              "items": {
+                                "allOf": [
+                                  {
+                                    "if": {
+                                      "properties": {
+                                        "Type": {
+                                          "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                        }
+                                      }
+                                    },
+                                    "then": {
+                                      "properties": {
+                                        "Children": {
+                                          "maxItems": 0
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "if": {
+                                      "properties": {
+                                        "Type": {
+                                          "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                        }
+                                      }
+                                    },
+                                    "then": {
+                                      "properties": {
+                                        "Children": {
+                                          "maxItems": 1
+                                        }
+                                      }
+                                    }
+                                  }
+                                ],
+                                "properties": {
+                                  "$Bind": {
+                                    "properties": {
+                                      "Event": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "Function": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "Target": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "Event",
+                                      "Function"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "$Call": {
+                                    "anyOf": [
+                                      {
+                                        "properties": {
+                                          "Args": {
+                                            "type": "object"
+                                          },
+                                          "Function": {
+                                            "minLength": 1,
+                                            "type": "string"
+                                          },
+                                          "Target": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "Function"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      {
+                                        "items": {
+                                          "properties": {
+                                            "Args": {
+                                              "type": "object"
+                                            },
+                                            "Function": {
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "Target": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "Function"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                      }
+                                    ]
+                                  },
+                                  "Children": {
+                                    "items": {
+                                      "allOf": [
+                                        {
+                                          "if": {
+                                            "properties": {
+                                              "Type": {
+                                                "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                              }
+                                            }
+                                          },
+                                          "then": {
+                                            "properties": {
+                                              "Children": {
+                                                "maxItems": 0
+                                              }
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "if": {
+                                            "properties": {
+                                              "Type": {
+                                                "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                              }
+                                            }
+                                          },
+                                          "then": {
+                                            "properties": {
+                                              "Children": {
+                                                "maxItems": 1
+                                              }
+                                            }
+                                          }
+                                        }
+                                      ],
+                                      "properties": {
+                                        "$Bind": {
+                                          "properties": {
+                                            "Event": {
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "Function": {
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "Target": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "Event",
+                                            "Function"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "$Call": {
+                                          "anyOf": [
+                                            {
+                                              "properties": {
+                                                "Args": {
+                                                  "type": "object"
+                                                },
+                                                "Function": {
+                                                  "minLength": 1,
+                                                  "type": "string"
+                                                },
+                                                "Target": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "Function"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            {
+                                              "items": {
+                                                "properties": {
+                                                  "Args": {
+                                                    "type": "object"
+                                                  },
+                                                  "Function": {
+                                                    "minLength": 1,
+                                                    "type": "string"
+                                                  },
+                                                  "Target": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "Function"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              "minItems": 1,
+                                              "type": "array"
+                                            }
+                                          ]
+                                        },
+                                        "Children": {
+                                          "items": {
+                                            "allOf": [
+                                              {
+                                                "if": {
+                                                  "properties": {
+                                                    "Type": {
+                                                      "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                    }
+                                                  }
+                                                },
+                                                "then": {
+                                                  "properties": {
+                                                    "Children": {
+                                                      "maxItems": 0
+                                                    }
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "if": {
+                                                  "properties": {
+                                                    "Type": {
+                                                      "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                    }
+                                                  }
+                                                },
+                                                "then": {
+                                                  "properties": {
+                                                    "Children": {
+                                                      "maxItems": 1
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            ],
+                                            "properties": {
+                                              "$Bind": {
+                                                "properties": {
+                                                  "Event": {
+                                                    "minLength": 1,
+                                                    "type": "string"
+                                                  },
+                                                  "Function": {
+                                                    "minLength": 1,
+                                                    "type": "string"
+                                                  },
+                                                  "Target": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "Event",
+                                                  "Function"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              "$Call": {
+                                                "anyOf": [
+                                                  {
+                                                    "properties": {
+                                                      "Args": {
+                                                        "type": "object"
+                                                      },
+                                                      "Function": {
+                                                        "minLength": 1,
+                                                        "type": "string"
+                                                      },
+                                                      "Target": {
+                                                        "type": "string"
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "Function"
+                                                    ],
+                                                    "type": "object"
+                                                  },
+                                                  {
+                                                    "items": {
+                                                      "properties": {
+                                                        "Args": {
+                                                          "type": "object"
+                                                        },
+                                                        "Function": {
+                                                          "minLength": 1,
+                                                          "type": "string"
+                                                        },
+                                                        "Target": {
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "Function"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "minItems": 1,
+                                                    "type": "array"
+                                                  }
+                                                ]
+                                              },
+                                              "Children": {
+                                                "items": {
+                                                  "allOf": [
+                                                    {
+                                                      "if": {
+                                                        "properties": {
+                                                          "Type": {
+                                                            "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                          }
+                                                        }
+                                                      },
+                                                      "then": {
+                                                        "properties": {
+                                                          "Children": {
+                                                            "maxItems": 0
+                                                          }
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "if": {
+                                                        "properties": {
+                                                          "Type": {
+                                                            "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                          }
+                                                        }
+                                                      },
+                                                      "then": {
+                                                        "properties": {
+                                                          "Children": {
+                                                            "maxItems": 1
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  ],
+                                                  "properties": {
+                                                    "$Bind": {
+                                                      "properties": {
+                                                        "Event": {
+                                                          "minLength": 1,
+                                                          "type": "string"
+                                                        },
+                                                        "Function": {
+                                                          "minLength": 1,
+                                                          "type": "string"
+                                                        },
+                                                        "Target": {
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "Event",
+                                                        "Function"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "$Call": {
+                                                      "anyOf": [
+                                                        {
+                                                          "properties": {
+                                                            "Args": {
+                                                              "type": "object"
+                                                            },
+                                                            "Function": {
+                                                              "minLength": 1,
+                                                              "type": "string"
+                                                            },
+                                                            "Target": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "Function"
+                                                          ],
+                                                          "type": "object"
+                                                        },
+                                                        {
+                                                          "items": {
+                                                            "properties": {
+                                                              "Args": {
+                                                                "type": "object"
+                                                              },
+                                                              "Function": {
+                                                                "minLength": 1,
+                                                                "type": "string"
+                                                              },
+                                                              "Target": {
+                                                                "type": "string"
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "Function"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "minItems": 1,
+                                                          "type": "array"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "Children": {
+                                                      "items": {
+                                                        "allOf": [
+                                                          {
+                                                            "if": {
+                                                              "properties": {
+                                                                "Type": {
+                                                                  "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                }
+                                                              }
+                                                            },
+                                                            "then": {
+                                                              "properties": {
+                                                                "Children": {
+                                                                  "maxItems": 0
+                                                                }
+                                                              }
+                                                            }
+                                                          },
+                                                          {
+                                                            "if": {
+                                                              "properties": {
+                                                                "Type": {
+                                                                  "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                }
+                                                              }
+                                                            },
+                                                            "then": {
+                                                              "properties": {
+                                                                "Children": {
+                                                                  "maxItems": 1
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        ],
+                                                        "properties": {
+                                                          "$Bind": {
+                                                            "properties": {
+                                                              "Event": {
+                                                                "minLength": 1,
+                                                                "type": "string"
+                                                              },
+                                                              "Function": {
+                                                                "minLength": 1,
+                                                                "type": "string"
+                                                              },
+                                                              "Target": {
+                                                                "type": "string"
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "Event",
+                                                              "Function"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "$Call": {
+                                                            "anyOf": [
+                                                              {
+                                                                "properties": {
+                                                                  "Args": {
+                                                                    "type": "object"
+                                                                  },
+                                                                  "Function": {
+                                                                    "minLength": 1,
+                                                                    "type": "string"
+                                                                  },
+                                                                  "Target": {
+                                                                    "type": "string"
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "Function"
+                                                                ],
+                                                                "type": "object"
+                                                              },
+                                                              {
+                                                                "items": {
+                                                                  "properties": {
+                                                                    "Args": {
+                                                                      "type": "object"
+                                                                    },
+                                                                    "Function": {
+                                                                      "minLength": 1,
+                                                                      "type": "string"
+                                                                    },
+                                                                    "Target": {
+                                                                      "type": "string"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "Function"
+                                                                  ],
+                                                                  "type": "object"
+                                                                },
+                                                                "minItems": 1,
+                                                                "type": "array"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "Children": {
+                                                            "items": {
+                                                              "allOf": [
+                                                                {
+                                                                  "if": {
+                                                                    "properties": {
+                                                                      "Type": {
+                                                                        "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                      }
+                                                                    }
+                                                                  },
+                                                                  "then": {
+                                                                    "properties": {
+                                                                      "Children": {
+                                                                        "maxItems": 0
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                },
+                                                                {
+                                                                  "if": {
+                                                                    "properties": {
+                                                                      "Type": {
+                                                                        "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                      }
+                                                                    }
+                                                                  },
+                                                                  "then": {
+                                                                    "properties": {
+                                                                      "Children": {
+                                                                        "maxItems": 1
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                }
+                                                              ],
+                                                              "properties": {
+                                                                "$Bind": {
+                                                                  "properties": {
+                                                                    "Event": {
+                                                                      "minLength": 1,
+                                                                      "type": "string"
+                                                                    },
+                                                                    "Function": {
+                                                                      "minLength": 1,
+                                                                      "type": "string"
+                                                                    },
+                                                                    "Target": {
+                                                                      "type": "string"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "Event",
+                                                                    "Function"
+                                                                  ],
+                                                                  "type": "object"
+                                                                },
+                                                                "$Call": {
+                                                                  "anyOf": [
+                                                                    {
+                                                                      "properties": {
+                                                                        "Args": {
+                                                                          "type": "object"
+                                                                        },
+                                                                        "Function": {
+                                                                          "minLength": 1,
+                                                                          "type": "string"
+                                                                        },
+                                                                        "Target": {
+                                                                          "type": "string"
+                                                                        }
+                                                                      },
+                                                                      "required": [
+                                                                        "Function"
+                                                                      ],
+                                                                      "type": "object"
+                                                                    },
+                                                                    {
+                                                                      "items": {
+                                                                        "properties": {
+                                                                          "Args": {
+                                                                            "type": "object"
+                                                                          },
+                                                                          "Function": {
+                                                                            "minLength": 1,
+                                                                            "type": "string"
+                                                                          },
+                                                                          "Target": {
+                                                                            "type": "string"
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "Function"
+                                                                        ],
+                                                                        "type": "object"
+                                                                      },
+                                                                      "minItems": 1,
+                                                                      "type": "array"
+                                                                    }
+                                                                  ]
+                                                                },
+                                                                "Children": {
+                                                                  "items": {
+                                                                    "allOf": [
+                                                                      {
+                                                                        "if": {
+                                                                          "properties": {
+                                                                            "Type": {
+                                                                              "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                            }
+                                                                          }
+                                                                        },
+                                                                        "then": {
+                                                                          "properties": {
+                                                                            "Children": {
+                                                                              "maxItems": 0
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      },
+                                                                      {
+                                                                        "if": {
+                                                                          "properties": {
+                                                                            "Type": {
+                                                                              "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                            }
+                                                                          }
+                                                                        },
+                                                                        "then": {
+                                                                          "properties": {
+                                                                            "Children": {
+                                                                              "maxItems": 1
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                    ],
+                                                                    "properties": {
+                                                                      "$Bind": {
+                                                                        "properties": {
+                                                                          "Event": {
+                                                                            "minLength": 1,
+                                                                            "type": "string"
+                                                                          },
+                                                                          "Function": {
+                                                                            "minLength": 1,
+                                                                            "type": "string"
+                                                                          },
+                                                                          "Target": {
+                                                                            "type": "string"
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "Event",
+                                                                          "Function"
+                                                                        ],
+                                                                        "type": "object"
+                                                                      },
+                                                                      "$Call": {
+                                                                        "anyOf": [
+                                                                          {
+                                                                            "properties": {
+                                                                              "Args": {
+                                                                                "type": "object"
+                                                                              },
+                                                                              "Function": {
+                                                                                "minLength": 1,
+                                                                                "type": "string"
+                                                                              },
+                                                                              "Target": {
+                                                                                "type": "string"
+                                                                              }
+                                                                            },
+                                                                            "required": [
+                                                                              "Function"
+                                                                            ],
+                                                                            "type": "object"
+                                                                          },
+                                                                          {
+                                                                            "items": {
+                                                                              "properties": {
+                                                                                "Args": {
+                                                                                  "type": "object"
+                                                                                },
+                                                                                "Function": {
+                                                                                  "minLength": 1,
+                                                                                  "type": "string"
+                                                                                },
+                                                                                "Target": {
+                                                                                  "type": "string"
+                                                                                }
+                                                                              },
+                                                                              "required": [
+                                                                                "Function"
+                                                                              ],
+                                                                              "type": "object"
+                                                                            },
+                                                                            "minItems": 1,
+                                                                            "type": "array"
+                                                                          }
+                                                                        ]
+                                                                      },
+                                                                      "Children": {
+                                                                        "items": {
+                                                                          "allOf": [
+                                                                            {
+                                                                              "if": {
+                                                                                "properties": {
+                                                                                  "Type": {
+                                                                                    "pattern": "^(?:[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee])$"
+                                                                                  }
+                                                                                }
+                                                                              },
+                                                                              "then": {
+                                                                                "properties": {
+                                                                                  "Children": {
+                                                                                    "maxItems": 0
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            },
+                                                                            {
+                                                                              "if": {
+                                                                                "properties": {
+                                                                                  "Type": {
+                                                                                    "pattern": "^(?:[Bb][Oo][Rr][Dd][Ee][Rr]|[Bb][Uu][Tt][Tt][Oo][Nn])$"
+                                                                                  }
+                                                                                }
+                                                                              },
+                                                                              "then": {
+                                                                                "properties": {
+                                                                                  "Children": {
+                                                                                    "maxItems": 1
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            }
+                                                                          ],
+                                                                          "properties": {
+                                                                            "$Bind": {
+                                                                              "properties": {
+                                                                                "Event": {
+                                                                                  "minLength": 1,
+                                                                                  "type": "string"
+                                                                                },
+                                                                                "Function": {
+                                                                                  "minLength": 1,
+                                                                                  "type": "string"
+                                                                                },
+                                                                                "Target": {
+                                                                                  "type": "string"
+                                                                                }
+                                                                              },
+                                                                              "required": [
+                                                                                "Event",
+                                                                                "Function"
+                                                                              ],
+                                                                              "type": "object"
+                                                                            },
+                                                                            "$Call": {
+                                                                              "anyOf": [
+                                                                                {
+                                                                                  "properties": {
+                                                                                    "Args": {
+                                                                                      "type": "object"
+                                                                                    },
+                                                                                    "Function": {
+                                                                                      "minLength": 1,
+                                                                                      "type": "string"
+                                                                                    },
+                                                                                    "Target": {
+                                                                                      "type": "string"
+                                                                                    }
+                                                                                  },
+                                                                                  "required": [
+                                                                                    "Function"
+                                                                                  ],
+                                                                                  "type": "object"
+                                                                                },
+                                                                                {
+                                                                                  "items": {
+                                                                                    "properties": {
+                                                                                      "Args": {
+                                                                                        "type": "object"
+                                                                                      },
+                                                                                      "Function": {
+                                                                                        "minLength": 1,
+                                                                                        "type": "string"
+                                                                                      },
+                                                                                      "Target": {
+                                                                                        "type": "string"
+                                                                                      }
+                                                                                    },
+                                                                                    "required": [
+                                                                                      "Function"
+                                                                                    ],
+                                                                                    "type": "object"
+                                                                                  },
+                                                                                  "minItems": 1,
+                                                                                  "type": "array"
+                                                                                }
+                                                                              ]
+                                                                            },
+                                                                            "Children": {
+                                                                              "maxItems": 0,
+                                                                              "type": "array"
+                                                                            },
+                                                                            "Name": {
+                                                                              "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                                              "type": "string"
+                                                                            },
+                                                                            "Slot": {
+                                                                              "type": "object"
+                                                                            },
+                                                                            "Type": {
+                                                                              "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                                              "type": "string"
+                                                                            }
+                                                                          },
+                                                                          "required": [
+                                                                            "Type"
+                                                                          ],
+                                                                          "type": "object"
+                                                                        },
+                                                                        "maxItems": 32,
+                                                                        "type": "array"
+                                                                      },
+                                                                      "Name": {
+                                                                        "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                                        "type": "string"
+                                                                      },
+                                                                      "Slot": {
+                                                                        "type": "object"
+                                                                      },
+                                                                      "Type": {
+                                                                        "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                                        "type": "string"
+                                                                      }
+                                                                    },
+                                                                    "required": [
+                                                                      "Type"
+                                                                    ],
+                                                                    "type": "object"
+                                                                  },
+                                                                  "maxItems": 32,
+                                                                  "type": "array"
+                                                                },
+                                                                "Name": {
+                                                                  "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                                  "type": "string"
+                                                                },
+                                                                "Slot": {
+                                                                  "type": "object"
+                                                                },
+                                                                "Type": {
+                                                                  "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                                  "type": "string"
+                                                                }
+                                                              },
+                                                              "required": [
+                                                                "Type"
+                                                              ],
+                                                              "type": "object"
+                                                            },
+                                                            "maxItems": 32,
+                                                            "type": "array"
+                                                          },
+                                                          "Name": {
+                                                            "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                            "type": "string"
+                                                          },
+                                                          "Slot": {
+                                                            "type": "object"
+                                                          },
+                                                          "Type": {
+                                                            "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                            "type": "string"
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "Type"
+                                                        ],
+                                                        "type": "object"
+                                                      },
+                                                      "maxItems": 32,
+                                                      "type": "array"
+                                                    },
+                                                    "Name": {
+                                                      "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                      "type": "string"
+                                                    },
+                                                    "Slot": {
+                                                      "type": "object"
+                                                    },
+                                                    "Type": {
+                                                      "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "Type"
+                                                  ],
+                                                  "type": "object"
+                                                },
+                                                "maxItems": 32,
+                                                "type": "array"
+                                              },
+                                              "Name": {
+                                                "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                                "type": "string"
+                                              },
+                                              "Slot": {
+                                                "type": "object"
+                                              },
+                                              "Type": {
+                                                "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "Type"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "Name": {
+                                          "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                          "type": "string"
+                                        },
+                                        "Slot": {
+                                          "type": "object"
+                                        },
+                                        "Type": {
+                                          "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "Type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "maxItems": 32,
+                                    "type": "array"
+                                  },
+                                  "Name": {
+                                    "pattern": "^[A-Za-z0-9_]{1,64}$",
+                                    "type": "string"
+                                  },
+                                  "Slot": {
+                                    "type": "object"
+                                  },
+                                  "Type": {
+                                    "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "Type"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 32,
+                              "type": "array"
+                            },
+                            "Name": {
+                              "pattern": "^[A-Za-z0-9_]{1,64}$",
+                              "type": "string"
+                            },
+                            "Slot": {
+                              "type": "object"
+                            },
+                            "Type": {
+                              "pattern": "^(?:[Cc][Aa][Nn][Vv][Aa][Ss](?:[Pp][Aa][Nn][Ee][Ll])?|[Bb][Oo][Rr][Dd][Ee][Rr]|[Tt][Ee][Xx][Tt](?:[Bb][Ll][Oo][Cc][Kk])?|[Ii][Mm][Aa][Gg][Ee]|[Bb][Uu][Tt][Tt][Oo][Nn])$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "Type"
+                          ],
+                          "type": "object"
+                        },
+                        "ZOrder": {
+                          "default": 95,
+                          "maximum": 10000,
+                          "minimum": -1000,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "Root"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "properties": {
+                    "$SkipMessage": {
+                      "type": "string"
+                    },
+                    "$Storefront": {
+                      "anyOf": [
+                        {
+                          "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ]
+                    }
+                  },
+                  "propertyNames": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "$Storefront",
+                          "$SkipMessage"
+                        ]
+                      },
+                      {
+                        "pattern": "^[A-Za-z0-9_]{1,64}$"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "$RuntimeWidget": {
+                  "description": "Runtime widget rules keyed by widget path; the entry key must be a _C class name or a /Game/ class path.",
+                  "patternProperties": {
+                    "^[^$]": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "$Activate": {
+                          "type": "boolean"
+                        },
+                        "$Bind": {
+                          "properties": {
+                            "Event": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Function": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "Target": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "Event",
+                            "Function"
+                          ],
+                          "type": "object"
+                        },
+                        "$Call": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "Args": {
+                                  "type": "object"
+                                },
+                                "Function": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "Target": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "Function"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "items": {
+                                "properties": {
+                                  "Args": {
+                                    "type": "object"
+                                  },
+                                  "Function": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "Target": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "Function"
+                                ],
+                                "type": "object"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          ]
+                        },
+                        "$Find": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "Name"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "Class"
+                              ]
+                            }
+                          ],
+                          "properties": {
+                            "Class": {
+                              "type": "string"
+                            },
+                            "Name": {
+                              "type": "string"
+                            },
+                            "Scope": {
+                              "description": "Case-insensitive WidgetTree (needs Name), HUD, CommonUI or activatable.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "Scope"
+                          ],
+                          "type": "object"
+                        },
+                        "$Once": {
+                          "type": "boolean"
+                        },
+                        "$TextStyle": {
+                          "minProperties": 1,
+                          "type": "object"
+                        },
+                        "$When": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "properties": {
+                                "Function": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "minItems": 1,
+                                      "type": "array"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "Function"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "properties": {
+                    "$SkipMessage": {
+                      "type": "string"
+                    },
+                    "$Storefront": {
+                      "anyOf": [
+                        {
+                          "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "description": "Case-insensitive: any, all, universal, gamepass, wingdk, xbox, steam, steamepic, epic, steamgog, gog, win64 or unknown.",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ]
+                    }
+                  },
+                  "propertyNames": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "$Storefront",
+                          "$SkipMessage"
+                        ]
+                      },
+                      {
+                        "pattern": "^[^$]"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "$Target": {
+                  "minProperties": 1,
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "$Patch"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "$Target"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "$Clone"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "$Create"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "$CloneFrom"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "$clone"
+                        ]
+                      }
+                    ]
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$Patch",
+                "$Target"
+              ],
+              "type": "object"
+            }
           }
         },
         "type": "object"
+      },
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "$Patch"
+            ]
+          },
+          {
+            "required": [
+              "$Target"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "$Patch": {
+            "description": "A generated class name ending _C, or a /Game/ class path.",
+            "pattern": "^(?:[^/.\\s][^/.]*_C|/Game/[^.]+(?:\\.[^.]+_C)?)$",
+            "type": "string"
+          },
+          "$Target": {
+            "minProperties": 1,
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Target"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Clone"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Create"
+                  ]
+                },
+                {
+                  "required": [
+                    "$CloneFrom"
+                  ]
+                },
+                {
+                  "required": [
+                    "$clone"
+                  ]
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "$Patch",
+          "$Target"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "items": {
+        "$ref": "#"
       },
       "type": "array"
     }

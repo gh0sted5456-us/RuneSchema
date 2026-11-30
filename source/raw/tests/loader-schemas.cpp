@@ -39,7 +39,7 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(schemas["registry"]["properties"]["LoaderDefinitions"]["properties"]["DataTables"]["additionalProperties"]["required"][0]=="Target");
     assert(schemas["registry"]["properties"]["NativeRegistries"]["properties"]["Buildings"]["items"]["type"]=="string");
     assert(schemas["registry"]["properties"]["LoaderDefinitions"]["properties"]["Buildings"]["additionalProperties"]["additionalProperties"]==false);
-    assert(schemas["assets"]["patternProperties"]["^(?!(?:RuneSchema|Modded)$)[^$]"]["properties"]["$WearableBridge"]["type"]=="boolean");
+    assert(schemas["assets"]["patternProperties"]["^(?!(?:RuneSchema|Modded|schema|modId|profile|priority|patches)$)[^$]"]["properties"]["$WearableBridge"]["type"]=="boolean");
     const auto& humanEquipment=schemas.at("npc").at("anyOf").at(0).at("anyOf").at(0).at("properties").at("Equipment");
     assert(humanEquipment.at("properties").contains("Necklace"));
     assert(humanEquipment.at("properties").contains("Trinket2"));
@@ -282,10 +282,35 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(recipePlacement.at("allOf").at(1).at("oneOf").size()==2);
     assert(recipePlacement.at("properties").at("Category").at("description").get<std::string>().find("crafting stations")!=std::string::npos);
     assert(recipePlacement.at("properties").at("Array").at("description").get<std::string>().find("processing-station")!=std::string::npos);
-    const auto& spheres=schemas.at("assets").at("patternProperties").at("^(?!(?:RuneSchema|Modded)$)[^$]").at("properties").at("$DominionSpheres");
+    const auto& spheres=schemas.at("assets").at("patternProperties").at("^(?!(?:RuneSchema|Modded|schema|modId|profile|priority|patches)$)[^$]").at("properties").at("$DominionSpheres");
     assert(spheres.at("minProperties")==1 && spheres.at("maxProperties")==32);
     assert(spheres.at("additionalProperties").at("properties").at("Radius").at("maximum")==100000);
     assert(spheres.at("additionalProperties").at("additionalProperties")==false);
+    {
+        // Assets: the directives the field loop skips, the $Patch envelope, $Clone identity and registry-patch documents.
+        const auto& asset=schemas.at("assets").at("patternProperties").at("^(?!(?:RuneSchema|Modded|schema|modId|profile|priority|patches)$)[^$]");
+        for(const auto* directive:{"$Append","$InheritEquipmentStats","$ImpModule","$ImpPolicy","$ImpRemap","$ImpConflict","$ImpAtomic","$ImpDry","$ImpVerbose","$ImpExternal","$Operations"})
+            assert(asset.at("properties").contains(directive));
+        assert(asset.at("dependencies").at("$ImpPolicy")==nlohmann::json::array({"$ImpModule"}));
+        assert(asset.at("dependencies").at("$Clone").at("required")==nlohmann::json::array({"InternalName","PersistenceID"}));
+        assert(asset.at("then").at("required")==nlohmann::json::array({"$Patch","$Target"}) && asset.at("then").at("additionalProperties")==false);
+        assert(asset.at("properties").at("$VisualEffect").at("type")==nlohmann::json::array({"object","null"}));
+        assert(asset.at("properties").at("$VisualEffect").at("properties").at("Target").at("const")=="ItemMesh");
+        assert(asset.at("properties").at("$clone")==false && asset.at("propertyNames").at("anyOf").size()==2);
+        assert(schemas.at("assets").at("properties").at("schema").at("const")=="runeschema.registry-patch/v1");
+        assert(schemas.at("assets").at("dependencies").at("schema")==nlohmann::json::array({"modId","patches"}));
+        // Blueprints: document and entry $Patch envelopes, $Append, $VisualEffect, $RuntimeWidget and $RuntimeUI.
+        const auto& blueprints=schemas.at("blueprints");
+        assert(blueprints.at("anyOf").size()==2 && blueprints.at("anyOf").at(1).at("items").at("$ref")=="#");
+        const auto& document=blueprints.at("anyOf").at(0);
+        assert(document.at("then").at("required")==nlohmann::json::array({"$Patch","$Target"}));
+        const auto& entry=document.at("else").at("patternProperties").at("^[^$]");
+        assert(entry.at("then").at("properties").contains("$RuntimeUI"));
+        const auto& body=entry.at("else").at("properties");
+        assert(body.contains("$Append") && body.contains("$VisualEffect") && body.contains("$RuntimeWidget"));
+        assert(body.at("$RuntimeUI").at("patternProperties").at("^[A-Za-z0-9_]{1,64}$").at("required")==nlohmann::json::array({"Root"}));
+        assert(body.at("$RuntimeUI").at("patternProperties").at("^[A-Za-z0-9_]{1,64}$").at("properties").at("ZOrder").at("default")==95);
+    }
     if(argc==2) {
         std::filesystem::create_directories(argv[1]);
         for(const auto& [name,schema]:schemas.items()) {

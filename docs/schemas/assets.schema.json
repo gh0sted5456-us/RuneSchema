@@ -1,9 +1,27 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": true,
+  "dependencies": {
+    "modId": [
+      "schema"
+    ],
+    "patches": [
+      "schema"
+    ],
+    "priority": [
+      "schema"
+    ],
+    "profile": [
+      "schema"
+    ],
+    "schema": [
+      "modId",
+      "patches"
+    ]
+  },
   "description": "Structural authoring hints, not an exhaustive runtime validator. Asset paths, identities, reflected properties and event compatibility must be validated in game.",
   "patternProperties": {
-    "^(?!(?:RuneSchema|Modded)$)[^$]": {
+    "^(?!(?:RuneSchema|Modded|schema|modId|profile|priority|patches)$)[^$]": {
       "additionalProperties": true,
       "allOf": [
         {
@@ -15,11 +33,92 @@
           }
         }
       ],
-      "description": "Reflected asset fields are accepted. Unlockable item assets may set RecipesToUnlock, or BuildingPieceToUnlock; $Clone inherits these fields before applying overrides. $DominionSpheres patches validated named sphere subobjects owned by the target asset.",
-      "properties": {
+      "dependencies": {
         "$Clone": {
+          "properties": {
+            "InternalName": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "PersistenceID": {
+              "pattern": "^[A-Za-z0-9_-]{21}[AQgw]$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "InternalName",
+            "PersistenceID"
+          ]
+        },
+        "$ImpAtomic": [
+          "$ImpModule"
+        ],
+        "$ImpConflict": [
+          "$ImpModule"
+        ],
+        "$ImpDry": [
+          "$ImpModule"
+        ],
+        "$ImpExternal": [
+          "$ImpModule"
+        ],
+        "$ImpPolicy": [
+          "$ImpModule"
+        ],
+        "$ImpRemap": [
+          "$ImpModule"
+        ],
+        "$ImpVerbose": [
+          "$ImpModule"
+        ]
+      },
+      "description": "Reflected asset fields are accepted. Unlockable item assets may set RecipesToUnlock, or BuildingPieceToUnlock; $Clone inherits these fields before applying overrides. $DominionSpheres patches validated named sphere subobjects owned by the target asset.",
+      "else": {
+        "properties": {
+          "$Comment": false,
+          "$Patch": false,
+          "$Target": {
+            "description": "DA_ field patches only.",
+            "enum": [
+              "Object",
+              "ClassDefaultObject"
+            ]
+          }
+        }
+      },
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "$Patch"
+            ]
+          },
+          {
+            "properties": {
+              "$Target": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "$Target"
+            ]
+          }
+        ]
+      },
+      "properties": {
+        "$Append": {
+          "additionalProperties": {
+            "type": "array"
+          },
+          "description": "Reflected array fields whose items are appended.",
+          "type": "object"
+        },
+        "$Clone": {
+          "description": "Baked ItemData object path to copy. A new clone also needs InternalName and a canonical PersistenceID.",
+          "minLength": 1,
           "type": "string"
         },
+        "$CloneFrom": false,
         "$DominionSpheres": {
           "additionalProperties": {
             "additionalProperties": false,
@@ -39,9 +138,166 @@
           "maxProperties": 32,
           "minProperties": 1,
           "propertyNames": {
+            "maxLength": 512,
             "pattern": "^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"
           },
           "type": "object"
+        },
+        "$ExpectedClass": {
+          "description": "DA_ field patches: the class the target must have.",
+          "type": "string"
+        },
+        "$ImpAtomic": {
+          "default": true,
+          "type": "boolean"
+        },
+        "$ImpConflict": {
+          "default": "Error",
+          "enum": [
+            "Error",
+            "Reuse",
+            "Replace",
+            "AllowDuplicate"
+          ]
+        },
+        "$ImpDry": {
+          "default": false,
+          "type": "boolean"
+        },
+        "$ImpExternal": {
+          "default": "Off",
+          "enum": [
+            "Off",
+            "Plan"
+          ]
+        },
+        "$ImpModule": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 1,
+              "type": "array"
+            }
+          ]
+        },
+        "$ImpPolicy": {
+          "default": "Explicit",
+          "enum": [
+            "Explicit",
+            "Required",
+            "Closure"
+          ]
+        },
+        "$ImpRemap": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 64,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                ]
+              },
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "maxItems": 64,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ]
+                },
+                "propertyNames": {
+                  "minLength": 1
+                },
+                "type": "object"
+              }
+            ]
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "type": "object"
+        },
+        "$ImpVerbose": {
+          "default": false,
+          "type": "boolean"
+        },
+        "$InheritEquipmentStats": {
+          "default": false,
+          "description": "With $Clone: keep the source equipment stats row instead of renaming it to InternalName.",
+          "type": "boolean"
+        },
+        "$Operations": {
+          "description": "DA_ field patches: explicit operations; field keys are ignored when present.",
+          "items": {
+            "properties": {
+              "IdentityPath": {
+                "type": "string"
+              },
+              "Op": {
+                "enum": [
+                  "Set",
+                  "Merge",
+                  "Append",
+                  "AppendUnique",
+                  "MergeWhere"
+                ]
+              },
+              "Path": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "SelectorPath": {
+                "type": "string"
+              },
+              "SelectorValues": {
+                "minItems": 1,
+                "type": "array"
+              },
+              "TemplateIndex": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "Op",
+              "Path",
+              "Value"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "type": "array"
         },
         "$QuestScroll": {
           "additionalProperties": false,
@@ -76,7 +332,7 @@
             "QuestID": {
               "maxLength": 257,
               "minLength": 1,
-              "pattern": "^[^:/\\r\\n\\t ]+(?::[^:/\\r\\n\\t ]+)?$",
+              "pattern": "^[^:/\\\\\\r\\n\\t ]{1,128}(?::[^:/\\\\\\r\\n\\t ]{1,128})?$",
               "type": "string"
             }
           },
@@ -88,20 +344,53 @@
         },
         "$VisualEffect": {
           "additionalProperties": true,
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "required": [
+                "Type"
+              ]
+            },
+            {
+              "required": [
+                "Definition"
+              ]
+            }
+          ],
+          "description": "Ghost or Niagara effect while the item is equipped (Type, or a Niagara Definition id); null removes the item's effect.",
           "properties": {
+            "Definition": {
+              "minLength": 1,
+              "type": "string"
+            },
             "DurationSeconds": {
               "const": "INFINITE"
             },
+            "Target": {
+              "const": "ItemMesh"
+            },
             "Trigger": {
               "const": "Equip"
+            },
+            "Type": {
+              "enum": [
+                "Ghost",
+                "Niagara"
+              ]
             }
           },
-          "type": "object"
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "$WearableBridge": {
           "description": "Request native wearable enumeration/cache enrollment after successful field writes. Supports cooked, PAK and RuneSchema-cloned WearableEquipmentData. Does not allocate item/network identities or fabricate mesh data; false is a no-op, not a global bridge disable.",
           "type": "boolean"
         },
+        "$clone": false,
         "BuildingPieceToUnlock": {
           "anyOf": [
             {
@@ -213,6 +502,101 @@
           "type": "boolean"
         }
       },
+      "propertyNames": {
+        "anyOf": [
+          {
+            "pattern": "^[^$]"
+          },
+          {
+            "enum": [
+              "$Clone",
+              "$Append",
+              "$InheritEquipmentStats",
+              "$WearableBridge",
+              "$QuestScroll",
+              "$DominionSpheres",
+              "$VisualEffect",
+              "$ImpModule",
+              "$ImpPolicy",
+              "$ImpRemap",
+              "$ImpConflict",
+              "$ImpAtomic",
+              "$ImpDry",
+              "$ImpVerbose",
+              "$ImpExternal",
+              "$Target",
+              "$ExpectedClass",
+              "$Operations",
+              "$Patch",
+              "$Comment"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "$Patch": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "$Target": {
+            "minProperties": 1,
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "$Patch"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Target"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Clone"
+                  ]
+                },
+                {
+                  "required": [
+                    "$Create"
+                  ]
+                },
+                {
+                  "required": [
+                    "$CloneFrom"
+                  ]
+                },
+                {
+                  "required": [
+                    "$clone"
+                  ]
+                },
+                {
+                  "required": [
+                    "PersistenceID"
+                  ]
+                },
+                {
+                  "required": [
+                    "InternalName"
+                  ]
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "$Patch",
+          "$Target"
+        ]
+      },
       "type": "object"
     }
   },
@@ -282,6 +666,30 @@
           "type": "string"
         }
       ]
+    },
+    "modId": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "type": "string"
+    },
+    "patches": {
+      "description": "See registry-patch-v1.schema.json. Row operations are ignored here.",
+      "items": {
+        "type": "object"
+      },
+      "maxItems": 4096,
+      "minItems": 1,
+      "type": "array"
+    },
+    "priority": {
+      "maximum": 100000,
+      "minimum": -100000,
+      "type": "integer"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "runeschema.registry-patch/v1"
     }
   },
   "title": "RuneSchema /assets",
