@@ -59,29 +59,21 @@ hide:
   <p>Pick the channel matching your UE4SS installation.</p>
 </div>
 <div class="rs-channels" aria-label="Release channels">
-  <a class="rs-channel rs-channel--featured" href="experimental/PRE-RELEASE/">
-    <div class="rs-channel__top">
-      <span class="rs-channel__ver">0.9.0.9</span>
-      <span class="rs-badge rs-badge--amber">Experimental</span>
-    </div>
-    <p>Built on <strong>UE4SS v4.0.0+</strong>. Adds bundled RSSaves, the <code>skills</code> loader, parallel per-page icon streaming, sticky intro HUD, and unified Windows/Proton Vortex FOMOD.</p>
-    <span class="rs-channel__cta">Explore 0.9.0.9 &amp; limits →</span>
-  </a>
-  <a class="rs-channel" href="RELEASE-0.9.0.8/">
-    <div class="rs-channel__top">
-      <span class="rs-channel__ver">0.9.0.8</span>
-      <span class="rs-badge rs-badge--info">Pre-release</span>
-    </div>
-    <p>Registry isolation (<code>RS-RGST-016</code>), default refused-save protection, and Settings Menu PIN → saved Helpy authorization (includes 0.9.0.7HF).</p>
-    <span class="rs-channel__cta">0.9.0.8 notes &amp; downloads →</span>
-  </a>
   <a class="rs-channel" href="CURRENT-RELEASE/">
     <div class="rs-channel__top">
-      <span class="rs-channel__ver">0.9.0.7 / 0.8.0.3</span>
-      <span class="rs-badge rs-badge--ok">Main &amp; Stable</span>
+      <span class="rs-channel__ver">0.9</span>
+      <span class="rs-badge rs-badge--ok">Main</span>
     </div>
-    <p><code>main</code> source (0.9.0.7) with native Helpy overlay, Wiki, Mod Menu 2 &amp; Achievements, plus the latest published stable release (0.8.0.3).</p>
-    <span class="rs-channel__cta">Compare downloads →</span>
+    <p>Current <code>main</code> release line (UE4SS 3.0.1+) with the native Helpy overlay, Dragonwilds Wiki, Mod Menu 2, Achievements, registry isolation, and refused-save protection.</p>
+    <span class="rs-channel__cta">0.9 downloads &amp; release notes →</span>
+  </a>
+  <a class="rs-channel rs-channel--featured" href="experimental/PRE-RELEASE/">
+    <div class="rs-channel__top">
+      <span class="rs-channel__ver">1.0</span>
+      <span class="rs-badge rs-badge--amber">Pre-release</span>
+    </div>
+    <p>Built on <strong>UE4SS v4.0.0+</strong>. Adds bundled RSSaves, the <code>skills</code> loader, parallel per-page icon streaming, sticky intro HUD, and unified Windows/Game Pass/Proton Vortex FOMOD.</p>
+    <span class="rs-channel__cta">Explore 1.0 pre-release &amp; status →</span>
   </a>
 </div>
 
@@ -187,7 +179,7 @@ hide:
   <article class="rs-bento__card">
     <span class="rs-badge rs-badge--ok">Save Continuity</span>
     <h3>Verified Cleanup &amp; Bundled RSSaves</h3>
-    <p>Pre-load cleanup validates live registration before touching entries, refused saves stay protected by default, and experimental 0.9.0.9 bundles RSSaves so removed skill/item mod progress returns when reinstalled.</p>
+    <p>Pre-load cleanup validates live registration before touching entries, refused saves stay protected by default, and the 1.0 pre-release bundles RSSaves so removed skill/item mod progress returns when reinstalled.</p>
     <a href="SAFE-SAVE-AND-LEDGER/">Save safety →</a> · <a href="experimental/RSSAVES/">RSSaves →</a>
   </article>
   <article class="rs-bento__card">
@@ -236,7 +228,7 @@ hide:
     <li data-rs-category="creators" data-rs-keywords="pak asset register item cooked"><a href="modders/first-cooked-item/">Add a cooked item <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="creators" data-rs-keywords="crafting processing station recipe"><a href="STATIONS-AND-RECIPES/">Connect stations and recipes <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="creators" data-rs-keywords="weapon combat spell attack"><a href="WEAPONS-AND-ITEMS/">Register attacks and spells <span class="rs-finder__tag">Creators</span></a></li>
-    <li data-rs-category="creators" data-rs-keywords="skill skills xp perk custom"><a href="experimental/reference/loaders/skills/">Add a custom skill (0.9.0.9) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="skill skills xp perk custom"><a href="experimental/reference/loaders/skills/">Add a custom skill (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="servers" data-rs-keywords="dedicated co-op coop host multiplayer server"><a href="servers/dedicated-setup/">Set up a dedicated server <span class="rs-finder__tag">Servers</span></a></li>
     <li data-rs-category="reference" data-rs-keywords="error warning diagnostic code log console troubleshooting"><a href="ERROR-CODES/">Look up a diagnostic code <span class="rs-finder__tag">Reference</span></a></li>
     <li data-rs-category="reference" data-rs-keywords="schema json jsonc npc quest journal lore spawn building loader"><a href="LOADER-WALKTHROUGHS/">Choose a loader folder <span class="rs-finder__tag">Reference</span></a></li>

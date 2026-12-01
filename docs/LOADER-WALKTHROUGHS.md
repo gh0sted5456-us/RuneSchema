@@ -13,7 +13,7 @@ remove safely.
 | Change a row in an existing DataTable | `raw` | `paks` if the table itself is new cooked content. |
 | Add a building or crafting station | `buildings` + cooked actor/data in `paks` | `recipes` for station output; `quests` for unlocks. |
 | Add a recipe to a crafting/processing station | `recipes` | `assets` only if the item also needs tuning. |
-| Add a custom skill with XP hooks &amp; perks *(0.9.0.9)* | `skills` + cooked SkillData in `paks` | `raw` or `assets` for skill-related items/perks. |
+| Add a custom skill with XP hooks &amp; perks *(1.0 pre-release)* | `skills` + cooked SkillData in `paks` | `raw` or `assets` for skill-related items/perks. |
 | Add a quest-driven character | `quests`, `npc`, and `dialogue` | `events`, `spawns`, `journal`, or `lore`. |
 | Offer craftable quest contracts on a Quest Board | `quests`, `assets`, and `recipes` | Follow [Quests &amp; Quest Boards](modders/quests-and-questboards.md). |
 | Change supported UI text, font, or color | `blueprints` or `strings` | `paks` only for new cooked fonts or widget classes. |
@@ -79,7 +79,7 @@ between replacement, `$Append`, and `$Patch`.
     <tr data-rs-cat="presentation"><td><code>nameplates</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>In-world nameplate displays</td><td><a href="../reference/loaders/nameplates/">Guide</a> · <a href="../schemas/nameplates.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>niagara</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Niagara visual-effect settings</td><td><a href="../reference/loaders/niagara/">Guide</a> · <a href="../schemas/niagara.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>players</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Player profiles and appearance rules</td><td><a href="../reference/loaders/players/">Guide</a> · <a href="../schemas/players.schema.json">Schema</a></td></tr>
-    <tr data-rs-cat="presentation"><td><code>skills</code></td><td><span class="rs-badge rs-badge--amber">0.9.0.9 Skills</span></td><td>Cooked SkillData enrollment, XP hooks &amp; perks</td><td><a href="../experimental/reference/loaders/skills/">Experimental guide</a> · <a href="../schemas/skills.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>skills</code></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>Cooked SkillData enrollment, XP hooks &amp; perks</td><td><a href="../experimental/reference/loaders/skills/">1.0 guide</a> · <a href="../schemas/skills.schema.json">Schema</a></td></tr>
 
     <tr data-rs-cat="companions"><td><code>paks</code></td><td><span class="rs-badge">Companion</span></td><td>Cooked Unreal containers (<code>.pak</code>/<code>.utoc</code>/<code>.ucas</code>)</td><td><a href="../PAK-CONTENT-GUIDE/">PAK guide</a></td></tr>
     <tr data-rs-cat="companions"><td><code>logicmods</code></td><td><span class="rs-badge">Companion</span></td><td>Cooked packages whose <code>ModActor</code> starts via RuneSchema's Lua helper</td><td><a href="../PSEUDO-LOADERS/">Companions</a></td></tr>
@@ -119,7 +119,7 @@ and review [cooked registry lanes &amp; limits](COOKED-PAK-REGISTRY-MANIFEST.md)
 - **Content**: [assets](reference/loaders/assets.md), [blueprints](reference/loaders/blueprints.md), [equipment](reference/loaders/equipment.md), [raw tables](reference/loaders/raw.md), [recipes](reference/loaders/recipes.md), [registry](reference/loaders/registry.md), [strings](reference/loaders/strings.md).
 - **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
 - **Stories**: [dialogue](reference/loaders/dialogue.md), [journal](reference/loaders/journal.md), [lore](reference/loaders/lore.md), [quests](reference/loaders/quests.md).
-- **Presentation &amp; Skills**: [enums](reference/loaders/enums.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), and [skills (0.9.0.9 experimental)](experimental/reference/loaders/skills.md).
+- **Presentation &amp; Skills**: [enums](reference/loaders/enums.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), and [skills (1.0 pre-release)](experimental/reference/loaders/skills.md).
 
 ## File order &amp; compatibility patches
 
