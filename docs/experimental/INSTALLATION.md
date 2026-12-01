@@ -3,207 +3,173 @@ channel: experimental
 promote_to: INSTALLATION.md
 ---
 
-!!! info "Folder layout during testing"
-    The [complete prerelease](PRE-RELEASE.md) uses the [new runtime layout](../RUNTIME-LAYOUT.md): Helpy under `Helpy`, core plugins under `dlls/plugins` and Helpy plugins under `Helpy/plugins`. Legacy layouts remain supported.
+!!! info "Experimental 0.9.0.9 — UE4SS v4.0.0+ required"
+    This guide describes the `experimental` branch (**0.9.0.9**). Builds on this
+    branch require **UE4SS v4.0.0 or newer** (UE4SS 3.0.1 cannot load
+    `main.dll`). For current published downloads, see
+    [Downloads & release channels](../CURRENT-RELEASE.md) and the
+    [Experimental overview](index.md).
 
+# Install or update RuneSchema (Experimental)
 
-!!! info "RuneSchema 1.0.0 Pre Release"
-    This guide describes the experimental branch. For the current public package, see
-    [stable downloads](../CURRENT-RELEASE.md). [Experimental overview](index.md).
+This guide covers installing or updating the `experimental` (`0.9.0.9`)
+package. One unified RuneSchema format and release archive works across
+**Steam, Epic, Xbox Game Pass (WinGDK), Dedicated Servers, and Linux/Proton** —
+only the stock UE4SS installation path differs by platform.
 
-# Install or update RuneSchema
-
-This guide covers a normal RuneSchema installation and the safest way to update
-an existing setup. The same RuneSchema content format is used on Steam, Epic,
-and Game Pass. Use the package intended for your game and UE4SS installation.
-
-New to the framework? Start with [what RuneSchema is, what its files do, and
-how to make an add-on](../MOD-HOSTS-AND-GETTING-STARTED.md).
-
-Using Vortex? See [installer layouts and triplet troubleshooting](VORTEX-INSTALLATION.md).
-The [standalone Helpy app](../HELPY-STANDALONE.md) and its matching game bridge are
-included in this experimental package. Keep them with the matching core DLL.
+- Using Vortex? See the [Vortex FOMOD guide](VORTEX-INSTALLATION.md) (Windows
+  Steam/Epic/Server, Xbox Game Pass WinGDK, and Linux/Proton).
+- Running on Linux / Steam Deck? See [Platforms, Wine & Proton](COMPATIBILITY.md).
+- New to the framework? Read [What RuneSchema is and how its files work](../MOD-HOSTS-AND-GETTING-STARTED.md).
 
 ## Before installation
 
 You need:
 
-- a working Dragonwilds installation;
-- the supported UE4SS setup for your store version;
-- the RuneSchema release package;
-- a backup of any character used for testing.
+- a working *RuneScape: Dragonwilds* installation;
+- **UE4SS v4.0.0 or newer** configured for your storefront (`Win64` for Steam/Epic/Server, `WinGDK` with Game Pass signatures for Xbox Game Pass);
+- a complete `RuneSchema-0.9.0.9.zip` or `RuneSchema-0.9.0.9-Vortex.zip` package (see [Pre-release & pending changelog](PRE-RELEASE.md));
+- a backup of any character or world used for testing.
 
-Close the game before replacing RuneSchema, UE4SS, or any PAK files.
+Close Dragonwilds and choose **Exit Helpy** before replacing RuneSchema, UE4SS,
+or PAK files. Keep `RuneSchema Core`, `Helpy.exe`, and all bundled plugins
+from the **same** package — never mix DLLs from different versions.
 
-Use the complete [RuneSchema 1.0.0 Pre Release ZIP](https://github.com/gh0sted5456-us/RuneSchema/releases/download/0.8.1.0-pre.20261114.3/RuneSchema-0.8.1.0-preview-20261114.3.zip).
-Read its [changelog and verification record](PRE-RELEASE.md) before testing.
-There is one `RuneSchema-<version>.zip` per release, with the registry and
-networking bridges and Helpy included. No separate Core or Universal choice is
-needed. Older `e`/`m` suffixes are historical. For the current stable package,
-use [stable downloads](../CURRENT-RELEASE.md).
+## Install path by platform
 
-The cleaned runtime ZIP contains no generated mapping or loose UI artwork.
-Mappings build/reuse the platform AppData cache; optional pictures can be
-downloaded from Helpy. Preserve existing settings when updating. The supplied
-defaults start Helpy in the system tray. Its shortcut opens or hides the panel;
-startup and logging preferences are adjustable in Settings.
+=== "Windows · Steam / Epic / Server"
 
-## RuneSchema folder location
+    ```text
+    <GameRoot>/RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/
+    ```
 
-RuneSchema belongs inside the UE4SS `Mods` folder:
+=== "Windows · Xbox Game Pass (WinGDK)"
+
+    ```text
+    <XboxGames>/RuneScape Dragonwilds/Content/RSDragonwilds/Binaries/WinGDK/ue4ss/Mods/RuneSchema/
+    ```
+
+    Game Pass installs require the WinGDK UE4SS signature/offset files inside
+    your `WinGDK/ue4ss/` directory. Run the included `Check-GamePassUE4SS.ps1`
+    helper (bundled in the Game Pass FOMOD option) to verify your UE4SS layout.
+
+=== "Linux / Steam Deck (Proton)"
+
+    ```text
+    <SteamLibrary>/steamapps/common/RuneScape Dragonwilds/RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/
+    ```
+
+    All `0.9.0.9` DLLs (including Helpy and bundled plugins) ship uncompressed
+    for Wine/Proton compatibility. See `proton-setup.sh` and
+    `use-ue4ss-dwmapi.sh` in [Platforms, Wine & Proton](COMPATIBILITY.md).
+
+## Runtime folder layout
+
+Experimental `0.9.0.9` uses the split runtime layout (see
+[Runtime folders](../RUNTIME-LAYOUT.md); legacy `RuneSchema/plugins/` layouts
+remain supported as fallback):
 
 ```text
 ue4ss/
   Mods/
+    mods.txt                    # must contain: RuneSchema : 1
     RuneSchema/
       dlls/
+        main.dll                # RuneSchema Core
+        plugins/                # core plugins (RegistryBridge, RSNetworking, RSSaves, ...)
+      Helpy/
+        Helpy.exe               # native in-game overlay & desktop companion
+        plugins/                # Helpy UI plugins (ModMenu2, Wiki, Achievements, ...)
       mods/
-      scripts/
+        runeschema.txt          # enabled RuneSchema add-ons and load order
+      scripts/                  # RuneSchema UE4SS Lua bootstrap
       settings/
+        settings.ini            # framework settings (legacy settings.jsonc auto-migrates)
+        plugins.txt             # enable/disable bundled plugins (1 = on, 0 = off)
+        licenses/               # consolidated license notices
 ```
 
-The exact folders above `ue4ss` depend on the store installation. Do not move
-the contents of `RuneSchema/mods` into the game's ordinary PAK folder.
+Do not move `RuneSchema/mods/` into the game's `Paks/` directory, and never
+delete only one file from a `.pak` / `.utoc` / `.ucas` triplet.
 
-The package also has a `RuneSchema/plugins` folder. Its
-`plugins.txt` file controls the optional components shipped with RuneSchema:
+## Enable RuneSchema & your mods
 
-```text
-RuneSchema.RegistryBridge : 1
-RSNetworking : 1
-RuneSchema.Helpy : 1
-```
+1. Confirm UE4SS `Mods/mods.txt` contains:
 
-Use `0` to keep one optional plugin from loading. Do not delete only one file
-from a PAK triplet; disable the plugin or remove its whole folder instead.
+    ```text
+    RuneSchema : 1
+    ```
 
-## Enable RuneSchema itself
+2. List your add-on folders in `RuneSchema/mods/runeschema.txt` (UTF-8, one per line):
 
-The UE4SS `Mods/mods.txt` file controls whether RuneSchema starts. Its line
-must be enabled:
+    ```text
+    MyWeaponPack : 1
+    MyStationPack : 1
+    OldTestMod : 0
+    ```
 
-```text
-RuneSchema : 1
-```
+   `1` enables a folder; `0` disables it (and overrides duplicate lines regardless
+   of case). Line order controls load order — keep base mods above patches.
 
-Use `0` only when you want RuneSchema itself to stay completely off.
+If a mod uses `logicmods/`, RuneSchema's Lua helper starts its cooked
+`ModActor` automatically (`luaActorLoader = true` and `patchScript = false` in
+`[bpModLoader]` of `settings/settings.ini`; see
+[Settings and AppData](../SETTINGS-INI.md) and
+[Blueprint & Lua companions](../PSEUDO-LOADERS.md)).
 
-If a mod uses the optional `logicmods` folder, RuneSchema's own Lua helper can
-start its cooked ModActor. The release settings enable this route without
-editing BPModLoaderMod. Keep your existing `settings` and `mods` folders when
-updating, and confirm `luaActorLoader = true` and
-`patchScript = false` in the `[bpModLoader]` section of `settings.ini`. Existing
-JSONC settings migrate automatically; see [settings and migration](../SETTINGS-INI.md). A mod's
-`ue4ss/scripts/main.lua` companion needs no separate UE4SS `mods.txt` line.
-See [Blueprint and Lua companion folders](../PSEUDO-LOADERS.md) for the two layouts.
+## Opening Helpy
 
-## Enable individual RuneSchema mods
-
-RuneSchema has its own list at:
-
-```text
-RuneSchema/mods/runeschema.txt
-```
-
-Each folder has one line:
-
-```text
-MyWeaponPack : 1
-MyStationPack : 1
-OldTestMod : 0
-```
-
-`1` enables the folder. `0` disables it. A disabled line always wins if the
-same name appears more than once, even with different letter case.
-
-The line order is also the RuneSchema mod order. Keep required base mods above
-the patches that depend on them.
-
-Choices are retained for temporarily missing folders, so restoring an update
-does not reactivate a disabled mod. Only `1` enables a folder; invalid values
-remain disabled. Save this file as UTF-8. If it changes while the load-order
-editor is open, reload from disk before saving; stale edits are not applied.
-
-Helpy opens as a separate desktop window with F2 by default. Change the shortcut
-in **Home > Quick settings** or [settings.ini](../SETTINGS-INI.md#helpy-shortcut).
-It has its own taskbar entry and normal keyboard/mouse focus. Press your shortcut again or close the window to return
-to the game. Switching to another application does not force it closed.
+New installations default to Helpy's **native in-game overlay** (**F2**), with
+the **desktop window and system tray** also available at any time. Adjust
+presentation mode, opacity, scale, and hotkeys in **Settings** or
+[`settings.ini`](../SETTINGS-INI.md#helpy-shortcut). See
+[Helpy desktop, overlay and settings](../HELPY-STANDALONE.md) and
+[Native overlay](NATIVE-OVERLAY.md).
 
 ## Check for updates in Helpy
 
-Open **Settings > Updates & runtime** to compare your installed RuneSchema
-version with GitHub main and the latest published stable release. Automatic
-checks run in the background when Helpy opens, at most once a day. The same
-panel has a manual check and links to GitHub and the community Nexus listing.
-Disable automatic checks there if you prefer an offline setup.
+Open **Settings → Updates & runtime** to compare your installed build with
+GitHub `main` and the latest published release. Checks run at most once per day
+and can be disabled for offline setups. Only public version metadata is fetched
+and cached under `%LOCALAPPDATA%\RSDragonwilds\RuneSchema\core\HELPY\updates.json`.
 
-Only public version metadata is requested. Helpy sends no character or world
-data, downloads no update files and never installs an update automatically.
-Results are cached under `%LOCALAPPDATA%\RSDragonwilds\RuneSchema\core\HELPY\updates.json`.
-Network failures and rate limits appear as unavailable checks, not as proof that
-your installation is current. An alpha version newer than main is shown as ahead;
-different legacy build labels are not treated as ordered version numbers.
+## UE4SS build identity and compatibility {#ue4ss-build-identity-and-compatibility}
 
-Nexus comparison opens its listing in your browser. Helpy does not bypass Nexus
-login or anti-bot protections; its automatic checks use GitHub.
+Helpy shows the loaded UE4SS build in its footer and **Updates & runtime**
+panel by verifying the commit recorded in the loaded `UE4SS.dll`.
 
-## UE4SS build identity and compatibility
-
-Helpy shows the loaded UE4SS build in its runtime footer and Updates & runtime
-panel. The current startup banner supplies the declared version and Git commit;
-RuneSchema verifies the commit exists in the loaded DLL before reporting it.
-If that identity cannot be established, the build remains unknown rather than
-being guessed from a download filename or another installation's log.
-
-RuneSchema has no runtime build-number ceiling or exact-version rejection rule.
-It detects available capabilities and uses fallbacks for optional APIs. Its
-compile SDK remains pinned for reproducible builds; that is not an installed-host
-version lock. Newer UE4SS hosts must retain RuneSchema's required exported C++
-symbols and ABI. A future breaking ABI change can require a rebuilt RuneSchema,
-so compatibility with every future UE4SS binary cannot be guaranteed. RuneSchema
-updates do not replace or modify `UE4SS.dll`.
-
-Experimental builds made after the UE4SS v4.0.0 SDK update need UE4SS v4.0.0 or
-newer. They import native exports that UE4SS 3.0.1 does not provide, so a 3.0.1
-host cannot load `main.dll` and RuneSchema cannot log a startup summary. Earlier
-RuneSchema packages built against 3.0.1 find every UE4SS export they import in
-v4.0.0; in-game testing of that combination is still pending.
+- **UE4SS v4.0.0+ required for `0.9.0.9`**: Experimental builds compiled
+  against the UE4SS v4.0.0 SDK import native exports that UE4SS 3.0.1 does not
+  provide, so a 3.0.1 host cannot load `main.dll` and RuneSchema will not log a
+  startup summary.
+- **No upper build lock**: RuneSchema checks capabilities at runtime and uses
+  fallbacks for optional APIs rather than locking to one exact UE4SS build
+  number. RuneSchema never replaces or modifies `UE4SS.dll`.
 
 ## Update an existing installation
 
-1. Close Dragonwilds.
-2. Copy your current `RuneSchema` folder somewhere safe.
-3. Keep your own mod folders and `runeschema.txt`.
-4. Replace the RuneSchema program files with the new release.
-5. Do not mix program files from two RuneSchema versions.
-6. Start the game and wait at the main menu while the first setup finishes.
-7. Read `UE4SS.log` for the RuneSchema startup summary.
-8. Test world entry, menu return, and world re-entry.
-
-If you previously installed RuneSchema, keep your preferred values
-from `RuneSchema/plugins/plugins.txt` when updating. See
-[Optional bridges](../OPTIONAL-BRIDGES.md) before disabling a bridge required by a
-content mod.
+1. Close Dragonwilds and choose **Exit Helpy**.
+2. Back up your existing `RuneSchema/` folder.
+3. Preserve your `mods/` folders, `mods/runeschema.txt`, `settings/settings.ini`,
+   and `settings/plugins.txt` (or legacy `plugins/plugins.txt`).
+4. Replace `dlls/`, `Helpy/`, and `scripts/` from the matching `0.9.0.9`
+   package — never mix program files from two versions.
+5. Start the game and wait at the main menu while startup completes.
+6. Inspect `UE4SS.log` for the RuneSchema startup summary, then verify world
+   entry, menu return, and world re-entry.
 
 ## Confirm a successful start
 
-The log should show that RuneSchema started and reached its content-loading
-steps. Some optional features may report that they are unavailable. That is not
-the same as a failed start.
+Verify in `UE4SS.log` and Helpy's footer that both **RuneSchema Core** and
+**Helpy** report **`0.9.0.9`** (matching the installed package). If a warning or
+error code appears, look it up in the [Diagnostic Code Explorer](../ERROR-CODES.md).
 
-If RuneSchema cannot start at all, the log should state the reason. Fix that
-first before judging whether an individual mod worked.
+## Disable RuneSchema temporarily
 
-For the current published ZIP, both RuneSchema and Helpy should report `0.8.0.3`.
-Compare against the version of the package you installed.
-If the versions are mixed or unexpectedly old, check
-for an old DLL in the active UE4SS installation before troubleshooting the mod.
+Set `RuneSchema : 0` in UE4SS `Mods/mods.txt` and restart the game.
 
-## Remove RuneSchema temporarily
-
-Set `RuneSchema : 0` in the UE4SS `Mods/mods.txt` file and restart the game.
-RuneSchema should not load at all.
-
-Disabling RuneSchema also disables its save cleanup. If a character contains
-references to removed mod content, restore that content or re-enable RuneSchema
-before trying to load the character.
+!!! warning "Save protection is inactive while disabled"
+    Disabling RuneSchema turns off its pre-load save cleanup and bundled
+    RSSaves integration. Restore removed mod content or re-enable RuneSchema
+    before loading characters that depend on removed mods. See
+    [Save safety](../SAFE-SAVE-AND-LEDGER.md).

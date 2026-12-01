@@ -11,7 +11,7 @@
         "Install or update": "experimental/INSTALLATION.md"
       },
       {
-        "Vortex": "experimental/VORTEX-INSTALLATION.md"
+        "Vortex FOMOD": "experimental/VORTEX-INSTALLATION.md"
       },
       {
         "Platforms, Wine & Proton": "experimental/COMPATIBILITY.md"
@@ -19,13 +19,10 @@
     ]
   },
   {
-    "Helpy support": "experimental/HELPY-SUPPORT.md"
-  },
-  {
-    "Settings Menu PIN & Helpy access": "experimental/SETTINGS-MENU-ACCESS.md"
-  },
-  {
-    "Helpy & controllers": [
+    "Helpy, overlay & controllers": [
+      {
+        "Helpy support": "experimental/HELPY-SUPPORT.md"
+      },
       {
         "Character sheet (in development)": "experimental/CHARACTER-SHEET.md"
       },
@@ -36,34 +33,79 @@
         "Controller navigation": "experimental/CONTROLLER-NAVIGATION.md"
       },
       {
-        "Bindings & mod HUDs (in development)": "experimental/CONTROLLER-HUD-BINDINGS.md"
+        "Helpy delivery flags": "experimental/HELPY-DELIVERY-FLAGS.md"
       },
       {
-        "Save recovery": "experimental/SAVE-RECOVERY.md"
-      },
-      {
-        "Item Delivery": "experimental/ITEM-DELIVERY.md"
-      },
-      {
-        "Multiplayer plugin": "experimental/MULTIPLAYER-PLUGIN.md"
-      },
-      {
-        "Network bridge capacity": "experimental/NETWORK-CAPACITY.md"
-      },
-      {
-        "Mod-owned save files": "experimental/MOD-SAVE-FILES.md"
-      },
-      {
-        "RSSaves character saves": "experimental/RSSAVES.md"
-      },
-      {
-        "Resource & UE4SS diagnostics": "experimental/PERFORMANCE-DIAGNOSTICS.md"
+        "Mod series in Helpy": "experimental/HELPY-MOD-SERIES.md"
       },
       {
         "Notifications & hotfixes": "experimental/NOTIFICATIONS-AND-HOTFIXES.md"
       },
       {
+        "Resource & UE4SS diagnostics": "experimental/PERFORMANCE-DIAGNOSTICS.md"
+      },
+      {
         "Report a bug": "experimental/HELPY-BUG-REPORTS.md"
+      }
+    ]
+  },
+  {
+    "Saves & recovery": [
+      {
+        "Save recovery": "experimental/SAVE-RECOVERY.md"
+      },
+      {
+        "RSSaves character saves": "experimental/RSSAVES.md"
+      },
+      {
+        "Mod-owned save files": "experimental/MOD-SAVE-FILES.md"
+      },
+      {
+        "Save Sync": "experimental/HELPY-SAVE-SYNC.md"
+      }
+    ]
+  },
+  {
+    "Servers, multiplayer & access": [
+      {
+        "Compare server mods": "experimental/SERVER-MOD-LIST.md"
+      },
+      {
+        "Connect with a PIN": "experimental/SERVER-ACCESS.md"
+      },
+      {
+        "Settings Menu PIN & Helpy access": "experimental/SETTINGS-MENU-ACCESS.md"
+      },
+      {
+        "Server control & admin": "experimental/SERVER-CONTROL.md"
+      },
+      {
+        "Item Delivery": "experimental/ITEM-DELIVERY.md"
+      },
+      {
+        "World policies": "experimental/BUILDING-WORLD-POLICIES.md"
+      },
+      {
+        "Multiplayer plugin": "experimental/MULTIPLAYER-PLUGIN.md"
+      }
+    ]
+  },
+  {
+    "Mods, caches & tooling": [
+      {
+        "Metadata & loader controls": "experimental/MOD-METADATA-AND-CONTROLS.md"
+      },
+      {
+        "Authoring & repair": "experimental/AUTHORING-AND-REPAIR.md"
+      },
+      {
+        "Cache bundles": "experimental/CACHE-BUNDLES.md"
+      },
+      {
+        "Offline cache authoring": "experimental/modders/offline-helpy-cache.md"
+      },
+      {
+        "UE4SS Pak Loader": "experimental/UE4SS-PAK-LOADER.md"
       },
       {
         "Advanced Tooling (in development)": "experimental/DEVELOPER-TOOLS.md"
@@ -71,12 +113,18 @@
     ]
   },
   {
-    "Mods, caches & tools": [
+    "Cooked content & loaders": [
       {
-        "Metadata & loader controls": "experimental/MOD-METADATA-AND-CONTROLS.md"
+        "Cooked declarations": "experimental/COOKED-PAK-REGISTRY-MANIFEST.md"
       },
       {
-        "Authoring & repair": "experimental/AUTHORING-AND-REPAIR.md"
+        "Native data families": "experimental/COOKED-NATIVE-DATA-FAMILIES.md"
+      },
+      {
+        "Cooked table extensions": "experimental/COOKED-TABLE-EXTENSIONS.md"
+      },
+      {
+        "Cooked world components": "experimental/WORLD-COMPONENTS.md"
       },
       {
         "Replacing game effect classes": "experimental/EFFECT-CLASS-OVERRIDES.md"
@@ -85,36 +133,20 @@
         "UE4SS sister content": "experimental/UE4SS-SISTER-CONTENT.md"
       },
       {
-        "UE4SS Pak Loader": "experimental/UE4SS-PAK-LOADER.md"
+        "Skills loader": "experimental/reference/loaders/skills.md"
       },
       {
-        "Cache bundles": "experimental/CACHE-BUNDLES.md"
-      },
-      {
-        "Offline cache authoring": "experimental/modders/offline-helpy-cache.md"
+        "Raw table reference": "experimental/reference/loaders/raw.md"
       }
     ]
   },
   {
-    "Servers & worlds": [
-      {
-        "Compare server mods": "experimental/SERVER-MOD-LIST.md"
-      },
-      {
-        "Connect with a PIN": "experimental/SERVER-ACCESS.md"
-      },
-      {
-        "Server control & admin": "experimental/SERVER-CONTROL.md"
-      },
-      {
-        "World policies": "experimental/BUILDING-WORLD-POLICIES.md"
-      }
-    ]
-  },
-  {
-    "Mod author APIs": [
+    "Mod, HUD & plugin APIs": [
       {
         "Shared HUD": "experimental/SHARED-HUD.md"
+      },
+      {
+        "Bindings & mod HUDs (in development)": "experimental/CONTROLLER-HUD-BINDINGS.md"
       },
       {
         "World map additions": "experimental/MAP-REGISTRY.md"
@@ -132,25 +164,19 @@
         "Lua scheduling": "experimental/LUA-SCHEDULING.md"
       },
       {
-        "Cooked declarations": "experimental/COOKED-PAK-REGISTRY-MANIFEST.md"
-      },
-      {
-        "Skills loader": "experimental/reference/loaders/skills.md"
-      },
-      {
-        "Native data families": "experimental/COOKED-NATIVE-DATA-FAMILIES.md"
-      },
-      {
-        "Cooked table extensions": "experimental/COOKED-TABLE-EXTENSIONS.md"
-      },
-      {
-        "Raw table reference": "experimental/reference/loaders/raw.md"
+        "Network bridge capacity": "experimental/NETWORK-CAPACITY.md"
       },
       {
         "Cooked host console (in development)": "experimental/MOD-CONSOLE.md"
       },
       {
         "Mod-local services (in development)": "experimental/MOD-LOCAL-SERVICES.md"
+      },
+      {
+        "Plugin server requests & item grants (in development)": "experimental/PLUGIN-SERVER-REQUESTS.md"
+      },
+      {
+        "Exact item destroy (in development)": "experimental/ITEM-DESTROY.md"
       },
       {
         "Local automation channel": "experimental/AUTOMATION-CHANNEL.md"
@@ -163,29 +189,11 @@
         "Companion saves": "experimental/COMPANION-SAVES.md"
       },
       {
-        "Helpy delivery flags": "experimental/HELPY-DELIVERY-FLAGS.md"
-      },
-      {
-        "Mod series in Helpy": "experimental/HELPY-MOD-SERIES.md"
-      },
-      {
-        "Save Sync": "experimental/HELPY-SAVE-SYNC.md"
-      },
-      {
-        "Skills": "experimental/SKILL-REGISTRY.md"
+        "Skills investigation": "experimental/SKILL-REGISTRY.md"
       },
       {
         "0.8.1.0 development history": "experimental/CHANGELOG-0.8.1.0.md"
       }
     ]
-  },
-  {
-    "Cooked world components": "experimental/WORLD-COMPONENTS.md"
-  },
-  {
-    "Exact item destroy (in development)": "experimental/ITEM-DESTROY.md"
-  },
-  {
-    "Plugin server requests and item grants (in development)": "experimental/PLUGIN-SERVER-REQUESTS.md"
   }
 ]

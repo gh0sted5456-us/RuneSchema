@@ -26,7 +26,7 @@ undergo their existing checks.
 ## Setup and revocation
 
 Use both updated DLLs. RuneSchema now ships `sm.json` instead of `modmenu.json`.
-Its **Settings â†’ Server access â†’ Settings Menu PIN grants full Helpy access**
+Its **Settings → Server access → Settings Menu PIN grants full Helpy access**
 setting defaults to **On** on the host. Personal controls still edit the player's
 own RuneSchema settings. Changing the host switch takes effect through the
 existing watched settings and policy-push path; this adds no polling.

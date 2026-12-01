@@ -140,11 +140,9 @@ This candidate collects everything since 0.9.0.3.
 - Diagnostics reset with each attached session and include resource sampling, startup timings, and bounded Lua and UE4SS activity reports. Helpy adds a persistent notification inbox, stable-release and hotfix notices, and a clipboard bug report.
 - The runtime groups core plugins under `dlls/plugins` and the desktop app, HUD, and Helpy plugins under `Helpy`. The complete ZIP pairs the core, Helpy, cooked bridges, Lua adapters, and licenses from the same build.
 
-## Verification
+## Verification & downloads
 
-The release includes a SHA-256 verification manifest covering all 86 files in the runtime ZIP. The Helpy desktop and preview builds completed, and all ten targeted Windows checks passed, including the search-loop, cancellation, transport, and three window-size fixtures. In-game verification of this search update remains pending.
-
-[Release files and checksums](https://github.com/gh0sted5456-us/RuneSchema/releases/tag/0.9.0.1-pre.20261117.1)
+See [Downloads & release channels](CURRENT-RELEASE.md) for current channel status, [0.9.0.7HF](RELEASE-0.9.0.7HF.md) and [0.9.0.8](RELEASE-0.9.0.8.md) for subsequent pre-release updates, and [all GitHub Releases](https://github.com/gh0sted5456-us/RuneSchema/releases) for published archives and SHA-256 manifests.
 
 ## Feedback
 

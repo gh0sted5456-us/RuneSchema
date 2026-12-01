@@ -1,6 +1,7 @@
 function rsOnPage(callback) {
-  if (typeof document$ !== "undefined") document$.subscribe(callback);
-  if (document.readyState === "loading") {
+  if (typeof document$ !== "undefined") {
+    document$.subscribe(callback);
+  } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", callback, { once: true });
   } else {
     callback();
@@ -11,11 +12,38 @@ function rsOnPage(callback) {
 rsOnPage(() => {
   document.querySelectorAll('.md-content a[href^="http"]').forEach((link) => {
     if (link.hostname !== window.location.hostname) {
-      link.setAttribute('rel', 'noopener noreferrer');
+      link.setAttribute("rel", "noopener noreferrer");
     }
   });
 });
 
+// Shared clipboard helper with accessible visual confirmation.
+function rsCopyText(text, button) {
+  const done = () => {
+    if (!button) return;
+    const prev = button.dataset.rsOrigLabel || button.textContent;
+    button.dataset.rsOrigLabel = prev;
+    button.dataset.copied = "1";
+    button.textContent = "Copied";
+    window.setTimeout(() => {
+      button.dataset.copied = "0";
+      button.textContent = prev;
+    }, 1500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => {});
+  }
+}
+
+rsOnPage(() => {
+  document.querySelectorAll("[data-rs-copy]").forEach((button) => {
+    if (button.dataset.rsReady === "1") return;
+    button.dataset.rsReady = "1";
+    button.addEventListener("click", () => {
+      rsCopyText(button.dataset.rsCopy || "", button);
+    });
+  });
+});
 
 const rsAskStopWords = new Set([
   "a","an","and","are","as","at","be","by","can","do","does","for","from","how",
@@ -107,24 +135,39 @@ async function rsAskRun(root, question) {
     const ranked = faq
       .map((record) => ({ record, score: rsAskScore(query, record) }))
       .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score);
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const aExp = String(a.record.location || "").startsWith("experimental/") ? 1 : 0;
+        const bExp = String(b.record.location || "").startsWith("experimental/") ? 1 : 0;
+        return aExp - bExp;
+      });
 
-    const best = ranked.slice(0, 4);
-    if (!best.length || best[0].score < 10) {
+    // Deduplicate FAQ IDs across stable and experimental mirrors.
+    const seen = new Set();
+    const deduped = [];
+    for (const item of ranked) {
+      const id = (String(item.record.title).match(/FAQ-[A-Z0-9]+-\d+/i) || [item.record.location])[0].toUpperCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      deduped.push(item);
+      if (deduped.length >= 5) break;
+    }
+
+    if (!deduped.length || deduped[0].score < 10) {
       const searchUrl = new URL(rsAskSiteRoot());
       searchUrl.searchParams.set("q", query);
       status.innerHTML = 'No strong FAQ match. <a href="' + searchUrl.href + '">Search the full documentation</a>.';
       return;
     }
 
-    status.textContent = best.length === 1 ? "Best documented match:" : "Best documented matches:";
-    results.innerHTML = best.map(({ record, score }, index) => {
+    status.textContent = deduped.length === 1 ? "Best documented match:" : "Best documented matches:";
+    results.innerHTML = deduped.map(({ record }, index) => {
       const id = (String(record.title).match(/FAQ-[A-Z0-9]+-\d+/i) || ["FAQ"])[0];
       const questionTitle = String(record.title).replace(/^FAQ-[A-Z0-9]+-\d+\s*[—:-]?\s*/i, "");
       const href = new URL(record.location, rsAskSiteRoot()).href;
       return '<article class="rs-ask-result' + (index === 0 ? ' rs-ask-result--best' : '') + '">' +
         '<div class="rs-ask-result__meta"><span class="rs-faq-id">' + rsAskEscape(id) + '</span>' +
-        (index === 0 ? '<span>Best match</span>' : '<span>Related</span>') + '</div>' +
+        (index === 0 ? '<span class="rs-badge">Best match</span>' : '<span class="rs-badge rs-badge--neutral">Related</span>') + '</div>' +
         '<h3>' + rsAskEscape(questionTitle || record.title) + '</h3>' +
         '<p>' + rsAskEscape(rsAskShortAnswer(record.text)) + '</p>' +
         '<a href="' + href + '">Open the supporting answer →</a>' +
@@ -160,34 +203,51 @@ function rsAskInit() {
 
 rsOnPage(rsAskInit);
 
+// Home Quick Guide Finder with category chips & keyboard navigation.
 function rsFinderInit() {
   document.querySelectorAll("[data-rs-finder]").forEach((root) => {
     if (root.dataset.rsReady === "1") return;
     root.dataset.rsReady = "1";
     const input = root.querySelector(".rs-finder__input");
     const items = Array.from(root.querySelectorAll(".rs-finder__list li"));
+    const chips = Array.from(root.querySelectorAll("[data-rs-cat]"));
     const empty = root.querySelector(".rs-finder__empty");
     const count = root.querySelector(".rs-finder__count");
     const clear = root.querySelector(".rs-finder__clear");
     if (!input || !empty) return;
+    let activeCat = "all";
 
     const filter = () => {
       const words = rsAskNormalize(input.value).split(" ").filter(Boolean);
       let visible = 0;
       items.forEach((item) => {
-        const label = rsAskNormalize(item.textContent + " " + (item.dataset.rsKeywords || ""));
-        item.hidden = !words.every((word) => label.includes(word));
+        const cat = (item.dataset.rsCategory || "all").toLowerCase();
+        const catOk = activeCat === "all" || cat === activeCat;
+        const label = rsAskNormalize(item.textContent + " " + (item.dataset.rsKeywords || "") + " " + cat);
+        const textOk = words.every((word) => label.includes(word));
+        item.hidden = !(catOk && textOk);
         if (!item.hidden) visible++;
       });
       empty.hidden = visible !== 0;
-      if (clear) clear.hidden = input.value.length === 0;
-      if (count) count.textContent = words.length
+      if (clear) clear.hidden = input.value.length === 0 && activeCat === "all";
+      if (count) count.textContent = (words.length || activeCat !== "all")
         ? visible + (visible === 1 ? " matching guide" : " matching guides")
         : items.length + " quick guides · use site search for all documentation";
     };
+
+    chips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        activeCat = (chip.dataset.rsCat || "all").toLowerCase();
+        chips.forEach((other) => other.setAttribute("aria-pressed", String(other === chip)));
+        filter();
+      });
+    });
+
     input.addEventListener("input", filter);
     if (clear) clear.addEventListener("click", () => {
       input.value = "";
+      activeCat = "all";
+      chips.forEach((chip) => chip.setAttribute("aria-pressed", String((chip.dataset.rsCat || "all") === "all")));
       filter();
       input.focus();
     });
@@ -211,6 +271,91 @@ function rsFinderInit() {
 
 rsOnPage(rsFinderInit);
 
+// Interactive Platform Quick-Start Switcher (Home & Install pages).
+function rsPlatformsInit() {
+  document.querySelectorAll("[data-rs-platforms]").forEach((root) => {
+    if (root.dataset.rsReady === "1") return;
+    root.dataset.rsReady = "1";
+    const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(root.querySelectorAll('[role="tabpanel"]'));
+    if (!tabs.length || !panels.length) return;
+
+    const select = (tab) => {
+      const targetId = tab.getAttribute("aria-controls");
+      tabs.forEach((item) => {
+        const selected = item === tab;
+        item.setAttribute("aria-selected", String(selected));
+        item.tabIndex = selected ? 0 : -1;
+      });
+      panels.forEach((panel) => {
+        panel.hidden = panel.id !== targetId;
+      });
+    };
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => select(tab));
+      tab.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+          event.preventDefault();
+          const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+          select(next);
+          next.focus();
+        }
+      });
+    });
+  });
+}
+
+rsOnPage(rsPlatformsInit);
+
+// Interactive Table / Directory Filter (Schemas & Loader Guide).
+function rsTableFilterInit() {
+  document.querySelectorAll("[data-rs-table-filter]").forEach((root) => {
+    if (root.dataset.rsReady === "1") return;
+    root.dataset.rsReady = "1";
+    const input = root.querySelector(".rs-table-filter__input");
+    const status = root.querySelector(".rs-table-filter__status");
+    const chips = Array.from(root.querySelectorAll("[data-rs-filter-cat]"));
+    const targetSelector = root.dataset.rsTableFilter;
+    const rows = Array.from(document.querySelectorAll(targetSelector + " tbody tr"));
+    if (!input || !rows.length) return;
+    let activeCat = "all";
+
+    const apply = () => {
+      const words = rsAskNormalize(input.value).split(" ").filter(Boolean);
+      let visible = 0;
+      rows.forEach((row) => {
+        const cat = (row.dataset.rsCat || "").toLowerCase();
+        const catOk = activeCat === "all" || cat === activeCat;
+        const text = rsAskNormalize(row.textContent + " " + cat);
+        const textOk = words.every((word) => text.includes(word));
+        row.hidden = !(catOk && textOk);
+        if (!row.hidden) visible++;
+      });
+      if (status) {
+        status.textContent = visible + " of " + rows.length + " entries shown";
+      }
+    };
+
+    chips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        activeCat = (chip.dataset.rsFilterCat || "all").toLowerCase();
+        chips.forEach((other) => other.setAttribute("aria-pressed", String(other === chip)));
+        apply();
+      });
+    });
+    input.addEventListener("input", apply);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { input.value = ""; apply(); }
+    });
+    apply();
+  });
+}
+
+rsOnPage(rsTableFilterInit);
+
+// NOTE: build/tests/diagnostic-links.cjs slices the controller/init block below
+// directly into a minimal Node VM mock DOM. Keep this block self-contained.
 let rsCodeAnchorController;
 function rsCodesInit() {
   const input = document.getElementById("rs-code-search");
@@ -250,3 +395,159 @@ function rsCodesInit() {
   revealAnchor();
 }
 rsOnPage(rsCodesInit);
+
+// Progressive enhancements for the Diagnostic Code Explorer (severity/namespace
+// filter chips, empty-family heading collapse, badges, and copy actions).
+function rsCodesEnhance() {
+  const tools = document.querySelector(".rs-code-tools");
+  const input = document.getElementById("rs-code-search");
+  const count = document.getElementById("rs-code-count");
+  const catalogue = document.querySelector(".rs-code-catalogue");
+  if (!tools || !input || !count || !catalogue || tools.dataset.rsEnhanced === "1") return;
+  tools.dataset.rsEnhanced = "1";
+
+  const cards = Array.from(catalogue.querySelectorAll(".rs-code-card"));
+  const headings = Array.from(catalogue.querySelectorAll("h2"));
+  if (!cards.length) return;
+
+  // Decorate each card once with severity/namespace pills and copy buttons.
+  cards.forEach((card) => {
+    const heading = card.querySelector("h3");
+    if (!heading || card.querySelector(".rs-code-card__toolbar")) return;
+    const code = card.dataset.rsCode || "";
+    const sev = (card.dataset.rsSeverity || "").toLowerCase();
+    const ns = card.dataset.rsNamespace === "structured"
+      ? "structured"
+      : (heading.id && heading.id.startsWith("bridge-") ? "bridge" : "legacy");
+    card.dataset.rsKind = ns;
+
+    const bar = document.createElement("div");
+    bar.className = "rs-code-card__toolbar";
+
+    if (sev) {
+      const sevBadge = document.createElement("span");
+      sevBadge.className = "rs-badge " + (sev === "error" ? "rs-badge--err" : sev === "warning" ? "rs-badge--amber" : "rs-badge--info");
+      sevBadge.textContent = sev;
+      bar.appendChild(sevBadge);
+    }
+    const nsBadge = document.createElement("span");
+    nsBadge.className = "rs-badge rs-badge--neutral";
+    nsBadge.textContent = ns;
+    bar.appendChild(nsBadge);
+
+    const actions = document.createElement("div");
+    actions.className = "rs-code-card__actions";
+    if (code) {
+      const copyCode = document.createElement("button");
+      copyCode.type = "button";
+      copyCode.className = "rs-copy-btn";
+      copyCode.textContent = "Copy code";
+      copyCode.addEventListener("click", () => rsCopyText(code, copyCode));
+      actions.appendChild(copyCode);
+    }
+    if (heading.id) {
+      const copyLink = document.createElement("button");
+      copyLink.type = "button";
+      copyLink.className = "rs-copy-btn";
+      copyLink.textContent = "Copy link";
+      copyLink.addEventListener("click", () => {
+        const url = new URL("#" + heading.id, window.location.href).href;
+        rsCopyText(url, copyLink);
+      });
+      actions.appendChild(copyLink);
+    }
+    bar.appendChild(actions);
+    card.insertBefore(bar, heading);
+  });
+
+  // Build severity + namespace filter bar.
+  const bar = document.createElement("div");
+  bar.className = "rs-code-filters";
+  bar.innerHTML =
+    '<div class="rs-code-filters__group" role="group" aria-label="Filter by severity">' +
+      '<span class="rs-code-filters__label">Severity</span>' +
+      '<button type="button" class="rs-chip" data-rs-sev="all" aria-pressed="true">All</button>' +
+      '<button type="button" class="rs-chip rs-chip--err" data-rs-sev="error" aria-pressed="false">Error</button>' +
+      '<button type="button" class="rs-chip rs-chip--warn" data-rs-sev="warning" aria-pressed="false">Warning</button>' +
+      '<button type="button" class="rs-chip rs-chip--info" data-rs-sev="info" aria-pressed="false">Info</button>' +
+    '</div>' +
+    '<div class="rs-code-filters__group" role="group" aria-label="Filter by namespace">' +
+      '<span class="rs-code-filters__label">Family</span>' +
+      '<button type="button" class="rs-chip" data-rs-kind="all" aria-pressed="true">All</button>' +
+      '<button type="button" class="rs-chip" data-rs-kind="structured" aria-pressed="false">Structured</button>' +
+      '<button type="button" class="rs-chip" data-rs-kind="legacy" aria-pressed="false">Legacy</button>' +
+      '<button type="button" class="rs-chip" data-rs-kind="bridge" aria-pressed="false">Bridge</button>' +
+    '</div>';
+  tools.insertBefore(bar, count);
+
+  let activeSev = "all";
+  let activeKind = "all";
+
+  const applyAll = () => {
+    const words = input.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    let visible = 0;
+    cards.forEach((card) => {
+      const sev = (card.dataset.rsSeverity || "").toLowerCase();
+      const kind = (card.dataset.rsKind || "legacy").toLowerCase();
+      const sevOk = activeSev === "all" || sev === activeSev;
+      const kindOk = activeKind === "all" || kind === activeKind;
+      const textOk = words.every((word) => card.textContent.toLocaleLowerCase().includes(word));
+      card.hidden = !(sevOk && kindOk && textOk);
+      if (!card.hidden) visible++;
+    });
+
+    // Hide family h2 headings that currently have no visible cards beneath them.
+    headings.forEach((h2) => {
+      let node = h2.nextElementSibling;
+      let anyVisible = false;
+      while (node && node.tagName !== "H2") {
+        if (node.classList.contains("rs-code-card") && !node.hidden) {
+          anyVisible = true;
+          break;
+        }
+        node = node.nextElementSibling;
+      }
+      h2.hidden = !anyVisible;
+    });
+
+    count.textContent = visible
+      ? visible + " of " + cards.length + " reference entries"
+      : "No matching code. Try clearing a filter or searching a shorter symptom.";
+  };
+
+  bar.querySelectorAll("[data-rs-sev]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeSev = btn.dataset.rsSev || "all";
+      bar.querySelectorAll("[data-rs-sev]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      applyAll();
+    });
+  });
+  bar.querySelectorAll("[data-rs-kind]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeKind = btn.dataset.rsKind || "all";
+      bar.querySelectorAll("[data-rs-kind]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      applyAll();
+    });
+  });
+
+  input.addEventListener("input", applyAll);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      activeSev = "all";
+      activeKind = "all";
+      bar.querySelectorAll("[data-rs-sev]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rsSev === "all")));
+      bar.querySelectorAll("[data-rs-kind]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rsKind === "all")));
+      applyAll();
+    }
+  });
+  window.addEventListener("hashchange", () => {
+    if (!tools.isConnected) return;
+    activeSev = "all";
+    activeKind = "all";
+    bar.querySelectorAll("[data-rs-sev]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rsSev === "all")));
+    bar.querySelectorAll("[data-rs-kind]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rsKind === "all")));
+    applyAll();
+  });
+}
+
+rsOnPage(rsCodesEnhance);

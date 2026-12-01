@@ -1,52 +1,57 @@
 # RuneSchema
 
-A runtime modding framework for **RuneScape: Dragonwilds**.
+A shared runtime modding framework for **RuneScape: Dragonwilds**.
 
-RuneSchema connects JSON/JSONC definitions and cooked PAK content to supported
-game systems. **Helpy**, its companion desktop interface, provides item browsing,
-a staging cart, mod management, map tools and diagnostics.
+RuneSchema connects JSON/JSONC definitions, cooked Unreal PAK content, and
+supported Lua/Blueprint companions across **Steam, Epic, Xbox Game Pass,
+Dedicated Servers, and Linux/Proton**. Its built-in **Helpy** companion provides
+a native in-game overlay (and optional desktop window) with item browsing,
+per-page icon caching, mod management, save recovery, world map travel, and
+live diagnostics.
 
-**[Documentation website](https://gh0sted5456-us.github.io/RuneSchema/)** ·
-**[Stable download](https://github.com/gh0sted5456-us/RuneSchema/releases/latest)** ·
-**[0.9.0.7 main notes](docs/RELEASE-0.9.0.7.md)** ·
-**[0.9.0.8 pre-release notes](docs/RELEASE-0.9.0.8.md)** ·
-**[Report a bug](https://github.com/gh0sted5456-us/RuneSchema/issues/new/choose)**
+**[Documentation Website](https://gh0sted5456-us.github.io/RuneSchema/)** ·
+**[Releases & Downloads](https://github.com/gh0sted5456-us/RuneSchema/releases)** ·
+**[0.9.0.7 Main Notes](docs/RELEASE-0.9.0.7.md)** ·
+**[0.9.0.8 Pre-release Notes](docs/RELEASE-0.9.0.8.md)** ·
+**[0.9.0.9 Experimental Changelog](docs/experimental/PRE-RELEASE.md)** ·
+**[Report a Bug](https://github.com/gh0sted5456-us/RuneSchema/issues/new/choose)**
 
 ## Get started
 
 | I want to… | Guide |
 | --- | --- |
-| Install RuneSchema and use Helpy | [Player guide](https://gh0sted5456-us.github.io/RuneSchema/users/) and [installation](https://gh0sted5456-us.github.io/RuneSchema/INSTALLATION/) |
-| Create or adapt a mod | [Creator guides and worked examples](https://gh0sted5456-us.github.io/RuneSchema/modders/) |
-| Run a dedicated server | [Server guides](https://gh0sted5456-us.github.io/RuneSchema/servers/) |
-| Understand a warning or error | [Troubleshooting](https://gh0sted5456-us.github.io/RuneSchema/TROUBLESHOOTING/) and [diagnostic codes](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/) |
-| Check what changed | [Downloads and source-update status](https://gh0sted5456-us.github.io/RuneSchema/CURRENT-RELEASE/) |
+| Install RuneSchema & use Helpy | [Player Hub](https://gh0sted5456-us.github.io/RuneSchema/users/) and [Installation Guide](https://gh0sted5456-us.github.io/RuneSchema/INSTALLATION/) |
+| Install with Vortex (Windows & Linux/Proton) | [Vortex & FOMOD Guide](https://gh0sted5456-us.github.io/RuneSchema/experimental/VORTEX-INSTALLATION/) |
+| Create or adapt a mod | [Creator Hub](https://gh0sted5456-us.github.io/RuneSchema/modders/), [Loader Guide](https://gh0sted5456-us.github.io/RuneSchema/LOADER-WALKTHROUGHS/), and [JSON Schemas](https://gh0sted5456-us.github.io/RuneSchema/SCHEMAS/) |
+| Run a dedicated server | [Server Hub](https://gh0sted5456-us.github.io/RuneSchema/servers/) and [Dedicated Setup](https://gh0sted5456-us.github.io/RuneSchema/servers/dedicated-setup/) |
+| Look up a warning or error code | [Diagnostic Code Explorer](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/) and [Troubleshooting](https://gh0sted5456-us.github.io/RuneSchema/TROUBLESHOOTING/) |
+| Compare channels & downloads | [Downloads & Release Channels](https://gh0sted5456-us.github.io/RuneSchema/CURRENT-RELEASE/) |
 
-The website contains requirements, configuration, compatibility notes, authoring
-walkthroughs and the API/reference guides. Use the **Releases** download for an
-installable package; branch source can contain changes newer than that package.
+Use the **GitHub Releases** archives for installable packages. Source commits
+on `main` or `experimental` can be newer than the latest published ZIP.
+RuneSchema `0.9.0.9` builds on `experimental` require **UE4SS v4.0.0 or newer**.
 
-## Source and contributions
+## Branch model & documentation channels
 
-`main` contains the maintained source and documentation. `experimental` receives
-integration updates; its guides identify defaults, setup and testing status.
+- **`main`** — Maintained runtime source and standard documentation (`0.9.0.7`).
+- **`experimental`** — Active integration work (`0.9.0.9` — UE4SS v4.0.0+,
+  bundled RSSaves, `skills` loader, Linux/Proton hardening, Vortex FOMOD, and
+  per-page icon streaming). Its feature guides appear in the website's dedicated
+  [Experimental area](https://gh0sted5456-us.github.io/RuneSchema/experimental/).
 
-See the [Experimental feature guides](https://gh0sted5456-us.github.io/RuneSchema/experimental/)
-for upcoming behavior, setup and testing status. Those guides are separate from
-the normal documentation until the features are promoted to main.
+See [Contributing](CONTRIBUTING.md) for source contributions and
+[Documentation Channels](docs/DOCUMENTATION-CHANNELS.md) for guide promotion
+rules. For bug reports, include your RuneSchema version, UE4SS version, game
+platform, reproduction steps, and relevant diagnostic codes.
 
-See [Contributing](CONTRIBUTING.md) for source contributions. For bug reports,
-include the RuneSchema version, game platform, reproduction steps and relevant
-diagnostic codes. Review logs before sharing them.
-
-## Community and license
+## Community & license
 
 Developed and maintained by the **RSDW Modding Community**. See
 [community credits](AUTHORS.md).
 
-Copyright (c) 2026 RSDW Modding Community. Covered original code and documentation
-are available under the [MIT License](LICENSE). See [license scope](LICENSING.md)
-and [third-party notices](THIRD_PARTY_NOTICES.md).
+Copyright (c) 2026 RSDW Modding Community. Covered original code and
+documentation are available under the [MIT License](LICENSE). See
+[license scope](LICENSING.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 PalSchema foundation by Okaetsu. UE4SS and other dependencies retain their
 original copyright and license notices.
