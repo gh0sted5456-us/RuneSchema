@@ -3,19 +3,19 @@ channel: experimental
 promote_to: INSTALLATION.md
 ---
 
-!!! info "Experimental 0.9.0.9 — UE4SS v4.0.0+ required"
-    This guide describes the `experimental` branch (**0.9.0.9**). Builds on this
-    branch require **UE4SS v4.0.0 or newer** (UE4SS 3.0.1 cannot load
-    `main.dll`). For current published downloads, see
+!!! info "RuneSchema 1.0 Pre-release — UE4SS v4.0.0+ required"
+    This guide describes the **1.0 pre-release** (`experimental` branch). Builds
+    on this channel require **UE4SS v4.0.0 or newer** (UE4SS 3.0.1 cannot load
+    `main.dll`). For the `0.9` main channel, see
     [Downloads & release channels](../CURRENT-RELEASE.md) and the
-    [Experimental overview](index.md).
+    [1.0 Pre-release overview](index.md).
 
-# Install or update RuneSchema (Experimental)
+# Install or update RuneSchema (1.0 Pre-release)
 
-This guide covers installing or updating the `experimental` (`0.9.0.9`)
-package. One unified RuneSchema format and release archive works across
-**Steam, Epic, Xbox Game Pass (WinGDK), Dedicated Servers, and Linux/Proton** —
-only the stock UE4SS installation path differs by platform.
+This guide covers installing or updating the **1.0 pre-release** package. One
+unified RuneSchema format and release archive works across **Steam, Epic, Xbox
+Game Pass (WinGDK), Dedicated Servers, and Linux/Proton** — only the stock
+UE4SS installation path differs by platform.
 
 - Using Vortex? See the [Vortex FOMOD guide](VORTEX-INSTALLATION.md) (Windows
   Steam/Epic/Server, Xbox Game Pass WinGDK, and Linux/Proton).
@@ -28,7 +28,7 @@ You need:
 
 - a working *RuneScape: Dragonwilds* installation;
 - **UE4SS v4.0.0 or newer** configured for your storefront (`Win64` for Steam/Epic/Server, `WinGDK` with Game Pass signatures for Xbox Game Pass);
-- a complete `RuneSchema-0.9.0.9.zip` or `RuneSchema-0.9.0.9-Vortex.zip` package (see [Pre-release & pending changelog](PRE-RELEASE.md));
+- a complete `1.0` pre-release standard or Vortex archive (see [Pre-release & pending changelog](PRE-RELEASE.md));
 - a backup of any character or world used for testing.
 
 Close Dragonwilds and choose **Exit Helpy** before replacing RuneSchema, UE4SS,
@@ -59,13 +59,13 @@ from the **same** package — never mix DLLs from different versions.
     <SteamLibrary>/steamapps/common/RuneScape Dragonwilds/RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/
     ```
 
-    All `0.9.0.9` DLLs (including Helpy and bundled plugins) ship uncompressed
-    for Wine/Proton compatibility. See `proton-setup.sh` and
+    All `1.0` pre-release DLLs (including Helpy and bundled plugins) ship
+    uncompressed for Wine/Proton compatibility. See `proton-setup.sh` and
     `use-ue4ss-dwmapi.sh` in [Platforms, Wine & Proton](COMPATIBILITY.md).
 
 ## Runtime folder layout
 
-Experimental `0.9.0.9` uses the split runtime layout (see
+The `1.0` pre-release uses the split runtime layout (see
 [Runtime folders](../RUNTIME-LAYOUT.md); legacy `RuneSchema/plugins/` layouts
 remain supported as fallback):
 
@@ -138,10 +138,10 @@ and cached under `%LOCALAPPDATA%\RSDragonwilds\RuneSchema\core\HELPY\updates.jso
 Helpy shows the loaded UE4SS build in its footer and **Updates & runtime**
 panel by verifying the commit recorded in the loaded `UE4SS.dll`.
 
-- **UE4SS v4.0.0+ required for `0.9.0.9`**: Experimental builds compiled
-  against the UE4SS v4.0.0 SDK import native exports that UE4SS 3.0.1 does not
-  provide, so a 3.0.1 host cannot load `main.dll` and RuneSchema will not log a
-  startup summary.
+- **UE4SS v4.0.0+ required for `1.0` pre-release**: Builds compiled against the
+  UE4SS v4.0.0 SDK import native exports that UE4SS 3.0.1 does not provide, so
+  a 3.0.1 host cannot load `main.dll` and RuneSchema will not log a startup
+  summary.
 - **No upper build lock**: RuneSchema checks capabilities at runtime and uses
   fallbacks for optional APIs rather than locking to one exact UE4SS build
   number. RuneSchema never replaces or modifies `UE4SS.dll`.
@@ -152,8 +152,8 @@ panel by verifying the commit recorded in the loaded `UE4SS.dll`.
 2. Back up your existing `RuneSchema/` folder.
 3. Preserve your `mods/` folders, `mods/runeschema.txt`, `settings/settings.ini`,
    and `settings/plugins.txt` (or legacy `plugins/plugins.txt`).
-4. Replace `dlls/`, `Helpy/`, and `scripts/` from the matching `0.9.0.9`
-   package — never mix program files from two versions.
+4. Replace `dlls/`, `Helpy/`, and `scripts/` from the matching `1.0`
+   pre-release package — never mix program files from two versions.
 5. Start the game and wait at the main menu while startup completes.
 6. Inspect `UE4SS.log` for the RuneSchema startup summary, then verify world
    entry, menu return, and world re-entry.
@@ -161,8 +161,9 @@ panel by verifying the commit recorded in the loaded `UE4SS.dll`.
 ## Confirm a successful start
 
 Verify in `UE4SS.log` and Helpy's footer that both **RuneSchema Core** and
-**Helpy** report **`0.9.0.9`** (matching the installed package). If a warning or
-error code appears, look it up in the [Diagnostic Code Explorer](../ERROR-CODES.md).
+**Helpy** report the **exact matching version** of the package you installed.
+If a warning or error code appears, look it up in the
+[Diagnostic Code Explorer](../ERROR-CODES.md).
 
 ## Disable RuneSchema temporarily
 

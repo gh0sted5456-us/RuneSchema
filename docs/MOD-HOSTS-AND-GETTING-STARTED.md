@@ -101,10 +101,10 @@ framework inside every add-on.
 
 !!! note "Download and source version"
     Choose your build from [Downloads & release channels](CURRENT-RELEASE.md).
-    `main` is **0.9.0.7**, pre-releases include **0.9.0.7HF** and **0.9.0.8**,
-    and `experimental` (**0.9.0.9**) requires **UE4SS v4.0.0+**. Automated
-    checks are not a guarantee that every authored feature has passed
-    live-world or multiplayer testing.
+    `main` is the **0.9** release line (UE4SS 3.0.1+) and `experimental` is the
+    **1.0 pre-release** (requires **UE4SS v4.0.0+**). Automated checks are not
+    a guarantee that every authored feature has passed live-world or
+    multiplayer testing.
 
 <div class="rs-functions-divider" markdown>
 
@@ -193,7 +193,7 @@ keep matching Unreal container files together.
 
 ### Loader functions: what can an add-on change? {#what-can-an-add-on-change}
 
-RuneSchema ships 22 standard data-loader folders (plus `skills` on `experimental` 0.9.0.9). An author uses only the relevant ones:
+RuneSchema ships 22 standard data-loader folders (plus `skills` in the `1.0` pre-release). An author uses only the relevant ones:
 
 | Folders | Typical work |
 | --- | --- |
@@ -201,7 +201,7 @@ RuneSchema ships 22 standard data-loader folders (plus `skills` on `experimental
 | `recipes`, `buildings`, `journal` | Crafting or processing recipes, buildable stations and pieces, and journal entries. |
 | `quests`, `dialogue`, `events`, `lore` | Story, choices, encounters, and readable lore. |
 | `npc`, `spawns`, `vendors` | World characters, actors or resources, and shops. |
-| `players`, `nameplates`, `courses`, `skills` | Supported player rules, world names, course records, and custom skills (`0.9.0.9+`). |
+| `players`, `nameplates`, `courses`, `skills` | Supported player rules, world names, course records, and custom skills (`1.0` pre-release). |
 | `blueprints`, `niagara`, `strings` | Supported Blueprint or interface adjustments, visual effects, and text replacements. |
 | `raw`, `registry`, `enums` | Supported game-table rows, bridge declarations, and named values. |
 

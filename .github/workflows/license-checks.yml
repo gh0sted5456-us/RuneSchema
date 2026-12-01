@@ -15,10 +15,10 @@ on:
       - 'licenses/**'
       - 'build/package-licenses.ps1'
       - 'build/test-package-licenses.ps1'
-      - 'build/package-wine-compat.ps1'
+      - 'build/package-vortex.ps1'
+      - 'build/tests/vortex-package.ps1'
       - 'build/check-ue4ss-abi.py'
       - 'build/tests/ue4ss-abi.py'
-      - 'build/tests/wine-compat.ps1'
       - 'build/build.bat'
       - '.github/workflows/license-checks.yml'
   push:
@@ -36,10 +36,10 @@ on:
       - 'licenses/**'
       - 'build/package-licenses.ps1'
       - 'build/test-package-licenses.ps1'
-      - 'build/package-wine-compat.ps1'
+      - 'build/package-vortex.ps1'
+      - 'build/tests/vortex-package.ps1'
       - 'build/check-ue4ss-abi.py'
       - 'build/tests/ue4ss-abi.py'
-      - 'build/tests/wine-compat.ps1'
       - 'build/build.bat'
       - '.github/workflows/license-checks.yml'
   workflow_dispatch:
@@ -60,7 +60,7 @@ jobs:
       - name: Parse and test on Windows PowerShell 5.1
         shell: powershell
         run: |
-          foreach ($path in @('build/package-licenses.ps1', 'build/test-package-licenses.ps1', 'build/package-wine-compat.ps1', 'build/tests/wine-compat.ps1')) {
+          foreach ($path in @('build/package-licenses.ps1', 'build/test-package-licenses.ps1', 'build/package-vortex.ps1', 'build/tests/vortex-package.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$errors) | Out-Null
@@ -70,7 +70,7 @@ jobs:
       - name: Parse and test on PowerShell 7
         shell: pwsh
         run: |
-          foreach ($path in @('build/package-licenses.ps1', 'build/test-package-licenses.ps1', 'build/package-wine-compat.ps1', 'build/tests/wine-compat.ps1')) {
+          foreach ($path in @('build/package-licenses.ps1', 'build/test-package-licenses.ps1', 'build/package-vortex.ps1', 'build/tests/vortex-package.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$errors) | Out-Null

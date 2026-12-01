@@ -5,23 +5,23 @@ hide:
 ---
 
 <section class="rs-page-hero rs-page-hero--experimental" aria-labelledby="exp-title">
-  <span class="rs-badge rs-badge--amber">Experimental Channel · 0.9.0.9 · UE4SS v4.0.0+</span>
-  <h1 id="exp-title">Experimental RuneSchema</h1>
-  <p class="rs-hub-lead">Upcoming runtime features, creator APIs, and platform improvements from the <code>experimental</code> branch. Standard guides remain on <code>main</code> until features are promoted.</p>
+  <span class="rs-badge rs-badge--amber">Pre-release Channel · 1.0 · UE4SS v4.0.0+</span>
+  <h1 id="exp-title">RuneSchema 1.0 Pre-release</h1>
+  <p class="rs-hub-lead">Upcoming 1.0 runtime features, creator APIs, and platform improvements from the <code>experimental</code> branch. Standard <code>0.9</code> guides remain on <code>main</code> until promoted.</p>
   <div class="rs-actions">
-    <a class="md-button md-button--primary" href="PRE-RELEASE/">0.9.0.9 Changelog & Status <span aria-hidden="true">→</span></a>
-    <a class="md-button" href="INSTALLATION/">Install 0.9.0.9</a>
-    <a class="md-button" href="VORTEX-INSTALLATION/">Vortex & FOMOD</a>
+    <a class="md-button md-button--primary" href="PRE-RELEASE/">1.0 Changelog &amp; Status <span aria-hidden="true">→</span></a>
+    <a class="md-button" href="INSTALLATION/">Install 1.0 Pre-release</a>
+    <a class="md-button" href="VORTEX-INSTALLATION/">Vortex &amp; Proton</a>
   </div>
 </section>
 
 !!! warning "UE4SS v4.0.0+ requirement"
-    Experimental `0.9.0.9` builds require **UE4SS v4.0.0 or newer** — UE4SS
-    3.0.1 cannot load `main.dll`. Always pair `RuneSchema.dll`, `Helpy.exe`,
-    and bundled plugins from the same package. See
+    RuneSchema **1.0 pre-release** builds require **UE4SS v4.0.0 or newer** —
+    UE4SS 3.0.1 cannot load `main.dll`. Always pair `RuneSchema.dll`,
+    `Helpy.exe`, and bundled plugins from the same package. See
     [UE4SS compatibility](INSTALLATION.md#ue4ss-build-identity-and-compatibility).
 
-## Highlights in `0.9.0.9`
+## Highlights in `1.0` Pre-release
 
 <div class="rs-bento">
   <article class="rs-bento__card">
@@ -53,7 +53,7 @@ hide:
 ## Browse experimental guides by area
 
 <div class="rs-hub-links">
-  <a href="PRE-RELEASE/">Pre-release & pending changelog<small>Full 0.9.0.9, 0.9.0.8, and 0.9.0.7 integration notes and testing status.</small></a>
+  <a href="PRE-RELEASE/">Pre-release & pending changelog<small>Full 1.0 pre-release and 0.9 integration notes and testing status.</small></a>
   <a href="INSTALLATION/">Install, Vortex & Proton<small>UE4SS v4.0.0+ requirements, Win64 vs WinGDK paths, and Linux setup.</small></a>
   <a href="HELPY-SUPPORT/">Helpy, overlay & controllers<small>Native D3D11/D3D12/Vulkan overlay, controller navigation, and Character Sheet.</small></a>
   <a href="RSSAVES/">Saves & recovery<small>RSSaves, character/world snapshots, mod-owned saves, and Save Sync.</small></a>

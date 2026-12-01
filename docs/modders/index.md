@@ -55,7 +55,7 @@ verify the object path, register the asset, and confirm it in a live world.
   <a href="../STATIONS-AND-RECIPES/">Stations &amp; recipes<small>Crafting, processing, fuel controls, and discovery rules.</small></a>
   <a href="../CUSTOM-ARMOR/">Custom armor &amp; appearances<small>Equipment slots, visuals, and compatibility boundaries.</small></a>
   <a href="../COOKED-PAK-REGISTRY-MANIFEST/">Cooked registry declarations<small>Native data families, large registry shards, and shared registry bridge PAKs.</small></a>
-  <a href="../experimental/reference/loaders/skills/">Custom skills loader (0.9.0.9)<small>Enroll cooked SkillData, XP hooks, and perks on experimental.</small></a>
+  <a href="../experimental/reference/loaders/skills/">Custom skills loader (1.0 pre-release)<small>Enroll cooked SkillData, XP hooks, and perks in the 1.0 pre-release.</small></a>
   <a href="../PSEUDO-LOADERS/">Blueprint &amp; Lua companions<small><code>logicmods/</code> ModActors and packaged <code>ue4ss/</code> Lua companions.</small></a>
   <a href="../ADVANCED-AUTHORING-TOOLS/">Helpy authoring &amp; packaging<small>Inspect live records, export JSONC, and package mods for Nexus or CurseForge.</small></a>
 </div>

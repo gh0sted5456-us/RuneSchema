@@ -4,9 +4,9 @@ Everything in the RuneSchema documentation organized by role. Start with your
 role hub or search directly; use the loader reference and JSON schemas when you
 need exact field names.
 
-For upcoming `0.9.0.9` features (UE4SS v4.0.0+, bundled RSSaves, `skills`
-loader, Vortex FOMOD, and Linux/Proton tooling), see the
-[Experimental hub](experimental/index.md) and
+For upcoming **1.0 pre-release** features (UE4SS v4.0.0+, bundled RSSaves,
+`skills` loader, Vortex FOMOD, and Linux/Proton tooling), see the
+[1.0 Pre-release hub](experimental/index.md) and
 [pending changelog](experimental/PRE-RELEASE.md).
 
 ## Players: install, play &amp; manage

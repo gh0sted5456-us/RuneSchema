@@ -11,9 +11,8 @@ live diagnostics.
 
 **[Documentation Website](https://gh0sted5456-us.github.io/RuneSchema/)** ·
 **[Releases & Downloads](https://github.com/gh0sted5456-us/RuneSchema/releases)** ·
-**[0.9.0.7 Main Notes](docs/RELEASE-0.9.0.7.md)** ·
-**[0.9.0.8 Pre-release Notes](docs/RELEASE-0.9.0.8.md)** ·
-**[0.9.0.9 Experimental Changelog](docs/experimental/PRE-RELEASE.md)** ·
+**[0.9 Main Notes](docs/RELEASE-0.9.0.8.md)** ·
+**[1.0 Pre-release Changelog](docs/experimental/PRE-RELEASE.md)** ·
 **[Report a Bug](https://github.com/gh0sted5456-us/RuneSchema/issues/new/choose)**
 
 ## Get started
@@ -29,15 +28,15 @@ live diagnostics.
 
 Use the **GitHub Releases** archives for installable packages. Source commits
 on `main` or `experimental` can be newer than the latest published ZIP.
-RuneSchema `0.9.0.9` builds on `experimental` require **UE4SS v4.0.0 or newer**.
+RuneSchema **1.0 pre-release** builds on `experimental` require **UE4SS v4.0.0 or newer**.
 
 ## Branch model & documentation channels
 
-- **`main`** — Maintained runtime source and standard documentation (`0.9.0.7`).
-- **`experimental`** — Active integration work (`0.9.0.9` — UE4SS v4.0.0+,
-  bundled RSSaves, `skills` loader, Linux/Proton hardening, Vortex FOMOD, and
-  per-page icon streaming). Its feature guides appear in the website's dedicated
-  [Experimental area](https://gh0sted5456-us.github.io/RuneSchema/experimental/).
+- **`main` (`0.9`)** — Maintained `0.9` runtime source and standard documentation.
+- **`experimental` (`1.0` pre-release)** — Upcoming `1.0` pre-release work
+  (UE4SS v4.0.0+, bundled RSSaves, `skills` loader, Linux/Proton hardening,
+  Vortex FOMOD, and per-page icon streaming). Its feature guides appear in the
+  website's dedicated [Experimental / 1.0 Pre-release area](https://gh0sted5456-us.github.io/RuneSchema/experimental/).
 
 See [Contributing](CONTRIBUTING.md) for source contributions and
 [Documentation Channels](docs/DOCUMENTATION-CHANNELS.md) for guide promotion

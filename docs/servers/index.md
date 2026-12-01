@@ -10,7 +10,7 @@ hide:
   <div class="rs-actions">
     <a class="md-button md-button--primary" href="dedicated-setup/">Dedicated server setup <span aria-hidden="true">→</span></a>
     <a class="md-button" href="mod-parity/">Client &amp; server parity</a>
-    <a class="md-button" href="../experimental/SERVER-CONTROL/">0.9.0.9 Server control</a>
+    <a class="md-button" href="../experimental/SERVER-CONTROL/">1.0 Server control</a>
   </div>
 </section>
 

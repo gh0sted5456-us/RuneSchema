@@ -158,10 +158,10 @@ runtime** panel by verifying the commit recorded in the loaded `UE4SS.dll`.
   fallbacks for optional APIs rather than rejecting newer UE4SS builds by
   number. Future breaking ABI changes in UE4SS can still require a rebuilt
   RuneSchema. RuneSchema never replaces or modifies `UE4SS.dll`.
-- **UE4SS v4.0.0+ floor for `0.9.0.9` experimental builds**: Experimental builds
+- **UE4SS v4.0.0+ floor for `1.0` pre-release builds**: `1.0` pre-release builds
   compiled against the UE4SS v4.0.0 SDK import native exports absent from UE4SS
-  3.0.1, so UE4SS 3.0.1 cannot load `0.9.0.9` `main.dll`. Earlier `0.8.0.x` /
-  `0.9.0.7` / `0.9.0.8` releases run on UE4SS 3.0.1+.
+  3.0.1, so UE4SS 3.0.1 cannot load `1.0` `main.dll`. `0.9` main releases run
+  on UE4SS 3.0.1+.
 
 ## Update an existing installation
 

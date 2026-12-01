@@ -1,15 +1,18 @@
 ---
 channel: experimental
-promote_to: RELEASE-0.9.0.9.md
+promote_to: RELEASE-1.0.md
 ---
 
-# RuneSchema integration changelog
+# RuneSchema 1.0 pre-release & integration changelog
 
-RuneSchema 0.9.0.7 has been promoted to main. See [the release notes](../RELEASE-0.9.0.7.md); remaining experimental guides keep their own acceptance limits. Existing published downloads remain unchanged.
+The `0.9` line is on `main` (see [0.9 release notes](../RELEASE-0.9.0.7.md) and
+[Downloads & release channels](../CURRENT-RELEASE.md)). This page tracks the
+upcoming **1.0 pre-release** on `experimental` (currently staged as `0.9.0.9`
+candidate builds against UE4SS v4.0.0+).
 
 <span id="pending-changelog"></span>
 
-## 0.9.0.9 (not published)
+## 1.0 pre-release (in development · candidate `0.9.0.9`)
 
 - Optional [local automation channel](AUTOMATION-CHANNEL.md) for your own tools on the same PC, such as an MCP server for your dedicated server. It is off unless `settings/automation.json` turns it on, accepts only same-user local connections and carries the same tool requests as Helpy's desktop window, without plugin services.
 

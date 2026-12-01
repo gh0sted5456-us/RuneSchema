@@ -17,7 +17,7 @@ hide:
 ## Start here
 
 <div class="rs-hub-links">
-  <a href="../CURRENT-RELEASE/">Downloads &amp; release channels<small>Compare Main (0.9.0.7), Pre-release (0.9.0.8), Experimental (0.9.0.9 · UE4SS v4.0.0+), and Stable (0.8.0.3).</small></a>
+  <a href="../CURRENT-RELEASE/">Downloads &amp; release channels<small>Compare Main (0.9) and Pre-release (1.0 · UE4SS v4.0.0+).</small></a>
   <a href="../INSTALLATION/">Install or update RuneSchema<small>Platform paths for Steam, Epic, Xbox Game Pass (WinGDK), Dedicated Server, and Linux/Proton.</small></a>
   <a href="manage-mods/">Manage mods &amp; load order<small>Enable, disable, and order add-ons with <code>runeschema.txt</code> and Helpy.</small></a>
   <a href="../SAFE-SAVE-AND-LEDGER/">Save safety &amp; mod removal<small>Backups, verified cleanup, and why turning off a mod matters.</small></a>
