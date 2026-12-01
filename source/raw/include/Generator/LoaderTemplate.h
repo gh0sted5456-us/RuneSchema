@@ -21,6 +21,7 @@ inline std::string Help(const std::string& loader) {
     if(loader=="buildings")return "Registers BuildingPieceData, not a Blueprint class. Clone creates a new building identity; Asset uses the existing record. AddTo requires an existing catalogue page. Keep ModName and key stable.";
     if(loader=="players")return "New name-based player rule, not a dump of player state. Review the name selector and choose a unique Id. Repeated names can match multiple players. Never invent event hooks.";
     if(loader=="skills")return "Declares this mod's cooked SkillData (keyed by full object path) and the game functions that award XP to it. The path must be inside the mod's own PAK mount. Restart to apply.";
+    if(loader=="regions")return "Declares custom world regions, map bounds, landing points, markers and cross-loader references for Helpy, Lua RuneSchemaMap, quests, and journal entries. Supports live reload.";
     if(loader=="strings")return "Table-scoped replacement of source text, not a string-table key. Edit the replacement value. Equal text is a no-op. Patch and Clone are not supported.";
     throw std::runtime_error("Unsupported starter loader.");
 }
@@ -48,6 +49,7 @@ inline nlohmann::json Build(const std::string& loader,const nlohmann::json& entr
     }
     if(loader=="assets")return AssetTemplate::Build(entry.at("Path"),std::move(fields),mode,mod,name,id);
     if(loader=="skills")return {{"Skills",{{entry.at("Path").get<std::string>(),fields}}}};
+    if(loader=="regions")return {{name.empty()?entry.value("Target",std::string("CustomRegion")):name,fields}};
     if(loader=="strings")return {{entry.at("Table").get<std::string>(),{{entry.at("Text").get<std::string>(),fields.at("Replacement")}}}};
     if(loader=="players") {
         AssetTemplate::Identifier(name);

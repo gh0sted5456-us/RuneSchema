@@ -421,7 +421,7 @@ namespace DragonWilds {
 
     DragonWildsRecipeModLoader::DragonWildsRecipeModLoader() : DragonWildsModLoaderBase("recipes")
     {
-        SetDisplayName(TEXT("Recipe Loader"));
+        SetDisplayName(TEXT("Recipes Loader"));
     }
 
     DragonWildsRecipeModLoader::~DragonWildsRecipeModLoader()

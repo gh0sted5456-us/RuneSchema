@@ -57,4 +57,15 @@ int main(){
     const auto onlyNew=view.Update(store,"",false,true,0,0).size();assert(onlyNew==all-1);
     LiveLog::Entry late;late.Severity=LiveLog::Level::Error;late.Message="Late";late.Text="Late";store.Accept(late);
     for(const auto* group:view.Update(store,"",false,false,0,0))assert(group>=store.Groups().data()&&group<store.Groups().data()+store.Groups().size());
+    // Silenced warnings are excluded by default, shown when showSilenced=true, and invalidate the view cache on mute revision change.
+    DiagnosticCenterMutes::Manager mutes;
+    LiveLog::Entry iconWarn=LiveLog::Parse("[RuneSchema] [warning] Helpy icon resolver: '/Game/UI/T_Bad' -> stage=root-load");
+    const auto iconGroupId=store.Accept(iconWarn);
+    const auto beforeSilence=view.Update(store,"",false,false,0,0,&mutes,false).size();
+    const auto rebuildsBefore=view.Rebuilds;
+    mutes.SetSilenceItemResolver(true);
+    const auto afterSilence=view.Update(store,"",false,false,0,0,&mutes,false).size();
+    assert(afterSilence==beforeSilence-1&&view.Rebuilds==rebuildsBefore+1);
+    const auto withSilenced=view.Update(store,"",false,false,0,0,&mutes,true).size();
+    assert(withSilenced==beforeSilence&&mutes.IsSilenced(*store.FindGroup(iconGroupId)));
 }

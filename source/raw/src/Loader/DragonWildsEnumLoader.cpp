@@ -13,7 +13,7 @@ using namespace RC::Unreal;
 
 namespace DragonWilds {
     DragonWildsEnumLoader::DragonWildsEnumLoader() : DragonWildsModLoaderBase("enums") {
-        SetDisplayName(TEXT("Enum Loader"));
+        SetDisplayName(TEXT("Enums Loader"));
     }
 
     DragonWildsEnumLoader::~DragonWildsEnumLoader() {}
@@ -29,12 +29,20 @@ namespace DragonWilds {
             PS::StructuredDiagnosticOutcomeEvidence::AppliedProgress applied;
             try { LoadEnums(data, applied); }
             catch(const std::exception& e) {
+                ++m_errorCount;
                 PS::StructuredDiagnosticB3C::Report("RS-ENUM-002","Error",applied.Interrupted(),"EnumLoader",
                     "Enum declaration rejected",e.what(),RC::to_string(modName),
                     PS::StructuredDiagnosticB2::Utf8Path(relative),{},applied.InterruptedPhase());
                 throw;
             }
         });
+    }
+
+    void DragonWildsEnumLoader::OnFinalizeLoad(const EEngineLifecyclePhase& engineLifecyclePhase)
+    {
+        if (engineLifecyclePhase != EEngineLifecyclePhase::PostEngineInit) return;
+        if (m_loadedValues || m_errorCount)
+            PS::LoaderSummary("enums", m_loadedValues, m_loadedValues, 0, 0, m_errorCount);
     }
 
     bool DragonWildsEnumLoader::CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase)
@@ -123,7 +131,8 @@ namespace DragonWilds {
                     throw std::runtime_error(std::format("Something went wrong adding the enum {}", enumValueString));
                 }
 
-                PS::Log<LogLevel::Normal>(STR("[enums] Added value {} to {}.\n"), enumValueStringWide, enumNamespaceWide);
+                ++m_loadedValues;
+                PS::RoutineLog("enums", STR("Added value {} to {}.\n"), enumValueStringWide, enumNamespaceWide);
             }
         }
     }

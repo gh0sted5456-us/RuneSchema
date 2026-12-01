@@ -10,7 +10,7 @@ struct LoaderCapability {
     bool AuthoredSearch, StarterPatch, Clone, Append;
     const char* Purpose;
 };
-inline constexpr std::array<LoaderCapability,23> LoaderCapabilities{{
+inline constexpr std::array<LoaderCapability,24> LoaderCapabilities{{
     {"assets","Assets",false,true,true,true,"Edit or clone item data, icons, stats and supported appearance metadata."},
     {"blueprints","Blueprints",false,true,false,true,"Edit reflected class/component defaults and supported appearance rules; no Blueprint class cloning."},
     {"buildings","Buildings",false,false,true,false,"Register or clone BuildingPieceData and patch authored definitions; not a workstation Blueprint compiler."},
@@ -29,6 +29,7 @@ inline constexpr std::array<LoaderCapability,23> LoaderCapabilities{{
     {"quests","Quests",false,false,false,false,"Per-character native fetch quests; local save/reload tested. Requires npc and dialogue for interaction. Optional objective locations are experimental. Restart to apply."},
     {"raw","Raw",false,true,false,true,"Add or patch DataTable rows, including loot and stat data."},
     {"recipes","Recipes",true,false,false,false,"Station recipes and patches; VendorID offers feed shared stores with verified purchase/reload support."},
+    {"regions","Regions",false,false,false,false,"Declare custom world regions, map bounds, landing points, markers and cross-loader region references. Supports live reload."},
     {"registry","Registry",false,false,false,true,"Merge JSON/JSONC and mounted cooked registry entries into the authority-validated action bridge."},
     {"skills","Skills",false,false,false,false,"Enroll a mod's cooked SkillData into the game's skill registry and award XP from game events. Restart to apply."},
     {"spawns","Spawns",true,false,false,false,"World actors and AI, resources, respawn and supported visuals; patch existing definitions."},

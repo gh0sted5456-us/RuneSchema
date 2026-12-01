@@ -59,6 +59,7 @@
 #include "Loader/JournalWinGDKContract.h"
 #include "Loader/JournalPersistenceContract.h"
 #include "Loader/JournalJsonFieldContract.h"
+#include "Runtime/MapRegistry.h"
 #include "Generator/NativeCallResolver.h"
 #include "Loader/QuestNativeRegistry.h"
 #include "SDK/WeakObjectHandle.h"
@@ -782,7 +783,25 @@ namespace DragonWilds {
             }
             else
             {
-                PropertyHelper::CopyJsonValueToContainer(entry, property, value);
+                if (name == "UnlockCondition" && value.is_object() && value.contains("Region") && value["Region"].is_string()) {
+                    auto resolvedCondition = value;
+                    const auto regionRef = resolvedCondition["Region"].get<std::string>();
+                    resolvedCondition.erase("Region");
+                    std::string resolveError;
+                    const auto region = PS::MapRegistry::ResolveRegion(regionRef, {}, &resolveError);
+                    if (!resolveError.empty())
+                        throw std::runtime_error("Journal UnlockCondition.Region error: " + resolveError);
+                    if (!region)
+                        throw std::runtime_error("Journal UnlockCondition.Region '" + regionRef
+                            + "' was not found in /regions or MapRegistry.");
+                    if (!resolvedCondition.contains("MapRegion") && !region->JournalMapRegion.empty())
+                        resolvedCondition["MapRegion"] = region->JournalMapRegion;
+                    if (!resolvedCondition.contains("RegionID") && region->JournalRegionId.has_value())
+                        resolvedCondition["RegionID"] = *region->JournalRegionId;
+                    PropertyHelper::CopyJsonValueToContainer(entry, property, resolvedCondition);
+                } else {
+                    PropertyHelper::CopyJsonValueToContainer(entry, property, value);
+                }
             }
         }
 

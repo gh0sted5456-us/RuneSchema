@@ -49,9 +49,9 @@ inline bool Counts(std::string_view line,const std::vector<std::string_view>& ke
 struct BlueprintSummary {std::uint32_t Loaded=0,Created=0,Updated=0,Placed=0,Errors=0;};
 inline bool ParseBlueprintSummary(std::string_view text,BlueprintSummary& summary){
     auto body=Body(text);
-    constexpr std::string_view head="blueprints | ";
-    if(!body.starts_with(head))return false;
-    body.remove_prefix(head.size());
+    const auto sep=body.find('|');
+    if(sep==body.npos||Trim(body.substr(0,sep))!="blueprints")return false;
+    body.remove_prefix(sep+1);
     std::vector<std::uint32_t> values;
     if(!Counts(body,{"loaded=","created=","updated=","placed=","errors="},values))return false;
     summary={values[0],values[1],values[2],values[3],values[4]};return true;

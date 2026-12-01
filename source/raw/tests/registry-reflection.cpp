@@ -26,6 +26,6 @@ int main() {
             throw std::runtime_error("Registry accepted a stale/unassigned generation");
         ++checked;
     }
-    if(PS::LoaderCapabilities.size()!=23)throw std::runtime_error("Loader audit catalogue changed; update coverage");
+    if(PS::LoaderCapabilities.size()!=24)throw std::runtime_error("Loader audit catalogue changed; update coverage");
     std::cout<<"Reflected padding/reordering, bounds/alias rejection and "<<checked<<" lifetime combinations passed; loader catalogue: "<<PS::LoaderCapabilities.size()<<".\n";
 }

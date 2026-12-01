@@ -106,8 +106,11 @@ MapProjection::Projection Projection(UWorld* world){
 nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
     static uint64_t mapRevision=UINT64_MAX;static nlohmann::json cachedMap,readyImage;
     if(mapRevision!=MapPresentationCache::Revision.load()){
-        mapRevision=MapPresentationCache::Revision.load();cachedMap=nlohmann::json::object();
-        try{cachedMap=MapPresentationCache::Reference(HostServices::CacheDirectory()/"item-icons");}catch(...){}
+        mapRevision=MapPresentationCache::Revision.load();cachedMap=nlohmann::json::object();readyImage=nlohmann::json::object();
+        try{
+            cachedMap=MapPresentationCache::Reference(HostServices::CacheDirectory()/"item-icons");
+            if(!cachedMap.empty()&&cachedMap.value("Bytes",uint64_t{0})<16ull+64ull*64ull*4ull)cachedMap=nlohmann::json::object();
+        }catch(...){}
         if(!cachedMap.empty())readyImage=cachedMap["Image"];
     }
     MapProjection::Projection alignment;bool cachedAlignment=false;
@@ -115,6 +118,7 @@ nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
         if(!world||!RC::to_string(world->GetPathName()).starts_with("/Game/Maps/World/L_World.")||cachedMap.empty())throw;
         alignment=MapProjection::Projection::From(cachedMap["Projection"]);cachedAlignment=true;
     }
+    if(!cachedAlignment&&readyImage.value("CachedReference",false)&&!cachedMap.empty()&&cachedMap.value("Projection",nlohmann::json::object())!=alignment.ToJson())readyImage=nlohmann::json::object();
     if(!readyImage.is_object()||readyImage.value("Status",std::string{})!="Ready"||!std::filesystem::is_regular_file(readyImage.value("File",std::string{})))readyImage=HelpyMapTexture::Render(world,WorldTexture);
     auto image=readyImage;
     // Host actions address controller identities. Clients still see replicated

@@ -133,6 +133,9 @@
         "UE4SS sister content": "experimental/UE4SS-SISTER-CONTENT.md"
       },
       {
+        "Regions loader": "experimental/reference/loaders/regions.md"
+      },
+      {
         "Skills loader": "experimental/reference/loaders/skills.md"
       },
       {

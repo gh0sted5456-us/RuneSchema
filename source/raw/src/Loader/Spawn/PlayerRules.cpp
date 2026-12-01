@@ -304,6 +304,8 @@ namespace DragonWilds {
             }
         }
         PS::RoutineLog("nameplates",STR("Loaded {} reusable nameplate definition(s).\n"),m_nameplateDefinitions.size());
+        if(!m_nameplateDefinitions.empty())
+            PS::LoaderSummary("nameplates",m_nameplateDefinitions.size(),m_nameplateDefinitions.size(),0,0,0);
     }
 
     void DragonWildsSpawnLoader::ParsePlayerRulesDocument(
@@ -988,6 +990,8 @@ namespace DragonWilds {
         }
         PS::RoutineLog("players", STR("[LOADER:players][OK] Loaded {} player rule(s); applied {} deferred update(s).\n"),
             definitions.size(), patches.size());
+        if (!definitions.empty() || !patches.empty())
+            PS::LoaderSummary("players", definitions.size(), definitions.size(), patches.size(), 0, 0);
         m_playerDocuments.clear();
         SetupPlayerActivityHooks();
     }

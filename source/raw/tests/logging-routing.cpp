@@ -39,4 +39,19 @@ int main(){
     PluginLog<L::Error>("Other.Plugin","[RS-OVL-002] unrelated plugin error");
     PluginLog<L::Warning>("RuneSchema.Helpy","[RS-UI-002] Desktop unavailable");
     assert(RC::Output::Rows.size()==visible+2&&DiagnosticLog::Rows.size()==file+5);
+    // LoaderSummaryScope batches non-empty loader rows into one aligned phase table with totals.
+    const auto beforeTable=RC::Output::Rows.size();
+    {
+        LoaderSummaryScope scope("PostEngineInit");
+        LoaderSummary("regions",2,2,0,0,0);
+        LoaderSummary("buildings",0,0,0,0,0); // empty rows are omitted from the phase table
+        LoaderSummary("blueprints",1,0,1,0,0);
+        LoaderSummary("regions",1,1,0,0,0); // duplicate loader rows in one phase accumulate
+    }
+    // Header + columns + rule + 2 rows (blueprints, regions) + rule + Total = 7 lines.
+    assert(RC::Output::Rows.size()==beforeTable+7);
+    assert(RC::Output::Rows[beforeTable].contains(L"=== PostEngineInit Loaders"));
+    assert(RC::Output::Rows[beforeTable+3].contains(L"blueprints | loaded=   1 | created=   0 | updated=   1 | placed=   0 | errors=   0"));
+    assert(RC::Output::Rows[beforeTable+4].contains(L"regions    | loaded=   3 | created=   3 | updated=   0 | placed=   0 | errors=   0"));
+    assert(RC::Output::Rows[beforeTable+6].contains(L"Total      | loaded=   4 | created=   3 | updated=   1 | placed=   0 | errors=   0"));
 }

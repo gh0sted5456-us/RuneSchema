@@ -1448,7 +1448,7 @@ namespace DragonWilds {
             if(family==&PS::NativeDataFamilies::Skills)std::erase_if(paths,refused);
             if(paths.empty())continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,paths);
-            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
+            if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
         if(!skills)return;
         // Skills declared by the `skills` loader. Each enrolls on its own, so one bad asset does not hold back the rest.
@@ -1467,27 +1467,28 @@ namespace DragonWilds {
             }
             counts.first+=EnrollNativeFamily(skill.Owner,skill.Source,"Skills",PS::NativeDataFamilies::Skills,{skill.Path});
         }
-        for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second)
+        const bool skillDetail=PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills");
+        for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second&&skillDetail)
             PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} of {} declared; characters get records for them when they are built.\n"),PS::ToWideSafe(owner),counts.first,counts.second);
         // Perks name their skill (PerkUnlockInfo.AssociatedSkill), so they enroll after every skill.
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
-            if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second)
+            if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second&&skillDetail)
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
         }
         // Perks of NewSkills skills, built by CreateDeclaredNewSkills.
         for(const auto& [owner,entry]:m_newPerkPaths){
             const auto enrolled=EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second);
-            if(m_registryStatusReported.insert("newskills:"+owner+":SkillPerks:summary").second)
+            if(m_registryStatusReported.insert("newskills:"+owner+":SkillPerks:summary").second&&skillDetail)
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' JSON perks={} of {} built; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(owner),enrolled,entry.second.size());
         }
         // The game lists perks per skill once, before mod perks enroll; add them so the Skills panel and perk unlocks see them.
         const auto index=PS::SkillPerkIndex::Refresh();
-        if(index.Applied&&index.Added)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
-        else if(!index.Applied)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
+        if(index.Applied&&index.Added&&skillDetail)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
+        else if(!index.Applied&&skillDetail)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
     }
 
     void DragonWildsDataRegistrar::CreateNewSkillPerk(const PS::SkillDefinitions::NewSkill& skill,const PS::SkillDefinitions::NewPerk& perk)
@@ -1577,8 +1578,9 @@ namespace DragonWilds {
             m_createdSkills.erase(object);object->ClearRootSet();
             throw;
         }
-        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] perk '{}' built (level {}, effects {}, spell {}, recipes {}, triggers {}).\n"),
-            wide,perk.Level,perk.Effects.size(),perk.Spell.empty()?0:1,perk.Recipes.size(),perk.Triggers.Triggers.size());
+        if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] perk '{}' built (level {}, effects {}, spell {}, recipes {}, triggers {}).\n"),
+                wide,perk.Level,perk.Effects.size(),perk.Spell.empty()?0:1,perk.Recipes.size(),perk.Triggers.Triggers.size());
     }
 
     void DragonWildsDataRegistrar::CreateMinorBands(UObject* skillObject,const PS::SkillDefinitions::NewSkill& skill)
@@ -1609,8 +1611,9 @@ namespace DragonWilds {
         PropertyHelper::CopyJsonValueToContainer(skillObject,list,configs);
         if(static_cast<FScriptArray*>(list->ContainerPtrToValuePtr<void>(skillObject))->Num()!=static_cast<int32>(skill.MinorBands.size()))
             throw std::runtime_error("the bands could not be written");
-        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] skill '{}': {} minor-perk band(s) from {}.\n"),
-            PS::ToWideSafe(skill.Declared.Path),skill.MinorBands.size(),PS::ToWideSafe(skill.MinorEffect));
+        if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] skill '{}': {} minor-perk band(s) from {}.\n"),
+                PS::ToWideSafe(skill.Declared.Path),skill.MinorBands.size(),PS::ToWideSafe(skill.MinorEffect));
     }
 
     void DragonWildsDataRegistrar::PlaceNewSkillsInMenu()
@@ -1774,8 +1777,9 @@ namespace DragonWilds {
                 }
                 rows.push_back(fold(path)+"|"+*skill.Declared.PersistenceID+"|"+*skill.Declared.InternalName+"|"+fold(skill.Template));
                 ++built;
-                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}' built from {} (PersistenceID {}).\n"),
-                    PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(skill.Template),PS::ToWideSafe(*skill.Declared.PersistenceID));
+                if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+                    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}' built from {} (PersistenceID {}).\n"),
+                        PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(skill.Template),PS::ToWideSafe(*skill.Declared.PersistenceID));
                 // Its perks: each on its own, so one bad perk leaves the skill and the other perks.
                 std::size_t perks=0;
                 for(const auto& perk:skill.Perks){
@@ -1792,7 +1796,7 @@ namespace DragonWilds {
                             PS::ToWideSafe(skill.Declared.Owner),wide,PS::ToWideSafe(perk.Id),PS::ToWideSafe(error.what()));
                     }
                 }
-                if(!skill.Perks.empty())PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}': {} of {} perk(s) built.\n"),
+                if(!skill.Perks.empty()&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] owner='{}' skill='{}': {} of {} perk(s) built.\n"),
                     PS::ToWideSafe(skill.Declared.Owner),wide,perks,skill.Perks.size());
             }catch(const std::exception& error){
                 PS::RegistryEnrollment::RecordDeclaration(skill.Declared.Owner,skill.Declared.Source,"NewSkills: "+std::string(error.what()));
@@ -1803,7 +1807,8 @@ namespace DragonWilds {
         // Same files on host, clients and dedicated servers build the same skills; the fingerprint shows a difference.
         std::ranges::sort(rows);
         PS::NetworkIdentityState::Publish("skills:NewSkills",PS::NetworkIdentityPlan::Fingerprint(rows));
-        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] {} of {} JSON skill(s) built.\n"),built,declared.size());
+        if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][NEW] {} of {} JSON skill(s) built.\n"),built,declared.size());
     }
 
     void DragonWildsDataRegistrar::AssignSkillTypes()
@@ -1897,9 +1902,10 @@ namespace DragonWilds {
                 if(result.Changed())*field->ContainerPtrToValuePtr<std::uint8_t>(object)=static_cast<std::uint8_t>(result.Value);
                 if(typeOf(object)!=result.Value)throw std::runtime_error("SkillType of "+result.Path+" did not take the new value");
                 named.emplace_back(result.Value,RC::to_string(object->GetName()));
-                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SKILLTYPE] owner='{}' skill='{}' SkillType {} ({}{}).\n"),PS::ToWideSafe(result.Owner),
-                    PS::ToWideSafe(result.Path),result.Value,PS::ToWideSafe(A::Describe(result.How)),
-                    result.Changed()?PS::ToWideSafe(", cooked "+std::to_string(result.Cooked)):RC::StringType{});
+                if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+                    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SKILLTYPE] owner='{}' skill='{}' SkillType {} ({}{}).\n"),PS::ToWideSafe(result.Owner),
+                        PS::ToWideSafe(result.Path),result.Value,PS::ToWideSafe(A::Describe(result.How)),
+                        result.Changed()?PS::ToWideSafe(", cooked "+std::to_string(result.Cooked)):RC::StringType{});
             }
 
             // Host, clients and dedicated servers compute the same values from the same mods; the network identity
@@ -1934,8 +1940,9 @@ namespace DragonWilds {
             const auto highest=values.empty()?0:*values.rbegin();
             const auto last=skillEnum->NumEnums()-1;
             if(skillEnum->GetEnumNames()[last].Value<=highest)skillEnum->EditValueAt(last,highest+1);
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SKILLTYPE] {} mod skill(s) have their own ESkill value; {} name(s) added to ESkill, ESkill_MAX is {}.\n"),
-                named.size(),added,skillEnum->GetEnumNames()[last].Value);
+            if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SKILLTYPE] {} mod skill(s) have their own ESkill value; {} name(s) added to ESkill, ESkill_MAX is {}.\n"),
+                    named.size(),added,skillEnum->GetEnumNames()[last].Value);
         }catch(const std::exception& error){
             // Values stay as cooked: skills still enroll, but two sharing a value show each other's perks.
             PS::Log<LogLevel::Warning>(STR("[SKILLS][SKILLTYPE] ESkill values were not assigned: {}. Mod skills keep their cooked SkillType.\n"),PS::ToWideSafe(error.what()));

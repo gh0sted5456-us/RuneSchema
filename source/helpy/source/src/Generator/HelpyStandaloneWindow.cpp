@@ -1892,17 +1892,23 @@ void RenderDiagnosticsSettings(const HelpyImGuiTheme::Theme& t) {
     }
     }
     if(section==2){
-    ImGui::SeparatorText("Muted notifications");
+    ImGui::SeparatorText("Silenced warnings & muted notifications");
+    bool silenceResolver=DiagnosticMutes.SilenceItemResolverActive();
+    if(HelpyImGuiTheme::Toggle("Silence failed item/icon resolver warnings",&silenceResolver))DiagnosticMutes.SetSilenceItemResolver(silenceResolver);
+    ImGui::TextDisabled("Hides failed Helpy icon resolver, UE4SS object-path resolver, and RS-ITEM-002 warnings from Diagnostics and pop-ups.");
+    ImGui::Spacing();
     const auto& rules=DiagnosticMutes.Rules();
-    if(rules.empty())ImGui::TextDisabled("No muted diagnostic notifications.");
+    if(rules.empty())ImGui::TextDisabled("No silenced warnings or muted diagnostic notifications.");
     for(std::size_t i=0;i<rules.size();++i){
         const auto& rule=rules[i];ImGui::PushID(static_cast<int>(i));
-        ImGui::TextWrapped("%s - %s - %s | %llu suppressed",DiagnosticCenterMutes::Name(rule.Kind),
+        ImGui::TextWrapped("[%s] %s - %s - %s | %llu suppressed",
+            rule.HideInDiagnostics?"Silenced in Diagnostics":"Toasts only",
+            DiagnosticCenterMutes::Name(rule.Kind),
             LiveLog::Label(rule.Severity),DiagnosticCenterMutes::Name(rule.Lifetime),
             static_cast<unsigned long long>(rule.Suppressed));
         if(!rule.Label.empty())ImGui::TextWrapped("Matching: %s",rule.Label.c_str());
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Exact/category match and severity are preserved; logging is never silenced.");
-        if(ImGui::SmallButton("Unmute")){DiagnosticMutes.Remove(i);ImGui::PopID();break;}
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Exact, code, message-family, or category match and severity are preserved; original logs are never modified.");
+        if(ImGui::SmallButton(rule.HideInDiagnostics?"Unsilence":"Unmute")){DiagnosticMutes.Remove(i);ImGui::PopID();break;}
         ImGui::PopID();
     }
     if(!DiagnosticMutes.Error().empty())ImGui::TextColored(t.warning,"Mute settings: %s",DiagnosticMutes.Error().c_str());

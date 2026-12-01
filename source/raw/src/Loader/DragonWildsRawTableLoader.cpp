@@ -58,7 +58,7 @@ namespace {
 namespace DragonWilds {
     DragonWildsRawTableLoader::DragonWildsRawTableLoader() : DragonWildsModLoaderBase("raw")
     {
-        SetDisplayName(TEXT("Raw Table Loader"));
+        SetDisplayName(TEXT("Raw Tables Loader"));
     }
 
 
@@ -336,6 +336,7 @@ namespace DragonWilds {
         m_rawTargetsReady=true;
         LoadAndApplyRawTargets();
         bool registryPlanBuilt=false;
+        std::size_t rawErrors=0;
         try {
             m_registryPlan=RegistryPatch::BuildPlan(m_registryDocuments);
             registryPlanBuilt=true;
@@ -345,6 +346,7 @@ namespace DragonWilds {
                 m_registryPlan.size(),m_registryPlan.size()==1?STR(""):STR("s"));
             LoadAndApplyRegistryTargets();
         } catch(const std::exception& error) {
+            ++rawErrors;
             m_registryPlan.clear();
             IndexRegistryPlan();
             // A failure after BuildPlan must not be misreported as a plan rejection:
@@ -360,6 +362,8 @@ namespace DragonWilds {
             }
             if(!structured)PS::Log<LogLevel::Error>(STR("[REGISTRY-PATCH][DISABLED] Registry operation stopped: {}. Legacy /raw records continue.\n"),PS::ToWideSafe(error.what()));
         }
+        const std::size_t rawLoaded=m_tableDataMap.size()+m_cookedTables.size()+m_registryPlan.size();
+        if(rawLoaded||rawErrors)PS::LoaderSummary("raw",rawLoaded,0,rawLoaded,0,rawErrors);
     }
 
     void DragonWildsRawTableLoader::OnAutoReload(const RC::StringType& modName, const std::filesystem::path& modFilePath)

@@ -46,7 +46,7 @@ namespace {
 namespace DragonWilds {
     DragonWildsStringModLoader::DragonWildsStringModLoader() : DragonWildsModLoaderBase("strings")
     {
-        SetDisplayName(TEXT("String Mod Loader"));
+        SetDisplayName(TEXT("Strings Loader"));
     }
 
     DragonWildsStringModLoader::~DragonWildsStringModLoader() {}
@@ -195,10 +195,20 @@ namespace DragonWilds {
             ++edits[table];
         });
 
+        std::size_t totalEdits = 0;
         for (const auto& [Table, Count] : edits)
         {
-            PS::Log<RC::LogLevel::Normal>(STR("Edited {} entr{} in '{}'.\n"),
+            totalEdits += Count;
+            PS::RoutineLog("strings", STR("Edited {} entr{} in '{}'.\n"),
                 Count, Count == 1 ? STR("y") : STR("ies"), Table->GetName());
+        }
+
+        if (m_passCount == 0)
+        {
+            std::size_t totalRules = m_global.size();
+            for (const auto& [Table, Entries] : m_scoped) totalRules += Entries.size();
+            if (totalRules > 0 || totalEdits > 0)
+                PS::LoaderSummary("strings", totalRules, 0, totalEdits, 0, 0);
         }
 
         ++m_passCount;

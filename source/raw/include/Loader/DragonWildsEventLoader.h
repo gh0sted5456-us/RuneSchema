@@ -28,7 +28,7 @@ class DragonWildsEventLoader final:public DragonWildsModLoaderBase {
         return fn;
     }
 public:
-    explicit DragonWildsEventLoader(DragonWildsNpcLoader* service):DragonWildsModLoaderBase("events"),npcs(service){SetDisplayName(TEXT("Event Loader"));}
+    explicit DragonWildsEventLoader(DragonWildsNpcLoader* service):DragonWildsModLoaderBase("events"),npcs(service){SetDisplayName(TEXT("Events Loader"));}
     ~DragonWildsEventLoader()override {RemoveHooks();}
 protected:
     bool CanInitialize(const EEngineLifecyclePhase& phase)override{return phase==EEngineLifecyclePhase::PostEngineInit;}

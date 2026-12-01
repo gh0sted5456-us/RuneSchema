@@ -1,5 +1,6 @@
 #pragma once
 #include "Loader/QuestDefinition.h"
+#include "Runtime/MapRegistry.h"
 #include "Loader/QuestIdentityPolicy.h"
 #include "Loader/QuestObjectiveSchema.h"
 #include "SDK/Helper/ActorHelper.h"
@@ -106,7 +107,10 @@ public:
                 if(names.Num()<1||names.Num()>256)throw std::runtime_error("Quest region enum is invalid");
                 std::vector<std::pair<std::string,int64_t>> values;
                 for(const auto& entry:names)values.emplace_back(RC::to_string(entry.Key.ToString()),entry.Value);
-                const auto value=ResolveRegion(definition.Region,values);
+                std::string requestedRegion = definition.Region;
+                if (const auto registered = PS::MapRegistry::FindRegion(requestedRegion); registered && !registered->QuestRegion.empty())
+                    requestedRegion = registered->QuestRegion;
+                const auto value=ResolveRegion(requestedRegion,values);
                 auto* address=region->ContainerPtrToValuePtr<void>(object);
                 std::memcpy(address,&value,sizeof(value));
                 if(*static_cast<uint8_t*>(address)!=value)throw std::runtime_error("Quest region write was not retained");

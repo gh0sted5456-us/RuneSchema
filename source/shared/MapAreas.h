@@ -2,12 +2,16 @@
 #include "Core/MapProjection.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Map additions a mod registers: an area (a world-space rectangle with an
 // optional PNG drawn over it) and markers. The core keeps the registry and
@@ -18,7 +22,7 @@ using Json=nlohmann::json;
 using MapProjection::Point;
 
 inline constexpr size_t MaxAreas=64,MaxMarkers=4096,MaxMarkersPerOwner=1024;
-inline constexpr double MaxCoordinate=5000000,MinSize=1000,MaxSize=2000000;
+inline constexpr double MaxCoordinate=10000000,MinSize=1000,MaxSize=2000000;
 inline constexpr std::string_view DefaultWorld="/Game/Maps/World/L_World.L_World";
 
 inline bool Id(std::string_view value){
@@ -64,11 +68,30 @@ inline bool ImagePath(std::string_view path){
     return extension==".png";
 }
 
+inline bool ObjectPath(std::string_view path){
+    if(path.empty()||path.size()>512||path.front()!='/'||path.find("..")!=path.npos)return false;
+    return std::none_of(path.begin(),path.end(),[](unsigned char c){return c<=32||c==127||c=='\\';});
+}
+inline bool TagName(std::string_view value){
+    return !value.empty()&&value.size()<=128&&value.front()!='.'&&value.back()!='.'&&value.find("..")==value.npos&&
+        std::all_of(value.begin(),value.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-'||c=='.';});
+}
+
 struct Area {
     std::string Owner,Id,Title,Image,World{DefaultWorld};
     Point Min,Max;
     double MinZ=-90000,MaxZ=90000;
     bool Overview=true;
+    // Optional region metadata authored by /regions or runtime registrations.
+    std::string Group,RegionTag,Description,MapTexture,TeleportTargetName,QuestRegion,JournalMapRegion;
+    std::optional<int32_t> JournalRegionId;
+    std::optional<uint8_t> RegionId;
+    int32_t PowerLevel=1;
+    bool SpawnNativeRegion=true;
+    bool BannerOnEveryEntry=false;
+    double BannerCooldownSeconds=0.0;
+    std::vector<Point> Polygon;
+    std::optional<std::array<double,3>> LandingLocation;
     bool Contains(Point p)const{return p.X>=Min.X&&p.X<=Max.X&&p.Y>=Min.Y&&p.Y<=Max.Y;}
     MapProjection::Projection Project()const{
         return {{(Min.X+Max.X)/2,(Min.Y+Max.Y)/2},{1,0},{0,-1},(Max.X-Min.X)/2,(Max.Y-Min.Y)/2,MinZ,MaxZ};
@@ -107,6 +130,66 @@ inline Area ParseArea(const Json& body,const std::string& owner){
     if(body.contains("MaxZ"))area.MaxZ=Number(body["MaxZ"],"MaxZ");
     if(!(area.MinZ<area.MaxZ))throw std::runtime_error("Map area MinZ must be below MaxZ");
     if(body.contains("Overview")){if(!body["Overview"].is_boolean())throw std::runtime_error("Overview must be true or false");area.Overview=body["Overview"].get<bool>();}
+    area.Group=Text(body,"Group",64);
+    area.RegionTag=Text(body,"RegionTag",128);
+    if(!area.RegionTag.empty()&&!TagName(area.RegionTag))throw std::runtime_error("RegionTag must be a GameplayTag path such as Location.Region.MyRegion");
+    area.Description=Text(body,"Description",512);
+    area.MapTexture=Text(body,"MapTexture",512);
+    if(!area.MapTexture.empty()&&!ObjectPath(area.MapTexture))throw std::runtime_error("MapTexture must be a cooked object path such as /MyMod/UI/T_MyMap.T_MyMap");
+    area.TeleportTargetName=Text(body,"TeleportTargetName",128);
+    area.QuestRegion=Text(body,"QuestRegion",64);
+    if(!area.QuestRegion.empty()&&!Id(area.QuestRegion))throw std::runtime_error("QuestRegion must be a valid EQuestRegion name");
+    area.JournalMapRegion=Text(body,"JournalMapRegion",512);
+    if(!area.JournalMapRegion.empty()&&!ObjectPath(area.JournalMapRegion))throw std::runtime_error("JournalMapRegion must be a cooked object path such as /MyMod/Map/DA_MyRegion.DA_MyRegion");
+    if(body.contains("JournalRegionId")&&!body["JournalRegionId"].is_null()){
+        if(!body["JournalRegionId"].is_number_integer())throw std::runtime_error("JournalRegionId must be an integer");
+        const auto raw=body["JournalRegionId"].get<int64_t>();
+        if(raw<0||raw>std::numeric_limits<int32_t>::max())throw std::runtime_error("JournalRegionId must be a non-negative 32-bit integer");
+        area.JournalRegionId=static_cast<int32_t>(raw);
+    }
+    if(body.contains("RegionId")&&!body["RegionId"].is_null()){
+        if(!body["RegionId"].is_number_integer())throw std::runtime_error("RegionId must be an integer 0..255");
+        const auto raw=body["RegionId"].get<int64_t>();
+        if(raw<0||raw>255)throw std::runtime_error("RegionId must be between 0 and 255");
+        area.RegionId=static_cast<uint8_t>(raw);
+    }
+    if(body.contains("PowerLevel")&&!body["PowerLevel"].is_null()){
+        if(!body["PowerLevel"].is_number_integer())throw std::runtime_error("PowerLevel must be an integer");
+        const auto raw=body["PowerLevel"].get<int64_t>();
+        if(raw<0||raw>999)throw std::runtime_error("PowerLevel must be between 0 and 999");
+        area.PowerLevel=static_cast<int32_t>(raw);
+    }
+    if(body.contains("SpawnNativeRegion")&&!body["SpawnNativeRegion"].is_null()){
+        if(!body["SpawnNativeRegion"].is_boolean())throw std::runtime_error("SpawnNativeRegion must be true or false");
+        area.SpawnNativeRegion=body["SpawnNativeRegion"].get<bool>();
+    }
+    if(body.contains("BannerOnEveryEntry")&&!body["BannerOnEveryEntry"].is_null()){
+        if(!body["BannerOnEveryEntry"].is_boolean())throw std::runtime_error("BannerOnEveryEntry must be true or false");
+        area.BannerOnEveryEntry=body["BannerOnEveryEntry"].get<bool>();
+    }
+    if(body.contains("BannerCooldownSeconds")&&!body["BannerCooldownSeconds"].is_null()){
+        if(!body["BannerCooldownSeconds"].is_number())throw std::runtime_error("BannerCooldownSeconds must be a number");
+        const auto cooldown=body["BannerCooldownSeconds"].get<double>();
+        if(!std::isfinite(cooldown)||cooldown<0.0||cooldown>86400.0)throw std::runtime_error("BannerCooldownSeconds must be between 0 and 86400");
+        area.BannerCooldownSeconds=cooldown;
+    }
+    if(body.contains("Polygon")&&!body["Polygon"].is_null()){
+        const auto& poly=body["Polygon"];
+        if(!poly.is_array()||poly.size()<3||poly.size()>256)throw std::runtime_error("Polygon must be an array of 3..256 [X, Y] points");
+        area.Polygon.reserve(poly.size());
+        for(const auto& pt:poly){
+            if(!pt.is_array()||(pt.size()!=2&&pt.size()!=3))throw std::runtime_error("Polygon points must be [X, Y] or [X, Y, Z]");
+            area.Polygon.push_back({Number(pt[0],"Polygon"),Number(pt[1],"Polygon")});
+        }
+    }
+    if(body.contains("LandingLocation")&&!body["LandingLocation"].is_null()){
+        const auto& landing=body["LandingLocation"];
+        if(!landing.is_array()||landing.size()!=3)throw std::runtime_error("LandingLocation must be [X, Y, Z]");
+        const double x=Number(landing[0],"LandingLocation"),y=Number(landing[1],"LandingLocation"),z=Number(landing[2],"LandingLocation");
+        if(!area.Contains({x,y}))throw std::runtime_error("LandingLocation [X, Y] must lie inside the region Min/Max bounds");
+        if(z<area.MinZ||z>area.MaxZ)throw std::runtime_error("LandingLocation Z must lie between MinZ and MaxZ");
+        area.LandingLocation=std::array<double,3>{x,y,z};
+    }
     return area;
 }
 
@@ -126,8 +209,28 @@ inline Marker ParseMarker(const Json& body,const std::string& owner){
 }
 
 inline Json ToJson(const Area& area){
-    return {{"Owner",area.Owner},{"Id",area.Id},{"Title",area.Title},{"Image",area.Image},{"World",area.World},
+    Json out={{"Owner",area.Owner},{"Id",area.Id},{"Title",area.Title},{"Image",area.Image},{"World",area.World},
         {"Min",{area.Min.X,area.Min.Y}},{"Max",{area.Max.X,area.Max.Y}},{"MinZ",area.MinZ},{"MaxZ",area.MaxZ},{"Overview",area.Overview}};
+    if(!area.Group.empty())out["Group"]=area.Group;
+    if(!area.RegionTag.empty())out["RegionTag"]=area.RegionTag;
+    if(!area.Description.empty())out["Description"]=area.Description;
+    if(!area.MapTexture.empty())out["MapTexture"]=area.MapTexture;
+    if(!area.TeleportTargetName.empty())out["TeleportTargetName"]=area.TeleportTargetName;
+    if(!area.QuestRegion.empty())out["QuestRegion"]=area.QuestRegion;
+    if(!area.JournalMapRegion.empty())out["JournalMapRegion"]=area.JournalMapRegion;
+    if(area.JournalRegionId)out["JournalRegionId"]=*area.JournalRegionId;
+    if(area.RegionId)out["RegionId"]=*area.RegionId;
+    if(area.PowerLevel!=1)out["PowerLevel"]=area.PowerLevel;
+    if(!area.SpawnNativeRegion)out["SpawnNativeRegion"]=false;
+    if(area.BannerOnEveryEntry)out["BannerOnEveryEntry"]=true;
+    if(area.BannerCooldownSeconds>0.0)out["BannerCooldownSeconds"]=area.BannerCooldownSeconds;
+    if(!area.Polygon.empty()){
+        Json poly=Json::array();
+        for(const auto& pt:area.Polygon)poly.push_back(Json::array({pt.X,pt.Y}));
+        out["Polygon"]=std::move(poly);
+    }
+    if(area.LandingLocation)out["LandingLocation"]=Json::array({(*area.LandingLocation)[0],(*area.LandingLocation)[1],(*area.LandingLocation)[2]});
+    return out;
 }
 inline Json ToJson(const Marker& marker){
     Json location={marker.At.X,marker.At.Y};if(std::isfinite(marker.Z))location.push_back(marker.Z);

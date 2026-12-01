@@ -8,6 +8,10 @@
 #include <string_view>
 #include <utility>
 #include <cstddef>
+#include <chrono>
+#include <map>
+#include <mutex>
+#include <string>
 
 namespace PS {
     // Already-prefixed, normal runtime output is retained in UE4SS and mirrored
@@ -113,14 +117,124 @@ namespace PS {
             std::forward<FmtArgs>(fmt_args)...);
     }
 
-    // One stable, always-visible row per completed loader pass. Individual
-    // objects and property writes remain diagnostic-only.
+    // One stable, always-visible, column-aligned row per completed loader pass.
+    // Individual objects and property writes remain diagnostic-only (or [loaderLogging]).
+    namespace Detail {
+        struct LoaderSummaryCounts {
+            std::size_t Loaded = 0;
+            std::size_t Created = 0;
+            std::size_t Updated = 0;
+            std::size_t Placed = 0;
+            std::size_t Errors = 0;
+            bool Empty() const { return Loaded == 0 && Created == 0 && Updated == 0 && Placed == 0 && Errors == 0; }
+        };
+
+        struct LoaderSummaryBatchState {
+            std::mutex Gate;
+            bool Active = false;
+            std::string Phase;
+            std::chrono::steady_clock::time_point Started{};
+            std::map<std::string, LoaderSummaryCounts> Rows;
+        };
+
+        inline LoaderSummaryBatchState& SummaryBatch() {
+            static LoaderSummaryBatchState state;
+            return state;
+        }
+
+        inline void EmitLoaderSummaryRow(std::string_view loader, const LoaderSummaryCounts& counts) {
+            ConsolidatedLog<RC::LogLevel::Normal>(
+                STR("[RuneSchema] [summary] {:<10} | loaded={:>4} | created={:>4} | updated={:>4} | placed={:>4} | errors={:>4}\n"),
+                ToWideSafe(loader), counts.Loaded, counts.Created, counts.Updated, counts.Placed, counts.Errors);
+        }
+    }
+
     inline void LoaderSummary(std::string_view loader, std::size_t loaded,
         std::size_t created, std::size_t updated, std::size_t placed,
         std::size_t errors)
     {
-        ConsolidatedLog<RC::LogLevel::Normal>(
-            STR("[RuneSchema] [summary] {} | loaded={} | created={} | updated={} | placed={} | errors={}\n"),
-            ToWideSafe(loader), loaded, created, updated, placed, errors);
+        Detail::LoaderSummaryCounts counts{loaded, created, updated, placed, errors};
+        auto& batch = Detail::SummaryBatch();
+        {
+            std::lock_guard lock(batch.Gate);
+            if (batch.Active) {
+                if (!counts.Empty()) {
+                    auto& slot = batch.Rows[std::string(loader)];
+                    slot.Loaded += counts.Loaded;
+                    slot.Created += counts.Created;
+                    slot.Updated += counts.Updated;
+                    slot.Placed += counts.Placed;
+                    slot.Errors += counts.Errors;
+                }
+                return;
+            }
+        }
+        Detail::EmitLoaderSummaryRow(loader, counts);
     }
+
+    // Collects all LoaderSummary() calls during one startup phase and emits one
+    // uninterrupted, column-aligned table when the phase completes.
+    class LoaderSummaryScope {
+    public:
+        explicit LoaderSummaryScope(std::string phase) {
+            auto& batch = Detail::SummaryBatch();
+            std::lock_guard lock(batch.Gate);
+            if (!batch.Active) {
+                batch.Active = true;
+                batch.Phase = std::move(phase);
+                batch.Started = std::chrono::steady_clock::now();
+                batch.Rows.clear();
+                m_owns = true;
+            }
+        }
+        ~LoaderSummaryScope() { Flush(); }
+        LoaderSummaryScope(const LoaderSummaryScope&) = delete;
+        LoaderSummaryScope& operator=(const LoaderSummaryScope&) = delete;
+
+        void Flush() {
+            if (!m_owns) return;
+            m_owns = false;
+            std::string phase;
+            long long elapsedMs = 0;
+            std::map<std::string, Detail::LoaderSummaryCounts> rows;
+            {
+                auto& batch = Detail::SummaryBatch();
+                std::lock_guard lock(batch.Gate);
+                phase = std::move(batch.Phase);
+                elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - batch.Started).count();
+                rows.swap(batch.Rows);
+                batch.Active = false;
+            }
+            if (rows.empty()) {
+                ConsolidatedLog<RC::LogLevel::Normal>(
+                    STR("[RuneSchema] [summary] === {} Loaders ({} ms) === No mod content loaded.\n"),
+                    ToWideSafe(phase), elapsedMs);
+                return;
+            }
+            ConsolidatedLog<RC::LogLevel::Normal>(
+                STR("[RuneSchema] [summary] === {} Loaders ({} ms) ===\n"),
+                ToWideSafe(phase), elapsedMs);
+            ConsolidatedLog<RC::LogLevel::Normal>(
+                STR("[RuneSchema] [summary] {:<10} | {:<11} | {:<12} | {:<12} | {:<11} | {:<11}\n"),
+                STR("Loader"), STR("Loaded"), STR("Created"), STR("Updated"), STR("Placed"), STR("Errors"));
+            ConsolidatedLog<RC::LogLevel::Normal>(
+                STR("[RuneSchema] [summary] ---------- | ----------- | ------------ | ------------ | ----------- | -----------\n"));
+            Detail::LoaderSummaryCounts total{};
+            for (const auto& [name, counts] : rows) {
+                Detail::EmitLoaderSummaryRow(name, counts);
+                total.Loaded += counts.Loaded;
+                total.Created += counts.Created;
+                total.Updated += counts.Updated;
+                total.Placed += counts.Placed;
+                total.Errors += counts.Errors;
+            }
+            ConsolidatedLog<RC::LogLevel::Normal>(
+                STR("[RuneSchema] [summary] ---------- | ----------- | ------------ | ------------ | ----------- | -----------\n"));
+            Detail::EmitLoaderSummaryRow("Total", total);
+        }
+
+    private:
+        bool m_owns = false;
+    };
 }

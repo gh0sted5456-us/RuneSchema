@@ -160,7 +160,7 @@ namespace DragonWilds {
     DragonWildsBuildingModLoader::DragonWildsBuildingModLoader()
         : DragonWildsModLoaderBase("buildings")
     {
-        SetDisplayName(TEXT("Building Loader"));
+        SetDisplayName(TEXT("Buildings Loader"));
     }
 
     void DragonWildsBuildingModLoader::OnLoad(const std::filesystem::path& loaderPath,

@@ -98,6 +98,7 @@
     "registry": true,
     "raw": true,
     "recipes": true,
+    "regions": true,
     "skills": true,
     "spawns": true,
     "strings": true,

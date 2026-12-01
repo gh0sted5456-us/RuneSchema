@@ -1,0 +1,230 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Declarative custom world regions, map bounds, optional map images/textures, default teleport landing points, markers and cross-loader region references. Supports live reload.",
+  "patternProperties": {
+    "^[A-Za-z0-9_.-]{1,64}$": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^\\$": null
+      },
+      "properties": {
+        "BannerCooldownSeconds": {
+          "default": 0,
+          "description": "Minimum seconds after leaving a BannerOnEveryEntry region before re-arming its native region-name banner.",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "number"
+        },
+        "BannerOnEveryEntry": {
+          "default": false,
+          "description": "When true, clears this custom region's reveal bit and banner cooldown after the player leaves so the native region-name banner reappears on every visit.",
+          "type": "boolean"
+        },
+        "Description": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "Group": {
+          "description": "Optional parent region group name.",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "Id": {
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        "Image": {
+          "description": "Optional .png path relative to the UE4SS Mods folder for Helpy map tiles.",
+          "maxLength": 260,
+          "pattern": "(?i)\\.png$",
+          "type": "string"
+        },
+        "JournalMapRegion": {
+          "maxLength": 512,
+          "minLength": 2,
+          "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]+$",
+          "type": "string"
+        },
+        "JournalRegionId": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "LandingLocation": {
+          "items": {
+            "maximum": 10000000,
+            "minimum": -10000000,
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "MapTexture": {
+          "description": "Optional cooked UTexture2D object path for in-game map UI.",
+          "maxLength": 512,
+          "minLength": 2,
+          "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]+$",
+          "type": "string"
+        },
+        "Markers": {
+          "items": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^\\$": null
+            },
+            "properties": {
+              "Id": {
+                "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+                "type": "string"
+              },
+              "Kind": {
+                "maxLength": 32,
+                "type": "string"
+              },
+              "Label": {
+                "maxLength": 96,
+                "minLength": 1,
+                "type": "string"
+              },
+              "Location": {
+                "items": {
+                  "maximum": 10000000,
+                  "minimum": -10000000,
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 2,
+                "type": "array"
+              },
+              "World": {
+                "maxLength": 256,
+                "minLength": 2,
+                "pattern": "^/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "Id",
+              "Location"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "Max": {
+          "items": {
+            "maximum": 10000000,
+            "minimum": -10000000,
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "MaxZ": {
+          "maximum": 10000000,
+          "minimum": -10000000,
+          "type": "number"
+        },
+        "Min": {
+          "items": {
+            "maximum": 10000000,
+            "minimum": -10000000,
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "MinZ": {
+          "maximum": 10000000,
+          "minimum": -10000000,
+          "type": "number"
+        },
+        "Overview": {
+          "default": true,
+          "type": "boolean"
+        },
+        "Polygon": {
+          "description": "Optional closed boundary spline vertices [X, Y] for the native MapRegion actor. Defaults to the 4 corners of Min/Max.",
+          "items": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 256,
+          "minItems": 3,
+          "type": "array"
+        },
+        "PowerLevel": {
+          "default": 1,
+          "description": "Optional native MapRegion.PowerLevel value.",
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "QuestRegion": {
+          "description": "Optional EQuestRegion name used when quests reference this region.",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        "RegionId": {
+          "description": "Optional native MapRegion.RegionID byte (0..31 maps to RevealedMapRegionsBitmap bits). Auto-allocated from unused bits if omitted.",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "RegionTag": {
+          "description": "Optional GameplayTag identifier such as Location.Region.SkyIsle.",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "SpawnNativeRegion": {
+          "default": true,
+          "description": "When true (default), spawns a transient /Script/Dominion.MapRegion spline actor in the matching world so entering it triggers the native region-name banner and MapRegionTag.",
+          "type": "boolean"
+        },
+        "TeleportTargetName": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "Title": {
+          "description": "Display name shown in Helpy map tabs and region lookups.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "World": {
+          "default": "/Game/Maps/World/L_World.L_World",
+          "maxLength": 256,
+          "minLength": 2,
+          "pattern": "^/",
+          "type": "string"
+        }
+      },
+      "required": [
+        "Min",
+        "Max"
+      ],
+      "type": "object"
+    },
+    "^\\$": null
+  },
+  "title": "RuneSchema /regions",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": false,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

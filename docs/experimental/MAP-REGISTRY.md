@@ -29,7 +29,7 @@ An area is a rectangle in world coordinates (the same X and Y the game uses, in 
 | --- | --- | --- |
 | `Id` | yes | 1-64 letters, digits, `_`, `-` or `.`. Unique within your mod. |
 | `Title` | no | Tab and label text, up to 64 characters. Defaults to `Id`. |
-| `Min`, `Max` | yes | Opposite corners, `[X, Y]`. Each side is 1,000 to 2,000,000 units, within ±5,000,000. |
+| `Min`, `Max` | yes | Opposite corners, `[X, Y]`. Each side is 1,000 to 2,000,000 units, within ±10,000,000. |
 | `Image` | no | A `.png` drawn over the whole rectangle, as a path inside the UE4SS `Mods` folder, for example `MyIslands/map/isle.png` or `RuneSchema/mods/MyIslands/map/isle.png`. Up to 4096 × 4096 pixels and 20 MiB. The image's top-left corner is at the smallest X and Y, matching the vanilla map's orientation in Helpy. |
 | `World` | no | The level the area belongs to. Defaults to `/Game/Maps/World/L_World.L_World`. |
 | `MinZ`, `MaxZ` | no | The height range searched for ground when travelling there. Defaults to -90000 and 90000. |
@@ -49,6 +49,10 @@ Registering the same `Id` again replaces the area. The map holds up to 64 areas 
 
 Each mod can register up to 1024 markers (4096 in total).
 
+## Declarative `/regions` loader
+
+Mods can declare regions, map bounds, landing points, markers, and cross-loader references directly in JSON/JSONC under `Mods/RuneSchema/mods/<YourMod>/regions/*.json(c)` without writing Lua. Entries load at startup, support live reload, and feed this same registry. See the [Regions loader reference](reference/loaders/regions.md).
+
 ## From a UE4SS Lua mod
 
 Every Lua mod has a `RuneSchemaMap` table. Registrations are recorded under the mod's folder name.
@@ -67,6 +71,11 @@ RuneSchemaMap.RegisterMarkers({ { Id = "A", Location = { 430000, -150000 } }, { 
 RuneSchemaMap.RemoveMarker("A")
 RuneSchemaMap.RemoveArea("SkyIsle")
 RuneSchemaMap.Clear()  -- removes everything this mod registered
+
+-- Query registered regions (from /regions JSON or Lua/plugins)
+local snapshotJson = RuneSchemaMap.Read()
+local foundJson = RuneSchemaMap.FindRegion("SkyIsle")        -- matches Owner/Id, RegionTag, Id, or Title
+local hereJson = RuneSchemaMap.RegionAt(455000, -160000)     -- region containing (X, Y)
 ```
 
 ## From a RuneSchema plugin
@@ -86,6 +95,8 @@ Call the core with the `MapRegistry` action. `Owner` is your mod or plugin name.
 | `RemoveArea`, `RemoveMarker` | the `Id`, as text or `{ "Id": "..." }` |
 | `Clear` | nothing; removes everything this owner registered |
 | `Read` | nothing; returns `{ Revision, Areas, Markers }` |
+| `FindRegion` | text or `{ "Query": "...", "World": "..." }`; resolves by `Owner/Id`, `RegionTag`, `Id`, or `Title` |
+| `RegionAt` | `{ "X": ..., "Y": ..., "World": "..." }` or `{ "Location": [X, Y] }`; returns the region containing that point |
 
 Replies are `{ "Accepted": true, ... }` or `{ "Accepted": false, "Error": "..." }`.
 
@@ -96,6 +107,5 @@ changes the next time it reads the map, usually within a few seconds.
 
 ## Not covered yet
 
-- The game's own map and minimap don't show registered areas or markers.
+- The game's own map and minimap don't yet render a custom region switcher button (designing an in-game UMG Region Map Bridge requires inspecting the native World Map widget hierarchy in game).
 - Helpy's minimap still shows only the vanilla map image.
-- A JSON map file in a RuneSchema mod folder is planned; it will register through the same API.

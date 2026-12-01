@@ -172,7 +172,7 @@ void ApplyReflectedProperties(UObject* item,const nlohmann::json& values) {
 }
 
 DragonWildsEquipmentLoader::DragonWildsEquipmentLoader() : DragonWildsModLoaderBase("equipment") {
-    SetDisplayName(TEXT("Equipment Behaviors"));
+    SetDisplayName(TEXT("Equipment Loader"));
 }
 DragonWildsEquipmentLoader::~DragonWildsEquipmentLoader() { ShutdownEquipmentAmmoFamilies(); ShutdownEquipmentShadowveil(); ResetHooks(); LegPaths.clear(); Observed.store(0, std::memory_order_relaxed); }
 bool DragonWildsEquipmentLoader::CanInitialize(const EEngineLifecyclePhase& phase) {
@@ -196,8 +196,10 @@ void DragonWildsEquipmentLoader::OnFinalizeLoad(const EEngineLifecyclePhase& pha
         if (m_rules.ammo.empty()) return;
         try {
             const auto ammo = InitializeEquipmentAmmoFamilies(std::move(m_rules.ammo));
-            PS::ConsolidatedLog<LogLevel::Normal>(TEXT("[RuneSchema] [loader=equipment] ammo families={} listed weapons={} unresolved={} bows/crossbows given their native ammo={} late weapons covered={}.\n"),
+            PS::RoutineLog("equipment", TEXT("ammo families={} listed weapons={} unresolved={} bows/crossbows given their native ammo={} late weapons covered={}.\n"),
                 ammo.families, ammo.listedWeapons, ammo.unresolved, ammo.defaulted, ammo.spawnHook ? TEXT("yes") : TEXT("no"));
+            if (ammo.families || ammo.listedWeapons || ammo.unresolved)
+                PS::LoaderSummary("equipment", ammo.families + ammo.listedWeapons, 0, ammo.listedWeapons, 0, ammo.unresolved);
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Error>(TEXT("[loader=equipment] Ammo families were not applied: {}. Other equipment rules remain active.\n"), PS::ToWideSafe(error.what()));
         }

@@ -1289,6 +1289,17 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
                 const auto at=ActorHelper::GetActorLocation(static_cast<AActor*>(targetPawn));
                 (*request)["TargetLocation"]={{"X",at.X()},{"Y",at.Y()},{"Z",at.Z()}};(*request)["NearMarker"]=true;
             }
+            if(!request->contains("TargetLocation")&&request->contains("Region")&&request->at("Region").is_string()){
+                std::string regionError;
+                const auto region=PS::MapRegistry::ResolveRegion(request->at("Region").get<std::string>(),RC::to_string(world->GetPathName()),&regionError);
+                if(!regionError.empty())throw std::runtime_error(regionError);
+                if(!region)throw std::runtime_error("Registered region '"+request->at("Region").get<std::string>()+"' was not found in this world");
+                if(region->LandingLocation){
+                    (*request)["TargetLocation"]={{"X",(*region->LandingLocation)[0]},{"Y",(*region->LandingLocation)[1]},{"Z",(*region->LandingLocation)[2]}};
+                }else{
+                    (*request)["TargetLocation"]={{"X",(region->Min.X+region->Max.X)*0.5},{"Y",(region->Min.Y+region->Max.Y)*0.5}};
+                }
+            }
             const auto [point,projection]=ToolMapTarget(world,*request);
             PS::SpawnToolRequests::CancelRequested=false;
             std::optional<double> height;const auto& target=request->at("TargetLocation");

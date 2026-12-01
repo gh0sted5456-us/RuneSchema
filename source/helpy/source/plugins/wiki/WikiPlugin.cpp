@@ -7,7 +7,6 @@
 #include <nlohmann/json.hpp>
 #include <windows.h>
 #include <shellapi.h>
-#include <array>
 #include <cstddef>
 #include <cstring>
 #include <mutex>
@@ -20,7 +19,6 @@ constexpr const char* Route = "RuneSchema.Wiki.wiki";
 std::mutex Gate;          // the events service runs on Helpy's bridge thread, Draw on its UI thread
 std::string Navigate;     // next page to open in the tab
 uint64_t NavigateId = 0;  // bumped for every new request
-std::array<char, 256> Search{};
 
 void Request(const std::string& query) {
     std::lock_guard lock(Gate);
@@ -42,15 +40,12 @@ int32_t RS_PLUGIN_CALL Events(void*, const char* input, char*, uint32_t, uint32_
 
 int32_t RS_PLUGIN_CALL Draw(void*, const RuneSchemaNavUiV1* ui) {
     if (!ui || !ui->Text || !ui->Button) return RS_PLUGIN_INVALID_ARGUMENT;
-    const bool web = ui->StructSize >= offsetof(RuneSchemaNavUiV1, WebPage) + sizeof(ui->WebPage) && ui->WebPage && ui->InputText;
+    const bool web = ui->StructSize >= offsetof(RuneSchemaNavUiV1, WebPage) + sizeof(ui->WebPage) && ui->WebPage;
     if (!web) {
         ui->Text(ui->Context, "This Helpy is too old to show web pages. Update RuneSchema, or open the wiki in your browser.");
         if (ui->Button(ui->Context, "Open the wiki in your browser")) ShellExecuteW(nullptr, L"open", L"https://dragonwilds.runescape.wiki/", nullptr, nullptr, SW_SHOWNORMAL);
         return RS_PLUGIN_OK;
     }
-    const bool entered = ui->InputText(ui->Context, "Search the wiki", Search.data(), static_cast<uint32_t>(Search.size())) == 1;
-    if (ui->Button(ui->Context, "Search") || entered) Request(Search.data());
-    ui->Text(ui->Context, "Tip: type rs wiki <name> in the game console. Licence and credits: the \"i\" at the top.");
     std::string navigate; uint64_t id = 0;
     { std::lock_guard lock(Gate); navigate = Navigate; id = NavigateId; }
     const std::string origin(PS::WikiLinks::Origin), home(PS::WikiLinks::Home);

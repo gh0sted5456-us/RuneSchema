@@ -95,9 +95,7 @@ struct Pane {
     std::array<bool, 3> Buttons{};
     bool Hovered = false, KeyFocus = false;
     POINT Mouse{LONG_MIN, LONG_MIN};
-    // Width of the centred navigation row, measured last frame (0 until first drawn).
-    float NavWidth = 0;
-    // Helpy's browser: any web address, its own profile, an address bar and an address bar.
+    // Helpy's browser: any web address, its own profile, and its own address/navigation bar.
     bool Browser = false;
     std::array<char, HelpyBrowserAddress::MaxLength + 1> Address{};
     std::wstring AddressShown;
@@ -694,22 +692,16 @@ int32_t Draw(const std::string& route, const RuneSchemaWebPageV1* page) {
         Go(pane, Wide(page->Navigate));
     }
     if (const auto blocked = Unavailable(pane)) return *blocked;
-    // App pages (the Wiki and other plugins): the navigation row is centred, with the page
-    // title centred under it. Helpy's own browser keeps its full-width address bar.
-    const float left = ImGui::GetCursorPosX(), avail = ImGui::GetContentRegionAvail().x;
-    ImGui::SetCursorPosX(left + std::max(0.f, (avail - pane.NavWidth) * .5f));
-    const float start = ImGui::GetCursorScreenPos().x;
-    Buttons(pane);
-    ImGui::SameLine();
-    if (HelpyImGuiTheme::SoftButton("Open in browser")) OpenExternal(pane.Current.empty() ? pane.Home : pane.Current);
-    pane.NavWidth = ImGui::GetItemRectMax().x - start;
-    const auto title = pane.Loading || !pane.Page ? std::string("Loading...") : pane.Title;
-    if (!title.empty()) {
-        const float width = ImGui::CalcTextSize(title.c_str()).x;
-        ImGui::SetCursorPosX(left + std::max(0.f, (avail - width) * .5f));
-        ImGui::PushTextWrapPos(left + avail);
-        ImGui::TextDisabled("%s", title.c_str());
-        ImGui::PopTextWrapPos();
+    // Plugin web pages (such as the Wiki) provide their own in-page navigation and search;
+    // render the web surface directly without a redundant toolbar unless loading fails.
+    if (pane.Failed) {
+        ImGui::TextWrapped("The page could not be shown. Check your connection, then choose Retry.");
+        if (HelpyImGuiTheme::SoftButton("Retry")) {
+            Destroy(pane); pane.Failed = false; pane.Pending = pane.Current.empty() ? pane.Home : pane.Current;
+        }
+        ImGui::SameLine();
+        if (HelpyImGuiTheme::SoftButton("Open in your browser")) OpenExternal(pane.Current.empty() ? pane.Home : pane.Current);
+        return RS_WEB_FAILED;
     }
     return Surface(pane, route);
 }

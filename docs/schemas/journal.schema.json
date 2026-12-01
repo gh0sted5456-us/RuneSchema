@@ -295,6 +295,12 @@
               "pattern": "^/",
               "type": "string"
             },
+            "Region": {
+              "description": "Optional /regions reference (Owner/Id, Id, RegionTag, or Title). Automatically populates MapRegion and RegionID from the registered region.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
             "RegionID": {
               "type": "integer"
             },

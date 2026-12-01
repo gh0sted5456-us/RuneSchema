@@ -235,6 +235,15 @@ void DragonWildsSkillLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
     InstallXPSources();
     InstallFunctionWatch();
+    const auto cookedSkills = PS::SkillDefinitions::Registry::Get().Snapshot().size();
+    const auto jsonSkills = PS::SkillDefinitions::NewSkillRegistry::Get().Snapshot().size();
+    const auto gameSkills = PS::SkillDefinitions::GameSkillRegistry::Get().Snapshot().size();
+    const auto perks = PS::SkillDefinitions::PerkRegistry::Get().Snapshot().size();
+    const auto spellRules = PS::SkillDefinitions::SpellXPRegistry::Get().Snapshot().size();
+    const auto total = cookedSkills + gameSkills + perks + spellRules;
+    if (total > 0) {
+        PS::LoaderSummary("skills", total, jsonSkills, gameSkills + spellRules, 0, 0);
+    }
 }
 
 void DragonWildsSkillLoader::InstallXPSources() {
@@ -250,7 +259,7 @@ void DragonWildsSkillLoader::InstallXPSources() {
                 if (!function || to_string(function->GetPathName()) != SpellCastEvent) return;
                 ApplySpellXP(source);
             });
-        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SPELL-XP] {} rule(s) switch spell-damage XP by equipped item at each spell cast.\n"), m_spellRules.size());
+        if (SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SPELL-XP] {} rule(s) switch spell-damage XP by equipped item at each spell cast.\n"), m_spellRules.size());
     }
     if (!PS::SkillDefinitions::PerkRegistry::Get().Snapshot().empty() || !PS::SkillDefinitions::Registry::Get().Snapshot().empty())
         m_indexRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("HandlePossessedPawnChanged"), FNAME_Add)},
@@ -329,7 +338,7 @@ void DragonWildsSkillLoader::InstallXPSources() {
             if (const auto problem = EffectProblem(effect); problem.empty()) ++ready;
             else PS::Log<LogLevel::Warning>(STR("[SKILLS][PERK] Effect {} {}. Perk triggers that apply it fail.\n"), PS::ToWideSafe(asset), PS::ToWideSafe(problem));
         }
-        if (!effects.empty()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {} of {} perk effects loaded at start-up.\n"), ready, effects.size());
+        if (!effects.empty() && SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK] {} of {} perk effects loaded at start-up.\n"), ready, effects.size());
     }
     // Routed by function name through the shared dispatcher; Observe checks the full path.
     m_route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post, std::move(names), "RuneSchemaSkillXP",
@@ -345,7 +354,7 @@ void DragonWildsSkillLoader::InstallXPSources() {
             }
         });
     if (!m_route) PS::Log<LogLevel::Warning>(STR("[SKILLS][XP] The XP source observer could not be registered; declared skills enroll but earn no XP from sources.\n"));
-    else PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] Watching {} game functions for {} XP sources, {} XP shares and {} perk triggers.\n"), unique.size(),
+    else if (SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][XP] Watching {} game functions for {} XP sources, {} XP shares and {} perk triggers.\n"), unique.size(),
         [&] { std::size_t n = 0; for (const auto& [path, list] : m_bindings) n += list.size(); return n; }(), shares, triggers);
 }
 

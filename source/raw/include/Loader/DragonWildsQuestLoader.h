@@ -12,7 +12,7 @@ class DragonWildsQuestLoader final : public DragonWildsModLoaderBase {
     RC::Unreal::Hook::GlobalCallbackId hook=RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId readyHook=RC::Unreal::Hook::ERROR_ID;
 public:
-    explicit DragonWildsQuestLoader(DragonWildsNpcLoader* service):DragonWildsModLoaderBase("quests"),npcs(service){SetDisplayName(TEXT("Quest Loader"));}
+    explicit DragonWildsQuestLoader(DragonWildsNpcLoader* service):DragonWildsModLoaderBase("quests"),npcs(service){SetDisplayName(TEXT("Quests Loader"));}
     ~DragonWildsQuestLoader() override {
         if(hook!=RC::Unreal::Hook::ERROR_ID)RC::Unreal::Hook::UnregisterCallback(hook);
         if(readyHook!=RC::Unreal::Hook::ERROR_ID)RC::Unreal::Hook::UnregisterCallback(readyHook);

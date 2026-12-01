@@ -46,7 +46,9 @@ inline nlohmann::json LoaderSchemas() {
                 {"UnlockingInteractionActor",unlockPath},
                 {"AIData",unlockPath},
                 {"RegionID",{{"type","integer"}}},
-                {"MapRegion",{{"type","string"},{"pattern","^/"}}}}},
+                {"MapRegion",{{"type","string"},{"pattern","^/"}}},
+                {"Region",{{"type","string"},{"minLength",1},{"maxLength",128},
+                    {"description","Optional /regions reference (Owner/Id, Id, RegionTag, or Title). Automatically populates MapRegion and RegionID from the registered region."}}}}},
             {"allOf",{
                 json{{"if",{{"properties",{{"UnlockType",{{"pattern","(^|::)ItemFirstPickup$"}}}}}}},{"then",{{"required",{"UnlockingItemData"}}}}},
                 json{{"if",{{"properties",{{"UnlockType",{{"pattern","(^|::)RecipeUnlocked$"}}}}}}},{"then",{{"required",{"UnlockingRecipe"}}}}},
@@ -1559,6 +1561,51 @@ inline nlohmann::json LoaderSchemas() {
                 {"description","Spell-damage XP switches to the mod's cooked XP-event row while the player wears one of the mod's items; the game's row returns otherwise."}}},
             {"$Comment",text}}},
             {"description","Skills document: the mod's own cooked SkillData (Skills), extra XP sources for the game's skills (GameSkills), perk triggers (Perks) and spell XP rules (SpellXP). Read at startup; restart to apply."}};
+    }
+    {
+        const json coord={{"type","number"},{"minimum",-10000000},{"maximum",10000000}};
+        const json xy={{"type","array"},{"minItems",2},{"maxItems",2},{"items",coord}};
+        const json xyz={{"type","array"},{"minItems",3},{"maxItems",3},{"items",coord}};
+        const json objPath={{"type","string"},{"minLength",2},{"maxLength",512},{"pattern",R"(^/(?!.*\.\.)[^\x00-\x20\x7f\\]+$)"}};
+        const json regionMarker={{"type","object"},{"required",{"Id","Location"}},{"additionalProperties",false},
+            {"patternProperties",{{"^\\$",{}}}},
+            {"properties",{
+                {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"}}},
+                {"Label",{{"type","string"},{"minLength",1},{"maxLength",96}}},
+                {"Kind",{{"type","string"},{"maxLength",32}}},
+                {"World",{{"type","string"},{"minLength",2},{"maxLength",256},{"pattern","^/"}}},
+                {"Location",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",coord}}}
+            }}};
+        const json regionEntry={{"type","object"},{"required",{"Min","Max"}},{"additionalProperties",false},
+            {"patternProperties",{{"^\\$",{}}}},
+            {"properties",{
+                {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"}}},
+                {"Title",{{"type","string"},{"minLength",1},{"maxLength",64},{"description","Display name shown in Helpy map tabs and region lookups."}}},
+                {"Group",{{"type","string"},{"maxLength",64},{"description","Optional parent region group name."}}},
+                {"RegionTag",{{"type","string"},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"},{"maxLength",128},{"description","Optional GameplayTag identifier such as Location.Region.SkyIsle."}}},
+                {"Description",{{"type","string"},{"maxLength",512}}},
+                {"World",{{"type","string"},{"minLength",2},{"maxLength",256},{"pattern","^/"},{"default","/Game/Maps/World/L_World.L_World"}}},
+                {"Min",xy},{"Max",xy},
+                {"MinZ",coord},{"MaxZ",coord},
+                {"Overview",{{"type","boolean"},{"default",true}}},
+                {"Image",{{"type","string"},{"maxLength",260},{"pattern","(?i)\\.png$"},{"description","Optional .png path relative to the UE4SS Mods folder for Helpy map tiles."}}},
+                {"MapTexture",{{"type","string"},{"minLength",2},{"maxLength",512},{"pattern",R"(^/(?!.*\.\.)[^\x00-\x20\x7f\\]+$)"},{"description","Optional cooked UTexture2D object path for in-game map UI."}}},
+                {"LandingLocation",xyz},
+                {"TeleportTargetName",{{"type","string"},{"maxLength",128}}},
+                {"QuestRegion",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"},{"description","Optional EQuestRegion name used when quests reference this region."}}},
+                {"JournalMapRegion",objPath},
+                {"JournalRegionId",{{"type","integer"},{"minimum",0}}},
+                {"RegionId",{{"type","integer"},{"minimum",0},{"maximum",255},{"description","Optional native MapRegion.RegionID byte (0..31 maps to RevealedMapRegionsBitmap bits). Auto-allocated from unused bits if omitted."}}},
+                {"PowerLevel",{{"type","integer"},{"minimum",0},{"maximum",999},{"default",1},{"description","Optional native MapRegion.PowerLevel value."}}},
+                {"SpawnNativeRegion",{{"type","boolean"},{"default",true},{"description","When true (default), spawns a transient /Script/Dominion.MapRegion spline actor in the matching world so entering it triggers the native region-name banner and MapRegionTag."}}},
+                {"BannerOnEveryEntry",{{"type","boolean"},{"default",false},{"description","When true, clears this custom region's reveal bit and banner cooldown after the player leaves so the native region-name banner reappears on every visit."}}},
+                {"BannerCooldownSeconds",{{"type","number"},{"minimum",0},{"maximum",86400},{"default",0},{"description","Minimum seconds after leaving a BannerOnEveryEntry region before re-arming its native region-name banner."}}},
+                {"Polygon",{{"type","array"},{"minItems",3},{"maxItems",256},{"items",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",coord}}},{"description","Optional closed boundary spline vertices [X, Y] for the native MapRegion actor. Defaults to the 4 corners of Min/Max."}}},
+                {"Markers",{{"type","array"},{"maxItems",1024},{"items",regionMarker}}}
+            }}};
+        result["regions"]={{"type","object"},{"additionalProperties",false},
+            {"patternProperties",{{"^\\$",{}},{"^[A-Za-z0-9_.-]{1,64}$",regionEntry}}},
+            {"description","Declarative custom world regions, map bounds, optional map images/textures, default teleport landing points, markers and cross-loader region references. Supports live reload."}};
     }
     for(auto& [name,schema]:result.items()) {
         if(name=="registry") {

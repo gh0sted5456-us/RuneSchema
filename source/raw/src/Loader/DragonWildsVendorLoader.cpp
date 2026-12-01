@@ -6,7 +6,7 @@
 using namespace RC;
 namespace DragonWilds {
 DragonWildsVendorLoader::DragonWildsVendorLoader(DragonWildsNpcLoader* npcs)
-    : DragonWildsModLoaderBase("vendors"),m_npcs(npcs) { SetDisplayName(TEXT("Store Loader")); }
+    : DragonWildsModLoaderBase("vendors"),m_npcs(npcs) { SetDisplayName(TEXT("Vendors Loader")); }
 bool DragonWildsVendorLoader::CanInitialize(const EEngineLifecyclePhase& phase) {
     return phase==EEngineLifecyclePhase::PostEngineInit;
 }

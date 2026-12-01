@@ -50,6 +50,33 @@ RuneSchemaMap = {
   RemoveArea = function(id) return call("RemoveArea", id) end,
   RemoveMarker = function(id) return call("RemoveMarker", id) end,
   Clear = function() return call("Clear") end,
+  Read = function()
+    local reply = RuneSchemaMapExchange('{"Op":"Read","Owner":' .. encode(owner) .. ',"Body":{}}')
+    if type(reply) ~= "string" then return nil, "RuneSchema's map registry is unavailable" end
+    return reply
+  end,
+  FindRegion = function(query, world)
+    local body = { Query = query }
+    if world ~= nil then body.World = world end
+    local built, text = pcall(function()
+      return '{"Op":"FindRegion","Owner":' .. encode(owner) .. ',"Body":' .. encode(body) .. '}'
+    end)
+    if not built then return nil, tostring(text) end
+    local reply = RuneSchemaMapExchange(text)
+    if type(reply) ~= "string" then return nil, "RuneSchema's map registry is unavailable" end
+    return reply
+  end,
+  RegionAt = function(x, y, world)
+    local body = { X = x, Y = y }
+    if world ~= nil then body.World = world end
+    local built, text = pcall(function()
+      return '{"Op":"RegionAt","Owner":' .. encode(owner) .. ',"Body":' .. encode(body) .. '}'
+    end)
+    if not built then return nil, tostring(text) end
+    local reply = RuneSchemaMapExchange(text)
+    if type(reply) ~= "string" then return nil, "RuneSchema's map registry is unavailable" end
+    return reply
+  end,
 }
 )lua";
 

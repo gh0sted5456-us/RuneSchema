@@ -73,7 +73,7 @@ namespace DragonWilds {
 
     DragonWildsCourseLoader::DragonWildsCourseLoader() : DragonWildsModLoaderBase("courses")
     {
-        SetDisplayName(TEXT("Course Loader"));
+        SetDisplayName(TEXT("Courses Loader"));
     }
 
     DragonWildsCourseLoader::~DragonWildsCourseLoader()

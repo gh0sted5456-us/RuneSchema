@@ -351,7 +351,7 @@ namespace DragonWilds {
     DragonWildsNpcLoader::DragonWildsNpcLoader(DragonWildsRecipeModLoader* recipes)
         : DragonWildsModLoaderBase("npc"), m_recipes(recipes)
     {
-        SetDisplayName(TEXT("NPC Loader"));
+        SetDisplayName(TEXT("NPCs Loader"));
     }
 
     DragonWildsNpcLoader::~DragonWildsNpcLoader()
@@ -1001,8 +1001,16 @@ namespace DragonWilds {
             m_vendorReport["Phase"] = m_definitions.empty()
                 ? "Merchant.NoDefinitions" : "Merchant.WaitingForWorld";
             WriteVendorStatus();
-            PS::LoaderSummary("npc-vendors", m_definitions.size(),
-                m_definitions.size(), 0, 0, rejected);
+            if (!m_definitions.empty() || rejected)
+                PS::LoaderSummary("npc", m_definitions.size(), m_definitions.size(), 0, 0, rejected);
+            if (m_vendorRecordCount || m_vendorErrorCount)
+                PS::LoaderSummary("vendors", m_vendorRecordCount, m_vendorRecordCount, 0, 0, m_vendorErrorCount);
+            if (!m_dialogues.empty())
+                PS::LoaderSummary("dialogue", m_dialogues.size(), m_dialogues.size(), 0, 0, 0);
+            if (m_questDocumentCount)
+                PS::LoaderSummary("quests", m_questDocumentCount, m_questDocumentCount, 0, 0, 0);
+            if (m_eventDocumentCount)
+                PS::LoaderSummary("events", m_eventDocumentCount, m_eventDocumentCount, 0, 0, 0);
         }
     }
 
@@ -1014,10 +1022,12 @@ namespace DragonWilds {
                 const auto id=NpcCatalog::RecordLabel(entry,index);
                 try {LoadVendors(entry,modName);}
                 catch(const std::exception& error) {
+                    ++m_vendorErrorCount;
                     PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:vendors][MOD:{}][RECORD:{}] Store record disabled; remaining records continue: {}.\n"),
                         modName,PS::ToWideSafe(id.c_str()),PS::ToWideSafe(error.what()));
                 }
                 catch(...) {
+                    ++m_vendorErrorCount;
                     PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:vendors][MOD:{}][RECORD:{}] Store record disabled by an unknown error; remaining records continue.\n"),
                         modName,PS::ToWideSafe(id.c_str()));
                 }
@@ -1028,6 +1038,7 @@ namespace DragonWilds {
         if(data.is_object() && data.contains("Vendors")) { LoadVendors(data.at("Vendors"),modName); return; }
         if(data.is_object() && data.contains("Id") && data.contains("Items") && !data.contains("Location")) {
             m_catalog.AddStore(RC::to_string(modName),data);
+            ++m_vendorRecordCount;
             return;
         }
         throw std::runtime_error("/vendors accepts storefront records only. Move actor, Location, dialogue, gating, and spawning fields to /npc and reference this shop with VendorID");

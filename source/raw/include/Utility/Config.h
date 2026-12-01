@@ -44,6 +44,7 @@ namespace PS {
         bool registry = false;
         bool raw = false;
         bool recipes = false;
+        bool regions = false;
         bool skills = false;
         bool spawns = false;
         bool strings = false;
@@ -70,6 +71,7 @@ namespace PS {
         bool registry = true;
         bool raw = true;
         bool recipes = true;
+        bool regions = true;
         bool skills = true;
         bool spawns = true;
         bool strings = true;

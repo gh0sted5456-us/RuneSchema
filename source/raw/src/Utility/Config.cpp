@@ -66,6 +66,7 @@ namespace PS {
         if (name == "players") return v.players;
         if (name == "raw") return v.raw;
         if (name == "recipes") return v.recipes;
+        if (name == "regions") return v.regions;
         if (name == "skills") return v.skills;
         if (name == "spawns") return v.spawns;
         if (name == "strings") return v.strings;
@@ -100,6 +101,7 @@ namespace PS {
         if (name == "registry") return v.registry;
         if (name == "raw") return v.raw;
         if (name == "recipes") return v.recipes;
+        if (name == "regions") return v.regions;
         if (name == "skills") return v.skills;
         if (name == "spawns") return v.spawns;
         if (name == "strings") return v.strings;
@@ -110,7 +112,7 @@ namespace PS {
     bool PSConfig::IsRoutineNotificationEnabled(std::string_view channel) const
     {
         // Clean/Debug controls output; saved channel settings remain compatible.
-        return m_settings.advancedLogging;
+        return m_settings.advancedLogging || IsLoaderLoggingEnabled(std::string(channel));
     }
 
     PSConfigSettings& PSConfig::GetMutableSettings() { return m_settings; }

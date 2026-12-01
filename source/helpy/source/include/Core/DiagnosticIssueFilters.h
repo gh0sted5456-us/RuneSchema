@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/DiagnosticCenterModel.h"
+#include "Core/DiagnosticCenterMutes.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -27,7 +28,9 @@ inline bool Contains(std::string_view text,const std::string& needle){
     return false;
 }
 inline bool Matches(const DiagnosticCenterModel::Group& group,std::string_view query,
-                    bool showAll,bool onlyNew,int severityScope=0){
+                    bool showAll,bool onlyNew,int severityScope=0,
+                    const DiagnosticCenterMutes::Manager* mutes=nullptr,bool showSilenced=false){
+    if(!showSilenced&&mutes&&mutes->IsSilenced(group))return false;
     if(severityScope==1&&group.Severity!=LiveLog::Level::Error)return false;
     if(severityScope==2&&group.Severity!=LiveLog::Level::Warning)return false;
     if(severityScope==3&&DiagnosticCenterModel::Actionable(group.Severity))return false;
@@ -64,23 +67,26 @@ struct View {
     std::vector<const DiagnosticCenterModel::Group*> Groups;
     std::size_t Rebuilds=0;
     const std::vector<const DiagnosticCenterModel::Group*>& Update(const DiagnosticCenterModel::Store& store,std::string_view query,
-        bool showAll,bool onlyNew,int severityScope,int sortMode){
+        bool showAll,bool onlyNew,int severityScope,int sortMode,
+        const DiagnosticCenterMutes::Manager* mutes=nullptr,bool showSilenced=false){
         const auto& groups=store.Groups();
+        const std::uint64_t muteRevision=mutes?mutes->Revision():0;
         // Unchanged frame: compare in place, without building a key (and a query copy) every frame.
         if(m_valid&&m_key.Data==groups.data()&&m_key.Size==groups.size()&&m_key.Revision==store.Revision()
+            &&m_key.MuteRevision==muteRevision&&m_key.ShowSilenced==showSilenced
             &&m_key.Query==query&&m_key.ShowAll==showAll&&m_key.OnlyNew==onlyNew&&m_key.Scope==severityScope
             &&m_key.SortMode==sortMode)return Groups;
-        const Key next{groups.data(),groups.size(),store.Revision(),std::string(query),showAll,onlyNew,severityScope,sortMode};
+        const Key next{groups.data(),groups.size(),store.Revision(),muteRevision,std::string(query),showAll,onlyNew,showSilenced,severityScope,sortMode};
         Groups.clear();Groups.reserve(groups.size());
-        for(const auto& group:groups)if(Matches(group,query,showAll,onlyNew,severityScope))Groups.push_back(&group);
+        for(const auto& group:groups)if(Matches(group,query,showAll,onlyNew,severityScope,mutes,showSilenced))Groups.push_back(&group);
         Sort(Groups,sortMode);
         m_key=next;m_valid=true;++Rebuilds;return Groups;
     }
     void Reset(){m_valid=false;Groups.clear();}
 private:
     struct Key {
-        const void* Data=nullptr;std::size_t Size=0;std::uint64_t Revision=0;std::string Query;
-        bool ShowAll=false,OnlyNew=false;int Scope=0,SortMode=0;
+        const void* Data=nullptr;std::size_t Size=0;std::uint64_t Revision=0,MuteRevision=0;std::string Query;
+        bool ShowAll=false,OnlyNew=false,ShowSilenced=false;int Scope=0,SortMode=0;
         bool operator==(const Key&)const=default;
     };
     Key m_key;bool m_valid=false;

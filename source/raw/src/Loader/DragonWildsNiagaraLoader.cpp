@@ -38,6 +38,7 @@ void DragonWildsNiagaraLoader::OnLoad(const std::filesystem::path& path,const RC
         }
         DefinitionRegistry::Niagara.swap(pending);
         } catch(const std::exception& e) {
+            ++m_errorCount;
             const std::string_view reason(e.what());
             const auto code=reason=="Niagara document must map IDs to definitions"?"RS-NIA-001":
                 reason.starts_with("Duplicate Niagara ID:")?"RS-NIA-002":"RS-NIA-003";
@@ -47,5 +48,10 @@ void DragonWildsNiagaraLoader::OnLoad(const std::filesystem::path& path,const RC
             throw;
         }
     });
+}
+void DragonWildsNiagaraLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
+    if(phase!=EEngineLifecyclePhase::PostEngineInit)return;
+    const auto loaded=DefinitionRegistry::Niagara.size();
+    if(loaded||m_errorCount)PS::LoaderSummary("niagara",loaded,loaded,0,0,m_errorCount);
 }
 }

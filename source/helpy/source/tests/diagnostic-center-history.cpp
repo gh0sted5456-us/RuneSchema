@@ -37,6 +37,28 @@ int main(){
     assert(recoveredMute.Rules().front().Label==source.FindGroup(id)->Category);
     assert(recoveredMute.Rules().back().Label==source.FindGroup(id)->Title);
     assert(!recoveredMute.Suppress(error));
+    // Silencing in Diagnostics: Prefix, Code, HideInDiagnostics persistence, and one-click item resolver preset.
+    DiagnosticCenterModel::Store silenceSource;
+    auto iconFailA=LiveLog::Parse("[RuneSchema] [warning] Helpy icon resolver: '/Game/UI/T_MissingA' -> stage=root-load: icon object could not be loaded");
+    auto iconFailB=LiveLog::Parse("[RuneSchema] [warning] Helpy icon resolver: '/Game/UI/T_MissingB' -> stage=unwrap: no drawable Texture");
+    auto deliveryMiss=LiveLog::Parse("[RuneSchema] [warning] [RS-ITEM-002] Item Delivery | item=/Game/Missing | ItemData path could not be resolved");
+    const auto iconIdA=silenceSource.Accept(iconFailA),iconIdB=silenceSource.Accept(iconFailB),deliveryId=silenceSource.Accept(deliveryMiss);
+    assert(DiagnosticCenterMutes::FamilyPrefixOf(*silenceSource.FindGroup(iconIdA))==DiagnosticCenterMutes::IconResolverPrefix);
+    assert(!recoveredMute.IsSilenced(*silenceSource.FindGroup(iconIdA)));
+    assert(!recoveredMute.SilenceItemResolverActive());
+    const auto revBefore=recoveredMute.Revision();
+    recoveredMute.SetSilenceItemResolver(true);
+    assert(recoveredMute.Revision()>revBefore&&recoveredMute.SilenceItemResolverActive());
+    assert(recoveredMute.IsSilenced(*silenceSource.FindGroup(iconIdA)));
+    assert(recoveredMute.IsSilenced(*silenceSource.FindGroup(iconIdB)));
+    assert(recoveredMute.IsSilenced(*silenceSource.FindGroup(deliveryId)));
+    assert(!recoveredMute.IsSilenced(*source.FindGroup(id))); // notification-only legacy rule does not hide in Diagnostics
+    assert(recoveredMute.Suppress(iconFailA)&&recoveredMute.Suppress(iconFailB)&&recoveredMute.Suppress(deliveryMiss));
+    DiagnosticCenterMutes::Manager persistedSilenced;persistedSilenced.Open(folder);
+    assert(persistedSilenced.SilenceItemResolverActive());
+    assert(persistedSilenced.IsSilenced(*silenceSource.FindGroup(iconIdA))&&persistedSilenced.IsSilenced(*silenceSource.FindGroup(deliveryId)));
+    persistedSilenced.SetSilenceItemResolver(false);
+    assert(!persistedSilenced.SilenceItemResolverActive()&&!persistedSilenced.IsSilenced(*silenceSource.FindGroup(iconIdA)));
     Service history;history.Open(folder,{14,10,20});
     const auto savedId=history.CurrentId();
     history.SetRetention({30,2,5});

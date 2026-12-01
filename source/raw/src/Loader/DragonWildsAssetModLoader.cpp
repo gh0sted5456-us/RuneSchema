@@ -906,7 +906,7 @@ namespace
 namespace DragonWilds {
     DragonWildsAssetModLoader::DragonWildsAssetModLoader() : DragonWildsModLoaderBase("assets")
     {
-        SetDisplayName(TEXT("Asset Mod Loader"));
+        SetDisplayName(TEXT("Assets Loader"));
         AuthoringInstance=this;
     }
 

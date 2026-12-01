@@ -366,7 +366,7 @@ namespace DragonWilds {
     }
     DragonWildsBlueprintModLoader::DragonWildsBlueprintModLoader() : DragonWildsModLoaderBase("blueprints")
     {
-        SetDisplayName(TEXT("Blueprint Mod Loader"));
+        SetDisplayName(TEXT("Blueprints Loader"));
     }
 
     DragonWildsBlueprintModLoader::~DragonWildsBlueprintModLoader()

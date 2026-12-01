@@ -57,7 +57,7 @@ namespace DragonWilds {
         ~DragonWildsNpcLoader() override;
         void LoadVendors(const nlohmann::json& data, const RC::StringType& modName);
         void LoadDialogues(const nlohmann::json& data,const RC::StringType& modName);
-        void LoadQuests(const nlohmann::json& data,const RC::StringType& mod,const std::string& source="<internal quest>"){m_quests.Load(RC::to_string(mod),data,source);}
+        void LoadQuests(const nlohmann::json& data,const RC::StringType& mod,const std::string& source="<internal quest>"){m_quests.Load(RC::to_string(mod),data,source);++m_questDocumentCount;}
         Events::Runtime& EventService(){return m_events;}
         std::function<bool(RC::Unreal::UObject*,std::size_t,const std::string&)> PublishCleanupNotice;
         std::function<void(RC::Unreal::UObject*)> NotifyWorldCleanup;
@@ -73,7 +73,7 @@ namespace DragonWilds {
         void ObserveEventDespawn(RC::Unreal::UObject* source,RC::Unreal::UFunction* function);
         void ObserveEventDeath(RC::Unreal::UObject* source,RC::Unreal::UFunction* function);
         void ObserveClientEvent(RC::Unreal::AActor* actor,const std::string& eventKey){m_events.ObserveClientReplica(actor,eventKey);}
-        void LoadEvents(const nlohmann::json& data,const RC::StringType& mod){m_events.Load(RC::to_string(mod),data);}
+        void LoadEvents(const nlohmann::json& data,const RC::StringType& mod){m_events.Load(RC::to_string(mod),data);++m_eventDocumentCount;}
         void PrepareQuests(RC::Unreal::UObject* context){m_quests.Prepare(context);}
         std::string HandleNetworkQuestControl(RC::Unreal::UObject* player,const std::string& quest,
             const std::string& action,const std::string& payload);
@@ -199,6 +199,10 @@ namespace DragonWilds {
         nlohmann::json HelpyNpcDocument(const VendorDefinition& source,const std::string& id);
         std::vector<VendorDefinition> m_definitions;
         NpcCatalog m_catalog;
+        std::size_t m_vendorRecordCount = 0;
+        std::size_t m_vendorErrorCount = 0;
+        std::size_t m_questDocumentCount = 0;
+        std::size_t m_eventDocumentCount = 0;
         std::unordered_map<std::string,Dialogue::Definition> m_dialogues;
         Quests::Service m_quests;
         Quests::KillCredits m_killCredits;

@@ -57,6 +57,9 @@ inline bool RevealHistoricalEvent=false;
 inline std::string SessionStatus;
 inline DiagnosticCenterMutes::Scope PendingMuteScope=DiagnosticCenterMutes::Scope::Exact;
 inline DiagnosticCenterMutes::Duration PendingMuteDuration=DiagnosticCenterMutes::Duration::Session;
+inline bool PendingMuteHideInDiagnostics=false;
+inline bool ShowSilenced=false;
+inline bool OpenSilencedManager=false;
 
 // D4 export captures one bounded snapshot on explicit user action. No log
 // additional reader or UE scanner is started by report rendering.
@@ -430,7 +433,8 @@ inline void DrawIssueRow(DiagnosticCenterModel::Store& store,const DiagnosticCen
     TextFittedAt(ImVec2(textX,titleY),name,clipMax.x-textX,ImGui::GetColorU32(theme.text));
     const auto hint=TargetHint(group);
     const auto rest=hint+"  ·  "+std::to_string(group.Count)+" report"+(group.Count==1?"":"s")+
-        (group.Acknowledged?"  ·  ACKNOWLEDGED":(group.Viewed?"  ·  VIEWED":"  ·  NEW"));
+        (group.Acknowledged?"  ·  ACKNOWLEDGED":(group.Viewed?"  ·  VIEWED":"  ·  NEW"))+
+        (MuteManager&&MuteManager->IsSilenced(group)?"  ·  SILENCED":"");
     const float subY=titleY+ImGui::GetTextLineHeight()+theme.Y(4.0f);
     float subX=textX;
     const std::string legacyReference=group.Code.empty() && group.Help>=0 &&
@@ -496,16 +500,26 @@ inline void DrawActivityRow(DiagnosticCenterModel::Store& store,const Diagnostic
 }
 inline void DrawOverview(DiagnosticCenterModel::Store& store,const HelpyImGuiTheme::Theme& theme){
     const auto& groups=store.Groups();
-    std::size_t errors=0,warnings=0,other=0;
-    for(const auto& group:groups)switch(group.Severity){
-        case LiveLog::Level::Error:++errors;break;
-        case LiveLog::Level::Warning:++warnings;break;
-        default:++other;break;
+    std::size_t errors=0,warnings=0,other=0,silenced=0;
+    for(const auto& group:groups){
+        if(MuteManager&&MuteManager->IsSilenced(group)){++silenced;continue;}
+        switch(group.Severity){
+            case LiveLog::Level::Error:++errors;break;
+            case LiveLog::Level::Warning:++warnings;break;
+            default:++other;break;
+        }
     }
-    ImGui::TextDisabled("%s  |  %zu retained events  |  %llu earlier records dropped",
+    ImGui::TextDisabled("%s  |  %zu retained events  |  %llu earlier records dropped%s",
         Historical?"Historical session (read-only)":"Current session",
-        store.Events().size(),static_cast<unsigned long long>(store.Dropped()));
+        store.Events().size(),static_cast<unsigned long long>(store.Dropped()),
+        silenced?"  |  silenced warnings hidden":"");
     if(ImGui::SmallButton("Export selected session..."))RequestReport(store,ExportKind::Session);
+    if(MuteManager&&(silenced>0||!MuteManager->Rules().empty())){
+        ImGui::SameLine();
+        char manageLabel[64];
+        std::snprintf(manageLabel,sizeof(manageLabel),"Silenced (%zu)...",silenced);
+        if(ImGui::SmallButton(manageLabel))OpenSilencedManager=true;
+    }
     if(theme.windowOpacity<0.86f){
         ImGui::TextColored(theme.warning,"Window opacity is %.0f%%. Increase it in Settings > Appearance for better contrast.",
                            theme.windowOpacity*100.0f);
@@ -530,7 +544,7 @@ inline void DrawOverview(DiagnosticCenterModel::Store& store,const HelpyImGuiThe
     ImGui::Dummy({0,theme.Y(24.0f)});ImGui::SeparatorText("Needs attention");
     ImGui::TextDisabled("Unviewed errors first. Select an issue for details and suggested checks.");
     std::vector<const DiagnosticCenterModel::Group*> priority;
-    for(const auto& group:groups)if(DiagnosticCenterModel::Actionable(group.Severity))priority.push_back(&group);
+    for(const auto& group:groups)if(DiagnosticCenterModel::Actionable(group.Severity)&&!(MuteManager&&MuteManager->IsSilenced(group)))priority.push_back(&group);
     const auto count=std::min<std::size_t>(priority.size(),5);
     std::partial_sort(priority.begin(),priority.begin()+count,priority.end(),[](const auto* a,const auto* b){
         if(a->Viewed!=b->Viewed)return !a->Viewed;
@@ -647,9 +661,25 @@ inline void DrawInspectorWindowHeader(DiagnosticCenterModel::Store& store,
             if(InspectorMenuItem("export","Export issue",HelpyImGuiTheme::Icon::Export,theme))
                 RequestReport(store,ExportKind::Issue,group.Id);
             ImGui::Separator();
+            const bool alreadySilenced=MuteManager&&MuteManager->IsSilenced(group);
+            if(alreadySilenced){
+                if(InspectorMenuItem("unsilence","Unsilence / restore",HelpyImGuiTheme::Icon::Bell,theme,true)){
+                    if(const auto idx=MuteManager->FindSilencedRule(group))MuteManager->Remove(*idx);
+                }
+            }else{
+                if(InspectorMenuItem("silence","Silence / ignore warning...",HelpyImGuiTheme::Icon::Bell,theme,MuteManager!=nullptr)){
+                    const auto prefix=DiagnosticCenterMutes::FamilyPrefixOf(group);
+                    PendingMuteScope=!prefix.empty()?DiagnosticCenterMutes::Scope::Prefix
+                        :(!group.Code.empty()?DiagnosticCenterMutes::Scope::Code:DiagnosticCenterMutes::Scope::Exact);
+                    PendingMuteDuration=DiagnosticCenterMutes::Duration::Persistent;
+                    PendingMuteHideInDiagnostics=true;
+                    requestMuteDialog=true;
+                }
+            }
             if(InspectorMenuItem("mute","Mute notifications...",HelpyImGuiTheme::Icon::Bell,theme,MuteManager!=nullptr)){
                 PendingMuteScope=DiagnosticCenterMutes::Scope::Exact;
                 PendingMuteDuration=DiagnosticCenterMutes::Duration::Session;
+                PendingMuteHideInDiagnostics=false;
                 requestMuteDialog=true;
             }
             if(InspectorMenuItem("evidence","Inspect evidence",HelpyImGuiTheme::Icon::LiveLog,theme,!group.EvidenceIds.empty())){
@@ -660,13 +690,25 @@ inline void DrawInspectorWindowHeader(DiagnosticCenterModel::Store& store,
         }
         ImGui::PopStyleVar(2);
         if(requestMuteDialog)ImGui::OpenPopup("Mute notifications##inspector-actions");
-        const float modalW=std::min(theme.X(430.0f),std::max(1.0f,viewport->WorkSize.x-theme.X(24.0f)));
+        const float modalW=std::min(theme.X(460.0f),std::max(1.0f,viewport->WorkSize.x-theme.X(24.0f)));
         ImGui::SetNextWindowSizeConstraints(ImVec2(modalW,0.0f),ImVec2(modalW,std::numeric_limits<float>::max()));
         if(HelpyImGuiTheme::BeginCenteredModal("Mute notifications##inspector-actions",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
-            ImGui::TextWrapped("Mute pop-up notifications. Reports remain in Diagnostics and the original logs.");
+            ImGui::TextWrapped("Silence warnings in Diagnostics and pop-ups, or mute pop-up notifications only. Original RuneSchema logs are never modified.");
+            ImGui::Checkbox("Hide from Diagnostics lists & counts (silence warning)",&PendingMuteHideInDiagnostics);
             ImGui::SeparatorText("Scope");
             if(ImGui::RadioButton("This issue only",PendingMuteScope==DiagnosticCenterMutes::Scope::Exact))
                 PendingMuteScope=DiagnosticCenterMutes::Scope::Exact;
+            if(!group.Code.empty()){
+                const std::string codeOpt="All '"+group.Code+"' issues";
+                if(ImGui::RadioButton(codeOpt.c_str(),PendingMuteScope==DiagnosticCenterMutes::Scope::Code))
+                    PendingMuteScope=DiagnosticCenterMutes::Scope::Code;
+            }
+            const auto familyPrefix=DiagnosticCenterMutes::FamilyPrefixOf(group);
+            if(!familyPrefix.empty()){
+                const std::string prefixOpt="All '"+familyPrefix+"' warnings";
+                if(ImGui::RadioButton(prefixOpt.c_str(),PendingMuteScope==DiagnosticCenterMutes::Scope::Prefix))
+                    PendingMuteScope=DiagnosticCenterMutes::Scope::Prefix;
+            }
             if(ImGui::RadioButton("All issues in this category",PendingMuteScope==DiagnosticCenterMutes::Scope::Category))
                 PendingMuteScope=DiagnosticCenterMutes::Scope::Category;
             ImGui::SeparatorText("Duration");
@@ -680,7 +722,7 @@ inline void DrawInspectorWindowHeader(DiagnosticCenterModel::Store& store,
             }
             ImGui::Separator();
             if(ImGui::Button("Apply mute")){
-                if(MuteManager)MuteManager->Add(group,PendingMuteScope,PendingMuteDuration);
+                if(MuteManager)MuteManager->Add(group,PendingMuteScope,PendingMuteDuration,PendingMuteHideInDiagnostics);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
@@ -899,18 +941,37 @@ inline void DrawIssues(DiagnosticCenterModel::Store& store,const HelpyImGuiTheme
     if(!narrow)ImGui::SameLine();
     ImGui::Checkbox("Group same-operation",&GroupByOperation);
     if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Only reports sharing explicit OperationId AND ModId. Legacy safety warnings remain separate.");
+    std::size_t silencedCount=0;
+    if(MuteManager)for(const auto& group:store.Groups())if(MuteManager->IsSilenced(group))++silencedCount;
+    if(MuteManager){
+        if(!narrow)ImGui::SameLine();
+        bool silenceResolver=MuteManager->SilenceItemResolverActive();
+        if(ImGui::Checkbox("Silence item resolver",&silenceResolver))MuteManager->SetSilenceItemResolver(silenceResolver);
+        if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Silence failed item/icon resolver warnings (Helpy icon resolver, UE4SS path resolver, RS-ITEM-002) in Diagnostics and pop-ups. Original logs are kept.");
+        if(silencedCount>0||ShowSilenced){
+            ImGui::SameLine();
+            char showLabel[48];
+            std::snprintf(showLabel,sizeof(showLabel),"Show silenced (%zu)",silencedCount);
+            ImGui::Checkbox(showLabel,&ShowSilenced);
+        }
+        if(!MuteManager->Rules().empty()){
+            ImGui::SameLine();
+            if(ImGui::SmallButton("Manage silenced..."))OpenSilencedManager=true;
+        }
+    }
 
     // Memoized per store revision and filter state; per-frame cost is a key comparison.
     static DiagnosticIssueFilters::View issues;
-    const auto& filtered=issues.Update(store,Query,ShowAll,OnlyNew,SeverityScope,SortMode);
+    const auto& filtered=issues.Update(store,Query,ShowAll,OnlyNew,SeverityScope,SortMode,MuteManager,ShowSilenced);
     if(RevealSelectedInList&&GroupByOperation&&DiagnosticIssueNavigation::Contains(filtered,SelectedGroup)){
         const auto parent=DiagnosticIssueNavigation::ParentFor(store,filtered,SelectedGroup);
         if(parent&&parent!=SelectedGroup)ExpandedOperations.insert(parent);
     }
     static DiagnosticIssuePresentation::RowsView rows;
     const auto& display=rows.Update(store,issues,GroupByOperation,ExpandedOperations);
-    ImGui::TextDisabled("%zu matching groups / %zu visible rows  |  %zu total groups%s",
-        filtered.size(),display.size(),store.Groups().size(),OnlyNew?"  |  New only":"");
+    ImGui::TextDisabled("%zu matching groups / %zu visible rows  |  %zu total groups%s%s",
+        filtered.size(),display.size(),store.Groups().size(),OnlyNew?"  |  New only":"",
+        (silencedCount>0&&!ShowSilenced)?"  |  Silenced hidden":"");
     const auto previous=DiagnosticIssueNavigation::Adjacent(filtered,SelectedGroup,-1);
     const auto next=DiagnosticIssueNavigation::Adjacent(filtered,SelectedGroup,1);
     const auto drawNavigation=[&]{
@@ -1156,5 +1217,32 @@ inline void Render(DiagnosticCenterModel::Store& current,
         RequestedTab=-1;
     }HelpyMenu::EndBody();
     DrawExportPopup(theme);
+    if(OpenSilencedManager&&MuteManager){OpenSilencedManager=false;ImGui::OpenPopup("Silenced & muted warnings##diagnostics");}
+    if(MuteManager&&HelpyImGuiTheme::BeginCenteredModal("Silenced & muted warnings##diagnostics",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        ImGui::TextWrapped("Silenced warnings are hidden from Diagnostics counts/lists and pop-up toasts. Original RuneSchema logs are never modified.");
+        bool silenceResolver=MuteManager->SilenceItemResolverActive();
+        if(ImGui::Checkbox("Silence failed item/icon resolver warnings",&silenceResolver))MuteManager->SetSilenceItemResolver(silenceResolver);
+        ImGui::Separator();
+        const auto& rules=MuteManager->Rules();
+        if(rules.empty())ImGui::TextDisabled("No silenced or muted rules.");
+        for(std::size_t i=0;i<rules.size();++i){
+            const auto& rule=rules[i];ImGui::PushID(static_cast<int>(i));
+            ImGui::TextWrapped("[%s] %s - %s - %s (%llu matched)",
+                rule.HideInDiagnostics?"Silenced":"Toasts only",
+                DiagnosticCenterMutes::Name(rule.Kind),
+                LiveLog::Label(rule.Severity),
+                DiagnosticCenterMutes::Name(rule.Lifetime),
+                static_cast<unsigned long long>(rule.Suppressed));
+            if(!rule.Label.empty())ImGui::TextDisabled("  %s",rule.Label.c_str());
+            ImGui::SameLine();
+            if(ImGui::SmallButton(rule.HideInDiagnostics?"Unsilence":"Unmute")){MuteManager->Remove(i);ImGui::PopID();break;}
+            ImGui::PopID();
+        }
+        ImGui::Separator();
+        if(ImGui::Button("Restore all silenced"))MuteManager->ClearSilenced();
+        ImGui::SameLine();
+        if(ImGui::Button("Close"))ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
 }
 }

@@ -466,7 +466,7 @@ namespace DragonWilds {
 
     DragonWildsSpawnLoader::DragonWildsSpawnLoader() : DragonWildsModLoaderBase("spawns")
     {
-        SetDisplayName(TEXT("Spawn Loader"));
+        SetDisplayName(TEXT("Spawns Loader"));
     }
 
     DragonWildsSpawnLoader::~DragonWildsSpawnLoader()

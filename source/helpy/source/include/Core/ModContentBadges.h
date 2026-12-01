@@ -17,7 +17,7 @@ struct Badge { std::string_view Key, Label, Description; Category Kind = Categor
 namespace Detail {
 struct Entry { std::string_view Folder, Label, Description; Category Kind; };
 // Order inside this table is display order. Unknown folders are ignored rather than shown raw.
-inline constexpr std::array<Entry, 27> Known{{
+inline constexpr std::array<Entry, 28> Known{{
     {"assets", "Items", "Adds or patches items and assets (assets folder).", Category::Content},
     {"equipment", "Equipment", "Defines wearable equipment rules (equipment folder).", Category::Content},
     {"recipes", "Recipes", "Adds or changes crafting recipes (recipes folder).", Category::Content},
@@ -28,6 +28,7 @@ inline constexpr std::array<Entry, 27> Known{{
     {"npc", "NPCs", "Adds or changes NPCs (npc folder).", Category::World},
     {"events", "Events", "Adds world or activity events (events folder).", Category::World},
     {"courses", "Courses", "Adds courses (courses folder).", Category::World},
+    {"regions", "Regions", "Declares custom world regions, map bounds and markers (regions folder).", Category::World},
     {"players", "Players", "Changes player rules or defaults (players folder).", Category::World},
     {"quests", "Quests", "Adds quests or questboard entries (quests folder).", Category::Story},
     {"dialogue", "Dialogue", "Adds NPC dialogue (dialogue folder).", Category::Story},

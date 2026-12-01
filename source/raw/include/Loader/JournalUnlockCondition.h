@@ -49,6 +49,10 @@ namespace DragonWilds::JournalUnlockCondition {
         else if (shortType == "RecipeUnlocked") requirePath("UnlockingRecipe");
         else if (shortType == "Interaction") requirePath("UnlockingInteractionActor");
         else if (shortType == "AIKill") requirePath("AIData");
+        if (const auto region = condition.find("Region"); region != condition.end() && !region->is_null()) {
+            if (!region->is_string() || region->get_ref<const std::string&>().empty() || region->get_ref<const std::string&>().size() > 128)
+                throw std::runtime_error("UnlockCondition.Region must be a non-empty region ID, Owner/Id, tag, or title");
+        }
         // Other native enum values are validated by the live reflected enum.
         // In particular, RegionUnlocked has no confirmed donor in this runtime.
     }

@@ -83,6 +83,7 @@
 #include "Loader/DragonWildsQuestLoader.h"
 #include "Loader/DragonWildsEventLoader.h"
 #include "Loader/DragonWildsEnumLoader.h"
+#include "Loader/DragonWildsRegionLoader.h"
 #include "Loader/DragonWildsRecipeModLoader.h"
 #include "Loader/DragonWildsJournalModLoader.h"
 #include "Loader/DragonWildsBuildingModLoader.h"
@@ -1257,8 +1258,11 @@ namespace DragonWilds {
     void DragonWildsMainLoader::SetupPostEngineInitLoaders()
     {
         PS::StartupTrace::Mark("PostEngineInit begin");
-        InitializeMods(EEngineLifecyclePhase::PostEngineInit);
-        LoadMods(EEngineLifecyclePhase::PostEngineInit);
+        {
+            PS::LoaderSummaryScope summaryScope("PostEngineInit");
+            InitializeMods(EEngineLifecyclePhase::PostEngineInit);
+            LoadMods(EEngineLifecyclePhase::PostEngineInit);
+        }
         SetupLogicPakBridge();
         if(m_spawnLoader&&PS::PSConfig::Get()->ItemDeliveryMode()!="off")
             IterateModsFolder([&](const fs::path& path,const RC::StringType& owner){
@@ -1443,26 +1447,29 @@ namespace DragonWilds {
             try {PrefetchCookedAssets(plan);}catch(const std::exception& error){PS::Log<LogLevel::Normal>(STR("[PERF][ASSETS] Native prefetch unavailable: {}. Required-asset loading continues normally.\n"),PS::ToWideSafe(error.what()));}
             PS::StartupTrace::Mark("cooked asset prefetch complete");
         }
-        InitializeMods(EEngineLifecyclePhase::GameInstanceInit);
-        LoadMods(EEngineLifecyclePhase::GameInstanceInit);
-
-        if (m_buildingLoader)
         {
-            try {m_buildingLoader->ActivateWorldRegistration();}
-            catch(const std::exception& error){
-                if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-012","Error","Failed",
-                    "Building world registration disabled",error.what(),"BuildingWorldRegistration","Application"))
-                    PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:buildings] World registration disabled: {}.\n"),PS::ToWideSafe(error.what()));
+            PS::LoaderSummaryScope summaryScope("GameInstanceInit");
+            InitializeMods(EEngineLifecyclePhase::GameInstanceInit);
+            LoadMods(EEngineLifecyclePhase::GameInstanceInit);
+
+            if (m_buildingLoader)
+            {
+                try {m_buildingLoader->ActivateWorldRegistration();}
+                catch(const std::exception& error){
+                    if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-012","Error","Failed",
+                        "Building world registration disabled",error.what(),"BuildingWorldRegistration","Application"))
+                        PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:buildings] World registration disabled: {}.\n"),PS::ToWideSafe(error.what()));
+                }
             }
-        }
 
-        if (m_stringLoader)
-        {
-            try {m_stringLoader->ApplyPending();}
-            catch(const std::exception& error){
-                if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-013","Error","Failed",
-                    "Pending string application failed",error.what(),"PendingStrings","Application"))
-                    PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:strings] Pending strings were not applied: {}.\n"),PS::ToWideSafe(error.what()));
+            if (m_stringLoader)
+            {
+                try {m_stringLoader->ApplyPending();}
+                catch(const std::exception& error){
+                    if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-013","Error","Failed",
+                        "Pending string application failed",error.what(),"PendingStrings","Application"))
+                        PS::Log<LogLevel::Error>(STR("[DEGRADED][LOADER:strings] Pending strings were not applied: {}.\n"),PS::ToWideSafe(error.what()));
+                }
             }
         }
 
@@ -1597,6 +1604,7 @@ namespace DragonWilds {
         // Skill declarations are read at GameInstance startup, before the data registrar enrolls them.
         RegisterLoader(std::make_unique<DragonWildsSkillLoader>());
         RegisterLoader(std::make_unique<DragonWildsEnumLoader>());
+        RegisterLoader(std::make_unique<DragonWildsRegionLoader>());
 
         RegisterLoader(std::make_unique<DragonWildsRawTableLoader>());
 

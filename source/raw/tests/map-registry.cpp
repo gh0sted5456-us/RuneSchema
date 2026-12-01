@@ -1,4 +1,5 @@
-// Map registry: area/marker validation, ownership, limits, travel lookup and the Exchange contract.
+// Map registry: area/marker validation, ownership, limits, travel lookup, /regions document parsing and the Exchange contract.
+#include "RegionDefinitions.h"
 #include "Runtime/MapRegistry.h"
 #include <iostream>
 #include <stdexcept>
@@ -24,7 +25,7 @@ int main(){
         assert(Rejects({{"Id","bad id"},{"Min",{0,0}},{"Max",{5000,5000}}}));
         assert(Rejects({{"Id","Tiny"},{"Min",{0,0}},{"Max",{10,10}}}));
         assert(Rejects({{"Id","Huge"},{"Min",{0,0}},{"Max",{3000000,5000}}}));
-        assert(Rejects({{"Id","Far"},{"Min",{0,0}},{"Max",{9000000,5000}}}));
+        assert(Rejects({{"Id","Far"},{"Min",{0,0}},{"Max",{15000000,5000}}}));
         assert(Rejects({{"Id","Up"},{"Min",{0,0}},{"Max",{5000,5000}},{"Image","../evil.png"}}));
         assert(Rejects({{"Id","Abs"},{"Min",{0,0}},{"Max",{5000,5000}},{"Image","C:/evil.png"}}));
         assert(Rejects({{"Id","Jpg"},{"Min",{0,0}},{"Max",{5000,5000}},{"Image","Mod/map.jpg"}}));
@@ -66,6 +67,61 @@ int main(){
         assert(!full.value("Accepted",true));
         assert(!R::Exchange({{"Op","Nope"},{"Owner","Late"}}).value("Accepted",true));
         assert(!R::Exchange({{"Op","RegisterArea"},{"Owner",""},{"Body",isle}}).value("Accepted",true));
+
+        // Clear bulk registrations and verify /regions loader document parsing, metadata, FindRegion, and RegionAt.
+        R::Clear("Bulk");R::Clear("Other Mod");
+        const json regionsDoc={
+            {"$schema","https://example.invalid/regions.schema.json"},
+            {"SkyIsle",{
+                {"Title","Sky Isle"},
+                {"Group","Outer Isles"},
+                {"RegionTag","Location.Region.SkyIsle"},
+                {"Description","Floating far-flung islands."},
+                {"Min",{520000,-140000}},
+                {"Max",{600000,-60000}},
+                {"LandingLocation",{560000,-100000,12500}},
+                {"Image","SkyIsles/map/sky-isle.png"},
+                {"MapTexture","/SkyIsles/UI/T_SkyIsle.T_SkyIsle"},
+                {"QuestRegion","Brynmoor"},
+                {"JournalMapRegion","/SkyIsles/Map/DA_SkyIsle.DA_SkyIsle"},
+                {"JournalRegionId",42},
+                {"RegionId",30},
+                {"PowerLevel",5},
+                {"BannerOnEveryEntry",true},
+                {"BannerCooldownSeconds",5},
+                {"Polygon",json::array({json::array({520000,-140000}),json::array({600000,-140000}),json::array({600000,-60000}),json::array({520000,-60000})})},
+                {"Markers",json::array({{{"Id","Pad"},{"Label","Sky Pad"},{"Kind","Lodestone"},{"Location",{560000,-100000,12500}}}})}
+            }}
+        };
+        const auto parsed=PS::RegionDefinitions::ParseDocument(regionsDoc,"SkyIsles");
+        assert(parsed.Areas.size()==1&&parsed.Markers.size()==1);
+        assert(parsed.Areas[0].Title=="Sky Isle"&&parsed.Areas[0].RegionTag=="Location.Region.SkyIsle");
+        assert(parsed.Areas[0].LandingLocation.has_value()&&(*parsed.Areas[0].LandingLocation)[2]==12500);
+        assert(parsed.Areas[0].JournalRegionId==42&&parsed.Areas[0].QuestRegion=="Brynmoor");
+        assert(parsed.Areas[0].RegionId==30&&parsed.Areas[0].PowerLevel==5&&parsed.Areas[0].SpawnNativeRegion&&parsed.Areas[0].BannerOnEveryEntry&&parsed.Areas[0].BannerCooldownSeconds==5.0&&parsed.Areas[0].Polygon.size()==4);
+        R::RegisterParsedArea(parsed.Areas[0]);
+        R::RegisterParsedMarkers(parsed.Markers,"SkyIsles");
+        // FindRegion by Owner/Id, Tag, bare Id, and Title (case-insensitive) + Exchange FindRegion / RegionAt.
+        assert(R::FindRegion("SkyIsles/SkyIsle").has_value());
+        assert(R::FindRegion("location.region.skyisle")->Id=="SkyIsle");
+        assert(R::FindRegion("skyisle")->Group=="Outer Isles");
+        assert(R::FindRegion("sky isle")->MapTexture=="/SkyIsles/UI/T_SkyIsle.T_SkyIsle");
+        const auto findReply=R::Exchange({{"Op","FindRegion"},{"Body",{{"Query","Sky Isle"}}}});
+        assert(findReply.value("Accepted",false)&&findReply.value("Found",false)&&findReply["Area"]["JournalRegionId"]==42);
+        const auto atReply=R::Exchange({{"Op","RegionAt"},{"Body",{{"X",560000},{"Y",-100000}}}});
+        assert(atReply.value("Accepted",false)&&atReply.value("Found",false)&&atReply["Area"]["Id"]=="SkyIsle");
+        // Reject unknown fields and out-of-bounds LandingLocation in /regions documents.
+        bool badFieldRejected=false;
+        try{(void)PS::RegionDefinitions::ParseDocument({{"Bad",{{"Min",{0,0}},{"Max",{5000,5000}},{"LandingLoction",{1,2,3}}}}},"SkyIsles");}catch(const std::exception&){badFieldRejected=true;}
+        assert(badFieldRejected);
+        bool badLandingRejected=false;
+        try{(void)PS::RegionDefinitions::ParseDocument({{"Bad",{{"Min",{0,0}},{"Max",{5000,5000}},{"LandingLocation",{99999,0,0}}}}},"SkyIsles");}catch(const std::exception&){badLandingRejected=true;}
+        assert(badLandingRejected);
+        // Ambiguity detection when two mods share a bare Id.
+        R::RegisterArea({{"Id","SkyIsle"},{"Title","Other Isle"},{"Min",{620000,-140000}},{"Max",{700000,-60000}}},"OtherMod");
+        const auto ambig=R::Exchange({{"Op","FindRegion"},{"Body","SkyIsle"}});
+        assert(!ambig.value("Accepted",true)&&ambig.value("Error",std::string{}).find("ambiguous")!=std::string::npos);
+        assert(R::FindRegion("OtherMod/SkyIsle")->Title=="Other Isle");
 
         std::cout<<"PASS: map registry validates areas and markers, keys them per mod, enforces limits and finds travel areas by world.\n";
         return 0;
