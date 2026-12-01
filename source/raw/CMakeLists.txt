@@ -171,14 +171,22 @@ target_link_libraries(multiplayer-policy-plugin-test PRIVATE nlohmann_json::nloh
 target_compile_options(multiplayer-policy-plugin-test PRIVATE /utf-8 /Zc:preprocessor)
 add_dependencies(multiplayer-policy-plugin-test RuneSchemaMultiplayerPlugin)
 
-add_library(RuneSchemaRegionBridgePlugin SHARED plugins/RegionBridgePlugin.cpp)
-set_target_properties(RuneSchemaRegionBridgePlugin PROPERTIES OUTPUT_NAME "RuneSchema.RegionBridge"
-    MSVC_RUNTIME_LIBRARY MultiThreaded)
-target_include_directories(RuneSchemaRegionBridgePlugin PRIVATE include)
-target_link_libraries(RuneSchemaRegionBridgePlugin PRIVATE nlohmann_json::nlohmann_json)
+add_library(RuneSchemaRegionBridgePlugin SHARED
+    plugins/RegionBridgePlugin.cpp
+    plugins/RegionBridgeRuntime.cpp
+    src/SDK/Structs/Custom/FManagedValue.cpp
+    src/SDK/Structs/Custom/FScriptArrayHelper.cpp
+    src/SDK/Structs/Custom/FScriptSetHelper.cpp)
+set_target_properties(RuneSchemaRegionBridgePlugin PROPERTIES OUTPUT_NAME "RuneSchema.RegionBridge")
+target_include_directories(RuneSchemaRegionBridgePlugin PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
+target_link_libraries(RuneSchemaRegionBridgePlugin PRIVATE UE4SS RuneSchemaJsonCore nlohmann_json::nlohmann_json)
 target_compile_definitions(RuneSchemaRegionBridgePlugin PRIVATE
     RS_REGION_BRIDGE_VERSION="${PROJECT_VERSION}" NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(RuneSchemaRegionBridgePlugin PRIVATE /utf-8 /Zc:preprocessor)
+if(MSVC)
+    target_link_options(RuneSchemaRegionBridgePlugin PRIVATE "/PDBALTPATH:RuneSchema.RegionBridge.pdb")
+endif()
+add_dependencies(${TARGET} RuneSchemaRegionBridgePlugin)
 
 # Compile-time isolation for private template acceptance. Empty in ordinary builds.
 set(RUNESCHEMA_PRIVATE_TEMPLATE_TEST_DOCUMENTS "" CACHE PATH "PRIVATE test Documents root; never distribute this build")

@@ -1,3 +1,4 @@
+#include "RegionBridgeRuntime.h"
 #include "Runtime/RuneSchemaPluginApi.h"
 #include <nlohmann/json.hpp>
 #include <array>
@@ -52,6 +53,7 @@ constexpr uint32_t kExtendedMaxBits = 19 + kExtendedSpellBitDelta;
 
 struct RegionBridgeInstance {
     const RuneSchemaHostApi* Host = nullptr;
+    std::unique_ptr<RuneSchema::RegionBridge::RegionBridgeRuntime> Runtime;
     uint8_t* SpellBitDeltaPatchAddr = nullptr;
     uintptr_t SpellBitDeltaRva = 0;
     bool SpellPatchApplied = false;
@@ -229,14 +231,25 @@ int32_t Reply(const Json& document, char* response, uint32_t capacity, uint32_t*
     return RS_PLUGIN_OK;
 }
 
-int32_t RS_PLUGIN_CALL RegionBridgeService(void* context, const char*, char* response,
+int32_t RS_PLUGIN_CALL RegionBridgeService(void* context, const char* requestJson, char* response,
                                            uint32_t capacity, uint32_t* size) {
     try {
-        const auto* state = static_cast<const RegionBridgeInstance*>(context);
+        auto* state = static_cast<RegionBridgeInstance*>(context);
+        if (requestJson && requestJson[0] != '\0') {
+            const auto req = Json::parse(requestJson);
+            if (req.is_object() && req.value("Op", std::string{}) == "Resync") {
+                if (state && state->Runtime) {
+                    state->Runtime->RequestResync();
+                }
+                return Reply({{"Ok", true}, {"ResyncQueued", state && state->Runtime}}, response, capacity, size);
+            }
+        }
         return Reply({
             {"Ok", true},
             {"BridgeVersion", 2},
             {"EventDriven", true},
+            {"EventDrivenActive", (state && state->Runtime) ? state->Runtime->IsEventDrivenActive() : false},
+            {"SpawnedRegions", (state && state->Runtime) ? state->Runtime->SpawnedRegionCount() : 0},
             {"FarSystems", {"navmesh", "weather", "utility-magic", "followers", "ground-safety", "far-spell-payload"}},
             {"VolumeClass", VolumeClassPath},
             {"EnterFunction", "RS_OnRegionEntered"},
@@ -265,6 +278,8 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
     std::unique_ptr<RegionBridgeInstance> state(new (std::nothrow) RegionBridgeInstance{});
     if (!state) return RS_PLUGIN_FAILED;
     state->Host = host;
+    state->Runtime.reset(new (std::nothrow) RuneSchema::RegionBridge::RegionBridgeRuntime(host));
+    if (!state->Runtime) return RS_PLUGIN_FAILED;
 #if defined(_WIN32)
     ApplyFarSpellBitLimitPatch(*state);
 #endif
@@ -286,9 +301,25 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
     return RS_PLUGIN_OK;
 }
 
+extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrealInit(void* instance) noexcept {
+    if (!instance) return RS_PLUGIN_INVALID_ARGUMENT;
+    auto* state = static_cast<RegionBridgeInstance*>(instance);
+    if (!state->Runtime) return RS_PLUGIN_FAILED;
+    try {
+        state->Runtime->OnUnrealInit();
+        return RS_PLUGIN_OK;
+    } catch (...) {
+        return RS_PLUGIN_FAILED;
+    }
+}
+
 extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(void* instance) noexcept {
     if (!instance) return;
     std::unique_ptr<RegionBridgeInstance> state(static_cast<RegionBridgeInstance*>(instance));
+    if (state->Runtime) {
+        state->Runtime->Shutdown();
+        state->Runtime.reset();
+    }
 #if defined(_WIN32)
     RestoreFarSpellBitLimitPatch(*state);
 #endif
