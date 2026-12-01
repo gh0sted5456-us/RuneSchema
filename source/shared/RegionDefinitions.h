@@ -21,13 +21,13 @@ struct Document {
 };
 
 namespace Detail {
-inline constexpr std::array<std::string_view, 24> AllowedAreaKeys{{
-    "Id", "Title", "Group", "RegionTag", "Description", "World",
-    "Min", "Max", "MinZ", "MaxZ", "Overview", "Polygon",
+inline constexpr std::array<std::string_view, 28> AllowedAreaKeys{{
+    "Id", "Title", "Group", "RegionTag", "WeatherTag", "WeatherType",
+    "Description", "World", "Min", "Max", "MinZ", "MaxZ", "Overview", "Polygon",
     "Image", "MapTexture", "LandingLocation", "TeleportTargetName",
     "QuestRegion", "JournalMapRegion", "JournalRegionId",
-    "RegionId", "PowerLevel", "SpawnNativeRegion",
-    "BannerOnEveryEntry", "BannerCooldownSeconds"
+    "RegionId", "PowerLevel", "SpawnNativeRegion", "ShowBanner",
+    "BannerOnEveryEntry", "BannerCooldownSeconds", "EnableFarSystems"
 }};
 inline constexpr std::array<std::string_view, 5> AllowedMarkerKeys{{
     "Id", "Label", "Kind", "World", "Location"

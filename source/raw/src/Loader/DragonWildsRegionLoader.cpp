@@ -4,17 +4,23 @@
 #include "Runtime/MapRegistry.h"
 #include "Runtime/NetworkContext.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
+#include "SDK/Classes/KismetSystemLibrary.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
+#include "SDK/Structs/Custom/FManagedValue.h"
+#include "SDK/Structs/Custom/FScriptArrayHelper.h"
 #include "SDK/Structs/Custom/FScriptSetHelper.h"
 #include "Unreal/AActor.hpp"
 #include "Unreal/CoreUObject/UObject/Class.hpp"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
+#include "Unreal/Property/FEnumProperty.hpp"
 #include "Unreal/UObjectGlobals.hpp"
 #include "Unreal/World.hpp"
 #include "Utility/JsonHelpers.h"
 #include "Utility/Logging.h"
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -28,10 +34,149 @@ namespace DragonWilds {
         constexpr const TCHAR* WorldMapSubsystemClassPath = TEXT("/Script/Dominion.WorldMapSubsystem");
         constexpr const TCHAR* RevealedMapFogComponentClassPath = TEXT("/Script/Dominion.RevealedMapFogComponent");
         constexpr const TCHAR* DominionPlayerCharacterClassPath = TEXT("/Script/Dominion.DominionPlayerCharacter");
+        constexpr const TCHAR* RegionBridgeVolumeClassPath = TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume.BP_RegionBridgeVolume_C");
+        constexpr const TCHAR* RecastNavMeshClassPath = TEXT("/Script/NavigationSystem.RecastNavMesh");
+        constexpr const TCHAR* NavigationSystemV1ClassPath = TEXT("/Script/NavigationSystem.NavigationSystemV1");
+        constexpr const TCHAR* NavMeshBoundsVolumeClassPath = TEXT("/Script/NavigationSystem.NavMeshBoundsVolume");
+        constexpr const TCHAR* RegionWeatherActorClassPath = TEXT("/Script/Dominion.RegionSpecificGlobalWeatherActor");
+        constexpr const TCHAR* BuildStructureVisualizerClassPath = TEXT("/Script/Dominion.SpellPlacementVisualizer_BuildStructure");
+        constexpr const TCHAR* BuildingSubsystemClassPath = TEXT("/Script/Dominion.BuildingSubsystem");
+        constexpr const TCHAR* CellBuildingManagerClassPath = TEXT("/Script/Dominion.CellBuildingManager");
         constexpr uint8_t SplineSpaceLocal = 0;  // ESplineCoordinateSpace::Local
         constexpr uint8_t SplineSpaceWorld = 1;  // ESplineCoordinateSpace::World
         constexpr uint8_t SplinePointLinear = 0; // ESplinePointType::Linear
+        constexpr uint8_t MoveWalking = 1;            // EMovementMode::MOVE_Walking
+        constexpr uint8_t MoveFalling = 3;            // EMovementMode::MOVE_Falling
+        constexpr uint8_t MoveFlying = 5;             // EMovementMode::MOVE_Flying
+        constexpr uint8_t MobilityMovable = 2;        // EComponentMobility::Movable
+        constexpr uint8_t CollisionQueryOnly = 1;     // ECollisionEnabled::QueryOnly
+        constexpr uint8_t CollisionResponseOverlap = 1; // ECollisionResponse::ECR_Overlap
         constexpr auto RegionSyncInterval = std::chrono::milliseconds(500);
+        constexpr auto FarNavSyncInterval = std::chrono::milliseconds(2000);
+        constexpr auto GroundSafetyStepInterval = std::chrono::milliseconds(150);
+        constexpr auto GroundSafetyDuration = std::chrono::seconds(30);
+        constexpr auto DeferredInitialBannerDelay = std::chrono::milliseconds(3000);
+        constexpr double FarNavHysteresisCm = 4500.0; // 45 m
+        constexpr float MainlandNavGenRadiusCm = 20000.0f;
+        constexpr float MainlandNavRemRadiusCm = 30000.0f;
+        constexpr float FarNavGenRadiusCm = 9500.0f;
+        constexpr float FarNavRemRadiusCm = 12500.0f;
+
+        bool IsFarLocation(const FVector& loc) {
+            return loc.X() < -450000.0 || loc.X() > 350000.0
+                || loc.Y() < -250000.0 || loc.Y() > 280000.0;
+        }
+
+        std::string ToLowerAscii(std::string s) {
+            for (auto& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        }
+
+        bool SetBoolPropIfPresent(UObject* obj, const TCHAR* propName, bool value) {
+            if (!obj || !propName) return false;
+            auto* prop = CastField<FBoolProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), propName));
+            if (!prop) return false;
+            prop->SetPropertyValueInContainer(obj, value);
+            return true;
+        }
+
+        bool AppendUniqueTagToTagArray(void* containerPtr, FArrayProperty* arrProp, const std::string& tagName) {
+            if (!containerPtr || !arrProp || tagName.empty()) return false;
+            auto* innerStructProp = CastField<FStructProperty>(arrProp->GetInner());
+            if (!innerStructProp || !innerStructProp->GetStruct()) return false;
+            auto* nameProp = CastField<FNameProperty>(
+                PropertyHelper::GetPropertyByName(innerStructProp->GetStruct().Get(), TEXT("TagName")));
+            if (!nameProp) return false;
+
+            const auto needle = ToLowerAscii(tagName);
+            void* rawArray = arrProp->ContainerPtrToValuePtr<void>(containerPtr);
+            if (!rawArray) return false;
+            UECustom::FScriptArrayHelper helper(rawArray, arrProp);
+
+            bool found = false;
+            helper.ForEachElement([&](void* elem) {
+                if (found || !elem) return;
+                const auto existing = ToLowerAscii(RC::to_string(
+                    nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(elem)).ToString()));
+                if (existing == needle) {
+                    found = true;
+                }
+            });
+            if (found) return false;
+
+            UECustom::FManagedValue managed;
+            helper.InitializeValue(managed);
+            const FName newName(RC::to_generic_string(tagName), FNAME_Add);
+            nameProp->SetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(managed.GetData()), newName);
+            helper.Add(managed);
+            return true;
+        }
+
+        bool GameplayTagContainerHasTag(UObject* owner, FStructProperty* containerProp, const std::string& tagName) {
+            if (!owner || !containerProp || !containerProp->GetStruct() || tagName.empty()) return false;
+            void* containerPtr = containerProp->ContainerPtrToValuePtr<void>(owner);
+            if (!containerPtr) return false;
+            auto* structType = containerProp->GetStruct().Get();
+            const auto needle = ToLowerAscii(tagName);
+            for (const TCHAR* fieldName : {TEXT("GameplayTags"), TEXT("ParentTags")}) {
+                auto* arrProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(structType, fieldName));
+                if (!arrProp) continue;
+                auto* innerStructProp = CastField<FStructProperty>(arrProp->GetInner());
+                if (!innerStructProp || !innerStructProp->GetStruct()) continue;
+                auto* nameProp = CastField<FNameProperty>(
+                    PropertyHelper::GetPropertyByName(innerStructProp->GetStruct().Get(), TEXT("TagName")));
+                if (!nameProp) continue;
+                UECustom::FScriptArrayHelper helper(arrProp->ContainerPtrToValuePtr<void>(containerPtr), arrProp);
+                bool found = false;
+                helper.ForEachElement([&](void* elem) {
+                    if (found || !elem) return;
+                    const auto existing = ToLowerAscii(RC::to_string(
+                        nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(elem)).ToString()));
+                    if (existing == needle) found = true;
+                });
+                if (found) return true;
+            }
+            return false;
+        }
+
+        bool AppendTagToGameplayTagContainer(UObject* owner, FStructProperty* containerProp, const std::string& tagName) {
+            if (!owner || !containerProp || !containerProp->GetStruct() || tagName.empty()) return false;
+            void* containerPtr = containerProp->ContainerPtrToValuePtr<void>(owner);
+            if (!containerPtr) return false;
+            auto* structType = containerProp->GetStruct().Get();
+            auto* tagsArr = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(structType, TEXT("GameplayTags")));
+            auto* parentsArr = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(structType, TEXT("ParentTags")));
+            if (!tagsArr) return false;
+
+            const bool added = AppendUniqueTagToTagArray(containerPtr, tagsArr, tagName);
+            if (parentsArr) {
+                size_t dot = tagName.rfind('.');
+                while (dot != std::string::npos && dot > 0) {
+                    AppendUniqueTagToTagArray(containerPtr, parentsArr, tagName.substr(0, dot));
+                    dot = tagName.rfind('.', dot - 1);
+                }
+            }
+            return added;
+        }
+
+        // Vanilla BP_MapRegion splines use negative 2D signed-area winding;
+        // Utility Magic placement validation checks against this winding.
+        void EnsureNegativeSignedArea2D(std::vector<FVector>& worldVerts, std::vector<FVector>& localVerts) {
+            const size_t n = worldVerts.size();
+            if (n < 3) return;
+            double area2 = 0.0;
+            for (size_t i = 0; i < n; ++i) {
+                const auto& a = worldVerts[i];
+                const auto& b = worldVerts[(i + 1) % n];
+                area2 += a.X() * b.Y() - b.X() * a.Y();
+            }
+            if (area2 > 0.0) {
+                std::reverse(worldVerts.begin(), worldVerts.end());
+                if (localVerts.size() == n) {
+                    std::reverse(localVerts.begin(), localVerts.end());
+                }
+            }
+        }
 
         bool IsLiveObject(UObject* object) {
             return object && !object->HasAnyFlags(static_cast<EObjectFlags>(
@@ -325,9 +470,9 @@ namespace DragonWilds {
             }
         }
 
-        std::optional<FVector> FindLocalPlayerLocation(UWorld* world) {
+        AActor* FindLocalPlayerActor(UWorld* world) {
             auto* playerClass = ActorHelper::ResolveClass(DominionPlayerCharacterClassPath);
-            if (!playerClass) return std::nullopt;
+            if (!playerClass) return nullptr;
             TArray<UObject*> players;
             UECustom::UObjectGlobals::GetObjectsOfClass(playerClass, players, true);
             for (auto* player : players) {
@@ -336,12 +481,21 @@ namespace DragonWilds {
                     ActorHelper::FunctionCall localCall(player, TEXT("/Script/Engine.Pawn:IsLocallyControlled"));
                     localCall.Invoke();
                     if (!localCall.Result<bool>()) continue;
-                    const auto loc = ActorHelper::GetActorLocation(static_cast<AActor*>(player));
-                    if (std::isfinite(loc.X()) && std::isfinite(loc.Y()) && std::isfinite(loc.Z())) {
-                        return loc;
-                    }
+                    return static_cast<AActor*>(player);
                 } catch (...) {}
             }
+            return nullptr;
+        }
+
+        std::optional<FVector> FindLocalPlayerLocation(UWorld* world) {
+            auto* player = FindLocalPlayerActor(world);
+            if (!player) return std::nullopt;
+            try {
+                const auto loc = ActorHelper::GetActorLocation(player);
+                if (std::isfinite(loc.X()) && std::isfinite(loc.Y()) && std::isfinite(loc.Z())) {
+                    return loc;
+                }
+            } catch (...) {}
             return std::nullopt;
         }
 
@@ -406,9 +560,14 @@ namespace DragonWilds {
     }
 
     DragonWildsRegionLoader::~DragonWildsRegionLoader() {
-        if (m_worldSyncTickId != Hook::ERROR_ID) {
-            Hook::UnregisterCallback(m_worldSyncTickId);
-            m_worldSyncTickId = Hook::ERROR_ID;
+        StopFallbackTick();
+        if (m_processEventId != Hook::ERROR_ID) {
+            Hook::UnregisterCallback(m_processEventId);
+            m_processEventId = Hook::ERROR_ID;
+        }
+        if (m_worldTeardownId != Hook::ERROR_ID) {
+            Hook::UnregisterCallback(m_worldTeardownId);
+            m_worldTeardownId = Hook::ERROR_ID;
         }
     }
 
@@ -417,38 +576,253 @@ namespace DragonWilds {
     }
 
     bool DragonWildsRegionLoader::OnInitialize() {
-        StartWorldSyncTick();
-        PS::Log<LogLevel::Verbose>(STR("[regions] Region Loader initialized.\n"));
+        InstallLifecycleHooks();
+        PS::Log<LogLevel::Verbose>(STR("[regions] Region Loader initialized (event-driven).\n"));
         return true;
     }
 
-    void DragonWildsRegionLoader::StartWorldSyncTick() {
-        if (m_worldSyncTickId != Hook::ERROR_ID) return;
+    void DragonWildsRegionLoader::ResetWorldState() {
+        StopFallbackTick();
+        m_spawnedRegions.clear();
+        m_farPlayerNavs.clear();
+        m_syncedWorld = {};
+        m_syncedSubsystem = {};
+        m_navDonorVolume = {};
+        m_syncedRevision = 0;
+        m_eventDrivenActive = false;
+        m_oneShotResyncPending = false;
+        m_farNavWorldReady = false;
+        m_farBuildCellEnsured = false;
+        m_farBuildingCheatActive = false;
+        m_loggedResolveFailureOnce = false;
+        m_deferredBannerRegionKey.clear();
+        m_groundSafetyActive = false;
+        m_groundSafetyHolding = false;
+        m_groundSafetyHasPrev = false;
+        m_groundSafetyStableTicks = 0;
+    }
+
+    bool DragonWildsRegionLoader::NeedsMaintenanceTick() const {
+        return m_oneShotResyncPending
+            || (!m_eventDrivenActive && !m_spawnedRegions.empty())
+            || !m_deferredBannerRegionKey.empty()
+            || m_groundSafetyActive
+            || !m_farPlayerNavs.empty();
+    }
+
+    void DragonWildsRegionLoader::StopFallbackTick() {
+        if (m_inFallbackTick) {
+            m_stopFallbackTickRequested = true;
+            return;
+        }
+        m_stopFallbackTickRequested = false;
+        if (m_fallbackTickId != Hook::ERROR_ID) {
+            Hook::UnregisterCallback(m_fallbackTickId);
+            m_fallbackTickId = Hook::ERROR_ID;
+        }
+    }
+
+    void DragonWildsRegionLoader::EnsureFallbackTick() {
+        m_stopFallbackTickRequested = false;
+        if (m_fallbackTickId != Hook::ERROR_ID) return;
         Hook::FCallbackOptions options{};
         options.OwnerModName = TEXT("RuneSchema");
         options.HookName = TEXT("RegionLoaderWorldSync");
         m_nextSyncAt = std::chrono::steady_clock::now();
-        m_worldSyncTickId = Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+        m_fallbackTickId = Hook::RegisterEngineTickPostCallback(
+            [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+                struct TickScope {
+                    bool& Active;
+                    explicit TickScope(bool& flag) : Active(flag) { Active = true; }
+                    ~TickScope() { Active = false; }
+                } scope(m_inFallbackTick);
+
                 const auto now = std::chrono::steady_clock::now();
-                if (now < m_nextSyncAt) return;
-                m_nextSyncAt = now + RegionSyncInterval;
-                try {
-                    SyncNativeRegions();
-                } catch (const std::exception& error) {
-                    PS::Log<LogLevel::Warning>(STR("[regions] Native MapRegion sync error: {}\n"),
-                        RC::to_generic_string(error.what()));
+                auto* world = static_cast<UWorld*>(m_syncedWorld.Get());
+
+                // 1. One-shot world sync (on ClientRestart / hot-reload) or polling fallback when bridge pak is absent.
+                if (m_oneShotResyncPending || (!m_eventDrivenActive && now >= m_nextSyncAt)) {
+                    m_nextSyncAt = now + RegionSyncInterval;
+                    m_oneShotResyncPending = false;
+                    try {
+                        SyncNativeRegions();
+                    } catch (const std::exception& error) {
+                        PS::Log<LogLevel::Warning>(STR("[regions] Native MapRegion sync error: {}\n"),
+                            RC::to_generic_string(error.what()));
+                    }
+                    world = static_cast<UWorld*>(m_syncedWorld.Get());
+                }
+
+                // 2. Deferred initial-spawn banner (waits past opening fade/cinematic so HUD animations never stall).
+                if (IsLiveObject(world) && !m_deferredBannerRegionKey.empty() && now >= m_deferredBannerAt) {
+                    try {
+                        ProcessDeferredBanner(world);
+                    } catch (...) {
+                        m_deferredBannerRegionKey.clear();
+                    }
+                }
+
+                // 3. Bounded sublevel load ground-safety check (prevents save-load floor penetration).
+                if (IsLiveObject(world) && m_groundSafetyActive && now >= m_groundSafetyNextAt) {
+                    try {
+                        TickGroundSafety(world);
+                    } catch (...) {
+                        m_groundSafetyActive = false;
+                    }
+                }
+
+                // 4. Far-region NavMesh hysteresis (active ONLY while at least one player is in a far region).
+                if (IsLiveObject(world) && !m_farPlayerNavs.empty() && now >= m_nextFarNavTickAt) {
+                    m_nextFarNavTickAt = now + FarNavSyncInterval;
+                    try {
+                        SyncFarNavForWorld(world);
+                    } catch (...) {}
+                }
+
+                if (m_stopFallbackTickRequested || !NeedsMaintenanceTick()) {
+                    m_stopFallbackTickRequested = false;
+                    m_fallbackTickId = Hook::ERROR_ID;
+                    iteration.RemoveSelf();
                 }
             },
             options);
-        if (m_worldSyncTickId == Hook::ERROR_ID) {
-            PS::Log<LogLevel::Warning>(STR("[regions] Failed to register RegionLoaderWorldSync tick callback.\n"));
+    }
+
+    void DragonWildsRegionLoader::InstallLifecycleHooks() {
+        Hook::FCallbackOptions teardownOpts{};
+        teardownOpts.OwnerModName = TEXT("RuneSchema");
+        teardownOpts.HookName = TEXT("RegionLoaderWorldTeardown");
+        if (m_worldTeardownId == Hook::ERROR_ID) {
+            m_worldTeardownId = Hook::RegisterInitGameStatePreCallback(
+                [this](Hook::TCallbackIterationData<void>&, AGameModeBase*) {
+                    ResetWorldState();
+                },
+                teardownOpts);
+        }
+
+        Hook::FCallbackOptions eventOpts{};
+        eventOpts.OwnerModName = TEXT("RuneSchema");
+        eventOpts.HookName = TEXT("RegionLoaderEvents");
+        if (m_processEventId == Hook::ERROR_ID) {
+            m_processEventId = Hook::RegisterProcessEventPostCallback(
+                [this](Hook::TCallbackIterationData<void>&, UObject* object, UFunction* function, void* params) {
+                    if (!object || !function) return;
+                    const FName fnName = function->GetFName();
+
+                    static const FName clientRestartName(TEXT("ClientRestart"), FNAME_Add);
+                    static const FName regionEnteredName(TEXT("RS_OnRegionEntered"), FNAME_Add);
+                    static const FName regionExitedName(TEXT("RS_OnRegionExited"), FNAME_Add);
+                    static const FName receiveBeginPlayName(TEXT("ReceiveBeginPlay"), FNAME_Add);
+                    static const FName k2TeleportToName(TEXT("K2_TeleportTo"), FNAME_Add);
+                    static const FName k2SetActorLocName(TEXT("K2_SetActorLocation"), FNAME_Add);
+                    static const FName k2SetActorLocRotName(TEXT("K2_SetActorLocationAndRotation"), FNAME_Add);
+
+                    if (fnName == clientRestartName) {
+                        // Local player finished spawning into a world: sync once without continuous polling.
+                        try {
+                            auto* world = object->GetWorld();
+                            if (IsGameplayWorld(world)) {
+                                m_oneShotResyncPending = true;
+                                EnsureFallbackTick();
+                            }
+                        } catch (...) {}
+                        return;
+                    }
+
+                    if (m_spawnedRegions.empty()) return;
+
+                    // Lazily-loaded Utility Magic placement visualizers: enroll custom region tags on first spawn.
+                    if (fnName == receiveBeginPlayName) {
+                        static auto* visClass = ActorHelper::ResolveClass(BuildStructureVisualizerClassPath);
+                        if (visClass && object->IsA(visClass)) {
+                            if (auto* world = static_cast<UWorld*>(m_syncedWorld.Get()); IsLiveObject(world)) {
+                                try {
+                                    EnrollRegionsInUtilityMagic(world, object);
+                                } catch (...) {}
+                            }
+                        }
+                        return;
+                    }
+
+                    // Event-driven teleport / long-jump region sync (AstralGate dialer, Helpy Map Travel,
+                    // lodestones, etc.): ensures immediate entry/exit + ground-safety hold even across 67 km jumps.
+                    if (!m_inFallbackTick && (fnName == k2TeleportToName || fnName == k2SetActorLocName || fnName == k2SetActorLocRotName)) {
+                        static auto* playerClass = ActorHelper::ResolveClass(DominionPlayerCharacterClassPath);
+                        if (!playerClass || !IsLiveObject(object) || !object->IsA(playerClass)) return;
+                        auto* world = static_cast<UWorld*>(m_syncedWorld.Get());
+                        if (!IsLiveObject(world) || !InWorld(object, world)) return;
+                        bool isLocal = false;
+                        try {
+                            ActorHelper::FunctionCall localCall(object, TEXT("/Script/Engine.Pawn:IsLocallyControlled"));
+                            localCall.Invoke();
+                            isLocal = localCall.Result<bool>();
+                        } catch (...) {}
+                        try {
+                            SyncPlayerRegionMembership(world, static_cast<AActor*>(object), isLocal, false);
+                        } catch (...) {}
+                        return;
+                    }
+
+                    if (!m_eventDrivenActive) return;
+                    if (fnName != regionEnteredName && fnName != regionExitedName) return;
+                    if (!params || function->GetParmsSize() != sizeof(UObject*)) return;
+
+                    auto* overlapping = *static_cast<UObject**>(params);
+                    if (!IsLiveObject(overlapping) || !overlapping->IsA<AActor>()) return;
+
+                    bool isLocalPlayer = false;
+                    try {
+                        static auto* playerClass = ActorHelper::ResolveClass(DominionPlayerCharacterClassPath);
+                        if (!playerClass || !overlapping->IsA(playerClass)) return;
+                        ActorHelper::FunctionCall localCall(overlapping, TEXT("/Script/Engine.Pawn:IsLocallyControlled"));
+                        localCall.Invoke();
+                        isLocalPlayer = localCall.Result<bool>();
+                    } catch (...) { return; }
+
+                    auto* world = static_cast<UWorld*>(m_syncedWorld.Get());
+                    if (!IsLiveObject(world)) return;
+
+                    for (auto& entry : m_spawnedRegions) {
+                        if (entry.BridgeVolume.Get() != object) continue;
+                        if (fnName == regionEnteredName) {
+                            try {
+                                const auto loc = ActorHelper::GetActorLocation(static_cast<AActor*>(overlapping));
+                                if (entry.Polygon.size() >= 3 && !PointInPolygon2D(loc.X(), loc.Y(), entry.Polygon)) {
+                                    return;
+                                }
+                                if (entry.IsFar && entry.EnableFarSystems) {
+                                    SyncFarNavForWorld(world);
+                                }
+                                if (isLocalPlayer) {
+                                    HandleRegionEntered(world, entry, loc, false);
+                                    if (entry.IsFar && entry.EnableFarSystems) {
+                                        ArmGroundSafety(loc, world);
+                                    }
+                                }
+                            } catch (...) {}
+                        } else {
+                            if (isLocalPlayer) {
+                                HandleRegionExited(world, entry);
+                            }
+                            if (entry.IsFar && entry.EnableFarSystems) {
+                                try { SyncFarNavForWorld(world); } catch (...) {}
+                            }
+                        }
+                        break;
+                    }
+                },
+                eventOpts);
         }
     }
 
     void DragonWildsRegionLoader::DestroySpawnedRegions(UWorld* expectedWorld) {
         auto* subsystem = m_syncedSubsystem.Get();
         for (const auto& entry : m_spawnedRegions) {
+            if (auto* vol = entry.BridgeVolume.Get(); IsLiveObject(vol) && vol->IsA<AActor>()) {
+                if (!expectedWorld || InWorld(vol, expectedWorld)) {
+                    try { ActorHelper::DestroyActor(static_cast<AActor*>(vol)); } catch (...) {}
+                }
+            }
             auto* obj = entry.Actor.Get();
             if (!IsLiveObject(obj) || !obj->IsA<AActor>()) continue;
             if (expectedWorld && !InWorld(obj, expectedWorld)) continue;
@@ -524,21 +898,11 @@ namespace DragonWilds {
             auto* audioSub = FindWorldMapSubsystemForWorld(world, audioCls);
             if (!IsLiveObject(audioSub)) return;
             try {
-                if (auto* cachedProp = CastField<FObjectPropertyBase>(
-                        PropertyHelper::GetPropertyByName(audioSub->GetClassPrivate(), TEXT("CachedMapRegion")))) {
-                    cachedProp->SetObjectPropertyValue(cachedProp->ContainerPtrToValuePtr<void>(audioSub), regionActor);
-                }
-                if (auto* tagProp = CastField<FStructProperty>(
-                        PropertyHelper::GetPropertyByName(audioSub->GetClassPrivate(), TEXT("CurrentMapRegionTag")));
-                    tagProp && tagProp->GetStruct()) {
-                    if (auto* nameProp = CastField<FNameProperty>(
-                            PropertyHelper::GetPropertyByName(tagProp->GetStruct().Get(), TEXT("TagName")))) {
-                        if (void* tagPtr = tagProp->ContainerPtrToValuePtr<void>(audioSub)) {
-                            nameProp->SetPropertyValue(
-                                nameProp->ContainerPtrToValuePtr<void>(tagPtr),
-                                FName(RC::to_generic_string(regionTag), FNAME_Add));
-                        }
-                    }
+                ActorHelper::SetObjectRef(audioSub, TEXT("CachedMapRegion"), regionActor);
+            } catch (...) {}
+            try {
+                if (auto* tagProp = PropertyHelper::GetPropertyByName(audioSub->GetClassPrivate(), TEXT("CurrentMapRegionTag"))) {
+                    PropertyHelper::CopyJsonValueToContainer(audioSub, tagProp, nlohmann::json{{"TagName", regionTag}});
                 }
             } catch (...) {}
         }
@@ -626,12 +990,74 @@ namespace DragonWilds {
         }
     }
 
-    void DragonWildsRegionLoader::MaintainBannerReEntry(UWorld* world) {
-        if (!world || m_spawnedRegions.empty()) return;
+    void DragonWildsRegionLoader::DispatchRegionBanner(UWorld* world, SpawnedRegion& entry) {
+        if (!world || !entry.ShowBanner) return;
+        auto* regionActor = entry.Actor.Get();
+        if (!IsLiveObject(regionActor)) return;
+
+        auto* fogClass = ResolveClassByPathOrName(RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"));
+        auto* lastRevealProp = fogClass ? CastField<FDoubleProperty>(PropertyHelper::GetPropertyByName(fogClass, TEXT("LastRevealTimestamp"))) : nullptr;
+        TArray<UObject*> fogComponents;
+        if (fogClass) {
+            UECustom::UObjectGlobals::GetObjectsOfClass(fogClass, fogComponents, true);
+        }
+        auto [mapUIAPI, primaryFog] = FindLocalMapUIAndFog(world, fogComponents);
+        if (!primaryFog) return;
+
+        const auto now = std::chrono::steady_clock::now();
+        const bool cooldownReady = !entry.HasShownBanner
+            || (entry.BannerOnEveryEntry
+                && std::chrono::duration<double>(now - entry.ExitedAt).count() >= entry.BannerCooldownSeconds);
+        if (!cooldownReady) return;
+
+        const bool isReReveal = entry.HasShownBanner;
+        if (lastRevealProp) {
+            if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(primaryFog)) {
+                *tsPtr = 0.0;
+            }
+        }
+        if (InvokeRegionRevealed(primaryFog, regionActor, isReReveal)) {
+            entry.HasShownBanner = true;
+            PS::RoutineLog("regions",
+                STR("Banner displayed for '{}' ('{}') ({}).\n"),
+                RC::to_generic_string(entry.Key),
+                RC::to_generic_string(entry.Title),
+                isReReveal ? STR("re-entry") : STR("discover"));
+        }
+    }
+
+    void DragonWildsRegionLoader::ProcessDeferredBanner(UWorld* world) {
+        if (!world || m_deferredBannerRegionKey.empty()) {
+            m_deferredBannerRegionKey.clear();
+            return;
+        }
+        const auto targetKey = std::move(m_deferredBannerRegionKey);
+        m_deferredBannerRegionKey.clear();
+        const auto playerLoc = FindLocalPlayerLocation(world);
+        if (!playerLoc) return;
+        for (auto& entry : m_spawnedRegions) {
+            if (entry.Key != targetKey || !entry.PlayerWasInsideBounds) continue;
+            const bool inBox = playerLoc->X() >= entry.MinX && playerLoc->X() <= entry.MaxX
+                && playerLoc->Y() >= entry.MinY && playerLoc->Y() <= entry.MaxY
+                && playerLoc->Z() >= entry.MinZ && playerLoc->Z() <= entry.MaxZ;
+            const bool inBounds = inBox && (entry.Polygon.size() < 3
+                || PointInPolygon2D(playerLoc->X(), playerLoc->Y(), entry.Polygon));
+            if (inBounds) {
+                DispatchRegionBanner(world, entry);
+            }
+            break;
+        }
+    }
+
+    void DragonWildsRegionLoader::HandleRegionEntered(UWorld* world, SpawnedRegion& entry, const FVector& playerLoc, bool deferBanner) {
+        if (!world || entry.PlayerWasInsideBounds) return;
+        entry.PlayerWasInsideBounds = true;
+
+        auto* regionActor = entry.Actor.Get();
+        if (!IsLiveObject(regionActor)) return;
 
         auto* fogClass = ResolveClassByPathOrName(RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"));
         auto* currentRegionProp = fogClass ? CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(fogClass, TEXT("CurrentMapRegion"))) : nullptr;
-        auto* bitmapProp = fogClass ? CastField<FUInt32Property>(PropertyHelper::GetPropertyByName(fogClass, TEXT("RevealedMapRegionsBitmap"))) : nullptr;
         auto* lastRevealProp = fogClass ? CastField<FDoubleProperty>(PropertyHelper::GetPropertyByName(fogClass, TEXT("LastRevealTimestamp"))) : nullptr;
 
         TArray<UObject*> fogComponents;
@@ -642,52 +1068,37 @@ namespace DragonWilds {
         auto [mapUIAPI, primaryFog] = FindLocalMapUIAndFog(world, fogComponents);
         const auto now = std::chrono::steady_clock::now();
 
-        // Geometric entry/exit tracking against the local player pawn.
-        // Vanilla WorldMapSubsystem's baked mainland lookup texture stops at mainland bounds,
-        // so for custom regions outside mainland (or RegionID >= 32) we dispatch the native
-        // RevealedMapFogComponent + MapUIAPI region-change and banner RPCs directly.
-        if (const auto playerLoc = FindLocalPlayerLocation(world)) {
-            for (auto& entry : m_spawnedRegions) {
-                const bool inBox = playerLoc->X() >= entry.MinX && playerLoc->X() <= entry.MaxX
-                    && playerLoc->Y() >= entry.MinY && playerLoc->Y() <= entry.MaxY
-                    && playerLoc->Z() >= entry.MinZ && playerLoc->Z() <= entry.MaxZ;
-                const bool inBounds = inBox && (entry.Polygon.size() < 3
-                    || PointInPolygon2D(playerLoc->X(), playerLoc->Y(), entry.Polygon));
-                if (inBounds == entry.PlayerWasInsideBounds) continue;
-                entry.PlayerWasInsideBounds = inBounds;
+        UObject* curReg = (primaryFog && currentRegionProp)
+            ? currentRegionProp->GetObjectPropertyValue(currentRegionProp->ContainerPtrToValuePtr<void>(primaryFog))
+            : nullptr;
+        const bool nativeAlreadyMatched = (curReg && curReg == regionActor);
 
-                auto* regionActor = entry.Actor.Get();
-                if (!IsLiveObject(regionActor)) continue;
+        bool changedOk = nativeAlreadyMatched;
+        bool uiNotifiedOk = false;
+        bool bannerTriggered = false;
+        bool bannerDeferred = false;
+        const bool isReReveal = entry.HasShownBanner;
 
-                if (!inBounds) {
-                    entry.ExitedAt = now;
-                    entry.RearmPending = entry.BannerOnEveryEntry;
-                    PS::RoutineLog("regions", STR("Exited '{}' at ({:.1f},{:.1f},{:.1f}).\n"),
-                        RC::to_generic_string(entry.Key), playerLoc->X(), playerLoc->Y(), playerLoc->Z());
-                    continue;
-                }
+        if (!nativeAlreadyMatched && primaryFog) {
+            changedOk = InvokeObjectParamFunction(primaryFog, TEXT("Client_OnRegionChanged"), TEXT("NewRegion"), regionActor);
+            if (mapUIAPI) {
+                uiNotifiedOk = InvokeObjectParamFunction(mapUIAPI, TEXT("NotifyRegionChange"), TEXT("MapRegion"), regionActor);
+            }
+            SyncAudioRegionState(world, regionActor, entry.RegionTag);
 
-                UObject* curReg = (primaryFog && currentRegionProp)
-                    ? currentRegionProp->GetObjectPropertyValue(currentRegionProp->ContainerPtrToValuePtr<void>(primaryFog))
-                    : nullptr;
-                const bool nativeAlreadyMatched = (curReg && curReg == regionActor);
-
-                bool changedOk = nativeAlreadyMatched;
-                bool uiNotifiedOk = false;
-                bool bannerTriggered = false;
-                bool isReReveal = entry.HasShownBanner;
-
-                if (!nativeAlreadyMatched && primaryFog) {
-                    changedOk = InvokeObjectParamFunction(primaryFog, TEXT("Client_OnRegionChanged"), TEXT("NewRegion"), regionActor);
-                    if (mapUIAPI) {
-                        uiNotifiedOk = InvokeObjectParamFunction(mapUIAPI, TEXT("NotifyRegionChange"), TEXT("MapRegion"), regionActor);
-                    }
-                    SyncAudioRegionState(world, regionActor, entry.RegionTag);
-
-                    const bool cooldownReady = !entry.HasShownBanner
-                        || (entry.BannerOnEveryEntry
-                            && std::chrono::duration<double>(now - entry.ExitedAt).count() >= entry.BannerCooldownSeconds);
-                    if (cooldownReady) {
+            if (entry.ShowBanner) {
+                const bool cooldownReady = !entry.HasShownBanner
+                    || (entry.BannerOnEveryEntry
+                        && std::chrono::duration<double>(now - entry.ExitedAt).count() >= entry.BannerCooldownSeconds);
+                if (cooldownReady) {
+                    if (deferBanner) {
+                        // Delay initial-spawn banner past the opening fade/cinematic so
+                        // WBP_PrimaryNotificationQueue's fade-out animation does not stall.
+                        m_deferredBannerRegionKey = entry.Key;
+                        m_deferredBannerAt = now + DeferredInitialBannerDelay;
+                        bannerDeferred = true;
+                        EnsureFallbackTick();
+                    } else {
                         if (lastRevealProp) {
                             if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(primaryFog)) {
                                 *tsPtr = 0.0;
@@ -699,32 +1110,136 @@ namespace DragonWilds {
                         }
                     }
                 }
-
-                UObject* postReg = (primaryFog && currentRegionProp)
-                    ? currentRegionProp->GetObjectPropertyValue(currentRegionProp->ContainerPtrToValuePtr<void>(primaryFog))
-                    : nullptr;
-                const auto audioTag = ReadAudioRegionTag(world);
-
-                PS::ConsolidatedLog<RC::LogLevel::Normal>(
-                    STR("[RuneSchema] [regions] Entered '{}' ('{}') at ({:.0f},{:.0f},{:.0f}) | changed={} ui={} banner={}({}) currentRegion='{}' audioTag='{}'\n"),
-                    RC::to_generic_string(entry.Key),
-                    RC::to_generic_string(entry.Title),
-                    playerLoc->X(), playerLoc->Y(), playerLoc->Z(),
-                    changedOk ? STR("ok") : STR("skip"),
-                    uiNotifiedOk ? STR("ok") : STR("skip"),
-                    bannerTriggered ? STR("ok") : STR("skip"),
-                    isReReveal ? STR("re-entry") : STR("discover"),
-                    IsLiveObject(postReg) ? postReg->GetName() : STR("<null>"),
-                    RC::to_generic_string(audioTag.empty() ? "<none>" : audioTag));
             }
         }
 
+        UObject* postReg = (primaryFog && currentRegionProp)
+            ? currentRegionProp->GetObjectPropertyValue(currentRegionProp->ContainerPtrToValuePtr<void>(primaryFog))
+            : nullptr;
+        const auto audioTag = ReadAudioRegionTag(world);
+
+        PS::RoutineLog("regions",
+            STR("Entered '{}' ('{}') at ({:.0f},{:.0f},{:.0f}) | mode={} changed={} ui={} banner={}({}) currentRegion='{}' audioTag='{}'.\n"),
+            RC::to_generic_string(entry.Key),
+            RC::to_generic_string(entry.Title),
+            playerLoc.X(), playerLoc.Y(), playerLoc.Z(),
+            m_eventDrivenActive ? STR("event") : STR("fallback"),
+            changedOk ? STR("ok") : STR("skip"),
+            uiNotifiedOk ? STR("ok") : STR("skip"),
+            bannerDeferred ? STR("deferred") : (bannerTriggered ? STR("ok") : STR("skip")),
+            isReReveal ? STR("re-entry") : STR("discover"),
+            IsLiveObject(postReg) ? postReg->GetName() : STR("<null>"),
+            RC::to_generic_string(audioTag.empty() ? "<none>" : audioTag));
+    }
+
+    void DragonWildsRegionLoader::HandleRegionExited(UWorld* world, SpawnedRegion& entry) {
+        if (!entry.PlayerWasInsideBounds) return;
+        entry.PlayerWasInsideBounds = false;
+        entry.PlayerWasInside = false;
+        entry.ExitedAt = std::chrono::steady_clock::now();
+        entry.RearmPending = entry.BannerOnEveryEntry;
+
+        if (world && entry.BannerOnEveryEntry && entry.RegionId < 32) {
+            if (auto* fogClass = ResolveClassByPathOrName(RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"))) {
+                auto* bitmapProp = CastField<FUInt32Property>(PropertyHelper::GetPropertyByName(fogClass, TEXT("RevealedMapRegionsBitmap")));
+                auto* lastRevealProp = CastField<FDoubleProperty>(PropertyHelper::GetPropertyByName(fogClass, TEXT("LastRevealTimestamp")));
+                TArray<UObject*> fogComponents;
+                UECustom::UObjectGlobals::GetObjectsOfClass(fogClass, fogComponents, true);
+                const uint32_t bit = 1u << entry.RegionId;
+                for (auto* fog : fogComponents) {
+                    if (!IsLiveObject(fog) || !InWorld(fog, world)) continue;
+                    if (bitmapProp) {
+                        if (auto* bitmapPtr = bitmapProp->ContainerPtrToValuePtr<uint32_t>(fog)) {
+                            *bitmapPtr &= ~bit;
+                        }
+                    }
+                    if (lastRevealProp) {
+                        if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(fog)) {
+                            *tsPtr = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+
+        PS::RoutineLog("regions", STR("Exited '{}' (mode={}).\n"),
+            RC::to_generic_string(entry.Key),
+            m_eventDrivenActive ? STR("event") : STR("fallback"));
+    }
+
+    void DragonWildsRegionLoader::SyncPlayerRegionMembership(UWorld* world, AActor* playerActor, bool isLocalPlayer, bool deferBanner) {
+        if (!world || !IsLiveObject(playerActor) || m_spawnedRegions.empty()) return;
+        FVector loc{};
+        try {
+            loc = ActorHelper::GetActorLocation(playerActor);
+        } catch (...) { return; }
+        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return;
+
+        bool farChanged = false;
+        bool enteredFar = false;
+        for (auto& entry : m_spawnedRegions) {
+            const bool inBox = loc.X() >= entry.MinX && loc.X() <= entry.MaxX
+                && loc.Y() >= entry.MinY && loc.Y() <= entry.MaxY
+                && loc.Z() >= entry.MinZ && loc.Z() <= entry.MaxZ;
+            const bool inBounds = inBox && (entry.Polygon.size() < 3
+                || PointInPolygon2D(loc.X(), loc.Y(), entry.Polygon));
+
+            if (isLocalPlayer) {
+                if (inBounds && !entry.PlayerWasInsideBounds) {
+                    HandleRegionEntered(world, entry, loc, deferBanner);
+                    if (entry.IsFar && entry.EnableFarSystems) {
+                        farChanged = true;
+                        enteredFar = true;
+                    }
+                } else if (!inBounds && entry.PlayerWasInsideBounds) {
+                    HandleRegionExited(world, entry);
+                    if (entry.IsFar && entry.EnableFarSystems) {
+                        farChanged = true;
+                    }
+                }
+            } else if (inBounds && entry.IsFar && entry.EnableFarSystems) {
+                farChanged = true;
+            }
+        }
+
+        if (farChanged) {
+            SyncFarNavForWorld(world);
+        }
+        if (isLocalPlayer && enteredFar) {
+            ArmGroundSafety(loc, world);
+        }
+    }
+
+    void DragonWildsRegionLoader::CheckInitialOverlaps(UWorld* world) {
+        if (!world || m_spawnedRegions.empty()) return;
+        if (auto* player = FindLocalPlayerActor(world)) {
+            SyncPlayerRegionMembership(world, player, true, true);
+        }
+    }
+
+    void DragonWildsRegionLoader::MaintainBannerReEntry(UWorld* world) {
+        if (!world || m_spawnedRegions.empty()) return;
+
+        // Fallback geometric entry/exit tracking used ONLY when RuneSchema.RegionBridge
+        // cooked volume content is not mounted.
+        if (auto* player = FindLocalPlayerActor(world)) {
+            SyncPlayerRegionMembership(world, player, true, false);
+        }
+
+        auto* fogClass = ResolveClassByPathOrName(RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"));
+        auto* currentRegionProp = fogClass ? CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(fogClass, TEXT("CurrentMapRegion"))) : nullptr;
+        auto* bitmapProp = fogClass ? CastField<FUInt32Property>(PropertyHelper::GetPropertyByName(fogClass, TEXT("RevealedMapRegionsBitmap"))) : nullptr;
+        auto* lastRevealProp = fogClass ? CastField<FDoubleProperty>(PropertyHelper::GetPropertyByName(fogClass, TEXT("LastRevealTimestamp"))) : nullptr;
         if (!fogClass || !currentRegionProp || !bitmapProp) return;
         bool anyReEntry = false;
         for (const auto& entry : m_spawnedRegions) {
             if (entry.BannerOnEveryEntry) { anyReEntry = true; break; }
         }
         if (!anyReEntry) return;
+
+        TArray<UObject*> fogComponents;
+        UECustom::UObjectGlobals::GetObjectsOfClass(fogClass, fogComponents, true);
+        const auto now = std::chrono::steady_clock::now();
 
         for (auto* fog : fogComponents) {
             if (!IsLiveObject(fog) || !InWorld(fog, world)) continue;
@@ -816,7 +1331,7 @@ namespace DragonWilds {
         if (!mapRegionClass || !subsystem) {
             if (!m_loggedResolveFailureOnce) {
                 m_loggedResolveFailureOnce = true;
-                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [regions][diag] Waiting in {} | mapRegionClass={} subsystemClass={} subsystem={}\n"),
+                PS::RoutineLog("regions", STR("[diag] Waiting in {} | mapRegionClass={} subsystemClass={} subsystem={}\n"),
                     world->GetPathName(),
                     mapRegionClass ? mapRegionClass->GetPathName() : STR("<null>"),
                     subsystemClass ? subsystemClass->GetPathName() : STR("<null>"),
@@ -844,8 +1359,14 @@ namespace DragonWilds {
 
         if (sameWorld) {
             DestroySpawnedRegions(world);
+            CleanupFarNavState(world);
         } else {
             m_spawnedRegions.clear();
+            m_farPlayerNavs.clear();
+            m_navDonorVolume = {};
+            m_farNavWorldReady = false;
+            m_farBuildCellEnsured = false;
+            m_farBuildingCheatActive = false;
         }
 
         m_syncedWorld = PS::WeakObject(world);
@@ -892,19 +1413,21 @@ namespace DragonWilds {
                     localVertices.emplace_back(pt.X - centerX, pt.Y - centerY, 0.0);
                 }
             } else {
+                // Default rectangle in negative 2D signed-area winding matching vanilla BP_MapRegion.
                 worldVertices = {
                     FVector(area.Min.X, area.Min.Y, centerZ),
-                    FVector(area.Max.X, area.Min.Y, centerZ),
-                    FVector(area.Max.X, area.Max.Y, centerZ),
                     FVector(area.Min.X, area.Max.Y, centerZ),
+                    FVector(area.Max.X, area.Max.Y, centerZ),
+                    FVector(area.Max.X, area.Min.Y, centerZ),
                 };
                 localVertices = {
                     FVector(area.Min.X - centerX, area.Min.Y - centerY, 0.0),
-                    FVector(area.Max.X - centerX, area.Min.Y - centerY, 0.0),
-                    FVector(area.Max.X - centerX, area.Max.Y - centerY, 0.0),
                     FVector(area.Min.X - centerX, area.Max.Y - centerY, 0.0),
+                    FVector(area.Max.X - centerX, area.Max.Y - centerY, 0.0),
+                    FVector(area.Max.X - centerX, area.Min.Y - centerY, 0.0),
                 };
             }
+            EnsureNegativeSignedArea2D(worldVertices, localVertices);
 
             const uint8_t regionId = AllocateRegionId(area, usedIds);
             const std::string effectiveTag = area.RegionTag.empty()
@@ -914,6 +1437,7 @@ namespace DragonWilds {
             try {
                 auto* actor = ActorHelper::SpawnActor(world, mapRegionClass, center, FRotator{}, [&](AActor* spawned) {
                     spawned->SetFlags(RF_Transient);
+                    SetBoolPropIfPresent(spawned, TEXT("bSkipSpudStore"), true);
                     try {
                         ActorHelper::FunctionCall replicate(spawned, TEXT("/Script/Engine.Actor:SetReplicates"));
                         replicate.Arg(TEXT("bInReplicates"), false).Invoke();
@@ -965,11 +1489,73 @@ namespace DragonWilds {
                         if (addedExplicitly) ++addedToSetCount;
                     }
 
+                    AActor* bridgeVolume = nullptr;
+                    if (auto* volumeClass = ActorHelper::ResolveClass(RegionBridgeVolumeClassPath)) {
+                        const double boxCenterZ = (area.MinZ + area.MaxZ) * 0.5;
+                        const FVector boxCenter(centerX, centerY, boxCenterZ);
+                        const FVector halfExtent(
+                            std::max(100.0, (area.Max.X - area.Min.X) * 0.5),
+                            std::max(100.0, (area.Max.Y - area.Min.Y) * 0.5),
+                            std::max(100.0, (area.MaxZ - area.MinZ) * 0.5));
+                        try {
+                            bridgeVolume = ActorHelper::SpawnActor(world, volumeClass, boxCenter, FRotator{}, [&](AActor* vol) {
+                                vol->SetFlags(RF_Transient);
+                                SetBoolPropIfPresent(vol, TEXT("bSkipSpudStore"), true);
+                                try {
+                                    ActorHelper::FunctionCall rep(vol, TEXT("/Script/Engine.Actor:SetReplicates"));
+                                    rep.Arg(TEXT("bInReplicates"), false).Invoke();
+                                } catch (...) {}
+                                try {
+                                    ActorHelper::FunctionCall col(vol, TEXT("/Script/Engine.Actor:SetActorEnableCollision"));
+                                    col.Arg(TEXT("bNewActorEnableCollision"), true).Invoke();
+                                } catch (...) {}
+                                if (auto* keyProp = PropertyHelper::GetPropertyByName(volumeClass, TEXT("RegionKey"))) {
+                                    PropertyHelper::CopyJsonValueToContainer(vol, keyProp, area.Key());
+                                }
+                                if (auto* box = ActorHelper::GetObjectRef(vol, TEXT("CollisionComponent")); IsLiveObject(box)) {
+                                    try {
+                                        ActorHelper::FunctionCall(box, TEXT("/Script/Engine.SceneComponent:SetMobility"))
+                                            .Arg(TEXT("NewMobility"), MobilityMovable).Invoke();
+                                    } catch (...) {}
+                                    try {
+                                        ActorHelper::FunctionCall(box, TEXT("/Script/Engine.PrimitiveComponent:SetCollisionEnabled"))
+                                            .Arg(TEXT("NewType"), CollisionQueryOnly).Invoke();
+                                        ActorHelper::FunctionCall(box, TEXT("/Script/Engine.PrimitiveComponent:SetCollisionResponseToAllChannels"))
+                                            .Arg(TEXT("NewResponse"), CollisionResponseOverlap).Invoke();
+                                        ActorHelper::FunctionCall(box, TEXT("/Script/Engine.PrimitiveComponent:SetGenerateOverlapEvents"))
+                                            .Arg(TEXT("bInGenerateOverlapEvents"), true).Invoke();
+                                    } catch (...) {}
+                                    ActorHelper::FunctionCall(box, TEXT("/Script/Engine.BoxComponent:SetBoxExtent"))
+                                        .Arg(TEXT("InBoxExtent"), halfExtent)
+                                        .Arg(TEXT("bUpdateOverlaps"), false)
+                                        .Invoke();
+                                }
+                            });
+                            if (IsLiveObject(bridgeVolume)) {
+                                if (auto* box = ActorHelper::GetObjectRef(bridgeVolume, TEXT("CollisionComponent")); IsLiveObject(box)) {
+                                    ActorHelper::FunctionCall(box, TEXT("/Script/Engine.BoxComponent:SetBoxExtent"))
+                                        .Arg(TEXT("InBoxExtent"), halfExtent)
+                                        .Arg(TEXT("bUpdateOverlaps"), true)
+                                        .Invoke();
+                                }
+                            }
+                        } catch (const std::exception& volErr) {
+                            PS::Log<LogLevel::Warning>(STR("[regions] Failed to spawn BP_RegionBridgeVolume for '{}': {}\n"),
+                                RC::to_generic_string(area.Key()), RC::to_generic_string(volErr.what()));
+                            bridgeVolume = nullptr;
+                        }
+                    }
+
                     SpawnedRegion record;
                     record.Actor = PS::WeakObject(actor);
+                    if (IsLiveObject(bridgeVolume)) {
+                        record.BridgeVolume = PS::WeakObject(bridgeVolume);
+                    }
                     record.Key = area.Key();
                     record.Title = area.Title;
                     record.RegionTag = effectiveTag;
+                    record.WeatherTag = area.WeatherTag;
+                    record.WeatherType = area.WeatherType;
                     record.RegionId = regionId;
                     record.MinX = area.Min.X;
                     record.MinY = area.Min.Y;
@@ -980,8 +1566,11 @@ namespace DragonWilds {
                     for (const auto& pt : area.Polygon) {
                         record.Polygon.emplace_back(pt.X, pt.Y);
                     }
+                    record.ShowBanner = area.ShowBanner;
                     record.BannerOnEveryEntry = area.BannerOnEveryEntry;
                     record.BannerCooldownSeconds = area.BannerCooldownSeconds;
+                    record.EnableFarSystems = area.EnableFarSystems;
+                    record.IsFar = IsFarLocation(center);
                     m_spawnedRegions.push_back(std::move(record));
                     ++spawnedCount;
 
@@ -1012,14 +1601,760 @@ namespace DragonWilds {
             }
         }
 
+        size_t bridgeVolumesCount = 0;
+        for (const auto& entry : m_spawnedRegions) {
+            if (IsLiveObject(entry.BridgeVolume.Get())) ++bridgeVolumesCount;
+        }
+        const size_t weatherEnrolled = EnrollRegionsInWeather(world);
+        const size_t utilityMagicEnrolled = EnrollRegionsInUtilityMagic(world);
+
+        m_eventDrivenActive = (spawnedCount > 0 && bridgeVolumesCount == spawnedCount);
+        if (m_eventDrivenActive) {
+            CheckInitialOverlaps(world);
+            if (!NeedsMaintenanceTick()) {
+                StopFallbackTick();
+            }
+        } else if (spawnedCount > 0) {
+            EnsureFallbackTick();
+        }
+
         const int32_t setCountAfter = GetMapRegionsSetCount(subsystem);
-        PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [regions] Synced {} native MapRegion actor(s) in {} (WorldMapSubsystem.MapRegions: {} -> {}, explicitSetAdds={}; sample: {}).\n"),
+        PS::RoutineLog("regions", STR("Synced {} native MapRegion actor(s) in {} (WorldMapSubsystem.MapRegions: {} -> {}, volumes={}, weather={}, utilityMagic={}, mode={}, sample: {}).\n"),
             spawnedCount,
             RC::to_generic_string(worldPath),
             setCountBefore,
             setCountAfter,
-            addedToSetCount,
+            bridgeVolumesCount,
+            weatherEnrolled,
+            utilityMagicEnrolled,
+            m_eventDrivenActive ? STR("event-driven") : STR("polling-fallback"),
             RC::to_generic_string(sampleDiag.empty() ? "none" : sampleDiag));
+    }
+
+    size_t DragonWildsRegionLoader::EnrollRegionsInWeather(UWorld* world) {
+        if (!world || m_spawnedRegions.empty()) return 0;
+        auto* weatherActorClass = ResolveClassByPathOrName(RegionWeatherActorClassPath, TEXT("RegionSpecificGlobalWeatherActor"));
+        if (!weatherActorClass) return 0;
+        auto* weathersProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(weatherActorClass, TEXT("Weathers")));
+        auto* elemObjProp = weathersProp ? CastField<FObjectPropertyBase>(weathersProp->GetInner()) : nullptr;
+        if (!weathersProp || !elemObjProp) return 0;
+
+        TArray<UObject*> weatherActors;
+        UECustom::UObjectGlobals::GetObjectsOfClass(weatherActorClass, weatherActors, true);
+
+        size_t enrolled = 0;
+        for (auto* actor : weatherActors) {
+            if (!IsLiveObject(actor) || !InWorld(actor, world)) continue;
+            std::vector<UObject*> weatherEntries;
+            UECustom::FScriptArrayHelper helper(weathersProp->ContainerPtrToValuePtr<void>(actor), weathersProp);
+            helper.ForEachElement([&](void* elem) {
+                if (!elem) return;
+                if (auto* obj = elemObjProp->GetObjectPropertyValue(elem); IsLiveObject(obj)) {
+                    weatherEntries.push_back(obj);
+                }
+            });
+            if (weatherEntries.empty()) continue;
+
+            for (const auto& region : m_spawnedRegions) {
+                if (!region.EnableFarSystems || region.RegionTag.empty()) continue;
+
+                UObject* chosenWeather = nullptr;
+                // 1. If WeatherTag is set, match the RegionalWeather whose RegionTags contain it.
+                if (!region.WeatherTag.empty()) {
+                    for (auto* w : weatherEntries) {
+                        auto* tagsProp = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(w->GetClassPrivate(), TEXT("RegionTags")));
+                        if (tagsProp && GameplayTagContainerHasTag(w, tagsProp, region.WeatherTag)) {
+                            chosenWeather = w;
+                            break;
+                        }
+                    }
+                }
+                // 2. If WeatherType is set, match by EWeatherType enum name if available.
+                if (!chosenWeather && !region.WeatherType.empty()) {
+                    const auto wantedType = ToLowerAscii(region.WeatherType);
+                    for (auto* w : weatherEntries) {
+                        auto* typeProp = PropertyHelper::GetPropertyByName(w->GetClassPrivate(), TEXT("WeatherType"));
+                        if (!typeProp) continue;
+                        UEnum* enumObj = nullptr;
+                        int64_t val = -1;
+                        if (auto* enumProp = CastField<FEnumProperty>(typeProp)) {
+                            enumObj = enumProp->GetEnum();
+                            if (auto* numProp = enumProp->GetUnderlyingProperty()) {
+                                val = numProp->GetSignedIntPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
+                            }
+                        } else if (auto* byteProp = CastField<FByteProperty>(typeProp)) {
+                            enumObj = byteProp->GetEnum();
+                            val = byteProp->GetPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
+                        }
+                        if (enumObj && val >= 0) {
+                            for (const auto& pair : enumObj->GetEnumNames()) {
+                                if (pair.Value == val) {
+                                    auto nameStr = ToLowerAscii(RC::to_string(pair.Key.ToString()));
+                                    if (const auto sep = nameStr.rfind("::"); sep != std::string::npos) {
+                                        nameStr = nameStr.substr(sep + 2);
+                                    }
+                                    if (nameStr == wantedType) {
+                                        chosenWeather = w;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if (chosenWeather) break;
+                    }
+                }
+                // 3. Default to Weathers[0] (primary dynamic weather profile).
+                if (!chosenWeather) {
+                    chosenWeather = weatherEntries.front();
+                }
+
+                auto* tagsProp = CastField<FStructProperty>(
+                    PropertyHelper::GetPropertyByName(chosenWeather->GetClassPrivate(), TEXT("RegionTags")));
+                if (tagsProp && AppendTagToGameplayTagContainer(chosenWeather, tagsProp, region.RegionTag)) {
+                    ++enrolled;
+                }
+            }
+        }
+        return enrolled;
+    }
+
+    size_t DragonWildsRegionLoader::EnrollRegionsInUtilityMagic(UWorld* world, UObject* specificVisualizer) {
+        if (!world || m_spawnedRegions.empty()) return 0;
+        auto* visBaseClass = ResolveClassByPathOrName(BuildStructureVisualizerClassPath, TEXT("SpellPlacementVisualizer_BuildStructure"));
+        if (!visBaseClass) return 0;
+
+        auto enrollTarget = [&](UObject* target) -> size_t {
+            if (!target || target->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed))) return 0;
+            auto* permProp = CastField<FStructProperty>(
+                PropertyHelper::GetPropertyByName(target->GetClassPrivate(), TEXT("PermittedLocationTagsForPlacement")));
+            if (!permProp) return 0;
+            size_t added = 0;
+            for (const auto& region : m_spawnedRegions) {
+                if (!region.EnableFarSystems || region.RegionTag.empty()) continue;
+                if (AppendTagToGameplayTagContainer(target, permProp, region.RegionTag)) {
+                    ++added;
+                }
+            }
+            return added;
+        };
+
+        size_t totalAdded = 0;
+        if (specificVisualizer) {
+            totalAdded += enrollTarget(specificVisualizer);
+            if (auto* cls = specificVisualizer->GetClassPrivate()) {
+                if (auto* cdo = cls->GetClassDefaultObject().Get()) {
+                    totalAdded += enrollTarget(cdo);
+                }
+            }
+            return totalAdded;
+        }
+
+        // Enroll all loaded BuildStructure visualizer CDOs (SummonShelter, DivineRock, PileEmUp, etc.).
+        UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
+            if (!candidate || !candidate->IsA<UClass>()) return LoopAction::Continue;
+            auto* cls = static_cast<UClass*>(candidate);
+            if (!cls->IsChildOf(visBaseClass)) return LoopAction::Continue;
+            if (auto* cdo = cls->GetClassDefaultObject().Get()) {
+                totalAdded += enrollTarget(cdo);
+            }
+            return LoopAction::Continue;
+        });
+
+        // Also enroll any already-spawned live instances in this world.
+        TArray<UObject*> liveVisualizers;
+        UECustom::UObjectGlobals::GetObjectsOfClass(visBaseClass, liveVisualizers, true);
+        for (auto* vis : liveVisualizers) {
+            if (IsLiveObject(vis) && InWorld(vis, world)) {
+                totalAdded += enrollTarget(vis);
+            }
+        }
+        return totalAdded;
+    }
+
+    bool DragonWildsRegionLoader::EnsureWorldFarNavReady(UWorld* world) {
+        if (!world) return false;
+        if (m_farNavWorldReady) return true;
+
+        try {
+            if (!PS::Network::OwnsGameplay(PS::Network::Detect(world).Mode)) return false;
+        } catch (...) {
+            return false;
+        }
+
+        // 1. Lock bFixedTilePoolSize=true on all ARecastNavMesh BEFORE enabling NavigationInvokers
+        //    so mainland dtNavMesh is never wiped or rebuilt.
+        if (auto* recastClass = ResolveClassByPathOrName(RecastNavMeshClassPath, TEXT("RecastNavMesh"))) {
+            TArray<UObject*> navMeshes;
+            UECustom::UObjectGlobals::GetObjectsOfClass(recastClass, navMeshes, true);
+            for (auto* nav : navMeshes) {
+                if (!IsLiveObject(nav) || !InWorld(nav, world)) continue;
+                SetBoolPropIfPresent(nav, TEXT("bFixedTilePoolSize"), true);
+            }
+        }
+
+        // 2. Enable NavigationInvokers + tile job budget on UNavigationSystemV1.
+        auto* navSysClass = ResolveClassByPathOrName(NavigationSystemV1ClassPath, TEXT("NavigationSystemV1"));
+        UObject* navSysCdo = navSysClass ? navSysClass->GetClassDefaultObject().Get() : nullptr;
+        if (!navSysClass || !navSysCdo) return false;
+
+        UObject* navSys = nullptr;
+        try {
+            ActorHelper::FunctionCall getNav(navSysCdo, TEXT("/Script/NavigationSystem.NavigationSystemV1:GetNavigationSystem"));
+            getNav.Arg(TEXT("WorldContextObject"), static_cast<UObject*>(world)).Invoke();
+            navSys = getNav.Result<UObject*>();
+        } catch (...) {}
+        if (!IsLiveObject(navSys)) return false;
+
+        SetBoolPropIfPresent(navSys, TEXT("bGenerateNavigationOnlyAroundNavigationInvokers"), true);
+        try {
+            ActorHelper::FunctionCall setJobs(navSys, TEXT("/Script/NavigationSystem.NavigationSystemV1:SetMaxSimultaneousTileGenerationJobsCount"));
+            setJobs.Arg(TEXT("MaxNumberOfJobs"), static_cast<int32>(64)).Invoke();
+        } catch (...) {}
+
+        m_farNavWorldReady = true;
+        PS::RoutineLog("regions",
+            STR("Far-region dynamic NavMesh armed (bFixedTilePoolSize=true, NavigationInvokers=true, maxJobs=64).\n"));
+        return true;
+    }
+
+    void DragonWildsRegionLoader::EnsureGlobalBuildingCell(UWorld* world) {
+        if (!world || m_farBuildCellEnsured) return;
+        try {
+            if (!PS::Network::OwnsGameplay(PS::Network::Detect(world).Mode)) return;
+        } catch (...) { return; }
+
+        auto* cellClass = ResolveClassByPathOrName(CellBuildingManagerClassPath, TEXT("CellBuildingManager"));
+        if (!cellClass) return;
+
+        auto* globalProp = CastField<FBoolProperty>(PropertyHelper::GetPropertyByName(cellClass, TEXT("bIsGlobal")));
+        TArray<UObject*> existing;
+        UECustom::UObjectGlobals::GetObjectsOfClass(cellClass, existing, true);
+        for (auto* obj : existing) {
+            if (!IsLiveObject(obj) || !InWorld(obj, world)) continue;
+            if (globalProp && globalProp->GetPropertyValueInContainer(obj)) {
+                m_farBuildCellEnsured = true;
+                return;
+            }
+        }
+
+        try {
+            ActorHelper::SpawnActor(world, cellClass, FVector(0.0, 0.0, 0.0), FRotator{}, [&](AActor* cell) {
+                cell->SetFlags(RF_Transient);
+                SetBoolPropIfPresent(cell, TEXT("bIsGlobal"), true);
+            });
+            m_farBuildCellEnsured = true;
+        } catch (const std::exception& err) {
+            PS::Log<LogLevel::Warning>(STR("[regions] Failed to ensure global CellBuildingManager: {}\n"),
+                RC::to_generic_string(err.what()));
+        }
+    }
+
+    void DragonWildsRegionLoader::UpdateBuildingCheatFlag(UWorld* world, bool anyFarPlayer) {
+        if (!world || m_farBuildingCheatActive == anyFarPlayer) return;
+        auto* buildingSubClass = ResolveClassByPathOrName(BuildingSubsystemClassPath, TEXT("BuildingSubsystem"));
+        if (!buildingSubClass) return;
+        auto* buildingSub = FindWorldMapSubsystemForWorld(world, buildingSubClass);
+        if (!IsLiveObject(buildingSub)) return;
+        if (SetBoolPropIfPresent(buildingSub, TEXT("bCheatAlwaysAllowBuilding"), anyFarPlayer)) {
+            m_farBuildingCheatActive = anyFarPlayer;
+        }
+    }
+
+    void DragonWildsRegionLoader::CleanupFarNavState(UWorld* expectedWorld) {
+        for (auto& state : m_farPlayerNavs) {
+            if (auto* vol = state.NavVolume.Get(); IsLiveObject(vol) && vol->IsA<AActor>()) {
+                if (!expectedWorld || InWorld(vol, expectedWorld)) {
+                    try { ActorHelper::DestroyActor(static_cast<AActor*>(vol)); } catch (...) {}
+                }
+            }
+        }
+        m_farPlayerNavs.clear();
+        if (expectedWorld) {
+            UpdateBuildingCheatFlag(expectedWorld, false);
+        }
+    }
+
+    void DragonWildsRegionLoader::SyncFarNavForWorld(UWorld* world) {
+        if (!world) return;
+        bool hasAuthority = false;
+        try {
+            hasAuthority = PS::Network::OwnsGameplay(PS::Network::Detect(world).Mode);
+        } catch (...) { return; }
+
+        auto* playerClass = ResolveClassByPathOrName(DominionPlayerCharacterClassPath, TEXT("DominionPlayerCharacter"));
+        if (!playerClass) return;
+
+        auto isInsideRegisteredFarRegion = [&](const FVector& loc) -> bool {
+            for (const auto& entry : m_spawnedRegions) {
+                if (!entry.IsFar || !entry.EnableFarSystems) continue;
+                if (loc.X() >= entry.MinX && loc.X() <= entry.MaxX
+                    && loc.Y() >= entry.MinY && loc.Y() <= entry.MaxY
+                    && loc.Z() >= entry.MinZ && loc.Z() <= entry.MaxZ) {
+                    if (entry.Polygon.size() < 3 || PointInPolygon2D(loc.X(), loc.Y(), entry.Polygon)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        // Client-side: keep local building placement flag synced when standing in a far custom region.
+        if (!hasAuthority) {
+            if (const auto localLoc = FindLocalPlayerLocation(world)) {
+                UpdateBuildingCheatFlag(world, isInsideRegisteredFarRegion(*localLoc));
+            }
+            return;
+        }
+
+        TArray<UObject*> players;
+        UECustom::UObjectGlobals::GetObjectsOfClass(playerClass, players, true);
+
+        std::vector<std::pair<AActor*, FVector>> farPlayers;
+        std::vector<std::pair<AActor*, FVector>> allPlayers;
+        for (auto* obj : players) {
+            if (!IsLiveObject(obj) || !obj->IsA<AActor>() || !InWorld(obj, world)) continue;
+            auto* playerActor = static_cast<AActor*>(obj);
+            try {
+                const auto loc = ActorHelper::GetActorLocation(playerActor);
+                if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) continue;
+                allPlayers.emplace_back(playerActor, loc);
+                if (isInsideRegisteredFarRegion(loc)) {
+                    farPlayers.emplace_back(playerActor, loc);
+                }
+            } catch (...) {}
+        }
+
+        const bool anyFar = !farPlayers.empty();
+        if (anyFar) {
+            EnsureGlobalBuildingCell(world);
+        }
+        UpdateBuildingCheatFlag(world, anyFar);
+
+        if (!anyFar && !m_farNavWorldReady && m_farPlayerNavs.empty()) {
+            return;
+        }
+
+        if (anyFar && !EnsureWorldFarNavReady(world)) {
+            return;
+        }
+
+        auto* navSysClass = ResolveClassByPathOrName(NavigationSystemV1ClassPath, TEXT("NavigationSystemV1"));
+        UObject* navSysCdo = navSysClass ? navSysClass->GetClassDefaultObject().Get() : nullptr;
+        UObject* navSys = nullptr;
+        if (navSysCdo) {
+            try {
+                ActorHelper::FunctionCall getNav(navSysCdo, TEXT("/Script/NavigationSystem.NavigationSystemV1:GetNavigationSystem"));
+                getNav.Arg(TEXT("WorldContextObject"), static_cast<UObject*>(world)).Invoke();
+                navSys = getNav.Result<UObject*>();
+            } catch (...) {}
+        }
+        if (!IsLiveObject(navSys)) return;
+
+        // Register all players with appropriate NavigationInvoker radii.
+        for (const auto& [playerActor, loc] : allPlayers) {
+            const bool far = isInsideRegisteredFarRegion(loc) || IsFarLocation(loc);
+            try {
+                ActorHelper::FunctionCall reg(navSys, TEXT("/Script/NavigationSystem.NavigationSystemV1:RegisterNavigationInvoker"));
+                reg.Arg(TEXT("Invoker"), static_cast<UObject*>(playerActor))
+                    .Arg(TEXT("TileGenerationRadius"), far ? FarNavGenRadiusCm : MainlandNavGenRadiusCm)
+                    .Arg(TEXT("TileRemovalRadius"), far ? FarNavRemRadiusCm : MainlandNavRemRadiusCm)
+                    .Invoke();
+            } catch (...) {}
+        }
+
+        // Clean up NavMeshBoundsVolumes for players who left far regions or disconnected.
+        for (auto it = m_farPlayerNavs.begin(); it != m_farPlayerNavs.end();) {
+            auto* playerObj = it->Player.Get();
+            const bool stillFar = IsLiveObject(playerObj) && std::any_of(
+                farPlayers.begin(), farPlayers.end(),
+                [&](const auto& pair) { return static_cast<UObject*>(pair.first) == playerObj; });
+            if (!stillFar) {
+                if (auto* vol = it->NavVolume.Get(); IsLiveObject(vol) && vol->IsA<AActor>()) {
+                    try { ActorHelper::DestroyActor(static_cast<AActor*>(vol)); } catch (...) {}
+                }
+                it = m_farPlayerNavs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        // Keep local region exit state synced if the player teleported out of a far region.
+        if (auto* localPlayer = FindLocalPlayerActor(world)) {
+            try {
+                const auto localLoc = ActorHelper::GetActorLocation(localPlayer);
+                if (std::isfinite(localLoc.X()) && std::isfinite(localLoc.Y()) && std::isfinite(localLoc.Z())) {
+                    for (auto& entry : m_spawnedRegions) {
+                        if (!entry.PlayerWasInsideBounds) continue;
+                        const bool inBox = localLoc.X() >= entry.MinX && localLoc.X() <= entry.MaxX
+                            && localLoc.Y() >= entry.MinY && localLoc.Y() <= entry.MaxY
+                            && localLoc.Z() >= entry.MinZ && localLoc.Z() <= entry.MaxZ;
+                        const bool inBounds = inBox && (entry.Polygon.size() < 3
+                            || PointInPolygon2D(localLoc.X(), localLoc.Y(), entry.Polygon));
+                        if (!inBounds) {
+                            HandleRegionExited(world, entry);
+                        }
+                    }
+                }
+            } catch (...) {}
+        }
+
+        if (!anyFar) {
+            return;
+        }
+
+        // Locate a mainland donor ANavMeshBoundsVolume to clone Brush + BrushBodySetup.
+        auto* navVolClass = ResolveClassByPathOrName(NavMeshBoundsVolumeClassPath, TEXT("NavMeshBoundsVolume"));
+        if (!navVolClass) return;
+
+        AActor* donor = static_cast<AActor*>(m_navDonorVolume.Get());
+        int32_t scannedVols = 0;
+        if (!IsLiveObject(donor) || !InWorld(donor, world)) {
+            donor = nullptr;
+            TArray<UObject*> existingVols;
+            UECustom::UObjectGlobals::GetObjectsOfClass(navVolClass, existingVols, true);
+            scannedVols = existingVols.Num();
+            for (auto* candidate : existingVols) {
+                if (!IsLiveObject(candidate) || !candidate->IsA<AActor>() || !InWorld(candidate, world)) continue;
+                if (candidate->HasAnyFlags(RF_Transient)) continue;
+                try {
+                    UObject* candBrush = ActorHelper::GetObjectRef(candidate, TEXT("Brush"));
+                    if (!IsLiveObject(candBrush)) {
+                        if (auto* candBC = ActorHelper::GetObjectRef(candidate, TEXT("BrushComponent")); IsLiveObject(candBC)) {
+                            candBrush = ActorHelper::GetObjectRef(candBC, TEXT("Brush"));
+                        }
+                    }
+                    if (IsLiveObject(candBrush)) {
+                        donor = static_cast<AActor*>(candidate);
+                        m_navDonorVolume = PS::WeakObject(donor);
+                        break;
+                    }
+                } catch (...) {}
+            }
+        }
+        if (!donor) {
+            PS::Log<LogLevel::Warning>(STR("[regions] Far NavMesh: no donor ANavMeshBoundsVolume with Brush found (scanned={}).\n"), scannedVols);
+            return;
+        }
+
+        UObject* srcBrush = nullptr;
+        UObject* srcBodySetup = nullptr;
+        try {
+            srcBrush = ActorHelper::GetObjectRef(donor, TEXT("Brush"));
+            if (auto* srcBC = ActorHelper::GetObjectRef(donor, TEXT("BrushComponent")); IsLiveObject(srcBC)) {
+                if (!IsLiveObject(srcBrush)) srcBrush = ActorHelper::GetObjectRef(srcBC, TEXT("Brush"));
+                srcBodySetup = ActorHelper::GetObjectRef(srcBC, TEXT("BrushBodySetup"));
+            }
+        } catch (...) {}
+        if (!IsLiveObject(srcBrush)) return;
+
+        // Ensure or move one transient ANavMeshBoundsVolume per far player (scale 3,3,7 ~184x166x76 m).
+        for (const auto& [playerActor, loc] : farPlayers) {
+            FarPlayerNavState* state = nullptr;
+            for (auto& existingState : m_farPlayerNavs) {
+                if (existingState.Player.Get() == playerActor) {
+                    state = &existingState;
+                    break;
+                }
+            }
+            if (!state) {
+                FarPlayerNavState created;
+                created.Player = PS::WeakObject(playerActor);
+                m_farPlayerNavs.push_back(std::move(created));
+                state = &m_farPlayerNavs.back();
+            }
+
+            auto* navVol = static_cast<AActor*>(state->NavVolume.Get());
+            if (!IsLiveObject(navVol) || !InWorld(navVol, world)) {
+                try {
+                    navVol = ActorHelper::SpawnActor(
+                        world, navVolClass, loc, FRotator{},
+                        [&](AActor* spawnedVol) {
+                            spawnedVol->SetFlags(RF_Transient);
+                            SetBoolPropIfPresent(spawnedVol, TEXT("bSkipSpudStore"), true);
+                            try {
+                                ActorHelper::FunctionCall rep(spawnedVol, TEXT("/Script/Engine.Actor:SetReplicates"));
+                                rep.Arg(TEXT("bInReplicates"), false).Invoke();
+                            } catch (...) {}
+                            try {
+                                ActorHelper::FunctionCall col(spawnedVol, TEXT("/Script/Engine.Actor:SetActorEnableCollision"));
+                                col.Arg(TEXT("bNewActorEnableCollision"), false).Invoke();
+                            } catch (...) {}
+                            try { ActorHelper::SetObjectRef(spawnedVol, TEXT("Brush"), srcBrush); } catch (...) {}
+                            try {
+                                if (auto* dstBC = ActorHelper::GetObjectRef(spawnedVol, TEXT("BrushComponent")); IsLiveObject(dstBC)) {
+                                    ActorHelper::SetObjectRef(dstBC, TEXT("Brush"), srcBrush);
+                                    if (IsLiveObject(srcBodySetup)) {
+                                        ActorHelper::SetObjectRef(dstBC, TEXT("BrushBodySetup"), srcBodySetup);
+                                    }
+                                    ActorHelper::FunctionCall mob(dstBC, TEXT("/Script/Engine.SceneComponent:SetMobility"));
+                                    mob.Arg(TEXT("NewMobility"), MobilityMovable).Invoke();
+                                }
+                            } catch (...) {}
+                        },
+                        ESpawnActorScaleMethod::MultiplyWithRoot,
+                        ESpawnActorCollisionHandlingMethod::AlwaysSpawn,
+                        FVector(3.0, 3.0, 7.0));
+                    if (IsLiveObject(navVol)) {
+                        state->NavVolume = PS::WeakObject(navVol);
+                        state->NavCenter = loc;
+                        state->HasNavCenter = true;
+                        try {
+                            ActorHelper::FunctionCall upd(navSys, TEXT("/Script/NavigationSystem.NavigationSystemV1:OnNavigationBoundsUpdated"));
+                            upd.Arg(TEXT("NavVolume"), static_cast<UObject*>(navVol)).Invoke();
+                        } catch (...) {}
+                        PS::RoutineLog("regions",
+                            STR("Spawned far NavMeshBoundsVolume at ({:.0f},{:.0f},{:.0f}) from donor '{}' (bodySetup={}).\n"),
+                            loc.X(), loc.Y(), loc.Z(),
+                            donor->GetName(),
+                            IsLiveObject(srcBodySetup) ? STR("yes") : STR("no"));
+                    }
+                } catch (const std::exception& err) {
+                    PS::Log<LogLevel::Warning>(STR("[regions] Failed to spawn far NavMeshBoundsVolume: {}\n"),
+                        RC::to_generic_string(err.what()));
+                }
+            } else if (state->HasNavCenter) {
+                const double dx = loc.X() - state->NavCenter.X();
+                const double dy = loc.Y() - state->NavCenter.Y();
+                const double dz = loc.Z() - state->NavCenter.Z();
+                const double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq > FarNavHysteresisCm * FarNavHysteresisCm) {
+                    try {
+                        ActorHelper::FunctionCall moveCall(navVol, TEXT("/Script/Engine.Actor:K2_SetActorLocation"));
+                        moveCall.Arg(TEXT("NewLocation"), loc)
+                            .Arg(TEXT("bSweep"), false)
+                            .InitializeOutput(TEXT("SweepHitResult"))
+                            .Arg(TEXT("bTeleport"), true)
+                            .Invoke();
+                        state->NavCenter = loc;
+                        ActorHelper::FunctionCall upd(navSys, TEXT("/Script/NavigationSystem.NavigationSystemV1:OnNavigationBoundsUpdated"));
+                        upd.Arg(TEXT("NavVolume"), static_cast<UObject*>(navVol)).Invoke();
+                    } catch (...) {}
+                }
+            }
+        }
+
+        if (!m_farPlayerNavs.empty()) {
+            m_nextFarNavTickAt = std::chrono::steady_clock::now() + FarNavSyncInterval;
+            EnsureFallbackTick();
+        }
+    }
+
+    void DragonWildsRegionLoader::ArmGroundSafety(const FVector& anchorLoc, UWorld* immediateWorld) {
+        const auto now = std::chrono::steady_clock::now();
+        m_groundSafetyActive = true;
+        m_groundSafetyHolding = false;
+        m_groundSafetyHasPrev = false;
+        m_groundSafetyStableTicks = 0;
+        m_groundSafetyStartedAt = now;
+        m_groundSafetyUntil = now + GroundSafetyDuration;
+        m_groundSafetyNextAt = now + GroundSafetyStepInterval;
+        m_groundSafetyHoldLoc = anchorLoc;
+        EnsureFallbackTick();
+        if (IsLiveObject(immediateWorld)) {
+            try {
+                TickGroundSafety(immediateWorld);
+            } catch (...) {}
+        }
+    }
+
+    void DragonWildsRegionLoader::TickGroundSafety(UWorld* world) {
+        const auto now = std::chrono::steady_clock::now();
+        auto* player = world ? FindLocalPlayerActor(world) : nullptr;
+        UObject* moveComp = nullptr;
+        if (IsLiveObject(player)) {
+            try { moveComp = ActorHelper::GetObjectRef(player, TEXT("CharacterMovement")); } catch (...) {}
+        }
+
+        if (!world || now >= m_groundSafetyUntil) {
+            if (m_groundSafetyHolding && IsLiveObject(moveComp)) {
+                try {
+                    ActorHelper::FunctionCall(moveComp, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"))
+                        .Arg(TEXT("NewMovementMode"), MoveWalking)
+                        .Arg(TEXT("NewCustomMode"), static_cast<uint8_t>(0))
+                        .Invoke();
+                } catch (...) {}
+            }
+            m_groundSafetyActive = false;
+            m_groundSafetyHolding = false;
+            m_groundSafetyHasPrev = false;
+            m_groundSafetyStableTicks = 0;
+            return;
+        }
+        m_groundSafetyNextAt = now + GroundSafetyStepInterval;
+
+        if (!IsLiveObject(player) || !IsLiveObject(moveComp)) return;
+
+        FVector loc{};
+        try {
+            loc = ActorHelper::GetActorLocation(player);
+        } catch (...) { return; }
+        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return;
+
+        // If the player left all far custom regions while safety was active, release cleanly.
+        bool inAnyFarRegion = false;
+        for (const auto& entry : m_spawnedRegions) {
+            if (!entry.IsFar || !entry.EnableFarSystems) continue;
+            if (loc.X() >= entry.MinX && loc.X() <= entry.MaxX
+                && loc.Y() >= entry.MinY && loc.Y() <= entry.MaxY
+                && loc.Z() >= entry.MinZ && loc.Z() <= entry.MaxZ) {
+                inAnyFarRegion = true;
+                break;
+            }
+        }
+        if (!inAnyFarRegion) {
+            if (m_groundSafetyHolding) {
+                try {
+                    ActorHelper::FunctionCall(moveComp, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"))
+                        .Arg(TEXT("NewMovementMode"), MoveWalking)
+                        .Arg(TEXT("NewCustomMode"), static_cast<uint8_t>(0))
+                        .Invoke();
+                } catch (...) {}
+            }
+            m_groundSafetyActive = false;
+            m_groundSafetyHolding = false;
+            m_groundSafetyHasPrev = false;
+            m_groundSafetyStableTicks = 0;
+            return;
+        }
+
+        uint8_t moveMode = 0;
+        if (auto* modeProp = PropertyHelper::GetPropertyByName(moveComp->GetClassPrivate(), TEXT("MovementMode"))) {
+            if (auto* enumProp = CastField<FEnumProperty>(modeProp)) {
+                if (auto* underlying = enumProp->GetUnderlyingProperty()) {
+                    moveMode = static_cast<uint8_t>(underlying->GetUnsignedIntPropertyValue(modeProp->ContainerPtrToValuePtr<void>(moveComp)));
+                }
+            } else if (auto* byteProp = CastField<FByteProperty>(modeProp)) {
+                moveMode = byteProp->GetPropertyValue(modeProp->ContainerPtrToValuePtr<void>(moveComp));
+            }
+        }
+
+        double halfHeight = 88.0;
+        try {
+            if (auto* capsule = ActorHelper::GetObjectRef(player, TEXT("CapsuleComponent")); IsLiveObject(capsule)) {
+                if (auto* hhProp = CastField<FFloatProperty>(PropertyHelper::GetPropertyByName(capsule->GetClassPrivate(), TEXT("CapsuleHalfHeight")))) {
+                    const float hh = hhProp->GetPropertyValueInContainer(capsule);
+                    if (std::isfinite(hh) && hh > 10.0f && hh < 500.0f) halfHeight = hh;
+                }
+            }
+        } catch (...) {}
+
+        // Use LineTraceGround (hits ANY StaticMesh or Landscape floor, not Landscape-only).
+        const FVector traceOrigin = m_groundSafetyHolding ? m_groundSafetyHoldLoc : loc;
+        const FVector start(traceOrigin.X(), traceOrigin.Y(), traceOrigin.Z() + 600.0);
+        const FVector end(traceOrigin.X(), traceOrigin.Y(), traceOrigin.Z() - 4000.0);
+        FVector impact{};
+        FVector normal{};
+        bool penetrating = false;
+        std::string traceErr;
+        bool hasFloor = UECustom::UKismetSystemLibrary::LineTraceGround(
+            world, start, end, {player}, impact, traceErr, nullptr, false, &normal, &penetrating);
+        if (!hasFloor || penetrating || (std::isfinite(normal.Z()) && normal.Z() < 0.35)) {
+            FVector complexImpact{};
+            FVector complexNormal{};
+            bool complexPen = false;
+            std::string complexErr;
+            if (UECustom::UKismetSystemLibrary::LineTraceGround(
+                    world, start, end, {player}, complexImpact, complexErr, nullptr, true, &complexNormal, &complexPen)
+                && !complexPen && (!std::isfinite(complexNormal.Z()) || complexNormal.Z() >= 0.35)) {
+                impact = complexImpact;
+                normal = complexNormal;
+                penetrating = complexPen;
+                hasFloor = true;
+            }
+        }
+
+        auto snapAndLand = [&](const FVector& dest, const TCHAR* reason) {
+            try {
+                ActorHelper::FunctionCall(player, TEXT("/Script/Engine.Actor:K2_SetActorLocation"))
+                    .Arg(TEXT("NewLocation"), dest)
+                    .Arg(TEXT("bSweep"), false)
+                    .InitializeOutput(TEXT("SweepHitResult"))
+                    .Arg(TEXT("bTeleport"), true)
+                    .Invoke();
+                try {
+                    ActorHelper::FunctionCall(moveComp, TEXT("/Script/Engine.MovementComponent:StopMovementImmediately")).Invoke();
+                } catch (...) {}
+                ActorHelper::FunctionCall(moveComp, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"))
+                    .Arg(TEXT("NewMovementMode"), MoveWalking)
+                    .Arg(TEXT("NewCustomMode"), static_cast<uint8_t>(0))
+                    .Invoke();
+                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_groundSafetyStartedAt).count();
+                PS::RoutineLog("regions",
+                    STR("Ground-safety {} at ({:.0f},{:.0f},{:.1f}) -> Z={:.1f} (floorZ={:.1f}, mode={}, {} ms).\n"),
+                    reason, dest.X(), dest.Y(), loc.Z(), dest.Z(), impact.Z(), static_cast<int>(moveMode), elapsedMs);
+            } catch (...) {}
+        };
+
+        // Case 1: Sublevel collision has not streamed in beneath the player yet — hold safely in air so they cannot fall to death.
+        if (!hasFloor) {
+            if (!m_groundSafetyHolding) {
+                m_groundSafetyHolding = true;
+                m_groundSafetyHoldLoc = loc;
+                PS::RoutineLog("regions",
+                    STR("Ground-safety holding player at ({:.0f},{:.0f},{:.1f}) while far sublevel collision streams in...\n"),
+                    loc.X(), loc.Y(), loc.Z());
+            }
+            m_groundSafetyStableTicks = 0;
+            try {
+                ActorHelper::FunctionCall(moveComp, TEXT("/Script/Engine.MovementComponent:StopMovementImmediately")).Invoke();
+            } catch (...) {}
+            try {
+                if (moveMode != MoveFlying) {
+                    ActorHelper::FunctionCall(moveComp, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"))
+                        .Arg(TEXT("NewMovementMode"), MoveFlying)
+                        .Arg(TEXT("NewCustomMode"), static_cast<uint8_t>(0))
+                        .Invoke();
+                }
+                if (std::abs(loc.Z() - m_groundSafetyHoldLoc.Z()) > 20.0) {
+                    ActorHelper::FunctionCall(player, TEXT("/Script/Engine.Actor:K2_SetActorLocation"))
+                        .Arg(TEXT("NewLocation"), m_groundSafetyHoldLoc)
+                        .Arg(TEXT("bSweep"), false)
+                        .InitializeOutput(TEXT("SweepHitResult"))
+                        .Arg(TEXT("bTeleport"), true)
+                        .Invoke();
+                }
+            } catch (...) {}
+            return;
+        }
+
+        // Case 2: Solid floor just appeared while we were holding the player — land gently with zero fall damage!
+        const double targetZ = impact.Z() + halfHeight + 8.0;
+        if (m_groundSafetyHolding) {
+            m_groundSafetyHolding = false;
+            m_groundSafetyStableTicks = 0;
+            snapAndLand(FVector(traceOrigin.X(), traceOrigin.Y(), targetZ), STR("landed on streamed floor"));
+            return;
+        }
+
+        // Case 3: Floor is present, check if pawn is sunk/penetrating inside floor OR stuck floating in MOVE_Falling.
+        const double feetZ = loc.Z() - halfHeight;
+        const bool sunkIntoFloor = (impact.Z() > feetZ + 8.0 && impact.Z() < loc.Z() + 250.0);
+        bool stuckFalling = false;
+        if (moveMode == MoveFalling && m_groundSafetyHasPrev) {
+            const double dx = loc.X() - m_groundSafetyPrevLoc.X();
+            const double dy = loc.Y() - m_groundSafetyPrevLoc.Y();
+            const double dz = loc.Z() - m_groundSafetyPrevLoc.Z();
+            stuckFalling = (dx * dx + dy * dy + dz * dz) < (25.0 * 25.0);
+        }
+        m_groundSafetyPrevLoc = loc;
+        m_groundSafetyHasPrev = true;
+
+        if (sunkIntoFloor || stuckFalling) {
+            m_groundSafetyStableTicks = 0;
+            snapAndLand(FVector(loc.X(), loc.Y(), targetZ), sunkIntoFloor ? STR("unstuck floor-penetrating player") : STR("unstuck hovering/falling player"));
+            return;
+        }
+
+        // Require 4 consecutive ticks (~600 ms) of clean MOVE_Walking on solid ground before disarming.
+        if (moveMode == MoveWalking && std::abs(feetZ - impact.Z()) < 45.0) {
+            if (++m_groundSafetyStableTicks >= 4) {
+                m_groundSafetyActive = false;
+                m_groundSafetyHasPrev = false;
+                m_groundSafetyStableTicks = 0;
+            }
+        } else {
+            m_groundSafetyStableTicks = 0;
+        }
     }
 
     std::string DragonWildsRegionLoader::FileKey(const std::filesystem::path& filePath) {
@@ -1122,11 +2457,19 @@ namespace DragonWilds {
         std::error_code ec;
         if (!std::filesystem::exists(modFilePath, ec) || ec) {
             ClearFile(modFilePath);
+            if (m_syncedWorld.Get()) {
+                m_oneShotResyncPending = true;
+                EnsureFallbackTick();
+            }
             return;
         }
         const auto owner = RC::to_string(modName);
         PS::JsonHelpers::ParseJsonFileInPath(modFilePath, [&](const nlohmann::json& data) {
             ApplyDocument(owner, modFilePath, data);
         });
+        if (m_syncedWorld.Get()) {
+            m_oneShotResyncPending = true;
+            EnsureFallbackTick();
+        }
     }
 }

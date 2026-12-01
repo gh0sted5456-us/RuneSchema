@@ -70,22 +70,31 @@ Place one or more `.json` or `.jsonc` files inside your mod's `regions/` folder.
 | `JournalRegionId` | no | Optional integer `RegionID` auto-filled when a `/journal` or `/lore` `UnlockCondition` references this region. |
 | `RegionId` | no | Optional byte (`0..255`) written to native `MapRegion.RegionID`. Bits `0..31` map to `RevealedMapFogComponent.RevealedMapRegionsBitmap`; omitted values auto-allocate the highest unused bit in `1..31` so vanilla regions never collide. |
 | `PowerLevel` | no | Optional integer (`0..999`, default `1`) written to native `MapRegion.PowerLevel`. |
-| `SpawnNativeRegion` | no | `true` (default) spawns a transient local `/Script/Dominion.MapRegion` actor with a closed `BoundarySpline` in the matching gameplay world so entering the region triggers the native `RevealedMapFogComponent` region-name banner and sets `MapRegionTag` (`Location.Region.*`). |
+| `SpawnNativeRegion` | no | `true` (default) spawns a transient local `/Script/Dominion.MapRegion` actor with a closed negative-signed-area `BoundarySpline` in the matching gameplay world so entering the region triggers the native `RevealedMapFogComponent` region-name banner and sets `MapRegionTag` (`Location.Region.*`). |
+| `ShowBanner` | no | `true` (default) displays the native region-name banner when entering the region. Set `false` for silent sub-zones. |
 | `BannerOnEveryEntry` | no | `false` (default) follows vanilla first-discovery behavior. Set `true` to clear this custom region's reveal bit and banner cooldown after leaving so the native region-name banner appears on every visit. |
 | `BannerCooldownSeconds` | no | Optional delay in seconds (`0..86400`, default `0`) after leaving a `BannerOnEveryEntry` region before re-arming its banner. |
-| `Polygon` | no | Optional array of 3–256 `[X, Y]` points defining the closed `BoundarySpline` shape. If omitted, the 4 corners of `Min`/`Max` are used. |
+| `EnableFarSystems` | no | `true` (default) automatically enrolls custom regions into universal far-region native systems (dynamic AI NavMesh, Weather table enrollment, Utility Magic placement, global building cell / follower support, and sublevel load ground-safety). |
+| `WeatherTag` | no | Optional vanilla `GameplayTag` (such as `Location.Region.Brynmoor.Swamp`) selecting which `RegionSpecificGlobalWeatherActor` entry to enroll this region's `RegionTag` into. Defaults to `Weathers[0]`. |
+| `WeatherType` | no | Optional `EWeatherType` preset name (such as `Rain_Heavy`, `Rain_Storm`, `Sunny`, `Fog`, `Cloudy`, `Sandstorm`) used to match a `RegionalWeather` entry when `WeatherTag` is omitted. |
+| `Polygon` | no | Optional array of 3–256 `[X, Y]` points defining the closed `BoundarySpline` shape (automatically normalized to vanilla's negative 2D signed-area winding). If omitted, the 4 corners of `Min`/`Max` are used. |
 | `Markers` | no | Optional array of map markers (`Id`, `Location` `[X, Y]` or `[X, Y, Z]`, optional `Label`, `Kind`, `World`). Markers inherit the region's `World` when omitted. |
 
-## Native `/Script/Dominion.MapRegion` & region-name banner
+## Native `/Script/Dominion.MapRegion`, event-driven overlap & far-region systems
 
-When `SpawnNativeRegion` is `true` (the default), RuneSchema spawns a transient, non-replicated `/Script/Dominion.MapRegion` actor in the matching gameplay world (on both client and server) configured before `BeginPlay`:
+When `SpawnNativeRegion` is `true` (the default), RuneSchema spawns a transient, non-replicated (`bSkipSpudStore = true`) `/Script/Dominion.MapRegion` actor in the matching gameplay world (on both client and server) configured before `BeginPlay`:
 
 - `RegionName` is set from `Title` (shown by the native region-entry banner).
-- `MapRegionTag` is set from `RegionTag` (defaulting to `Location.Region.<Id>`). Exact tag comparisons and `TMap<FGameplayTag, ...>` lookups work immediately; hierarchical parent-tag queries (`MatchesTag("Location.Region")`) also require the tag to exist in a loaded GameplayTag table (or reuse a vanilla `Location.Region.*` tag).
-- `BoundarySpline` is populated with `Polygon` (or the 4 corners of `Min`/`Max`) as a closed linear spline in local space relative to the region center/Z and verified in world space after `FinishSpawningActor`.
+- `MapRegionTag` is set from `RegionTag` (defaulting to `Location.Region.<Id>`).
+- `BoundarySpline` is populated with `Polygon` (or the 4 corners of `Min`/`Max`) as a closed linear spline normalized to vanilla's negative 2D signed-area winding in local space relative to the region center/Z and verified in world space after `FinishSpawningActor`.
 - `RegionID` and `PowerLevel` are populated before registration with `/Script/Dominion.WorldMapSubsystem` (`MapRegions` set membership is also verified directly).
-- For regions outside vanilla's baked mainland lookup bounds (or `RegionID >= 32`), RuneSchema detects local player entry/exit against the region bounds/polygon and dispatches the game's native `RevealedMapFogComponent:Client_OnRegionChanged`, `MapUIAPI:NotifyRegionChange`, `WorldAudioStateSubsystem` region tag sync, and `RevealedMapFogComponent:Client_OnRegionRevealed` (honoring `BannerOnEveryEntry` and `BannerCooldownSeconds`).
-- Live edits in `/regions` cleanly unregister from `WorldMapSubsystem.MapRegions`, destroy, and re-spawn the transient `MapRegion` actors without touching save files.
+- **Event-driven entry/exit (`RuneSchema.RegionBridge`)**: When the bundled `RuneSchema.RegionBridge` plugin is enabled, RuneSchema spawns a cooked `BP_RegionBridgeVolume` overlap trigger per region and reacts directly to `RS_OnRegionEntered` / `RS_OnRegionExited` with zero polling on the mainland. On save-load already inside a custom region, the initial banner is deferred past the opening loading fade so HUD fade-out animations never stall.
+- **Universal far-region native systems (`EnableFarSystems: true`)**:
+  - **AI Navigation / Dynamic NavMesh & Followers**: On server authority, locks `ARecastNavMesh.bFixedTilePoolSize = true` before enabling `UNavigationSystemV1.bGenerateNavigationOnlyAroundNavigationInvokers = true` (64 tile jobs), registers all players as invokers (`200 m / 300 m` mainland, `95 m / 125 m` far), maintains a transient `ANavMeshBoundsVolume` per far player (`45 m` hysteresis), and ensures a global `CellBuildingManager` + far-region building allowance so AI pathfinding, spawners, and followers (`UFollowerComponent::ToggleFollower`) work natively at any distance.
+  - **Weather**: Enrolls each custom region's `RegionTag` into `RegionSpecificGlobalWeatherActor.Weathers` (`WeatherTag` → `WeatherType` → `Weathers[0]`) without overwriting `AMapRegion.MapRegionTag`.
+  - **Utility Magic**: Enrolls each custom region's `RegionTag` into `SpellPlacementVisualizer_BuildStructure.PermittedLocationTagsForPlacement` (both loaded CDOs and lazily-spawned visualizers) so spells like *Summon Shelter*, *Divine Rock*, and *Pile 'Em Up* validate natively.
+  - **Sublevel Load Ground-Safety**: Monitors local players spawning into streamed far regions and snaps floor-penetrating `MOVE_Falling` pawns safely onto the surface below via downward `LineTraceSingle`.
+- Live edits in `/regions` cleanly unregister from `WorldMapSubsystem.MapRegions`, destroy, and re-spawn the transient `MapRegion` and bridge volume actors without touching save files.
 
 ## Cross-loader integration
 

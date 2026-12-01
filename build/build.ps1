@@ -451,7 +451,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         )
         $configureArgs += '-DRUNESCHEMA_BUILD_MANAGED_UE4SS_HOST=OFF'
         Ensure-CMakeConfigured $RawSource $build $configureArgs 'universal RuneSchema'
-        $targets = if ($OnlyPlugin) { @('RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaDeveloperPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin') } else { @('RuneSchema', 'RuneSchemaMultiplayerPlugin','RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaDeveloperPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin') }
+        $targets = if ($OnlyPlugin) { @('RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaDeveloperPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin') } else { @('RuneSchema', 'RuneSchemaMultiplayerPlugin','RuneSchemaRegionBridgePlugin','RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaDeveloperPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin') }
         Write-Host $(if ($OnlyPlugin) { '=== Compile Helpy plugin only (RuneSchema.dll is untouched) ===' } else { '=== Compile universal RuneSchema ===' }) -ForegroundColor Cyan
         Write-Host 'Ninja auto-regeneration is disabled; build.ps1 owns all CMake reconfiguration.' -ForegroundColor DarkGray
 
@@ -684,6 +684,11 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         $multiplayerRoot = Join-Path $payloadPlugins 'RSNetworking/dll'
         New-Item -ItemType Directory -Path $multiplayerRoot -Force | Out-Null
         Copy-Item -LiteralPath $multiplayerDll -Destination $multiplayerRoot
+        $regionBridgeDll = Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.RegionBridge.dll'
+        if (-not (Test-Path -LiteralPath $regionBridgeDll -PathType Leaf)) { throw 'The RuneSchema.RegionBridge DLL is missing.' }
+        $regionBridgeRoot = Join-Path $payloadPlugins 'RuneSchema.RegionBridge/dll'
+        New-Item -ItemType Directory -Path $regionBridgeRoot -Force | Out-Null
+        Copy-Item -LiteralPath $regionBridgeDll -Destination $regionBridgeRoot
         New-Item -ItemType Directory -Path (Join-Path $payload 'plugins\RuneSchema.Helpy\dll') -Force | Out-Null
         & (Join-Path $BuildRoot 'build/package-optional-art.ps1') -PayloadRoot (Join-Path $payload 'plugins/RuneSchema.Helpy') -StagingRoot $DistRoot -RepositoryRoot $BuildRoot
 
@@ -728,6 +733,20 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             }
         }
         Copy-Item -LiteralPath $questContentLockPath -Destination (Join-Path $payloadPlugins 'RuneSchema.QuestItems\CONTENT-RECEIPT.json')
+
+        $regionContentLockPath = Join-Path $SourceRoot 'content\RuneSchemaRegionBridge\CONTENT-RECEIPT.json'
+        if (Test-Path -LiteralPath $regionContentLockPath -PathType Leaf) {
+            $regionContentLock = Get-Content -LiteralPath $regionContentLockPath -Raw | ConvertFrom-Json
+            foreach ($container in $regionContentLock.Containers) {
+                if ($container.Name -notmatch '^RuneSchemaRegionBridge_P\.(pak|utoc|ucas)$') { throw 'Unexpected shared region-bridge container name' }
+                $contentFile = Join-Path $payloadPlugins ('RuneSchema.RegionBridge\paks\RuneSchemaRegionBridge\' + $container.Name)
+                if (-not (Test-Path -LiteralPath $contentFile -PathType Leaf) -or
+                    (Get-Item -LiteralPath $contentFile).Length -ne $container.Bytes -or (Get-Sha256Hex $contentFile) -ne $container.SHA256) {
+                    throw "Shared region-bridge content differs from its verified receipt: $contentFile"
+                }
+            }
+            Copy-Item -LiteralPath $regionContentLockPath -Destination (Join-Path $payloadPlugins 'RuneSchema.RegionBridge\CONTENT-RECEIPT.json')
+        }
 
         # UE4SS enable marker.
         Set-Content -LiteralPath (Join-Path $payload 'enabled.txt') -Value '' -Encoding ascii

@@ -1,0 +1,21 @@
+{
+  "SchemaVersion": 1,
+  "Id": "RuneSchema.RegionBridge",
+  "Name": "RuneSchema Region Bridge",
+  "Version": "0.9.0.9",
+  "BuiltForRuneSchema": "0.9.0.9",
+  "EntryPoint": "RuneSchema.RegionBridge.dll",
+  "ConsoleMessage": "RuneSchema event-driven region bridge content is available.",
+  "Capabilities": [
+    "regions.bridge-content",
+    "regions.event-overlap",
+    "regions.far-navmesh",
+    "regions.weather-enrollment",
+    "regions.utility-magic",
+    "regions.ground-safety"
+  ],
+  "CookedObjects": [
+    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume"
+  ],
+  "MountPaks": true
+}

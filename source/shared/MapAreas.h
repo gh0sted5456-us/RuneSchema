@@ -83,13 +83,15 @@ struct Area {
     double MinZ=-90000,MaxZ=90000;
     bool Overview=true;
     // Optional region metadata authored by /regions or runtime registrations.
-    std::string Group,RegionTag,Description,MapTexture,TeleportTargetName,QuestRegion,JournalMapRegion;
+    std::string Group,RegionTag,WeatherTag,WeatherType,Description,MapTexture,TeleportTargetName,QuestRegion,JournalMapRegion;
     std::optional<int32_t> JournalRegionId;
     std::optional<uint8_t> RegionId;
     int32_t PowerLevel=1;
     bool SpawnNativeRegion=true;
+    bool ShowBanner=true;
     bool BannerOnEveryEntry=false;
     double BannerCooldownSeconds=0.0;
+    bool EnableFarSystems=true;
     std::vector<Point> Polygon;
     std::optional<std::array<double,3>> LandingLocation;
     bool Contains(Point p)const{return p.X>=Min.X&&p.X<=Max.X&&p.Y>=Min.Y&&p.Y<=Max.Y;}
@@ -133,6 +135,10 @@ inline Area ParseArea(const Json& body,const std::string& owner){
     area.Group=Text(body,"Group",64);
     area.RegionTag=Text(body,"RegionTag",128);
     if(!area.RegionTag.empty()&&!TagName(area.RegionTag))throw std::runtime_error("RegionTag must be a GameplayTag path such as Location.Region.MyRegion");
+    area.WeatherTag=Text(body,"WeatherTag",128);
+    if(!area.WeatherTag.empty()&&!TagName(area.WeatherTag))throw std::runtime_error("WeatherTag must be a GameplayTag path such as Location.Region.Brynmoor.Swamp");
+    area.WeatherType=Text(body,"WeatherType",64);
+    if(!area.WeatherType.empty()&&!Id(area.WeatherType))throw std::runtime_error("WeatherType must be a valid EWeatherType name such as Rain_Heavy");
     area.Description=Text(body,"Description",512);
     area.MapTexture=Text(body,"MapTexture",512);
     if(!area.MapTexture.empty()&&!ObjectPath(area.MapTexture))throw std::runtime_error("MapTexture must be a cooked object path such as /MyMod/UI/T_MyMap.T_MyMap");
@@ -163,6 +169,10 @@ inline Area ParseArea(const Json& body,const std::string& owner){
         if(!body["SpawnNativeRegion"].is_boolean())throw std::runtime_error("SpawnNativeRegion must be true or false");
         area.SpawnNativeRegion=body["SpawnNativeRegion"].get<bool>();
     }
+    if(body.contains("ShowBanner")&&!body["ShowBanner"].is_null()){
+        if(!body["ShowBanner"].is_boolean())throw std::runtime_error("ShowBanner must be true or false");
+        area.ShowBanner=body["ShowBanner"].get<bool>();
+    }
     if(body.contains("BannerOnEveryEntry")&&!body["BannerOnEveryEntry"].is_null()){
         if(!body["BannerOnEveryEntry"].is_boolean())throw std::runtime_error("BannerOnEveryEntry must be true or false");
         area.BannerOnEveryEntry=body["BannerOnEveryEntry"].get<bool>();
@@ -172,6 +182,10 @@ inline Area ParseArea(const Json& body,const std::string& owner){
         const auto cooldown=body["BannerCooldownSeconds"].get<double>();
         if(!std::isfinite(cooldown)||cooldown<0.0||cooldown>86400.0)throw std::runtime_error("BannerCooldownSeconds must be between 0 and 86400");
         area.BannerCooldownSeconds=cooldown;
+    }
+    if(body.contains("EnableFarSystems")&&!body["EnableFarSystems"].is_null()){
+        if(!body["EnableFarSystems"].is_boolean())throw std::runtime_error("EnableFarSystems must be true or false");
+        area.EnableFarSystems=body["EnableFarSystems"].get<bool>();
     }
     if(body.contains("Polygon")&&!body["Polygon"].is_null()){
         const auto& poly=body["Polygon"];
@@ -213,6 +227,8 @@ inline Json ToJson(const Area& area){
         {"Min",{area.Min.X,area.Min.Y}},{"Max",{area.Max.X,area.Max.Y}},{"MinZ",area.MinZ},{"MaxZ",area.MaxZ},{"Overview",area.Overview}};
     if(!area.Group.empty())out["Group"]=area.Group;
     if(!area.RegionTag.empty())out["RegionTag"]=area.RegionTag;
+    if(!area.WeatherTag.empty())out["WeatherTag"]=area.WeatherTag;
+    if(!area.WeatherType.empty())out["WeatherType"]=area.WeatherType;
     if(!area.Description.empty())out["Description"]=area.Description;
     if(!area.MapTexture.empty())out["MapTexture"]=area.MapTexture;
     if(!area.TeleportTargetName.empty())out["TeleportTargetName"]=area.TeleportTargetName;
@@ -222,8 +238,10 @@ inline Json ToJson(const Area& area){
     if(area.RegionId)out["RegionId"]=*area.RegionId;
     if(area.PowerLevel!=1)out["PowerLevel"]=area.PowerLevel;
     if(!area.SpawnNativeRegion)out["SpawnNativeRegion"]=false;
+    if(!area.ShowBanner)out["ShowBanner"]=false;
     if(area.BannerOnEveryEntry)out["BannerOnEveryEntry"]=true;
     if(area.BannerCooldownSeconds>0.0)out["BannerCooldownSeconds"]=area.BannerCooldownSeconds;
+    if(!area.EnableFarSystems)out["EnableFarSystems"]=false;
     if(!area.Polygon.empty()){
         Json poly=Json::array();
         for(const auto& pt:area.Polygon)poly.push_back(Json::array({pt.X,pt.Y}));

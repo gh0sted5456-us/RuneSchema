@@ -171,6 +171,15 @@ target_link_libraries(multiplayer-policy-plugin-test PRIVATE nlohmann_json::nloh
 target_compile_options(multiplayer-policy-plugin-test PRIVATE /utf-8 /Zc:preprocessor)
 add_dependencies(multiplayer-policy-plugin-test RuneSchemaMultiplayerPlugin)
 
+add_library(RuneSchemaRegionBridgePlugin SHARED plugins/RegionBridgePlugin.cpp)
+set_target_properties(RuneSchemaRegionBridgePlugin PROPERTIES OUTPUT_NAME "RuneSchema.RegionBridge"
+    MSVC_RUNTIME_LIBRARY MultiThreaded)
+target_include_directories(RuneSchemaRegionBridgePlugin PRIVATE include)
+target_link_libraries(RuneSchemaRegionBridgePlugin PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(RuneSchemaRegionBridgePlugin PRIVATE
+    RS_REGION_BRIDGE_VERSION="${PROJECT_VERSION}" NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_compile_options(RuneSchemaRegionBridgePlugin PRIVATE /utf-8 /Zc:preprocessor)
+
 # Compile-time isolation for private template acceptance. Empty in ordinary builds.
 set(RUNESCHEMA_PRIVATE_TEMPLATE_TEST_DOCUMENTS "" CACHE PATH "PRIVATE test Documents root; never distribute this build")
 if(RUNESCHEMA_PRIVATE_TEMPLATE_TEST_DOCUMENTS)

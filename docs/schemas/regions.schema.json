@@ -25,6 +25,11 @@
           "maxLength": 512,
           "type": "string"
         },
+        "EnableFarSystems": {
+          "default": true,
+          "description": "When true (default), enrolls custom regions into universal far-region native systems (dynamic AI NavMesh, Weather tables, Utility Magic placement, global building cell, and sublevel load ground-safety).",
+          "type": "boolean"
+        },
         "Group": {
           "description": "Optional parent region group name.",
           "maxLength": 64,
@@ -187,6 +192,11 @@
           "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
           "type": "string"
         },
+        "ShowBanner": {
+          "default": true,
+          "description": "When true (default), entering this region displays the native region-name banner.",
+          "type": "boolean"
+        },
         "SpawnNativeRegion": {
           "default": true,
           "description": "When true (default), spawns a transient /Script/Dominion.MapRegion spline actor in the matching world so entering it triggers the native region-name banner and MapRegionTag.",
@@ -200,6 +210,17 @@
           "description": "Display name shown in Helpy map tabs and region lookups.",
           "maxLength": 64,
           "minLength": 1,
+          "type": "string"
+        },
+        "WeatherTag": {
+          "description": "Optional vanilla GameplayTag (for example Location.Region.Brynmoor.Swamp) selecting which RegionalWeather entry to enroll this region's RegionTag into.",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "WeatherType": {
+          "description": "Optional EWeatherType preset name (for example Rain_Heavy, Rain_Storm, Sunny, Fog, Cloudy, Sandstorm) selecting which RegionalWeather entry to enroll into.",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
           "type": "string"
         },
         "World": {

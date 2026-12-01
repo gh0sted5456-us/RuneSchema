@@ -1,0 +1,11 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "RuneSchema Region Bridge",
+  "Description": "Event-driven region boundary overlap volume Blueprint for RuneSchema /regions.",
+  "Category": "RuneSchema",
+  "CanContainContent": true,
+  "EnabledByDefault": true,
+  "Installed": false
+}

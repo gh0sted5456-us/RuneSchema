@@ -1671,7 +1671,8 @@ namespace DragonWilds {
                 const auto name=names.find(value);
                 written+=(written.empty()?"":", ")+(name==names.end()?std::to_string(value):name->second.substr(name->second.rfind(':')+1));
             }
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][MENU] {} JSON skill(s) placed in the Skills menu order: {}.\n"),moved,PS::ToWideSafe(written));
+            if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][MENU] {} JSON skill(s) placed in the Skills menu order: {}.\n"),moved,PS::ToWideSafe(written));
         }catch(const std::exception& error){
             PS::Log<LogLevel::Warning>(STR("[SKILLS][MENU] Skills menu order was not changed: {}. JSON skills appear after the ordered skills.\n"),PS::ToWideSafe(error.what()));
         }

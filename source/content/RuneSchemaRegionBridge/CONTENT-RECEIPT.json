@@ -1,0 +1,30 @@
+﻿{
+    "SchemaVersion":  1,
+    "Plugin":  "RuneSchema.RegionBridge",
+    "ContentMount":  "/RuneSchemaRegionBridge",
+    "Packages":  [
+                     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume"
+                 ],
+    "ParentClass":  "/Script/Engine.TriggerBox",
+    "Callbacks":  [
+                      "RS_OnRegionEntered",
+                      "RS_OnRegionExited"
+                  ],
+    "Containers":  [
+                       {
+                           "Name":  "RuneSchemaRegionBridge_P.pak",
+                           "Bytes":  347,
+                           "SHA256":  "75E7144577253917F6DA7312EF5E585B12FB728226A22B0938323751A6B555CD"
+                       },
+                       {
+                           "Name":  "RuneSchemaRegionBridge_P.ucas",
+                           "Bytes":  4634,
+                           "SHA256":  "730449F320C2428BF5C26A599B5C274F6E3879CA8C521BB9CC29EF2DC220DCC6"
+                       },
+                       {
+                           "Name":  "RuneSchemaRegionBridge_P.utoc",
+                           "Bytes":  477,
+                           "SHA256":  "257B50FFFA361EBF39DB72BAB033DC60685DF7FCB922649A8D4A8038F5C1FFBF"
+                       }
+                   ]
+}
