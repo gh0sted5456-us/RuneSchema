@@ -56,5 +56,8 @@ int main(int argc,char** argv)try{
     fs::resize_file(installed,0);
     bool empty=false;try{Application(root);}catch(const std::exception& error){empty=std::string_view(error.what()).find("is empty")!=std::string_view::npos;}
     assert(empty);
+    assert(WineRuntime::StripProxyDllOverrides(L"dwmapi=n,b").empty());
+    assert(WineRuntime::StripProxyDllOverrides(L"dwmapi.dll,dinput8=n,b;vcruntime140=n,b;version=n").compare(L"vcruntime140=n,b")==0);
+    assert(WineRuntime::StripProxyDllOverrides(L"d3d11,dwmapi,xinput1_3=n,b").compare(L"d3d11=n,b")==0);
     std::cout<<"Desktop launch is outside the game package and does not inherit Steam session state.\n";
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

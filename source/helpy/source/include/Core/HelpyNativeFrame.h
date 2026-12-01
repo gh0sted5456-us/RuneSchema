@@ -1,4 +1,5 @@
 #pragma once
+#include "WineRuntime.h"
 #include <windows.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -14,7 +15,7 @@ struct Metrics {
         Border=GetSystemMetricsForDpi(SM_CYSIZEFRAME,Dpi)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,Dpi);
         Height=GetSystemMetricsForDpi(SM_CYCAPTION,Dpi)+Border;
         Icon=GetSystemMetricsForDpi(SM_CYSMICON,Dpi);
-        if(!Extend(window))Height=0; // Keep the native frame if composition is unavailable.
+        if(WineRuntime::Active()||!Extend(window))Height=0; // Keep the standard OS/WM frame under Wine/Proton or when composition is unavailable.
         RefreshControls(window);
     }
     void RefreshControls(HWND window){

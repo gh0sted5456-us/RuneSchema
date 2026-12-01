@@ -13,20 +13,37 @@ Development builds produce one Vortex archive for Steam and Game Pass, on
 Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
 
 1. Close Dragonwilds and stop its server before deployment.
-2. Install the appropriate UE4SS build separately.
+2. Install the appropriate UE4SS 4.0 build separately (including the mandatory
+   Game Pass `UE4SS_Signatures` folder if installing for Xbox Game Pass).
 3. Install `RuneSchema-<version>-Vortex.zip` with Vortex 1.14 or newer.
-4. When the installer asks, choose your version of the game. **Steam on Windows**
-   installs to `Binaries/Win64` and **Game Pass** to `Binaries/WinGDK`. **Steam on
-   Linux / Steam Deck** installs the same framework to `Binaries/Win64` and adds
-   `tools/proton`. A second question, shown only for Linux, asks how UE4SS should
-   start: **Setup script (recommended)**, with no launch option, or **Steam launch
-   option**. Then follow [Steam on Linux and Steam Deck](COMPATIBILITY.md#steam-on-linux-and-steam-deck-proton).
+4. Choose your operating system and edition in the FOMOD installer:
+   - **Step 1 — Operating System:** choose **Windows** or **Linux (Steam / Proton / Steam Deck)**.
+   - **Step 2 (Windows only) — Windows Edition:**
+     - **Steam / Epic / Dedicated Server (Universal)** installs to
+       `RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema` (universal `Win64`
+       lane covering Steam client, Epic Games, and Windows Dedicated Server;
+       does not require Game Pass `UE4SS_Signatures`).
+     - **Xbox Game Pass (WinGDK)** installs to
+       `RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema` inside your Xbox
+       Game Pass `Content\` game root (`Content\RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema`)
+       and adds `tools/gamepass/GAMEPASS-SIGNATURES.txt` and `Check-GamePassUE4SS.ps1`
+       to verify your Game Pass UE4SS installation includes the mandatory
+       `UE4SS_Signatures\StaticConstructObject.lua`.
+   - **Step 3 (Linux only) — Linux / Proton Setup:** installs the same framework
+     into Steam's `RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema` directory
+     and adds `tools/proton` (`proton-setup.sh`, `use-ue4ss-dwmapi.sh`,
+     `check-ue4ss-abi.py`, `README.txt`) covering both the game and Windows
+     Dedicated Server under Proton. Choose **UE4SS 4.0 dwmapi.dll setup script
+     (recommended)** (no launch option needed) or **Steam launch option**. Your
+     choice is saved in `tools/proton/NEXT-STEP.txt`. Then follow
+     [Steam on Linux and Steam Deck](COMPATIBILITY.md#steam-on-linux-and-steam-deck-proton).
    The archive's override file sets the game-root Engine Injector mod type, so the
    chosen path is relative to the game folder.
 5. All DLLs are uncompressed, so the same files work on Windows and under Proton.
 6. Deploy, then verify `main.dll` is under
-   `RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/dlls`, or the corresponding
-   `WinGDK` path on Game Pass. Enable `RuneSchema : 1` in UE4SS's `Mods/mods.txt`.
+   `RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/dlls` (Steam / Epic /
+   Dedicated Server / Proton), or `Content/RSDragonwilds/Binaries/WinGDK/ue4ss/Mods/RuneSchema/dlls`
+   on Game Pass. Enable `RuneSchema : 1` in UE4SS's `Mods/mods.txt`.
 
 The installer does not detect your version of the game. If you picked the wrong
 one, reinstall the mod in Vortex and choose again.
@@ -83,10 +100,16 @@ earlier separate Steam and Game Pass archives. For an existing clean payload:
   -OutputPath ./dist/RuneSchema-Vortex.zip -Version 0.9.0.9
 ```
 
-The archive holds a FOMOD (`fomod/ModuleConfig.xml`) with one question, which
-version of the game you have, and an override file that only sets the mod type.
-Vortex merges the two and applies the mod type after the FOMOD runs. The Linux
-choice adds `source/proton` and `build/check-ue4ss-abi.py` as `tools/proton`; it
-never replaces framework files. The packager refuses UPX-packed DLLs. The packager rejects runtime/user data, nonempty mod
-folders, reparse entries and incomplete containers. It leaves the input intact.
+The archive holds a FOMOD (`fomod/ModuleConfig.xml`) that asks for the operating
+system (**Windows** or **Linux**), then either the Windows edition (**Steam /
+Epic / Dedicated Server (Universal)** or **Xbox Game Pass (WinGDK)**) or how
+Proton should load UE4SS 4.0's `dwmapi.dll`, plus an override file that only
+sets the mod type. Vortex merges the two and applies the mod type after the
+FOMOD runs. The Linux choice adds `source/proton` (`proton-setup.sh`,
+`use-ue4ss-dwmapi.sh`, `README.txt`) and `build/check-ue4ss-abi.py` as
+`tools/proton`; the Game Pass choice adds `source/gamepass`
+(`GAMEPASS-SIGNATURES.txt`, `Check-GamePassUE4SS.ps1`) as `tools/gamepass`.
+Neither replaces any framework file. The packager refuses UPX-packed DLLs,
+runtime/user data, nonempty mod folders, reparse entries and incomplete
+containers. It leaves the input intact.
 The standalone Helpy executable remains an optional separate artifact.

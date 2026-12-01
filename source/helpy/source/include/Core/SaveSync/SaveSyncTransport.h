@@ -142,12 +142,23 @@ class TcpListener {
 public:
     // loopbackOnly: accept only from this PC (tests; avoids a firewall prompt).
     explicit TcpListener(unsigned short port = TcpPort, bool loopbackOnly = false) {
-        m_socket = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP); if (m_socket == INVALID_SOCKET) throw std::runtime_error("Cannot open the sync port");
-        DWORD dual = 0; setsockopt(m_socket, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&dual), sizeof(dual));
+        m_socket = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        if (m_socket != INVALID_SOCKET) {
+            DWORD dual = 0; setsockopt(m_socket, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&dual), sizeof(dual));
+            BOOL exclusive = TRUE; setsockopt(m_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+            sockaddr_in6 at{}; at.sin6_family = AF_INET6; at.sin6_port = htons(port); at.sin6_addr = loopbackOnly ? in6addr_loopback : in6addr_any;
+            if (bind(m_socket, reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(m_socket, 4) == 0) {
+                int len = sizeof(at); getsockname(m_socket, reinterpret_cast<sockaddr*>(&at), &len); m_port = ntohs(at.sin6_port);
+                return;
+            }
+            closesocket(m_socket); m_socket = INVALID_SOCKET;
+        }
+        // Fallback to IPv4 when IPv6 is disabled (e.g. Linux/Proton hosts with ipv6.disable=1).
+        m_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (m_socket == INVALID_SOCKET) throw std::runtime_error("Cannot open the sync port");
         BOOL exclusive = TRUE; setsockopt(m_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
-        sockaddr_in6 at{}; at.sin6_family = AF_INET6; at.sin6_port = htons(port); at.sin6_addr = loopbackOnly ? in6addr_loopback : in6addr_any;
-        if (bind(m_socket, reinterpret_cast<sockaddr*>(&at), sizeof(at)) || listen(m_socket, 4)) { closesocket(m_socket); throw std::runtime_error("The sync port is in use"); }
-        int len = sizeof(at); getsockname(m_socket, reinterpret_cast<sockaddr*>(&at), &len); m_port = ntohs(at.sin6_port);
+        sockaddr_in at4{}; at4.sin_family = AF_INET; at4.sin_port = htons(port); at4.sin_addr.s_addr = htonl(loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY);
+        if (bind(m_socket, reinterpret_cast<sockaddr*>(&at4), sizeof(at4)) || listen(m_socket, 4)) { closesocket(m_socket); m_socket = INVALID_SOCKET; throw std::runtime_error("The sync port is in use"); }
+        int len = sizeof(at4); getsockname(m_socket, reinterpret_cast<sockaddr*>(&at4), &len); m_port = ntohs(at4.sin_port);
     }
     ~TcpListener() { Close(); }
     unsigned short Port() const { return m_port; }

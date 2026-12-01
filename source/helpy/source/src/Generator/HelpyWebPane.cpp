@@ -7,6 +7,7 @@
 #include "Core/HelpyWebOrigin.h"
 #include "Core/RuneSchemaDataRoot.h"
 #include "Runtime/HostServices.h"
+#include "WineRuntime.h"
 #include <objbase.h>
 #include <wrl.h>
 #include <WebView2.h>
@@ -432,6 +433,7 @@ RECT Offscreen(SIZE size) {
     return {x, y, x + size.cx, y + size.cy};
 }
 bool CaptureSupported() {
+    if (WineRuntime::Active()) return false;
     static const bool supported = [] { try { return WGC::GraphicsCaptureSession::IsSupported(); } catch (...) { return false; } }();
     return supported;
 }

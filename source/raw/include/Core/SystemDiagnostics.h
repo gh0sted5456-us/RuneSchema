@@ -16,8 +16,20 @@ inline std::vector<std::string> Startup(const std::filesystem::path& install,con
     std::vector<std::string> rows;
     OSVERSIONINFOEXW version{};version.dwOSVersionInfoSize=sizeof(version);
     using RtlVersion=LONG(WINAPI*)(OSVERSIONINFOEXW*);const auto ntdll=GetModuleHandleW(L"ntdll.dll");const auto read=ntdll?reinterpret_cast<RtlVersion>(GetProcAddress(ntdll,"RtlGetVersion")):nullptr;
-    if(read&&read(&version)==0)rows.push_back("Operating system: Windows NT "+std::to_string(version.dwMajorVersion)+"."+std::to_string(version.dwMinorVersion)+" build "+std::to_string(version.dwBuildNumber)+"; process="+std::to_string(sizeof(void*)*8)+"-bit");
-    else rows.push_back("Operating system: version unavailable");
+    std::string wineNote;
+    if(ntdll){
+        using WineGetVersionFn=const char*(__cdecl*)();
+        using WineGetHostFn=void(__cdecl*)(const char**,const char**);
+        const auto wineVer=reinterpret_cast<WineGetVersionFn>(GetProcAddress(ntdll,"wine_get_version"));
+        if(wineVer){
+            const char* ver=wineVer();
+            wineNote=std::string("; runtime=Wine/Proton ")+(ver&&*ver?ver:"unknown");
+            const auto hostFn=reinterpret_cast<WineGetHostFn>(GetProcAddress(ntdll,"wine_get_host_version"));
+            if(hostFn){const char* sys=nullptr,*rel=nullptr;hostFn(&sys,&rel);if(sys&&*sys){wineNote+=" on ";wineNote+=sys;if(rel&&*rel){wineNote.push_back(' ');wineNote+=rel;}}}
+        }
+    }
+    if(read&&read(&version)==0)rows.push_back("Operating system: Windows NT "+std::to_string(version.dwMajorVersion)+"."+std::to_string(version.dwMinorVersion)+" build "+std::to_string(version.dwBuildNumber)+"; process="+std::to_string(sizeof(void*)*8)+"-bit"+wineNote);
+    else rows.push_back("Operating system: version unavailable"+wineNote);
     SYSTEM_INFO system{};GetNativeSystemInfo(&system);std::string cpu="unavailable";
 #if defined(_M_X64) || defined(_M_IX86)
     int regs[4]{};__cpuid(regs,int(0x80000000));if(static_cast<unsigned>(regs[0])>=0x80000004){char brand[49]{};for(unsigned i=0;i<3;++i){__cpuid(regs,int(0x80000002+i));memcpy(brand+i*16,regs,16);}cpu=brand;while(!cpu.empty()&&cpu.front()==' ')cpu.erase(cpu.begin());while(!cpu.empty()&&cpu.back()==' ')cpu.pop_back();}

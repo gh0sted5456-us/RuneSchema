@@ -1,0 +1,27 @@
+RuneSchema on Xbox Game Pass (WinGDK) — Mandatory UE4SS Signatures
+
+Install path (Xbox Game Pass):
+  <XboxGames>\RuneScape Dragonwilds\Content\RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema
+
+Key differences from Steam / Epic / Dedicated Server (Win64):
+  - Storefront binary lane: Game Pass uses Binaries\WinGDK (gamepass-native lane),
+    while Steam, Epic, and Windows Dedicated Server share Binaries\Win64 (steam-native lane).
+  - Character saves: Game Pass uses Xbox Game Save containers; RuneSchema never edits
+    Xbox containers as if they were Steam save files.
+  - Mandatory UE4SS Game Pass signatures: Unlike Steam, your Game Pass UE4SS installation
+    MUST include the mandatory Game Pass UE4SS_Signatures files (including
+    StaticConstructObject.lua) inside:
+      Content\RSDragonwilds\Binaries\WinGDK\ue4ss\UE4SS_Signatures\
+
+Verify your Game Pass UE4SS setup (read-only)
+  From PowerShell, run:
+    powershell -ExecutionPolicy Bypass -File ".\Check-GamePassUE4SS.ps1"
+
+  It checks:
+  1. RuneSchema is installed under Binaries\WinGDK\ue4ss\Mods\RuneSchema
+  2. UE4SS.dll and UE4SS 4.0 dwmapi.dll are installed in Binaries\WinGDK
+  3. Mandatory Game Pass UE4SS_Signatures\StaticConstructObject.lua exists
+  4. RuneSchema : 1 is enabled in Mods\mods.txt
+
+If StaticConstructObject.lua is missing, install or reinstall the Game Pass UE4SS
+package (and its UE4SS_Signatures folder) before launching Dragonwilds.
