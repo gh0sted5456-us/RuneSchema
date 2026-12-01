@@ -10,7 +10,8 @@ Only the narrow Lua/game adapter runs inside Dragonwilds. Removing or disabling
 the plugin hides the feature and prevents its game-side registrations; the
 activation key and separate-Mod-Menu conflict checks still apply. Existing
 `modmenu.json`/`modmenu.txt`, variables and callbacks remain compatible.
-The plugin includes Maxxfilth's original MIT notice as `ModMenu-MIT.txt`.
+Maxxfilth's original MIT notice is retained in `licenses/ModMenu-MIT.txt` and
+consolidated into `settings/licenses/RuneSchema-Licenses.txt`.
 
 The activation key unlocks Mod Menu 2; a running game and its Lua adapter are
 still required for live controls. Helpy now reads large menu snapshots without
@@ -238,7 +239,7 @@ configuration and shared-variable backend comes from Mod Menu 2.0.2, Copyright
 
 ## Runnable external Lua example
 
-A runnable external example is available in [the source example folder](https://github.com/gh0sted5456-us/RuneSchema/tree/pre-release/docs/examples/HelpyEditorExample).
+A runnable external example is available in [the source example folder](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/docs/examples/HelpyEditorExample).
 Copy its complete `HelpyEditorExample` folder into `ue4ss/Mods`; it includes
 `enabled.txt` and its root license notice. The source is in
 `docs/examples/HelpyEditorExample`.

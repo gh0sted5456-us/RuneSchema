@@ -3,8 +3,9 @@ site_description: "Authoring and runtime reference for RuneSchema, a UE4SS conte
 site_url: https://gh0sted5456-us.github.io/RuneSchema/
 repo_url: https://github.com/gh0sted5456-us/RuneSchema
 repo_name: gh0sted5456-us/RuneSchema
-# Internal engineering notes live in source control, not in the public site or search.
+# Internal engineering notes and template overrides stay out of the public site and search.
 exclude_docs: |
+  /overrides/
   /development/
   /examples/RSv16/
   /examples/GreatTree/
@@ -13,10 +14,13 @@ exclude_docs: |
 
 theme:
   name: material
+  custom_dir: docs/overrides
   language: en
-  logo: assets/images/runeschema-helpy.png
-  favicon: assets/images/runeschema-helpy.png
-  font: false
+  logo: assets/images/runeschema-mark.png
+  favicon: assets/images/runeschema-mark.png
+  font:
+    text: Plus Jakarta Sans
+    code: JetBrains Mono
   icon:
     repo: fontawesome/brands/github
   palette:
@@ -33,12 +37,17 @@ theme:
         icon: material/weather-night
         name: Switch to dark mode
   features:
+    - announce.dismiss
     - navigation.instant
     - navigation.instant.prefetch
     - navigation.tracking
     - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.path
     - navigation.indexes
     - navigation.top
+    - navigation.footer
     - toc.follow
     - search.suggest
     - search.highlight
@@ -64,7 +73,11 @@ markdown_extensions:
       anchor_linenums: true
   - pymdownx.inlinehilite
   - pymdownx.snippets
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tabbed:
       alternate_style: true
   - pymdownx.tasklist:
@@ -93,32 +106,38 @@ nav:
   - Home: index.md
   - Players:
       - Overview: users/index.md
-      - Download: CURRENT-RELEASE.md
-      - Install: INSTALLATION.md
-      - Runtime folders: RUNTIME-LAYOUT.md
-      - 0.9.0.7 changes: RELEASE-0.9.0.7.md
-      - Manage mods: users/manage-mods.md
-      - Helpy:
-          - Desktop, overlay and settings: HELPY-STANDALONE.md
-          - Mod Menu 2 and HUD: MOD-MENU-2-AND-HUD.md
+      - Getting started:
+          - Downloads & channels: CURRENT-RELEASE.md
+          - Install or update: INSTALLATION.md
+          - Runtime folders: RUNTIME-LAYOUT.md
+          - Manage mods: users/manage-mods.md
+          - Platforms & co-op: COMPATIBILITY.md
+      - Helpy & overlay:
+          - Desktop, overlay & settings: HELPY-STANDALONE.md
+          - Mod Menu 2 & HUD: MOD-MENU-2-AND-HUD.md
           - Dragonwilds Wiki: HELPY-WIKI.md
           - Web browser: HELPY-BROWSER.md
           - Grand Exchange integration: GRAND-EXCHANGE.md
-          - Workspaces and mappings: HELPY-SCHEMA-WORKSPACES.md
+          - Mod achievements: MOD-ACHIEVEMENTS.md
+          - Workspaces & mappings: HELPY-SCHEMA-WORKSPACES.md
           - Profiles: HELPY-PROFILES.md
           - Inventory marks: HELPY-INVENTORY-EXTENSIONS.md
+          - Cart recipients: HELPY-CART-RECIPIENTS.md
           - Map travel: HELPY-MAP-TRAVEL.md
-          - Icons and cache: HELPY-ICON-CACHE.md
+          - Icons & cache: HELPY-ICON-CACHE.md
+      - Maintenance & support:
+          - Settings & AppData: SETTINGS-INI.md
+          - Save safety: SAFE-SAVE-AND-LEDGER.md
+          - Shared cache bundles: CACHE-BUNDLES.md
+          - Troubleshooting: TROUBLESHOOTING.md
           - Report a bug: HELPY-BUG-REPORTS.md
-      - Settings and AppData: SETTINGS-INI.md
-      - Save safety: SAFE-SAVE-AND-LEDGER.md
-      - Platforms and co-op: COMPATIBILITY.md
-      - Troubleshooting: TROUBLESHOOTING.md
-      - Diagnostic codes: ERROR-CODES.md
-      - Shared cache bundles: CACHE-BUNDLES.md
   - Creators:
       - Overview: modders/index.md
-      - First mod: AUTHORING-GUIDE.md
+      - Start authoring:
+          - Your first mod: AUTHORING-GUIDE.md
+          - First cooked item: modders/first-cooked-item.md
+          - Choose a loader: LOADER-WALKTHROUGHS.md
+          - Examples: EXAMPLES.md
       - Worked tutorials:
           - FModel export to mod: modders/fmodel-to-mod.md
           - Bigger chests: modders/bigger-chests.md
@@ -126,37 +145,42 @@ nav:
           - Creature drops: modders/creature-drops.md
           - Patch a cooked item: modders/cooked-item-patches.md
           - Clone an item: modders/item-clones.md
-          - Append and targeted patches: modders/append-and-targeted-patches.md
-          - Test and package: modders/testing-and-compatibility.md
-      - First cooked item: modders/first-cooked-item.md
-      - Quests and Quest Boards: modders/quests-and-questboards.md
-      - Craftable quest scrolls: QUEST-SCROLLS.md
-      - Choose a loader: LOADER-WALKTHROUGHS.md
-      - Cooked content:
-          - PAKs and mounting: PAK-CONTENT-GUIDE.md
-          - Items and attacks: WEAPONS-AND-ITEMS.md
-          - Stations and recipes: STATIONS-AND-RECIPES.md
-          - Armor: CUSTOM-ARMOR.md
+          - Append & targeted patches: modders/append-and-targeted-patches.md
+          - Quests & Quest Boards: modders/quests-and-questboards.md
+          - Craftable quest scrolls: QUEST-SCROLLS.md
+          - Quest alternatives & NPC equipment: QUEST-ALTERNATIVES-AND-NPC-EQUIPMENT.md
+          - Test & package: modders/testing-and-compatibility.md
+      - Cooked content & registries:
+          - PAKs & mounting: PAK-CONTENT-GUIDE.md
+          - Items & attacks: WEAPONS-AND-ITEMS.md
+          - Stations & recipes: STATIONS-AND-RECIPES.md
+          - Custom armor: CUSTOM-ARMOR.md
           - Registry declarations: COOKED-PAK-REGISTRY-MANIFEST.md
           - Native data families: COOKED-NATIVE-DATA-FAMILIES.md
           - Large registry shards: COOKED-REGISTRY-SHARDS.md
+          - Shared registry bridge PAK: SHARED-REGISTRY-BRIDGE-PAK.md
           - Cooked repair-item boundary: COOKED-REPAIR-KIT.md
-      - More capabilities:
+      - Tooling & companions:
           - Authoring tools: ADVANCED-AUTHORING-TOOLS.md
           - Package your mod: MOD-PACKAGING.md
-          - Blueprint and Lua companions: PSEUDO-LOADERS.md
-          - Examples: EXAMPLES.md
+          - Build offline caches: modders/offline-helpy-cache.md
+          - Blueprint & Lua companions: PSEUDO-LOADERS.md
+          - UE4SS Lua companions: UE4SS-LUA-COMPANIONS.md
+          - Summoning authority bridge: SUMMONING-AUTHORITY-BRIDGE.md
   - Servers:
       - Overview: servers/index.md
       - Dedicated setup: servers/dedicated-setup.md
       - Helpy on the server desktop: servers/helpy-desktop.md
-      - Client and server parity: servers/mod-parity.md
+      - Client & server parity: servers/mod-parity.md
       - Save maintenance: servers/save-maintenance.md
+      - Presentation transport: PRESENTATION-TRANSPORT.md
       - Bridge diagnostics: BRIDGE-DIAGNOSTICS.md
+      - Optional bridges: OPTIONAL-BRIDGES.md
   - Reference:
       - Guide map: DOCUMENTATION-INDEX.md
-      - Documentation channels: DOCUMENTATION-CHANNELS.md
-      - Find a loader: LOADER-WALKTHROUGHS.md
+      - Ask RuneSchema: ASK-RUNESCHEMA.md
+      - Diagnostic codes: ERROR-CODES.md
+      - JSON schemas: SCHEMAS.md
       - Loaders · Content:
           - Assets: reference/loaders/assets.md
           - Blueprints: reference/loaders/blueprints.md
@@ -183,23 +207,21 @@ nav:
           - Nameplates: reference/loaders/nameplates.md
           - Niagara: reference/loaders/niagara.md
           - Players: reference/loaders/players.md
-      - JSON schemas: SCHEMAS.md
-      - Diagnostic codes: ERROR-CODES.md
-      - Cache bundle format: CACHE-BUNDLES.md
-      - Cache ownership and paths: HELPY-CACHE-OWNERSHIP.md
-      - Build a cache from PAKs: modders/offline-helpy-cache.md
-      - Recipe discovery: RECIPE-DISCOVERY.md
-      - Recipe station inspection: HELPY-RECIPE-STATIONS.md
-      - Character copies: CHARACTER-EDITOR-NATIVE.md
-      - Optional bridges: OPTIONAL-BRIDGES.md
-      - Combat fallback switches: COMBAT-FALLBACK-SETTINGS.md
-      - About RuneSchema & functions: MOD-HOSTS-AND-GETTING-STARTED.md
-      - Ask RuneSchema: ASK-RUNESCHEMA.md
-      - Licensing: LICENSING.md
+      - Deep-dive reference:
+          - Cache ownership & paths: HELPY-CACHE-OWNERSHIP.md
+          - Recipe discovery: RECIPE-DISCOVERY.md
+          - Recipe station inspection: HELPY-RECIPE-STATIONS.md
+          - Character copies: CHARACTER-EDITOR-NATIVE.md
+          - Combat fallback switches: COMBAT-FALLBACK-SETTINGS.md
+          - About RuneSchema & package guide: MOD-HOSTS-AND-GETTING-STARTED.md
+          - Documentation channels: DOCUMENTATION-CHANNELS.md
+          - Licensing: LICENSING.md
   - Updates:
-      - Downloads and channels: CURRENT-RELEASE.md
-      - Stable 0.8.0.3: RELEASE-0.8.0.3.md
-      - Stable changelog: CHANGELOG-0.8.0.3.md
+      - 0.9.0.8 pre-release: RELEASE-0.9.0.8.md
+      - 0.9.0.7HF hotfix: RELEASE-0.9.0.7HF.md
+      - 0.9.0.7 main notes: RELEASE-0.9.0.7.md
+      - 0.8.0.3 stable release: RELEASE-0.8.0.3.md
+      - 0.8.0.3 changelog: CHANGELOG-0.8.0.3.md
       - Release history:
           - 0.8.0.2 release: RELEASE-0.8.0.2.md
           - 0.8.0.2 changelog: CHANGELOG-0.8.0.2.md
@@ -209,6 +231,5 @@ nav:
           - 0.8.0.0 release: RELEASE-0.8.0.0.md
           - 0.8.0.0 changelog: CHANGELOG-0.8.0.0.md
           - Development history: ALPHA-CHANGELOG.md
-
   - Experimental:
       - Overview: experimental/index.md

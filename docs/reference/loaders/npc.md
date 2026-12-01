@@ -65,15 +65,15 @@ is not a claim of live-world verification for every equipment rule.
 
 ## FAQ
 
-### Can an NPC act as a merchant?
+### FAQ-NPC-001: Can an NPC act as a merchant?
 
 Yes. Bind a RuneSchema store with `VendorID`. `DialogueID` is optional.
 
-### Do I need separate single-player and multiplayer NPC files?
+### FAQ-NPC-002: Do I need separate single-player and multiplayer NPC files?
 
 No. Use one definition.
 
-### Can I hide an inherited weapon?
+### FAQ-NPC-003: Can I hide an inherited weapon?
 
 Yes, on supported human NPCs, with `HideWeapon`.
 

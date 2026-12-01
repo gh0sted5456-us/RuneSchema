@@ -1,155 +1,130 @@
-# RuneSchema folder guide
+# RuneSchema folder &amp; loader guide
 
-Each folder inside a RuneSchema mod has one job. Keeping those jobs separate
-makes a mod easier to test, update, and remove.
+Each folder inside a RuneSchema mod (`RuneSchema/mods/<MyMod>/`) owns one job.
+Keeping definitions separated by folder makes mods simpler to test, update, and
+remove safely.
 
 ## Choose the first loader for your goal
 
 | Goal | Start with | Add another folder only when needed |
 | --- | --- | --- |
-| Resolve or adjust an item that already exists in a PAK | `assets` with its full cooked object path | `recipes` to craft it; `journal` for a discovery page. |
-| Add a new mesh, icon, sound, animation, or Blueprint class | `paks` for the cooked files | `assets`, `blueprints`, or a cooked registry declaration to connect them. |
-| Change a row in an existing DataTable, including a mod-owned cooked table | `raw` | `paks` if the table itself is new cooked content. |
-| Add a building or station | `buildings` plus its cooked actor/data in `paks` | `recipes` for station output; `quests` for progression. |
-| Put a recipe into a crafting or processing station | `recipes` | `assets` only if the item also needs loading or adjustment. |
-| Add a quest-driven character | `quests`, `npc`, and `dialogue` | `events`, `spawns`, `journal`, or `lore` for the specific feature. |
-| Offer craftable quest contracts on a Quest Board | `quests`, `assets`, and `recipes` | Follow the [quest-to-board walkthrough](modders/quests-and-questboards.md); install the separate board provider. |
-| Change supported interface text, font, or color | `blueprints` or `strings` | `paks` only for new cooked fonts or widget classes. |
-| Make a large cooked catalogue discoverable | A mod-owned cooked registry asset inside `paks` | Ordinary loaders only for focused patches or missing relationships. |
-| Register existing cooked items without a cooked registry declaration | Loose `registry/*.jsonc` with `NativeRegistries.Items` | Keep the cooked item provider mounted; add recipe/station/discovery tie-ins as needed. |
+| Adjust an item that already exists in a PAK | `assets` with its full cooked path | `recipes` to craft it; `journal` for discovery. |
+| Add a new mesh, icon, sound, animation, or Blueprint | `paks` for cooked container files | `assets`, `blueprints`, or a cooked registry declaration. |
+| Change a row in an existing DataTable | `raw` | `paks` if the table itself is new cooked content. |
+| Add a building or crafting station | `buildings` + cooked actor/data in `paks` | `recipes` for station output; `quests` for unlocks. |
+| Add a recipe to a crafting/processing station | `recipes` | `assets` only if the item also needs tuning. |
+| Add a custom skill with XP hooks &amp; perks *(0.9.0.9)* | `skills` + cooked SkillData in `paks` | `raw` or `assets` for skill-related items/perks. |
+| Add a quest-driven character | `quests`, `npc`, and `dialogue` | `events`, `spawns`, `journal`, or `lore`. |
+| Offer craftable quest contracts on a Quest Board | `quests`, `assets`, and `recipes` | Follow [Quests &amp; Quest Boards](modders/quests-and-questboards.md). |
+| Change supported UI text, font, or color | `blueprints` or `strings` | `paks` only for new cooked fonts or widget classes. |
+| Register a large cooked catalogue | Mod-owned cooked registry in `paks` | Ordinary loaders only for focused patches. |
+| Register cooked items without a cooked manifest | Loose `registry/*.jsonc` with `NativeRegistries.Items` | Keep the cooked item provider mounted. |
 
 For line-by-line examples, start with [FModel export to mod](modders/fmodel-to-mod.md),
-[chest capacity](modders/bigger-chests.md), [creature drops](modders/creature-drops.md),
-[item field patches](modders/cooked-item-patches.md) or [item clones](modders/item-clones.md).
-The [operator guide](modders/append-and-targeted-patches.md) explains when an array
-is replaced, appended to or selectively patched.
+[Bigger chests](modders/bigger-chests.md), [Creature drops](modders/creature-drops.md),
+[Cooked item patches](modders/cooked-item-patches.md), or [Item clones](modders/item-clones.md).
+Read [Append &amp; targeted patches](modders/append-and-targeted-patches.md) to choose
+between replacement, `$Append`, and `$Patch`.
 
-A loader file cannot cook a missing Unreal asset. A PAK mount cannot, by
-itself, put every packaged object into the live gameplay list. For new content,
-follow [PAK mounting](PAK-CONTENT-GUIDE.md) and the
-[live registry guide](COOKED-PAK-REGISTRY-MANIFEST.md) together.
+## Interactive loader &amp; folder directory
 
-## Content folders
+<div class="rs-table-filter" data-rs-table-filter="#rs-loader-table">
+  <label class="rs-sr-only" for="rs-loader-search">Filter loader folders</label>
+  <div class="rs-table-filter__row">
+    <input id="rs-loader-search" class="rs-table-filter__input" type="search" placeholder="Filter by folder name, feature, or category…" autocomplete="off">
+  </div>
+  <div class="rs-filter-bar" role="group" aria-label="Filter loaders by category">
+    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (26)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="content" aria-pressed="false">Content (7)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="world" aria-pressed="false">World (7)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="stories" aria-pressed="false">Stories (4)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (5)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="companions" aria-pressed="false">Companions (3)</button>
+  </div>
+  <p class="rs-table-filter__status" role="status" aria-live="polite"></p>
+</div>
 
-| Folder | Typical content | Restart recommended |
-| --- | --- | --- |
-| `assets` | Items, item copies, icons, names, durability, and item references | Yes for new content |
-| `blueprints` | Existing Blueprint values, components, menus, fonts, and colors | Yes |
-| `buildings` | Buildable pieces, placement rules, costs, and station settings | Yes |
-| `courses` | Supported course records | Yes |
-| `dialogue` | Conversations and choices | Yes |
-| `effects` | Supported effects | Yes |
-| `enums` | Supported named value additions | Yes |
-| `equipment` | Special supported equipment behavior | Yes |
-| `events` | Encounters and event stages | Yes |
-| `journal` | Journal entries and recipe pages | Yes |
-| `lore` | Books and lore records | Yes |
-| `nameplates` | Supported names shown in the world | Yes |
-| `niagara` | Supported visual-effect settings | Yes |
-| `npc` | Non-player characters and world interactions | Yes |
-| `players` | Player profiles and supported appearance rules | Yes |
-| `quests` | Quest definitions and objectives | Yes |
-| `raw` | Rows in existing game tables | Yes |
-| `recipes` | Crafting, processing, dismantling, and station placement | Yes |
-| `registry` | Supported native-registry references, presentation and action declarations | Yes |
-| `spawns` | Enemies, resources, props, and placed actors | Yes |
-| `strings` | Supported text replacements | Usually |
-| `vendors` | Shops and offers | Yes |
-| `paks` | Cooked Unreal files used by the other folders | Always |
-| `logicmods` | Cooked packages whose `ModActor` should start through RuneSchema's Lua helper on clients | Always |
-| `ue4ss` | Complete Lua-only packages at `ue4ss/<Package>/Scripts/main.lua`; legacy direct `ue4ss/scripts/main.lua` remains supported | Always |
+<table id="rs-loader-table">
+  <thead>
+    <tr>
+      <th>Folder</th>
+      <th>Category</th>
+      <th>Typical content</th>
+      <th>Reference</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr data-rs-cat="content"><td><code>assets</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Items, item clones, icons, names, durability &amp; references</td><td><a href="../reference/loaders/assets/">Guide</a> · <a href="../schemas/assets.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="content"><td><code>blueprints</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Blueprint properties, components, menus, fonts &amp; colors</td><td><a href="../reference/loaders/blueprints/">Guide</a> · <a href="../schemas/blueprints.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="content"><td><code>equipment</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Supported equipment behavior &amp; slot rules</td><td><a href="../reference/loaders/equipment/">Guide</a> · <a href="../schemas/equipment.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="content"><td><code>raw</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Rows in existing game or mod DataTables</td><td><a href="../reference/loaders/raw/">Guide</a> · <a href="../schemas/raw.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="content"><td><code>recipes</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Crafting, processing, dismantling &amp; station placement</td><td><a href="../reference/loaders/recipes/">Guide</a> · <a href="../schemas/recipes.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="content"><td><code>registry</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Native-registry references, presentation &amp; action declarations</td><td><a href="../reference/loaders/registry/">Guide</a> · <a href="../schemas/registry.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="content"><td><code>strings</code></td><td><span class="rs-badge rs-badge--neutral">Content</span></td><td>Supported text &amp; localization replacements</td><td><a href="../reference/loaders/strings/">Guide</a> · <a href="../schemas/strings.schema.json">Schema</a></td></tr>
 
-The `ue4ss` folder is not a normal JSON loader. RuneSchema's Lua bootstrap
-starts its Lua packages only when that RuneSchema mod is enabled. Native/hybrid
-DLL packages belong directly in stock UE4SS. See the
-[UE4SS Lua companion guide](UE4SS-LUA-COMPANIONS.md) for the complete layout,
-logging, safety, and multiplayer rules.
+    <tr data-rs-cat="world"><td><code>buildings</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Buildable pieces, placement rules, costs &amp; station settings</td><td><a href="../reference/loaders/buildings/">Guide</a> · <a href="../schemas/buildings.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>courses</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Supported course records</td><td><a href="../reference/loaders/courses/">Guide</a> · <a href="../schemas/courses.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>effects</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Supported gameplay effects</td><td><a href="../reference/loaders/effects/">Guide</a> · <a href="../schemas/effects.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>events</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Encounters and event stages</td><td><a href="../reference/loaders/events/">Guide</a> · <a href="../schemas/events.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>npc</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Transient NPC actors and world interactions</td><td><a href="../reference/loaders/npc/">Guide</a> · <a href="../schemas/npc.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>spawns</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Enemies, resources, props &amp; placed actors</td><td><a href="../reference/loaders/spawns/">Guide</a> · <a href="../schemas/spawns.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>vendors</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Shops and merchant offers</td><td><a href="../reference/loaders/vendors/">Guide</a> · <a href="../schemas/vendors.schema.json">Schema</a></td></tr>
 
-`logicmods` is also optional. Unlike `paks`, it opts a cooked package into
-Blueprint actor startup. See [Blueprint and Lua companion folders](PSEUDO-LOADERS.md)
-for both folder layouts and their enable rules.
+    <tr data-rs-cat="stories"><td><code>dialogue</code></td><td><span class="rs-badge rs-badge--info">Stories</span></td><td>Conversations and branching choices</td><td><a href="../reference/loaders/dialogue/">Guide</a> · <a href="../schemas/dialogue.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="stories"><td><code>journal</code></td><td><span class="rs-badge rs-badge--info">Stories</span></td><td>Journal entries and recipe pages</td><td><a href="../reference/loaders/journal/">Guide</a> · <a href="../schemas/journal.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="stories"><td><code>lore</code></td><td><span class="rs-badge rs-badge--info">Stories</span></td><td>Books and readable lore records</td><td><a href="../reference/loaders/lore/">Guide</a> · <a href="../schemas/lore.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="stories"><td><code>quests</code></td><td><span class="rs-badge rs-badge--info">Stories</span></td><td>Quest definitions and objectives</td><td><a href="../reference/loaders/quests/">Guide</a> · <a href="../schemas/quests.schema.json">Schema</a></td></tr>
+
+    <tr data-rs-cat="presentation"><td><code>enums</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Named enum value additions</td><td><a href="../reference/loaders/enums/">Guide</a> · <a href="../schemas/enums.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>nameplates</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>In-world nameplate displays</td><td><a href="../reference/loaders/nameplates/">Guide</a> · <a href="../schemas/nameplates.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>niagara</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Niagara visual-effect settings</td><td><a href="../reference/loaders/niagara/">Guide</a> · <a href="../schemas/niagara.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>players</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Player profiles and appearance rules</td><td><a href="../reference/loaders/players/">Guide</a> · <a href="../schemas/players.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>skills</code></td><td><span class="rs-badge rs-badge--amber">0.9.0.9 Skills</span></td><td>Cooked SkillData enrollment, XP hooks &amp; perks</td><td><a href="../experimental/reference/loaders/skills/">Experimental guide</a> · <a href="../schemas/skills.schema.json">Schema</a></td></tr>
+
+    <tr data-rs-cat="companions"><td><code>paks</code></td><td><span class="rs-badge">Companion</span></td><td>Cooked Unreal containers (<code>.pak</code>/<code>.utoc</code>/<code>.ucas</code>)</td><td><a href="../PAK-CONTENT-GUIDE/">PAK guide</a></td></tr>
+    <tr data-rs-cat="companions"><td><code>logicmods</code></td><td><span class="rs-badge">Companion</span></td><td>Cooked packages whose <code>ModActor</code> starts via RuneSchema's Lua helper</td><td><a href="../PSEUDO-LOADERS/">Companions</a></td></tr>
+    <tr data-rs-cat="companions"><td><code>ue4ss</code></td><td><span class="rs-badge">Companion</span></td><td>Complete Lua-only packages at <code>ue4ss/&lt;Package&gt;/Scripts/main.lua</code></td><td><a href="../UE4SS-LUA-COMPANIONS/">Lua companions</a></td></tr>
+  </tbody>
+</table>
+
+The `ue4ss` folder is not a JSON loader — RuneSchema starts packaged Lua mods
+only when the parent RuneSchema mod is enabled (native DLL packages belong
+directly in stock UE4SS). See [UE4SS Lua companions](UE4SS-LUA-COMPANIONS.md)
+and [Blueprint and Lua companion folders](PSEUDO-LOADERS.md).
 
 ## How the folders work together
 
 ### NPC removal is safe
 
-Actors created through `npc` are transient world actors. RuneSchema recreates
-them from the enabled mod each time a world loads; it does not store the actor
-itself in the character or world save. Quest, dialogue, and other gameplay
-progress still use their normal game-owned save systems.
+Actors created through `npc` are transient world actors recreated on world load
+rather than saved into the character or world file. Removing an NPC mod leaves
+no invisible collision shell, and RuneSchema retires legacy saved shells from
+older builds without touching native game NPCs.
 
-When an NPC mod is disabled or removed, its actor therefore does not return as
-an invisible collision shell. RuneSchema also recognizes the private identity
-used by older RuneSchema NPC builds and retires those legacy saved shells. It
-does not apply this migration to native game NPCs or actors owned by other
-systems.
+### Typical multi-folder patterns
 
-A new weapon normally uses:
+- **New weapon**: `paks` (mesh, icon, Blueprint, cooked item) → `assets` (load &amp; tune) → `recipes` (craftable) → `journal` (discovery) → `equipment` (optional special behavior).
+- **New station**: `paks` (station actor &amp; building data) → `buildings` (cost, placement, stability) → `recipes` (station recipes) → `strings`/`blueprints` (optional UI text).
 
-1. `paks` for the mesh, icon, Blueprint, and cooked item;
-2. `assets` to load the item path and apply safe adjustments;
-3. `recipes` to make the weapon obtainable;
-4. `journal` if it should appear in recipe discovery;
-5. `equipment` only when it needs a supported special behavior.
+## The `registry` folder declares references, not missing assets
 
-A new station normally uses:
-
-1. `paks` for the station actor, building data, and optional station table;
-2. `buildings` for cost, placement, stability, and interaction settings;
-3. `recipes` to place recipes into the station;
-4. `strings` or `blueprints` only when the station needs additional text or interface changes.
-
-## The registry folder declares references, not missing assets
-
-The `registry` folder supports native-registry references as well as presentation
-and action declarations. A loose declaration can announce exact cooked ItemData
-paths when the PAK has no cooked registry declaration. It does not replace
-ItemData construction or automatically scan every asset in a PAK.
-
-For an ordinary-sized mod, make a cooked item available by using its exact path
-in `assets` or in a recipe. For a large catalogue, bake normal item, recipe,
-station, and unlock relationships into the PAK rather than creating thousands
-of empty loader files.
-
-Custom combat, magic, and equipment data can require different authoritative
-game registries. A mod can ship a loose registry declaration or cook its own
-declaration asset for the supported lanes. Start with the
+Loose `registry` declarations announce exact cooked ItemData paths when a PAK
+lacks a cooked registry manifest — they do not construct missing ItemData or
+blindly scan a PAK. Start with the
 [loose item-registration walkthrough](reference/loaders/registry.md#register-a-cooked-item-without-cooking-a-registry-declaration)
-and consult the [current lanes and design limits](COOKED-PAK-REGISTRY-MANIFEST.md)
-before relying on a lane for a new feature. In particular, attack lanes have
-their own fallback and item-owned collection limits; an accepted path is not
-proof that a global attack registry was installed.
+and review [cooked registry lanes &amp; limits](COOKED-PAK-REGISTRY-MANIFEST.md).
 
-## Open the detailed loader reference
+## Open the detailed loader reference {#open-the-detailed-loader-reference}
 
-- Items and game data: [assets](reference/loaders/assets.md),
-  [raw tables](reference/loaders/raw.md), [recipes](reference/loaders/recipes.md),
-  [buildings](reference/loaders/buildings.md), and
-  [equipment](reference/loaders/equipment.md).
-- Story and world: [quests](reference/loaders/quests.md),
-  [dialogue](reference/loaders/dialogue.md), [events](reference/loaders/events.md),
-  [journal](reference/loaders/journal.md), [lore](reference/loaders/lore.md),
-  [NPCs](reference/loaders/npc.md), [spawns](reference/loaders/spawns.md), and
-  [vendors](reference/loaders/vendors.md).
-- Presentation and rules: [blueprints](reference/loaders/blueprints.md),
-  [strings](reference/loaders/strings.md), [nameplates](reference/loaders/nameplates.md),
-  [players](reference/loaders/players.md), [effects](reference/loaders/effects.md),
-  [niagara](reference/loaders/niagara.md), [courses](reference/loaders/courses.md),
-  [enums](reference/loaders/enums.md), and [registry](reference/loaders/registry.md).
+- **Content**: [assets](reference/loaders/assets.md), [blueprints](reference/loaders/blueprints.md), [equipment](reference/loaders/equipment.md), [raw tables](reference/loaders/raw.md), [recipes](reference/loaders/recipes.md), [registry](reference/loaders/registry.md), [strings](reference/loaders/strings.md).
+- **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
+- **Stories**: [dialogue](reference/loaders/dialogue.md), [journal](reference/loaders/journal.md), [lore](reference/loaders/lore.md), [quests](reference/loaders/quests.md).
+- **Presentation &amp; Skills**: [enums](reference/loaders/enums.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), and [skills (0.9.0.9 experimental)](experimental/reference/loaders/skills.md).
 
-## File order inside a folder
+## File order &amp; compatibility patches
 
-Use names such as `10-items.jsonc`, `20-patches.jsonc`, and
-`90-compatibility.jsonc`. Put the base definition first and later adjustments
-after it within the same loader. Filenames do not reorder separate loader phases.
-
-The order of mod folders comes from `runeschema.txt`. The order of PAK content
-that replaces the same internal file is not a safe compatibility method. Use
-unique paths instead of asking load order to choose between two cooked copies.
-
-## When to use a later compatibility mod
-
-Create a separate compatibility folder when two independent mods need a small
-bridge. Put it after both mods in `runeschema.txt` and keep it limited to the
-required changes. This lets either base mod update without hiding which files
-belong to the bridge.
+Prefix filenames numerically (`10-items.jsonc`, `20-patches.jsonc`,
+`90-compatibility.jsonc`) so base definitions load before adjustments inside
+the same loader. Mod-folder order comes from `runeschema.txt`. For cross-mod
+compatibility, ship a small separate bridge folder ordered after both base
+mods rather than overwriting another mod's cooked PAK paths.

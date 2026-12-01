@@ -100,12 +100,11 @@ explain the dependency and package contents without redistributing the
 framework inside every add-on.
 
 !!! note "Download and source version"
-    Download the build identified by the [current release page](CURRENT-RELEASE.md).
-    The published ZIP and current source are **0.8.0.3**, including the earlier
-    0.8.0.1b fixes. Read the [release notes](RELEASE-0.8.0.3.md) and
-    [changelog](CHANGELOG-0.8.0.3.md).
-    Automated checks are not a guarantee
-    that every authored feature has passed live-world or multiplayer testing.
+    Choose your build from [Downloads & release channels](CURRENT-RELEASE.md).
+    `main` is **0.9.0.7**, pre-releases include **0.9.0.7HF** and **0.9.0.8**,
+    and `experimental` (**0.9.0.9**) requires **UE4SS v4.0.0+**. Automated
+    checks are not a guarantee that every authored feature has passed
+    live-world or multiplayer testing.
 
 <div class="rs-functions-divider" markdown>
 
@@ -137,10 +136,13 @@ across the game's PAK folder or the top-level UE4SS `Mods` folder.
 ```text
 ue4ss/Mods/
   RuneSchema/
-    dlls/main.dll                 # framework, not an add-on file
+    dlls/main.dll                 # framework core, not an add-on file
+    dlls/plugins/                 # bundled core plugins (bridges, networking, RSSaves)
+    Helpy/Helpy.exe               # native overlay & desktop companion
+    Helpy/plugins/                # bundled Helpy UI plugins (Wiki, ModMenu2, Achievements)
     scripts/main.lua              # framework startup helper
-    plugins/                      # bundled optional bridges and Helpy
-    settings/settings.ini         # legacy settings.jsonc auto-migrates
+    settings/settings.ini         # framework settings (legacy settings.jsonc auto-migrates)
+    settings/plugins.txt          # bundled plugin enable list (legacy plugins/plugins.txt supported)
     mods/
       runeschema.txt              # enabled add-ons and their order
       MyMod/
@@ -191,7 +193,7 @@ keep matching Unreal container files together.
 
 ### Loader functions: what can an add-on change? {#what-can-an-add-on-change}
 
-RuneSchema has 22 data-loader folders. An author uses only the relevant ones:
+RuneSchema ships 22 standard data-loader folders (plus `skills` on `experimental` 0.9.0.9). An author uses only the relevant ones:
 
 | Folders | Typical work |
 | --- | --- |
@@ -199,7 +201,7 @@ RuneSchema has 22 data-loader folders. An author uses only the relevant ones:
 | `recipes`, `buildings`, `journal` | Crafting or processing recipes, buildable stations and pieces, and journal entries. |
 | `quests`, `dialogue`, `events`, `lore` | Story, choices, encounters, and readable lore. |
 | `npc`, `spawns`, `vendors` | World characters, actors or resources, and shops. |
-| `players`, `nameplates`, `courses` | Supported player rules, world names, and course records. |
+| `players`, `nameplates`, `courses`, `skills` | Supported player rules, world names, course records, and custom skills (`0.9.0.9+`). |
 | `blueprints`, `niagara`, `strings` | Supported Blueprint or interface adjustments, visual effects, and text replacements. |
 | `raw`, `registry`, `enums` | Supported game-table rows, bridge declarations, and named values. |
 

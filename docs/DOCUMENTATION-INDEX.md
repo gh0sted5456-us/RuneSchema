@@ -1,72 +1,73 @@
-# Find your guide
+# Documentation map
 
-The site is organized by what you are doing. Choose a role first; use the
-loader reference only when you need exact folder fields.
+Everything in the RuneSchema documentation organized by role. Start with your
+role hub or search directly; use the loader reference and JSON schemas when you
+need exact field names.
 
-These guides describe stable RuneSchema. For candidate changes, use the
-[pre-release page and pending changelog](experimental/PRE-RELEASE.md) or
-[feature guides](experimental/index.md).
+For upcoming `0.9.0.9` features (UE4SS v4.0.0+, bundled RSSaves, `skills`
+loader, Vortex FOMOD, and Linux/Proton tooling), see the
+[Experimental hub](experimental/index.md) and
+[pending changelog](experimental/PRE-RELEASE.md).
 
-## Users: install and play
+## Players: install, play &amp; manage
 
-1. [Player start page](users/index.md)
-2. [Current release and download](CURRENT-RELEASE.md)
-3. [Install or update](INSTALLATION.md)
-4. [Manage enabled mods and their order](users/manage-mods.md)
-5. [Safe removal and character saves](SAFE-SAVE-AND-LEDGER.md)
-6. [Steam, Epic, Game Pass, and co-op](COMPATIBILITY.md)
-7. [Troubleshooting](TROUBLESHOOTING.md)
-8. [Report a bug on Nexus](HELPY-BUG-REPORTS.md)
+1. [Player hub](users/index.md)
+2. [Downloads &amp; release channels](CURRENT-RELEASE.md)
+3. [Install or update RuneSchema](INSTALLATION.md) · [Vortex &amp; FOMOD](experimental/VORTEX-INSTALLATION.md)
+4. [Runtime folders &amp; AppData layout](RUNTIME-LAYOUT.md) · [Settings &amp; `settings.ini`](SETTINGS-INI.md)
+5. [Manage enabled mods &amp; load order](users/manage-mods.md)
+6. [Helpy desktop, overlay &amp; settings](HELPY-STANDALONE.md)
+   - [Mod Menu 2 &amp; HUD layout](MOD-MENU-2-AND-HUD.md)
+   - [Dragonwilds Wiki](HELPY-WIKI.md) · [Web browser](HELPY-BROWSER.md)
+   - [Grand Exchange integration](GRAND-EXCHANGE.md) · [Mod achievements](MOD-ACHIEVEMENTS.md)
+   - [Workspaces &amp; mappings](HELPY-SCHEMA-WORKSPACES.md) · [Profiles](HELPY-PROFILES.md)
+   - [Inventory marks](HELPY-INVENTORY-EXTENSIONS.md) · [Cart recipients](HELPY-CART-RECIPIENTS.md) · [Map travel](HELPY-MAP-TRAVEL.md)
+   - [Icons &amp; cache](HELPY-ICON-CACHE.md) · [Shared cache bundles](CACHE-BUNDLES.md)
+7. [Save safety &amp; ledger](SAFE-SAVE-AND-LEDGER.md)
+8. [Platforms, Game Pass, Proton &amp; co-op](COMPATIBILITY.md)
+9. [Troubleshooting](TROUBLESHOOTING.md) · [Diagnostic Code Explorer](ERROR-CODES.md) · [Report a bug](HELPY-BUG-REPORTS.md)
 
-## Modders: create content
+## Creators: author &amp; package mods
 
-For a complete export-to-mod path, use these numbered tutorials:
+### Worked tutorials (export to packaged mod)
 
-1. [Inspect an FModel export](modders/fmodel-to-mod.md).
-2. [Increase chest capacity](modders/bigger-chests.md) or [expand inventory pages](modders/bigger-inventory.md).
-3. [Append or tune a creature drop](modders/creature-drops.md).
-4. [Patch a cooked item](modders/cooked-item-patches.md) or [clone a new variant](modders/item-clones.md).
-5. [Understand `$Append`, `$Match` and `$Patch`](modders/append-and-targeted-patches.md).
-6. [Test and package](modders/testing-and-compatibility.md).
+1. [Inspect an FModel export](modders/fmodel-to-mod.md)
+2. [Increase chest capacity](modders/bigger-chests.md) or [expand inventory pages](modders/bigger-inventory.md)
+3. [Add a creature loot drop](modders/creature-drops.md)
+4. [Patch a cooked item](modders/cooked-item-patches.md) or [clone an item variant](modders/item-clones.md)
+5. [Understand `$Append`, `$Match`, and `$Patch`](modders/append-and-targeted-patches.md)
+6. [Build quests &amp; Quest Boards](modders/quests-and-questboards.md) · [Craftable quest scrolls](QUEST-SCROLLS.md) · [Quest alternatives &amp; NPC equipment](QUEST-ALTERNATIVES-AND-NPC-EQUIPMENT.md)
+7. [Build an offline Helpy cache from PAKs](modders/offline-helpy-cache.md)
+8. [Test &amp; package your mod](modders/testing-and-compatibility.md) · [Mod packaging guide](MOD-PACKAGING.md)
 
-For new cooked features and other loader families:
+### Cooked content, loaders &amp; tooling
 
-1. [Modder start page](modders/index.md)
-2. [Your first RuneSchema mod](AUTHORING-GUIDE.md)
-3. [First cooked item walkthrough](modders/first-cooked-item.md)
-4. [Choose a loader folder](LOADER-WALKTHROUGHS.md)
-5. [PAK creation and mounting](PAK-CONTENT-GUIDE.md)
-6. [Weapons, ranged attacks, and magic](WEAPONS-AND-ITEMS.md)
-7. [Stations and recipes](STATIONS-AND-RECIPES.md)
-8. [Custom armor](CUSTOM-ARMOR.md)
-9. [Cooked registry declarations](COOKED-PAK-REGISTRY-MANIFEST.md)
-   - [Cooked native data-family enrollment (experimental)](COOKED-NATIVE-DATA-FAMILIES.md)
-   - [Cooked-only repair items: boundary and native evidence](COOKED-REPAIR-KIT.md)
-10. [Blueprint and Lua companions](PSEUDO-LOADERS.md)
-11. [Guided authoring tools](ADVANCED-AUTHORING-TOOLS.md)
-12. [Examples](EXAMPLES.md), [all loader pages](LOADER-WALKTHROUGHS.md#open-the-detailed-loader-reference), and [JSON schemas](SCHEMAS.md)
+1. [Creator hub](modders/index.md) · [Your first mod](AUTHORING-GUIDE.md) · [First cooked item](modders/first-cooked-item.md)
+2. [Interactive loader folder guide](LOADER-WALKTHROUGHS.md) · [28 JSON schemas](SCHEMAS.md) · [Examples](EXAMPLES.md)
+3. [PAKs &amp; mounting](PAK-CONTENT-GUIDE.md)
+4. [Weapons, ranged attacks &amp; magic](WEAPONS-AND-ITEMS.md) · [Custom armor](CUSTOM-ARMOR.md)
+5. [Stations &amp; recipes](STATIONS-AND-RECIPES.md) · [Recipe discovery](RECIPE-DISCOVERY.md) · [Recipe station inspection](HELPY-RECIPE-STATIONS.md)
+6. [Cooked registry declarations](COOKED-PAK-REGISTRY-MANIFEST.md) · [Native data families](COOKED-NATIVE-DATA-FAMILIES.md) · [Large registry shards](COOKED-REGISTRY-SHARDS.md) · [Shared registry bridge PAK](SHARED-REGISTRY-BRIDGE-PAK.md) · [Cooked repair-item boundary](COOKED-REPAIR-KIT.md)
+7. [Blueprint &amp; Lua companions](PSEUDO-LOADERS.md) · [UE4SS Lua companions](UE4SS-LUA-COMPANIONS.md) · [Summoning authority bridge](SUMMONING-AUTHORITY-BRIDGE.md)
+8. [Guided Helpy authoring tools](ADVANCED-AUTHORING-TOOLS.md)
 
-## Servers: host and maintain
+## Servers: host &amp; maintain
 
-1. [Server start page](servers/index.md)
-2. [Dedicated-server installation](servers/dedicated-setup.md)
-3. [Keep server and clients aligned](servers/mod-parity.md)
-4. [World saves and mod removal](servers/save-maintenance.md)
-5. [Optional bridges](OPTIONAL-BRIDGES.md)
-6. [Registry bridge diagnostics](BRIDGE-DIAGNOSTICS.md)
-7. [Presentation transport](PRESENTATION-TRANSPORT.md)
+1. [Server hub](servers/index.md)
+2. [Dedicated-server setup](servers/dedicated-setup.md) · [Helpy on the server desktop](servers/helpy-desktop.md)
+3. [Client &amp; server mod parity](servers/mod-parity.md)
+4. [World save maintenance](servers/save-maintenance.md)
+5. [Optional bridges](OPTIONAL-BRIDGES.md) · [Presentation transport](PRESENTATION-TRANSPORT.md) · [Bridge diagnostics](BRIDGE-DIAGNOSTICS.md)
 
-## Reference and distribution
+## Reference, releases &amp; project policy
 
-- [Every loader folder and its purpose](LOADER-WALKTHROUGHS.md)
-- [Current 0.8.0.3 package and verification](RELEASE-0.8.0.3.md)
-- [0.8.0.3 changelog](CHANGELOG-0.8.0.3.md), including the earlier [0.8.0.1b fixes](CHANGELOG-0.8.0.1b.md).
-- [0.8.0.1 implemented and removed changes, line by line](CHANGELOG-0.8.0.1.md)
-- [0.8.0.1 package and verification](RELEASE-0.8.0.1.md)
-- [Field schemas](SCHEMAS.md)
-- [File types for CurseForge and Nexus](MOD-HOSTS-AND-GETTING-STARTED.md)
-- [Licensing and ownership](LICENSING.md)
-- [Ask RuneSchema](ASK-RUNESCHEMA.md)
+- [Ask RuneSchema (FAQ answerer)](ASK-RUNESCHEMA.md)
+- [Diagnostic Code Explorer](ERROR-CODES.md)
+- [All 23 loader references](LOADER-WALKTHROUGHS.md#open-the-detailed-loader-reference) and [JSON schema directory](SCHEMAS.md)
+- [Cache ownership &amp; paths](HELPY-CACHE-OWNERSHIP.md) · [Character copies](CHARACTER-EDITOR-NATIVE.md) · [Combat fallback switches](COMBAT-FALLBACK-SETTINGS.md)
+- [About RuneSchema &amp; package reference for Nexus/CurseForge](MOD-HOSTS-AND-GETTING-STARTED.md)
+- Releases: [0.9.0.8](RELEASE-0.9.0.8.md) · [0.9.0.7HF](RELEASE-0.9.0.7HF.md) · [0.9.0.7](RELEASE-0.9.0.7.md) · [0.8.0.3](RELEASE-0.8.0.3.md) ([changelog](CHANGELOG-0.8.0.3.md)) · [0.8.0.2](RELEASE-0.8.0.2.md) · [0.8.0.1](RELEASE-0.8.0.1.md) · [0.8.0.0](RELEASE-0.8.0.0.md) · [Development history](ALPHA-CHANGELOG.md)
+- [Documentation channels &amp; promotion](DOCUMENTATION-CHANNELS.md) · [Licensing &amp; ownership](LICENSING.md)
 
-These pages describe supported interfaces. Internal research, test logs, and
-unreleased proposals are not public authoring instructions.
+These pages describe supported public interfaces. Internal research notes,
+private build logs, and unreleased proposals are excluded from public guides.
