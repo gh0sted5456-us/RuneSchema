@@ -4,6 +4,7 @@
 // never runs anything; Open only selects a route that plugin registered.
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -53,19 +54,28 @@ inline bool Take(Bucket& bucket, uint64_t nowMs) {
 }
 class Queue {
     std::mutex m_gate; std::deque<Notice> m_pending; std::map<std::string, Bucket> m_buckets;
+    std::atomic<size_t> m_count{0};
 public:
+    bool Empty() const noexcept { return m_count.load(std::memory_order_acquire) == 0; }
     // true = queued. Throws on an invalid notice; false = over the owner's rate or the queue is full.
     bool Accept(const std::string& owner, std::string_view input, uint64_t nowMs) {
         auto notice = Parse(owner, input);
         std::lock_guard lock(m_gate);
         auto& bucket = m_buckets[owner]; auto probe = bucket;
         if (m_pending.size() >= MaxPending || !Take(probe, nowMs)) return false;
-        bucket = probe; m_pending.push_back(std::move(notice)); return true;
+        bucket = probe; m_pending.push_back(std::move(notice));
+        m_count.store(m_pending.size(), std::memory_order_release);
+        return true;
     }
-    std::deque<Notice> Drain() { std::lock_guard lock(m_gate); return std::exchange(m_pending, {}); }
+    std::deque<Notice> Drain() {
+        std::lock_guard lock(m_gate);
+        m_count.store(0, std::memory_order_release);
+        return std::exchange(m_pending, {});
+    }
     void Forget(const std::string& owner) {
         std::lock_guard lock(m_gate); m_buckets.erase(owner);
         std::erase_if(m_pending, [&](const Notice& notice) { return notice.Owner == owner; });
+        m_count.store(m_pending.size(), std::memory_order_release);
     }
 };
 inline Queue& Pending() { static Queue queue; return queue; }

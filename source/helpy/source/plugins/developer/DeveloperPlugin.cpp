@@ -8,7 +8,7 @@ namespace {
 using Json=nlohmann::json;
 std::filesystem::path PluginRoot;
 constexpr RuneSchemaPluginDescriptor Descriptor{sizeof(RuneSchemaPluginDescriptor),RUNESCHEMA_PLUGIN_API_VERSION,"RuneSchema.DeveloperTools","Advanced Tooling",PS::HelpyBranding::Version};
-int32_t Reply(const Json& value,char* output,uint32_t capacity,uint32_t* size){const auto text=value.dump();*size=uint32_t(text.size()+1);if(!output||capacity<*size)return RS_PLUGIN_BUFFER_TOO_SMALL;std::memcpy(output,text.c_str(),*size);return RS_PLUGIN_OK;}
+int32_t Reply(const Json& value,char* output,uint32_t capacity,uint32_t* size){const auto text=value.dump();if(text.size()+1>RUNESCHEMA_PLUGIN_MAX_MESSAGE)return RS_PLUGIN_FAILED;*size=uint32_t(text.size()+1);if(!output||capacity<*size)return RS_PLUGIN_BUFFER_TOO_SMALL;std::memcpy(output,text.c_str(),*size);return RS_PLUGIN_OK;}
 int32_t RS_PLUGIN_CALL Exchange(void*,const char* input,char* output,uint32_t capacity,uint32_t* size){
  if(size)*size=0;
  if(!PS::DeveloperToolsKey::Present(PluginRoot))return RS_PLUGIN_NOT_FOUND;

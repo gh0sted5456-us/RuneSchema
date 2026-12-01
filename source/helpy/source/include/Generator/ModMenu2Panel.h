@@ -31,11 +31,18 @@ inline bool Backend(const Json& request,Json& reply){
     if(code==RS_PLUGIN_BUFFER_TOO_SMALL&&request.value("Op",std::string{})=="read"&&size>output.size()&&size<=RUNESCHEMA_PLUGIN_MAX_MESSAGE){output.resize(size);code=host->CallService("RuneSchema.Helpy","helpy.mod-menu2",text.c_str(),output.data(),uint32_t(output.size()),&size);}
     if(code!=RS_PLUGIN_OK||!size||size>output.size())return false;if(output[size-1]=='\0')--size;reply=Json::parse(output.data(),output.data()+size);return true;
 }
+inline const RuneSchemaHostApi* LoadedHost=nullptr;inline bool LoadedCached=false;
 inline bool Loaded(){
 #if defined(HELPY_PREVIEW)
     return true;
 #else
-    Json reply;return Backend({{"Op","read"},{"MetadataOnly",true}},reply)&&reply.value("Loaded",false);
+    const auto* host=PluginRuntimeServices::Host;
+    if(!host||!host->CallService)return false;
+    if(LoadedHost==host)return LoadedCached;
+    Json reply;
+    LoadedCached=Backend({{"Op","read"},{"MetadataOnly",true}},reply)&&reply.value("Loaded",false);
+    LoadedHost=host;
+    return LoadedCached;
 #endif
 }
 inline void Poll(bool visible){
@@ -43,6 +50,8 @@ inline void Poll(bool visible){
     if(pid!=Pid){Pid=pid;Revision=~uint64_t{};Snapshot=Json::object();Available=Offline=false;Commands.clear();Next={};Inputs.clear();PublishedPage.clear();PublishedRect.clear();OpenSequence=0;FocusRow.clear();}
 #if defined(HELPY_PREVIEW)
     if(!RuneSchemaSettingsPanel::Remote)return;
+#else
+    if(!Loaded()){Available=false;return;}
 #endif
     const auto now=Clock::now();if(Commands.empty()&&now<Next)return;Next=now+std::chrono::milliseconds(visible?16:250);
     Json reply;
@@ -55,7 +64,7 @@ inline void Poll(bool visible){
     if(reply.contains("Snapshot")){Snapshot=reply.at("Snapshot");Revision=reply.at("Revision").get<uint64_t>();const auto sequence=Snapshot.value("OpenSequence",uint64_t{});if(sequence!=OpenSequence&&sequence){OpenSequence=sequence;SelectedId=Snapshot.value("OpenId",std::string{});FocusRow=Snapshot.value("OpenRow",std::string{});LicenseSelected=false;OpenRequested=true;}}
 }
 inline void Visibility(bool visible,const std::string& rect={}){visible=visible&&!LicenseSelected;const auto id=visible?SelectedId:std::string{},bounds=visible?rect:std::string{};if(Available&&!Offline&&(PublishedPage!=id||PublishedRect!=bounds)){Queue({{"Op","page"},{"Id",id},{"Rect",bounds}});PublishedPage=id;PublishedRect=bounds;}}
-inline void Shutdown(){Commands.clear();try{Json ignored;Backend({{"Op","close"}},ignored);}catch(...){}PublishedPage.clear();PublishedRect.clear();}
+inline void Shutdown(){Commands.clear();try{Json ignored;if(Loaded())Backend({{"Op","close"}},ignored);}catch(...){}LoadedHost=nullptr;LoadedCached=false;PublishedPage.clear();PublishedRect.clear();}
 inline void Settings(){
     HelpyFeatureSettings::Load();auto& settings=HelpyFeatureSettings::Menu;ImGui::TextWrapped("Based off Maxxfilth's Mod Menu, adapted natively for RuneSchema. The original MIT license is included with RuneSchema.");
     if(!Status.empty())ImGui::TextWrapped("%s",Status.c_str());

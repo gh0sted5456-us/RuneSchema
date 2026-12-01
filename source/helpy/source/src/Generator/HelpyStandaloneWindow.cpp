@@ -401,7 +401,10 @@ RECT HudSurfaceBounds(int width,int height,bool map,bool coordinates,bool loadin
     const auto include=[&](HelpyHudLayout::Rect box){left=std::min(left,box.X);top=std::min(top,box.Y);right=std::max(right,box.X+box.W);bottom=std::max(bottom,box.Y+box.H);};
     if(map)include(HelpyHudLayout::Map(float(width),float(height),layout));
     if(coordinates)include(CoordinatesBox(HelpyImGuiTheme::Current,{float(width),float(height)}));
-    if(loading)include(HelpyHudLayout::Place(float(width),float(height),768,480,layout.Loading));
+    if(loading){
+        const auto startup=LoadingIndicator::FitStartup(float(width),float(height),HelpyImGuiTheme::Current.X(1),HelpyImGuiTheme::Current.fontScale);
+        include(HelpyHudLayout::Place(float(width),float(height),std::max(768.f,std::ceil(startup.Width)+24.f),std::max(480.f,std::ceil(startup.Height)+24.f),layout.Loading));
+    }
     if(diagnostics)include({0,0,float(width),float(height)});
     const auto card=AwardBounds(HelpyImGuiTheme::Current,float(width),float(height));
     if(award)include(card);
@@ -926,13 +929,13 @@ void RenderGamerPoints(const HelpyImGuiTheme::Theme& theme) {
 }
 // helpy.notify: plugin notices join the history once it has loaded, then show as a toast.
 void DeliverPluginNotices(bool panelVisible){
-    if(!NotificationsPanel::Loaded)return;
-    const auto tabs=HelpyPluginNavigation::Read();
+    if(!NotificationsPanel::Loaded||HelpyPluginNotices::Pending().Empty())return;
+    const auto tabs=HelpyPluginNavigation::ReadSnapshot();
     for(auto& notice:HelpyPluginNotices::Pending().Drain()){
         try{NotificationsPanel::Inbox.Plugin(notice.Owner,notice.Id,notice.Title,notice.Detail,notice.Route,NotificationsPanel::Now());}catch(...){continue;}
         if(!notice.Toast)continue;
         std::string name=notice.Owner;
-        for(const auto& tab:tabs)if(tab.Owner==notice.Owner){name=tab.Title;break;}
+        if(tabs)for(const auto& tab:*tabs)if(tab.Owner==notice.Owner){name=tab.Title;break;}
         auto label=name;for(auto& c:label)if(c>='a'&&c<='z')c=static_cast<char>(c-32);
         HelpyAchievements::Popups.push_back({"plugin:"+notice.Owner+":"+notice.Id,notice.Owner,name,notice.Title,notice.Detail,0,NotificationsPanel::Now(),label});
         while(HelpyAchievements::Popups.size()>16)HelpyAchievements::Popups.pop_front();
@@ -1015,8 +1018,7 @@ void RenderPluginTile(const HelpyPluginNavigation::Tab& tab,float tile,const Hel
     if(activated&&!HomeExit.Active){CurrentPluginRoute=tab.Route;CurrentPage=Page::Home;}
     ImGui::PopID();
 }
-void RenderHome(const HelpyImGuiTheme::Theme& theme){
-    const auto plugins=HelpyPluginNavigation::Read();
+void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPluginNavigation::Tab>& plugins){
     static int lastFrame=-2;static bool focusPending=false;if(lastFrame+1!=ImGui::GetFrameCount())focusPending=true;lastFrame=ImGui::GetFrameCount();
     const BOOL animate=ClientAreaAnimations;
     if(HomeExit.Active&&HomeExit.At(ImGui::GetTime(),animate!=FALSE,HelpyUiMotion::HomeExitSeconds).Finished){CurrentPage=HomeExitTarget;HomeExit={};HomeLinkDetails=-1;return;}
@@ -1364,13 +1366,22 @@ void DownloadInitialAssets(bool all=false){
 }
 void RenderStartupProgress(const HelpyImGuiTheme::Theme& theme,ImVec2 origin,ImVec2 viewport){
     if(!theme.showStartupProgress||!HelpyStartupProgress::Visible())return;
-    const double elapsed=std::chrono::duration<double>(HelpyStartupProgress::Clock::now()-HelpyStartupProgress::Started).count();
+    const double elapsed=HelpyStartupProgress::Elapsed();
     const auto animation=LoadingIndicator::Startup(elapsed,ClientAreaAnimations);
-    // Loaded: the rune logo fades fully in, the wheel stops and the ready label ("RuneSchema 1.0") is the last frame.
+    // Loaded: the rune logo fades smoothly in from its latched crossfade point, the wheel stops, and the ready label ("RuneSchema 1.0") holds.
     const double ready=HelpyStartupProgress::ReadyElapsed();const bool loaded=ready>=0;
-    const float settle=loaded?float(std::clamp(ready/.45,0.,1.)):0.f,fadeOut=loaded?float(std::clamp((HelpyStartupProgress::ReadySeconds-ready)/.5,0.,1.)):1.f;
-    const float rune=loaded?animation.RuneAlpha+(1.f-animation.RuneAlpha)*settle:animation.RuneAlpha;
-    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*fadeOut);
+    if(loaded&&HelpyStartupProgress::FinishedRuneAlpha<0.f)HelpyStartupProgress::FinishedRuneAlpha=animation.RuneAlpha;
+    const double presented=HelpyStartupProgress::PresentedElapsed();
+    const float rawIn=presented>=0.?float(std::clamp(presented/.30,0.,1.)):1.f;
+    const float fadeIn=rawIn*rawIn*(3.f-2.f*rawIn);
+    const float rawSettle=loaded?float(std::clamp(ready/.45,0.,1.)):0.f;
+    const float settle=rawSettle*rawSettle*(3.f-2.f*rawSettle);
+    const float rawOut=loaded?float(std::clamp((HelpyStartupProgress::ReadySeconds-ready)/.55,0.,1.)):1.f;
+    const float fadeOut=rawOut*rawOut*(3.f-2.f*rawOut);
+    const float baseRune=loaded&&HelpyStartupProgress::FinishedRuneAlpha>=0.f?HelpyStartupProgress::FinishedRuneAlpha:animation.RuneAlpha;
+    const float rune=loaded?baseRune+(1.f-baseRune)*settle:animation.RuneAlpha;
+    const float alpha=fadeIn*fadeOut;
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*alpha);
     auto* draw=ImGui::GetForegroundDrawList();
     const auto layout=LoadingIndicator::FitStartup(viewport.x,viewport.y,theme.X(1),theme.fontScale);
     const auto box=HelpyHudLayout::Place(viewport.x,viewport.y,layout.Width,layout.Height,HelpyFeatureSettings::Hud.Loading);
@@ -1382,9 +1393,30 @@ void RenderStartupProgress(const HelpyImGuiTheme::Theme& theme,ImVec2 origin,ImV
     if(!loaded)HelpyLoadingIndicator::Paint(draw,wheel,layout.WheelRadius,theme,animation.Angle);
     const auto text=ItemGridPicker::Ellipsize(loaded?HelpyBranding::ReadyLabel:HelpyStartupProgress::Stage,box.W*.9f);
     const float textSize=ImGui::GetFontSize()*(loaded?1.7f:1.f);const auto label=ImGui::GetFont()->CalcTextSizeA(textSize,FLT_MAX,0,text.c_str());
-    draw->AddText(ImGui::GetFont(),textSize,{center.x-label.x*.5f,box.Y+(loaded?layout.WheelY-label.y*.5f:layout.TextY)-origin.y},ImGui::GetColorU32(loaded?theme.accentHover:theme.text),text.c_str());
+    const ImVec2 labelPos{center.x-label.x*.5f,box.Y+(loaded?layout.WheelY-label.y*.5f:layout.TextY)-origin.y};
     const auto tip=loaded?std::string{}:HelpyStartupProgress::Tip(elapsed);
-    if(!tip.empty()){const float wrap=std::min(theme.X(600),box.W*.9f);const auto size=ImGui::CalcTextSize(tip.c_str(),nullptr,false,wrap);const float top=box.Y+layout.TipY-origin.y;draw->PushClipRect({box.X-origin.x,top},{box.X+box.W-origin.x,box.Y+box.H-origin.y},true);draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),{center.x-size.x*.5f,top},ImGui::GetColorU32(theme.textDisabled),tip.c_str(),nullptr,wrap);draw->PopClipRect();}
+    const float wrap=std::min(theme.X(600),box.W*.9f);
+    const ImVec2 tipSize=tip.empty()?ImVec2{0,0}:ImGui::CalcTextSize(tip.c_str(),nullptr,false,wrap);
+    const float tipTop=box.Y+layout.TipY-origin.y;
+    // Soft translucent glass pill behind the stage/ready typography keeps it legible over bright splash or menu art.
+    const float padX=theme.X(18),padY=theme.Y(8);
+    const float pillHalfW=std::min(box.W*.48f,std::max(label.x,tipSize.x)*.5f+padX);
+    const float pillTop=labelPos.y-padY;
+    const float pillBottom=std::min(box.Y+box.H-origin.y,tip.empty()?labelPos.y+label.y+padY:tipTop+tipSize.y+padY);
+    ImVec4 scrim=theme.panelAlt;scrim.w=.62f;
+    ImVec4 scrimBorder=loaded?theme.accentHover:theme.border;scrimBorder.w=loaded?.45f:.28f;
+    const float pillRound=theme.X(std::max(theme.childRounding,8.f));
+    draw->AddRectFilled({center.x-pillHalfW,pillTop},{center.x+pillHalfW,pillBottom},ImGui::GetColorU32(scrim),pillRound);
+    draw->AddRect({center.x-pillHalfW,pillTop},{center.x+pillHalfW,pillBottom},ImGui::GetColorU32(scrimBorder),pillRound,0,theme.X(1));
+    const ImU32 shadowColor=ImGui::GetColorU32(ImVec4(0.f,0.f,0.f,.72f));
+    draw->AddText(ImGui::GetFont(),textSize,{labelPos.x+1.f,labelPos.y+1.5f},shadowColor,text.c_str());
+    draw->AddText(ImGui::GetFont(),textSize,labelPos,ImGui::GetColorU32(loaded?theme.accentHover:theme.text),text.c_str());
+    if(!tip.empty()){
+        draw->PushClipRect({box.X-origin.x,tipTop},{box.X+box.W-origin.x,box.Y+box.H-origin.y},true);
+        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),{center.x-tipSize.x*.5f+1.f,tipTop+1.f},shadowColor,tip.c_str(),nullptr,wrap);
+        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),{center.x-tipSize.x*.5f,tipTop},ImGui::GetColorU32(theme.textDisabled),tip.c_str(),nullptr,wrap);
+        draw->PopClipRect();
+    }
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::StartupBounds={box.X-origin.x,box.Y-origin.y,box.X+box.W-origin.x,box.Y+box.H-origin.y};
     HelpyPreviewHooks::StartupLogoBounds={center.x-logoHeight*.5f,center.y-logoHeight*.5f,center.x+logoHeight*.5f,center.y+logoHeight*.5f};
@@ -2275,7 +2307,9 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     if(auto requested=HelpyPluginNavigation::TakePendingRoute();!requested.empty()){CurrentPage=Page::Home;CurrentPluginRoute=std::move(requested);}
     if(CurrentPage!=Page::Home)CurrentPluginRoute.clear();
     PollWorldMods();
-    const auto pluginTabs=HelpyPluginNavigation::Read();
+    const auto pluginTabsHolder=HelpyPluginNavigation::ReadSnapshot();
+    static const std::vector<HelpyPluginNavigation::Tab> emptyPluginTabs;
+    const auto& pluginTabs=pluginTabsHolder?*pluginTabsHolder:emptyPluginTabs;
     if(!CurrentPluginRoute.empty()&&std::none_of(pluginTabs.begin(),pluginTabs.end(),[](const auto& tab){return tab.Route==CurrentPluginRoute;}))CurrentPluginRoute.clear();
     if(CacheBuilderPanel::Requested){CacheBuilderPanel::Requested=false;if(CurrentPage!=Page::Tools)CacheReturnPage=CurrentPage;CurrentPage=Page::Tools;CurrentTool=HelpyNavigation::ToolSection::CacheBuilder;FocusAuthoringTools=true;}
     if(!HelpyNavigation::Available(CurrentPage,t.workspaces,HelpyEnvironment::Server())){
@@ -2315,7 +2349,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
         HelpyCompanionSurface::ActiveRoute=CurrentPluginRoute;
         const RuneSchemaNavUiV1 ui{sizeof(RuneSchemaNavUiV1),nullptr,
             [](void*,const char* text){if(text&&strnlen_s(text,16385)<=16384)ImGui::TextWrapped("%s",text);},
-            [](void*,const char* label)->int32_t{return HelpyPluginNavigation::Label(label,256)&&HelpyImGuiTheme::SoftButton(label);},
+            [](void*,const char* label)->int32_t{return HelpyPluginNavigation::ButtonLabel(label,256)&&HelpyImGuiTheme::SoftButton(label);},
             [](void*){ImGui::Separator();},HelpyCompanionSurface::Draw,HelpyCompanionSurface::Return,
             [](void*,const char* label,char* buffer,uint32_t capacity)->int32_t{
                 if(!HelpyPluginNavigation::Label(label,256)||!buffer||capacity<2||capacity>4096||!memchr(buffer,0,capacity))return 0;
@@ -2508,7 +2542,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
             ImGuiErrorRecoveryState recovery;ImGui::ErrorRecoveryStoreState(&recovery);
             try {
                 switch(CurrentPage) {
-                case Page::Home:RenderHome(t);break;
+                case Page::Home:RenderHome(t,pluginTabs);break;
                 case Page::Profile:if(ProfilePanel::Render(SpawnToolsPanel::UiSnapshot))CurrentPage=Page::SaveEditor;break;
                 case Page::Items:SpawnToolsPanel::Render(SpawnToolsPanel::View::Items);break;
                 case Page::Creation:SpawnToolsPanel::Render(SpawnToolsPanel::View::ItemLab);break;
@@ -2970,17 +3004,28 @@ void HelpyStandaloneWindow::ThreadMain() {
         const bool notices=HelpyImGuiTheme::Current.diagnosticToastsEnabled&&!DiagnosticFeed.Empty();
         const bool starting=HelpyStartupProgress::Visible();
         const bool gameFocused=GameWindow(foreground)&&!HelpyEnvironment::Server();
+        // Hold onto the game's window briefly during initial boot window/fullscreen focus transitions so the intro HUD sticks.
+        static HWND lastStartupGame=nullptr;static uint64_t lastStartupFocusMs=0;
+        const auto startupTickMs=GetTickCount64();
+        if(gameFocused){lastStartupGame=foreground;lastStartupFocusMs=startupTickMs;}
+        else if(!shortcutPid||(lastStartupGame&&(!IsWindow(lastStartupGame)||!IsWindowVisible(lastStartupGame)||IsIconic(lastStartupGame)))){lastStartupGame=nullptr;}
+        HWND startupTarget=gameFocused?foreground:nullptr;
+        if(!startupTarget&&starting&&!HelpyEnvironment::Server()&&shortcutPid){
+            if(lastStartupGame&&startupTickMs-lastStartupFocusMs<=600&&!foreground){startupTarget=lastStartupGame;}
+            else if(const auto bound=m_nativeOverlay.GameWindow();bound&&IsWindow(bound)&&IsWindowVisible(bound)&&!IsIconic(bound)&&(!foreground||startupTickMs-lastStartupFocusMs<=400)){startupTarget=bound;}
+        }
+        const bool startupFocused=gameFocused||startupTarget!=nullptr;
         const bool pluginToast=std::any_of(HelpyAchievements::Popups.begin(),HelpyAchievements::Popups.end(),[](const auto& unlock){return !unlock.Label.empty();})||(AchievementOverlay.Current()&&!AchievementOverlay.Current()->Label.empty());
         const bool award=(HelpyImGuiTheme::Current.achievementPopups||pluginToast)&&(AchievementOverlay.Busy()||!HelpyAchievements::Popups.empty());
         const bool passiveHud=notices||coordinates||minimap||starting||award;
         const bool panelVisible=m_visible.load();
         const bool gameAward=award&&gameFocused&&!wasNative&&(!panelVisible||!m_gameOverlay.Active());
-        const bool showHud=gameFocused&&((!panelVisible&&passiveHud)||gameAward);
+        const bool showHud=(gameFocused&&((!panelVisible&&passiveHud)||gameAward))||(starting&&startupFocused&&!panelVisible);
         const bool nativeAward=PluginRuntimeServices::ExternalDesktop&&RuneSchemaSettingsPanel::Remote;
         auto hud=HelpyNativeOverlayClient::Hud::None;
         if(showHud)hud=notices||award?HelpyNativeOverlayClient::Hud::Combined:starting?HelpyNativeOverlayClient::Hud::Startup:HelpyNativeOverlayClient::Hud::Coordinates;
         m_nativeOverlay.Notifications(showHud);
-        m_nativeOverlay.Tick(RuneSchemaSettingsPanel::Remote,shortcutPid,HelpyStartupProgress::Presentation(PluginRuntimeServices::ExternalDesktop,HelpyEnvironment::Server(),HelpyImGuiTheme::Current.gameOverlay,HelpyImGuiTheme::Current.nativeOverlay,passiveHud),m_device,HelpyImGuiTheme::Current.overlaySize,1.f,hud,[&](int width,int height){return HudSurfaceBounds(width,height,minimap,coordinates,starting,notices,award);},foreground);
+        m_nativeOverlay.Tick(RuneSchemaSettingsPanel::Remote,shortcutPid,HelpyStartupProgress::Presentation(PluginRuntimeServices::ExternalDesktop,HelpyEnvironment::Server(),HelpyImGuiTheme::Current.gameOverlay,HelpyImGuiTheme::Current.nativeOverlay,passiveHud),m_device,HelpyImGuiTheme::Current.overlaySize,1.f,hud,[&](int width,int height){return HudSurfaceBounds(width,height,minimap,coordinates,starting,notices,award);},startupTarget?startupTarget:foreground);
         if(const auto* page=m_nativeOverlay.Page();page&&page->ViewportWidth&&page->ViewportHeight){HelpyHudPanel::Viewport={float(page->ViewportWidth),float(page->ViewportHeight)};HelpyHudPanel::Detected=true;}
         else {RECT rect{};HelpyHudPanel::Detected=GameWindow(foreground)&&GetClientRect(foreground,&rect)&&rect.right>0&&rect.bottom>0;if(HelpyHudPanel::Detected)HelpyHudPanel::Viewport={float(rect.right),float(rect.bottom)};}
         LUID adapter{};if(m_nativeOverlay.AdapterChange(adapter))RebindNativeDevice(adapter);
@@ -3043,7 +3088,13 @@ void HelpyStandaloneWindow::ThreadMain() {
         if(gameToasts&&performance.diagnosticToastsEnabled&&std::any_of(DiagnosticFeed.Visible().begin(),DiagnosticFeed.Visible().end(),[](const auto& notice){return DiagnosticToastPresentation::Format(notice).WorldMods;}))ModsPanel::UpdateServerComparison();
         DiagnosticOverlay.Update(m_module,gameFocused?foreground:nullptr,gameToasts&&!m_nativeOverlay.NotificationsVisible()?DiagnosticFeed:noGameToasts,performance,gameFocused,gameFocused&&performance.showGameFps?HelpyPerformance::GameLabel():std::string{},ModsPanel::ServerComparison.Counts,HelpyDiagnosticOverlay::Mode::Notifications,HelpyFeatureSettings::Hud);
         CoordinatesOverlay.Update(m_module,gameFocused?foreground:nullptr,noGameToasts,performance,gameToasts&&coordinates&&!m_nativeOverlay.NotificationsVisible(),HelpyCoordinates::Label,{},HelpyDiagnosticOverlay::Mode::Coordinates,HelpyFeatureSettings::Hud);
-        StartupOverlay.Update(m_module,gameFocused?foreground:nullptr,noGameToasts,performance,gameToasts&&starting&&!m_nativeOverlay.NotificationsVisible(),HelpyStartupProgress::Label(),{},HelpyDiagnosticOverlay::Mode::Startup,HelpyFeatureSettings::Hud);
+        // Keep the Win32 startup fallback visible until the native HUD has actually composited a frame (Reading >= 0), eliminating handoff flicker.
+        const bool nativeStartupLive=m_nativeOverlay.NotificationsPresented();
+        const double startupPresented=HelpyStartupProgress::PresentedElapsed();
+        const float startupRawIn=startupPresented>=0.?float(std::clamp(startupPresented/.30,0.,1.)):1.f;
+        const HelpyDiagnosticOverlay::StartupSync startupSync{HelpyStartupProgress::Elapsed(),HelpyStartupProgress::ReadyElapsed(),HelpyStartupProgress::ReadySeconds,startupRawIn*startupRawIn*(3.f-2.f*startupRawIn),HelpyBranding::ReadyLabel};
+        StartupOverlay.Update(m_module,startupTarget,noGameToasts,performance,startupFocused&&!renderable&&starting&&!nativeStartupLive,HelpyStartupProgress::Label(),{},HelpyDiagnosticOverlay::Mode::Startup,HelpyFeatureSettings::Hud,startupSync);
+        if(starting&&(nativeStartupLive||StartupOverlay.Showing()))HelpyStartupProgress::MarkPresented();
         // Mod achievements: read the core's gameplay feed, then raise unlocks from the bottom of the game window.
         const bool achievementGame=gamePid&&!HelpyEnvironment::Server();
         if(achievementGame&&ModsPanel::Snapshot.is_null()&&!ModsPanel::Worker.valid()&&ModsPanel::Status.empty()&&RuneSchemaSettingsPanel::Remote)ModsPanel::Start({{"Action","ModsRead"}});
@@ -5826,7 +5877,7 @@ void HelpyStandaloneWindow::RenderFrame() {
     // Revalidate in place; do not blank the Item Bay during this handoff.
     static auto nextPreviewCheck=std::chrono::steady_clock::time_point{};
     auto& previewCatalog=LazyCatalog::For(0);const auto previewNow=std::chrono::steady_clock::now();
-    if(HelpyRuntimePreferences::PassiveRefresh.load()&&previewCatalog.CachePreview&&!previewCatalog.Pending&&!previewCatalog.Refreshing&&previewNow>=nextPreviewCheck){
+    if(HelpyRuntimePreferences::PassiveRefresh.load()&&HelpyCachedCatalog::Connected()&&previewCatalog.CachePreview&&!previewCatalog.Pending&&!previewCatalog.Refreshing&&previewNow>=nextPreviewCheck){
         nextPreviewCheck=previewNow+std::chrono::seconds(15);previewCatalog.Cache.clear();LazyCatalog::Retry(0);
     }
 #endif

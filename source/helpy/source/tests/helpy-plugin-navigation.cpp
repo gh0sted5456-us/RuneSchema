@@ -58,5 +58,20 @@ int main(){
     auto older=tile;older.StructSize=static_cast<uint32_t>(N::TileTabSize);older.Legal="ignored";
     if(N::Register("GrandExchange",&older,"plugins/GrandExchange")!=RS_PLUGIN_OK||!N::Read()[0].Legal.empty())return 33;
     N::Remove("GrandExchange");
+    // ButtonLabel allows one safe ImGui "##id" suffix (used by SaveSync) while rejecting empty visible text or "###".
+    if(!N::ButtonLabel("Sync now",256)||!N::ButtonLabel("Sync now##sync-1",256)||!N::ButtonLabel("Keep copy##keep-a|b",256))return 34;
+    for(const char* bad:{"","##only-id","Bad#single","Bad###triple","Bad##a#b","Bad##","Bad\nline"}){
+        if(N::ButtonLabel(bad,256))return 35;
+    }
+    // Calling RequestOpen from inside Draw must not deadlock.
+    int drawOpens=0;
+    const RuneSchemaNavTabV1 reentrant{sizeof(RuneSchemaNavTabV1),"SaveSync.home","Save Sync","S",
+        [](void* ctx,const RuneSchemaNavUiV1*)->int32_t{
+            ++*static_cast<int*>(ctx);
+            return N::RequestOpen("SaveSync","SaveSync.home");
+        },&drawOpens};
+    if(N::Register("SaveSync",&reentrant)!=RS_PLUGIN_OK)return 36;
+    if(N::Draw("SaveSync.home",ui)!=RS_PLUGIN_OK||drawOpens!=1||N::TakePendingRoute()!="SaveSync.home")return 37;
+    N::Remove("SaveSync");
     return 0;
 }

@@ -40,6 +40,7 @@ public:
     bool Wanted()const{return m_wanted;}
     bool Visible()const{return m_wanted&&m_showing&&m_bound&&m_surface.Page&&HelpyOverlayFrames::Read(m_surface.Page->Bound)==1;}
     bool NotificationsVisible()const{return m_notifications&&m_showing&&m_bound&&m_surface.Page&&HelpyOverlayFrames::Read(m_surface.Page->Bound)==1;}
+    bool NotificationsPresented()const{return NotificationsVisible()&&HelpyOverlayFrames::Read(m_surface.Page->Reading)>=0;}
     bool Presenting()const{return (m_wanted||m_notifications)&&m_bound&&m_surface.Page&&HelpyOverlayFrames::Read(m_surface.Page->Bound)==1;}
     bool Pending()const{return m_request.valid();}
     bool HardwareCursor()const{return Visible()&&HelpyOverlayFrames::Read(m_surface.Page->CursorActive)==1;}
@@ -95,12 +96,12 @@ public:
             return;
         }
         if(!m_status.value("Ready",false)){
-            // Every 2 s for the first minute, then every 10 s while the game runs: a slow start or a late HUD plugin
-            // still ends in the HUD instead of a permanent fallback to Helpy's desktop window.
+            // Fast 300 ms probes during initial boot or right after a swapchain resize, then 2 s for a minute, then 10 s.
             if(!m_failed&&!m_request.valid()&&now>=m_next){
                 ++m_attempts;
-                if(m_attempts==31)Status="Native presentation was not detected yet; still trying. Vulkan needs its startup adapter enabled before game launch; unsupported drivers can use Desktop presentation.";
-                Request({{"Action","Prepare"}});m_next=now+std::chrono::seconds(m_attempts<=30?2:10);
+                if(m_attempts==51)Status="Native presentation was not detected yet; still trying. Vulkan needs its startup adapter enabled before game launch; unsupported drivers can use Desktop presentation.";
+                Request({{"Action","Prepare"}});
+                m_next=now+(m_attempts<=20?std::chrono::milliseconds(300):m_attempts<=50?std::chrono::milliseconds(2000):std::chrono::milliseconds(10000));
             }
             return;
         }

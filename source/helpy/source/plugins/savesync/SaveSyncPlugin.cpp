@@ -81,7 +81,7 @@ void Handle(std::shared_ptr<Link> link) {
     } catch (const std::exception& error) { SetStatus(std::string("A device could not sync: ") + error.what()); }
     link->Close();
 }
-void TurnOn() {
+void TurnOn(bool remember = true) {
     if (S->On) return;
     try {
         S->Listener = std::make_unique<TcpListener>(TcpPort);
@@ -93,7 +93,7 @@ void TurnOn() {
             S->Threads.emplace_back([] { for (;;) { std::shared_ptr<Link> link; try { link = S->Bluetooth->Accept(); } catch (...) { return; } Handle(link); } });
             S->BluetoothStatus = "Bluetooth: waiting for paired phones.";
         } catch (const std::exception& error) { S->BluetoothStatus = std::string("Bluetooth: ") + error.what(); }
-        S->On = true; SettingsWrite(); SetStatus("Save Sync is on. Other devices on this Wi-Fi can find this PC.");
+        S->On = true; if (remember) SettingsWrite(); SetStatus("Save Sync is on. Other devices on this Wi-Fi can find this PC.");
     } catch (const std::exception& error) {
         if (S->Listener) S->Listener->Close(); if (S->Responder) S->Responder->Close();
         for (auto& t : S->Threads) if (t.joinable()) t.join(); S->Threads.clear(); S->Listener.reset(); S->Responder.reset();
@@ -274,7 +274,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
             "Sync saves between your PCs and phones over Wi-Fi or Bluetooth.", nullptr, 0, nullptr};
         if (host->RegisterNavTab(Descriptor.Id, &tab) != RS_PLUGIN_OK) { S = nullptr; return RS_PLUGIN_FAILED; }
         const auto settings = S->Local->Root() / "settings.json";
-        if (fs::exists(settings) && Json::parse(ReadFile(settings, 64 * 1024)).value("On", false)) TurnOn();
+        if (fs::exists(settings) && Json::parse(ReadFile(settings, 64 * 1024)).value("On", false)) TurnOn(false);
         *instance = state.release();
         return RS_PLUGIN_OK;
     } catch (...) { S = nullptr; return RS_PLUGIN_FAILED; }

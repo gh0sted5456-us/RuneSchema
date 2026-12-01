@@ -25,14 +25,23 @@ inline void Safe(const fs::path& path){
         const auto parent=value.parent_path();if(parent.empty()||parent==value)break;value=parent;
     }
 }
+inline BCRYPT_ALG_HANDLE Sha256Algorithm(){
+    struct Holder{
+        BCRYPT_ALG_HANDLE Handle{};
+        Holder(){if(BCryptOpenAlgorithmProvider(&Handle,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)Handle=nullptr;}
+        ~Holder(){if(Handle)BCryptCloseAlgorithmProvider(Handle,0);}
+    };
+    static Holder holder;
+    return holder.Handle;
+}
 inline std::string Hash(std::string_view bytes){
-    BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};
-    struct Cleanup{BCRYPT_ALG_HANDLE& A;BCRYPT_HASH_HANDLE& H;~Cleanup(){if(H)BCryptDestroyHash(H);if(A)BCryptCloseAlgorithmProvider(A,0);}}cleanup{algorithm,hash};
+    const auto algorithm=Sha256Algorithm();BCRYPT_HASH_HANDLE hash{};
+    struct Cleanup{BCRYPT_HASH_HANDLE& H;~Cleanup(){if(H)BCryptDestroyHash(H);}}cleanup{hash};
     std::array<unsigned char,32> digest{};
-    if(bytes.size()>ULONG_MAX||BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0||BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)<0||
-       BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),static_cast<ULONG>(bytes.size()),0)<0||BCryptFinishHash(hash,digest.data(),digest.size(),0)<0)
+    if(!algorithm||bytes.size()>ULONG_MAX||BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)<0||
+       BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),static_cast<ULONG>(bytes.size()),0)<0||BCryptFinishHash(hash,digest.data(),static_cast<ULONG>(digest.size()),0)<0)
         throw std::runtime_error("[RS-CACHE-004] Bundle SHA-256 failed.");
-    constexpr char digits[]="0123456789abcdef";std::string output;for(auto c:digest){output+=digits[c>>4];output+=digits[c&15];}return output;
+    constexpr char digits[]="0123456789abcdef";std::string output;output.reserve(64);for(auto c:digest){output+=digits[c>>4];output+=digits[c&15];}return output;
 }
 inline fs::path NativePath(const fs::path& path){
     const auto text=fs::absolute(path).lexically_normal().wstring();if(text.starts_with(L"\\\\?\\"))return path;

@@ -56,7 +56,11 @@ inline std::vector<std::pair<std::filesystem::path,std::string>> Files(const std
     result.emplace_back(UserFile(root),std::string{});return result;
 }
 inline Plan Load(const std::filesystem::path& cache,const std::filesystem::path& root){Plan result;for(const auto& [file,owner]:Files(cache,root))if(std::filesystem::is_regular_file(file)){
-    const auto incoming=Bound(Read(file),owner);if(file.filename()=="item-groupings.json")for(const auto& [key,rule]:incoming)if(rule.Owner.empty())for(auto& [existingKey,existing]:result)if(HelpyCacheSources::Lower(existing.Path)==HelpyCacheSources::Lower(rule.Path)){existing.Category=rule.Category;existing.Family=rule.Family;}
+    const auto incoming=Bound(Read(file),owner);
+    if(file.filename()=="item-groupings.json")for(const auto& [key,rule]:incoming)if(rule.Owner.empty()){
+        const auto prefix=HelpyCacheSources::Lower(rule.Path)+"|";
+        for(auto it=result.lower_bound(prefix);it!=result.end()&&it->first.starts_with(prefix);++it){it->second.Category=rule.Category;it->second.Family=rule.Family;}
+    }
     Merge(result,incoming);
 }return result;}
 }

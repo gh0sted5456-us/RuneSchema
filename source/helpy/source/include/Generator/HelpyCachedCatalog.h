@@ -33,7 +33,7 @@ inline void WarmStartup(uint64_t cacheRevision=0){
     const auto now=std::chrono::steady_clock::now();if(!Warming&&now<NextWarm)return;
     const auto page=Files.Lookup(HelpySourceCache::Directory(false),HostServices::ModDirectory(),snapshot,CacheBundleStore::Locale(),{}, {},1,true);
     const auto prepared=Files.ContentKey();if(!prepared.empty()&&prepared!=PreparedCacheKey){PreparedCacheKey=prepared;LazyCatalog::For(0).Cache.clear();}
-    if(page||!Files.Awaiting()){Warming=false;NextWarm=now+std::chrono::seconds(2);}
+    if(page||!Files.Awaiting()){Warming=false;NextWarm=now+std::chrono::seconds(prepared.empty()?5:30);}
 }
 inline bool RefreshAvailable(){return (HelpyRuntimePreferences::CacheFirst.load()||!Connected())&&LazyCatalog::For(0).Started&&!LazyCatalog::For(0).Pending&&!Files.ContentKey().empty()&&Files.ContentKey()!=PresentedCacheKey;}
 inline bool RefreshCached(){return RefreshAvailable()&&LazyCatalog::Retry(0);}
@@ -145,8 +145,9 @@ inline void Pump(){
         if(!page&&!Files.Awaiting()&&PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load())
             page=nlohmann::json{{"Rows",nlohmann::json::array()},{"HasMore",false},{"AlphabeticalReady",true},{"CacheHit",true},{"CachePreview",true},{"Coverage","Offline cache only. Connect the assigned game to discover uncached items; existing cached references remain browsable."}};
         if(page){
+            const bool provisional=Connected()&&(HelpySourceCache::Current.Provisional||!HelpySourceCache::Ready());
             Pending.reset();(*page)["Category"]=0;(*page)["Mode"]=request.at("Mode");(*page)["RequestId"]=request.at("RequestId");(*page)["CancelGeneration"]=request.at("CancelGeneration");(*page)["RuntimeGeneration"]=request.at("ClientGeneration");
-            (*page)["Reset"]=request.value("Reset",false)||page->value("Reset",false);(*page)["PopulationStage"]="cached-items";(*page)["CheckingChanges"]=false;
+            (*page)["Reset"]=request.value("Reset",false)||page->value("Reset",false);(*page)["CachePreview"]=provisional;(*page)["PopulationStage"]=provisional?"cached-items-verifying":"cached-items";(*page)["CheckingChanges"]=provisional;
             ApplyWindow(*page,state.AppliedRevision+1);
             PresentedCacheKey=Files.ContentKey();
         }else if(!Files.Awaiting()){

@@ -162,11 +162,17 @@ void Initialize(){
     mapHook=Hook::RegisterLoadMapPostCallback([](auto&,auto*,FWorldContext& context,auto&&...){
         UObject* controller=nullptr;
         try{auto* world=context.GetThisCurrentWorld().Get();NativePersistenceRecovery::EnsureSessionPolicy(world);if(Storefront::IsDedicatedServer())return;controller=world?Controller(world):nullptr;if(!controller)return;currentController.Assign(controller);
-        if(!config.Enabled||finished)GameFrameRate::StartupReady=true;
         auto* type=Find(TEXT("/Script/Dominion.DominionPlayerControllerMenu"));if(type&&type->IsA<UClass>()&&controller->IsA(static_cast<UClass*>(type))){
+            if(!config.Enabled||finished)GameFrameRate::StartupReady=true;
             if(requested){Finish(true,"World load returned to the menu; normal loading restored.",controller);return;}
             if(frontend.Due(GetTickCount64(),bool(loadingHook)&&config.Enabled,requested,finished))Load(controller);
-        }else if(requested)Fade(controller,1.f);}catch(const std::exception& e){Finish(true,std::string("Native load stopped: ")+e.what(),controller);}
+        }else{
+            if(!config.Enabled||finished){
+                const auto worldName=world?to_string(world->GetName()):std::string{};
+                if(!worldName.empty()&&worldName!="Entry"&&worldName!="Empty"&&worldName!="Transition")GameFrameRate::StartupReady=true;
+            }
+            if(requested)Fade(controller,1.f);
+        }}catch(const std::exception& e){Finish(true,std::string("Native load stopped: ")+e.what(),controller);}
     },options);
     if(Storefront::IsDedicatedServer()){
         if(mapHook==Hook::ERROR_ID)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][SESSION-POLICY][HOOK-UNAVAILABLE] Server world startup is unchanged; tolerant policy will be retried at character loading.\n"));

@@ -36,6 +36,8 @@ struct Index {
     // Same rows ordered by base item, base row first, then its variants; GroupEnd[i] is one past the last member of
     // the group at Collapsed[i]. A collapsed page shows one row per group and jumps to the group's end.
     std::vector<size_t> Collapsed,GroupBegin,GroupEnd;
+    // Positions into Collapsed for category/family prefiltering while keeping collapsed group order.
+    std::map<std::string,std::vector<size_t>> CollapsedCategories,CollapsedFamilies;
     explicit Index(const Json& records,const ItemGroupings::Plan& groups={}){Json copy=records;Build(copy,groups);}
     // Takes the rows over instead of copying each one; records is left with moved-from Data.
     explicit Index(Json&& records,const ItemGroupings::Plan& groups={}){Build(records,groups);}
@@ -44,7 +46,10 @@ struct Index {
 private:
     void Build(Json& records,const ItemGroupings::Plan& groups,const std::string* ticket=nullptr){
         // Fingerprint the parsed rows directly: serializing the whole catalogue only to hash it cost as much as parsing it.
-        auto hash=ticket?HelpySourceCache::Hash("stamp|"+*ticket):CacheBundle::ContentHash(records);hash=HelpySourceCache::Hash(ItemGroupings::Document(groups).dump(),hash);Ticket=HelpySourceCache::Hex(hash);
+        auto hash=ticket?HelpySourceCache::Hash("stamp|"+*ticket):CacheBundle::ContentHash(records);
+        static const std::string emptyGroupsDoc=ItemGroupings::Document({}).dump();
+        hash=HelpySourceCache::Hash(groups.empty()?emptyGroupsDoc:ItemGroupings::Document(groups).dump(),hash);Ticket=HelpySourceCache::Hex(hash);
+        Rows.reserve(records.size());
         for(auto& record:records)if(record.value("Kind",std::string{})=="items"){
             auto row=std::move(record.at("Data"));if(!row.contains("Path"))row["Path"]=record.at("Path");ItemGroupings::Apply(row,groups,record.value("Owner",std::string{}));ItemCategory::Repair(row);
             auto name=HelpyCacheSources::Lower(row.value("Name",std::string{})),search=ItemCatalogFilter::Searchable(row,row.at("Category"));
@@ -53,7 +58,7 @@ private:
             Rows.push_back({std::move(row),std::move(name),std::move(search),category,family,std::move(group),variant});
         }
         std::sort(Rows.begin(),Rows.end(),[](const auto& a,const auto& b){return a.Name==b.Name?a.Row.at("Path")<b.Row.at("Path"):a.Name<b.Name;});
-        SearchMasks.reserve(Rows.size());
+        All.reserve(Rows.size());SearchMasks.reserve(Rows.size());
         for(size_t i=0;i<Rows.size();++i){
             const auto& row=Rows[i];
             All.push_back(i);Categories[row.Category].push_back(i);if(!row.Family.empty())Families[row.Family].push_back(i);
@@ -62,6 +67,11 @@ private:
         Collapsed=All;std::stable_sort(Collapsed.begin(),Collapsed.end(),[&](size_t a,size_t b){const auto& x=Rows[a];const auto& y=Rows[b];return x.Group!=y.Group?x.Group<y.Group:x.Variant<y.Variant;});
         GroupBegin.assign(Collapsed.size(),0);GroupEnd.assign(Collapsed.size(),Collapsed.size());
         for(size_t end=Collapsed.size();end>0;){size_t begin=end-1;while(begin>0&&Rows[Collapsed[begin-1]].Group==Rows[Collapsed[end-1]].Group)--begin;for(size_t i=begin;i<end;++i){GroupBegin[i]=begin;GroupEnd[i]=end;}end=begin;}
+        for(size_t pos=0;pos<Collapsed.size();++pos){
+            const auto& row=Rows[Collapsed[pos]];
+            CollapsedCategories[row.Category].push_back(pos);
+            if(!row.Family.empty())CollapsedFamilies[row.Family].push_back(pos);
+        }
     }
 public:
     // collapse: one row per base item (dye/trim variants folded, counted in HelpyVariantCount).
@@ -69,11 +79,17 @@ public:
     if(!limit||limit>128)throw std::runtime_error("[RS-CACHE-002] Invalid bundle page size.");
     const auto& rows=Rows;const auto ticket=Ticket+"-"+HelpySourceCache::Hex(HelpySourceCache::Hash((collapse?"collapsed|":"")+query));size_t offset=0;bool reset=false;
     ItemCatalogFilter::Query match(query);const auto category=std::move(match.Category),family=std::move(match.Family);match.Category.clear();match.Family.clear();
-    const auto words=std::move(match.Words);match.Words.clear();const std::vector<size_t> empty;const std::vector<size_t>* candidates=&All;
-    if(!category.empty()){const auto found=Categories.find(category);candidates=found==Categories.end()?&empty:&found->second;}
-    if(!family.empty()){const auto found=Families.find(family);const auto* familyRows=found==Families.end()?&empty:&found->second;if(familyRows->size()<candidates->size())candidates=familyRows;}
-    // Collapsed pages walk the grouped order; the category and family checks below still apply to every row.
-    if(collapse)candidates=&Collapsed;
+    const auto words=std::move(match.Words);match.Words.clear();const std::vector<size_t> empty;
+    const std::vector<size_t>* candidates=&All;bool collapsedPositions=false;
+    if(collapse){
+        candidates=&Collapsed;
+        if(!category.empty()){const auto found=CollapsedCategories.find(category);candidates=found==CollapsedCategories.end()?&empty:&found->second;collapsedPositions=true;}
+        if(!family.empty()){const auto found=CollapsedFamilies.find(family);const auto* familyRows=found==CollapsedFamilies.end()?&empty:&found->second;
+            if(!collapsedPositions||familyRows->size()<candidates->size()){candidates=familyRows;collapsedPositions=true;}}
+    }else{
+        if(!category.empty()){const auto found=Categories.find(category);candidates=found==Categories.end()?&empty:&found->second;}
+        if(!family.empty()){const auto found=Families.find(family);const auto* familyRows=found==Families.end()?&empty:&found->second;if(familyRows->size()<candidates->size())candidates=familyRows;}
+    }
     SearchMask queryMask;bool useMask=false;
     for(const auto& word:words)if(word.size()>=3){queryMask.Add(word);useMask=true;}
     if(!cursor.empty()){const auto prefix="B:"+ticket+":";if(cursor.starts_with(prefix)){
@@ -82,15 +98,18 @@ public:
     }else reset=true;}
     Json found=Json::array();
     for(;offset<candidates->size()&&found.size()<limit;++offset){
-        const auto index=(*candidates)[offset];
+        const size_t collapsedPos=collapsedPositions?(*candidates)[offset]:offset;
+        const size_t index=collapse?Collapsed[collapsedPos]:(*candidates)[offset];
         if(useMask&&!SearchMasks[index].Includes(queryMask))continue;
         const auto& entry=rows[index];
         if((category.empty()||category==entry.Category)&&(family.empty()||family==entry.Family)&&std::all_of(words.begin(),words.end(),[&](const auto& word){return entry.Search.find(word)!=entry.Search.npos;})&&match(entry.Row)){
             if(!collapse){found.push_back(entry.Row);continue;}
             // The first matching member stands for its group: the base row when it matches, otherwise the first variant.
-            auto row=entry.Row;const auto members=GroupEnd[offset]-GroupBegin[offset];
+            auto row=entry.Row;const auto members=GroupEnd[collapsedPos]-GroupBegin[collapsedPos];
             if(members>1){row["HelpyVariantCount"]=members;row["HelpyVariantGroup"]=entry.Group;}
-            found.push_back(std::move(row));offset=GroupEnd[offset]-1;
+            found.push_back(std::move(row));
+            if(!collapsedPositions)offset=GroupEnd[collapsedPos]-1;
+            else{const auto groupEnd=GroupEnd[collapsedPos];while(offset+1<candidates->size()&&(*candidates)[offset+1]<groupEnd)++offset;}
         }
     }
     Json page={{"Rows",std::move(found)},{"HasMore",offset<candidates->size()},{"NextCursor","B:"+ticket+":"+std::to_string(offset)},{"AlphabeticalReady",true},{"CacheHit",true},{"CachePreview",true},{"CheckingChanges",true},{"BundleReference",true},{"PopulationStage","cached-items-verifying"},{"IndexedItems",rows.size()},{"Coverage","Partial imported references; exact paths and known persistence IDs are cached. Live availability and delivery are validated separately."}};

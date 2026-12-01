@@ -19,13 +19,15 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <map>
+#include <set>
 #include <cstring>
 #include <cstdio>
 
 namespace {
 using PS::HelpyDesktop::Json;
 struct Service{RuneSchemaServiceFn Callback{};void* Context{};std::string Owner;};
-std::mutex ServicesMutex,RpcMutex;std::map<std::string,Service> Services;
+std::mutex ServicesMutex,RpcMutex;std::map<std::string,Service,std::less<>> Services;
+std::map<std::string,std::set<std::string>,std::less<>> Capabilities;
 PS::HelpyPluginHost FrontendPlugins;
 PS::HelpyDesktop::Client Bridge;std::atomic<bool> Visible=true,CaptureInput=false;
 uint32_t ConnectedPid=0;
@@ -88,7 +90,12 @@ void Deliver(const Json& reply){
         else Notify("helpy.tools.push",event);
     }
 }
-int32_t RS_PLUGIN_CALL Capability(const char* plugin,const char* name){return plugin&&name&&PS::PluginCatalog::Token(name)&&(std::string_view(plugin)=="RuneSchema.Helpy"||FrontendPlugins.CanRegister(plugin))?RS_PLUGIN_OK:RS_PLUGIN_INVALID_ARGUMENT;}
+int32_t RS_PLUGIN_CALL Capability(const char* plugin,const char* name){
+    if(!plugin||!name||!PS::PluginCatalog::Token(name)||(std::string_view(plugin)!="RuneSchema.Helpy"&&!FrontendPlugins.CanRegister(plugin)))return RS_PLUGIN_INVALID_ARGUMENT;
+    std::lock_guard lock(ServicesMutex);
+    Capabilities[name].insert(plugin);
+    return RS_PLUGIN_OK;
+}
 int32_t RS_PLUGIN_CALL Register(const char* plugin,const char* name,RuneSchemaServiceFn callback,void* context){
     if(!plugin||(std::string_view(plugin)!="RuneSchema.Helpy"&&!FrontendPlugins.CanRegister(plugin))||!name||!PS::PluginCatalog::Token(name)||!callback)return RS_PLUGIN_INVALID_ARGUMENT;
     if(std::string_view(name)=="helpy.host"||std::string_view(name)=="runeschema.tools"||std::string_view(name)==PS::HelpyPluginNotices::Service||std::string_view(name)==PS::HelpyPluginNavigation::OpenService)return RS_PLUGIN_DUPLICATE;
@@ -131,8 +138,15 @@ int32_t RS_PLUGIN_CALL Call(const char* caller,const char* service,const char* i
             return Reply({{"Opened",true}},response,capacity,size);
         }
         if(std::string_view(service)!="runeschema.tools"){
-            Service local;bool here=false;{std::lock_guard lock(ServicesMutex);const auto found=Services.find(service);if(found!=Services.end()){local=found->second;here=true;}}
-            if(here)return local.Callback(local.Context,input,response,capacity,size);
+            const std::string_view callerView(caller),serviceView(service);
+            Service local;bool here=false;{std::lock_guard lock(ServicesMutex);const auto found=Services.find(serviceView);if(found!=Services.end()){local=found->second;here=true;}}
+            if(here){
+                // Internal Helpy desktop/push channels and other plugins' *.events channels are not public RPCs.
+                const bool internalChannel=serviceView.starts_with("helpy.desktop.")||serviceView=="helpy.tools.push";
+                const bool foreignEvents=serviceView.ends_with(".events")&&local.Owner!=callerView;
+                if(callerView!="RuneSchema.Helpy"&&(internalChannel||foreignEvents)){*size=0;return RS_PLUGIN_NOT_FOUND;}
+                return local.Callback(local.Context,input,response,capacity,size);
+            }
             // A frontend plugin may reach only services its own in-game half registered.
             // Offline there is no game half, so nothing is queued or replayed later.
             if(std::string_view(caller)=="RuneSchema.Helpy"||!Bridge.Pid.load()){*size=0;return RS_PLUGIN_NOT_FOUND;}
@@ -249,7 +263,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         shutdown=RuneSchemaPlugin_Shutdown;
         if(RuneSchemaPlugin_Initialize(&Host,&instance)!=RS_PLUGIN_OK)throw std::runtime_error("Helpy application initialization failed");
         {PS::PluginActivation::StartupLease lease(root);for(const auto& note:lease.Notes())Log(RS_LOG_WARNING,"RuneSchema.Helpy",("[PLUGIN-ACTIVATION] "+note).c_str());
-        FrontendPlugins.Load(root,&Host,[](const std::string& id){PS::HelpyPluginNotices::Pending().Forget(id);std::lock_guard lock(ServicesMutex);std::erase_if(Services,[&](const auto& item){return item.second.Owner==id;});});}
+        FrontendPlugins.Load(root,&Host,[](const std::string& id){PS::HelpyPluginNotices::Pending().Forget(id);std::lock_guard lock(ServicesMutex);std::erase_if(Services,[&](const auto& item){return item.second.Owner==id;});for(auto it=Capabilities.begin();it!=Capabilities.end();){it->second.erase(id);it=it->second.empty()?Capabilities.erase(it):std::next(it);}});}
         const auto unreal=RuneSchemaPlugin_OnUnrealInit;
         if(unreal(instance)!=RS_PLUGIN_OK||!Ready())throw std::runtime_error("Helpy desktop window could not start; check its plugin settings");
         worker=std::jthread([root](std::stop_token stop){

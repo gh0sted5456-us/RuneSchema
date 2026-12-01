@@ -45,6 +45,9 @@ struct State {
     std::chrono::steady_clock::time_point ResumeAt{};
     std::unordered_map<std::string,CachedWindow> Cache;
     std::unordered_set<std::string> RandomSeen;
+    // Persistent lowercase-path -> row index maps for O(1) incremental dedup across appended pages.
+    std::unordered_map<std::string,size_t> RowIndex,RefreshRowIndex;
+    uint64_t RowIndexRevision=0;
 };
 inline std::array<State,3> Windows{};
 inline uint64_t RowsClock=0;
@@ -156,13 +159,13 @@ inline bool RestoreCache(int category,const std::string& query,uint64_t generati
     auto& state=For(category);const auto key=std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&query.empty()?std::string("@alphabetical"):query);
     const auto found=state.Cache.find(key);if(found==state.Cache.end()||found->second.Generation!=generation)return false;
     found->second.LastUsed=++state.CacheClock;
-    state.Provisional=false;state.Query=query;state.Rows=found->second.Rows;state.RowsRevision=++RowsClock;state.NextCursor=found->second.NextCursor;state.HasMore=found->second.HasMore;
+    state.Provisional=false;state.Query=query;state.Rows=found->second.Rows;state.RowsRevision=++RowsClock;state.PrefixBase=state.RowsRevision;state.PrefixHead=state.RowsRevision;found->second.RowsRevision=state.RowsRevision;state.RowIndex.clear();state.RowIndexRevision=0;state.RefreshRowIndex.clear();state.NextCursor=found->second.NextCursor;state.HasMore=found->second.HasMore;
     state.Coverage=found->second.Coverage;
     state.CachePreview=found->second.CachePreview;
     state.CheckingChanges=found->second.Stale;
     state.PreparingAlphabetical=false;state.Refreshing=false;state.RefreshRows=json::array();state.RefreshRequired=0;
     state.PopulationStage="cached-items";state.CacheHit=true;
-    if(category==0&&query.empty())RebuildRandomSeen(state);else state.RandomSeen.clear();
+    state.RandomSeen.clear();
     state.Started=true;state.Pending=false;state.LastError.clear();state.StalledWindows=0;state.RuntimeGeneration=generation;state.FillTarget=static_cast<int>(state.Rows.size());return true;
 }
 inline bool SubmitRequest(json request) {
@@ -299,17 +302,21 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
     // Revalidation restarts at page one. Stage its small response slices until
     // they cover every previously visible row, rather than briefly shrinking
     // a multi-page list to the initial 28 results and jumping the current page.
-    if(state.Provisional){state.Rows=json::array();state.Provisional=false;}
-    if(reset){if(state.Refreshing)state.RefreshRows=json::array();else state.Rows=json::array();state.RandomSeen.clear();state.StalledWindows=0;}
+    if(state.Provisional){state.Rows=json::array();state.RowIndex.clear();state.RowIndexRevision=0;state.Provisional=false;}
+    if(reset){if(state.Refreshing){state.RefreshRows=json::array();state.RefreshRowIndex.clear();}else{state.Rows=json::array();state.RowIndex.clear();state.RowIndexRevision=0;}state.RandomSeen.clear();state.StalledWindows=0;}
     auto& destination=state.Refreshing?state.RefreshRows:state.Rows;
+    auto& itemRows=state.Refreshing?state.RefreshRowIndex:state.RowIndex;
     const auto before=destination.size();const auto previousCursor=state.NextCursor;
-    std::unordered_map<std::string,size_t> itemRows;
-    const auto itemKey=[](const json& row){const auto path=row.find("Path");return path!=row.end()&&path->is_string()?HelpyCacheSources::Lower(path->get<std::string>()):std::string{};};
-    if(category==0)for(size_t index=0;index<destination.size();){
-        const auto key=itemKey(destination[index]);if(key.empty()){++index;continue;}
-        const auto [found,inserted]=itemRows.emplace(key,index);
-        if(inserted){++index;continue;}
-        destination[found->second].update(destination[index]);destination.erase(destination.begin()+index);appendOnly=false;
+    const auto itemKey=[](const json& row){const auto path=row.find("Path");return path!=row.end()&&path->is_string()?HelpyCacheSources::Lower(path->get_ref<const std::string&>()):std::string{};};
+    const bool needsIndexRebuild=category==0&&(state.Refreshing?(itemRows.empty()&&!destination.empty()):(state.RowIndexRevision!=previousRevision||(itemRows.empty()&&!destination.empty())));
+    if(needsIndexRebuild){
+        itemRows.clear();itemRows.reserve(destination.size());
+        for(size_t index=0;index<destination.size();){
+            const auto key=itemKey(destination[index]);if(key.empty()){++index;continue;}
+            const auto [found,inserted]=itemRows.emplace(key,index);
+            if(inserted){++index;continue;}
+            destination[found->second].update(destination[index]);destination.erase(destination.begin()+index);appendOnly=false;
+        }
     }
     if(window.contains("Rows")&&window["Rows"].is_array())for(const auto& row:window["Rows"]) {
         if(!row.is_object())continue;
@@ -325,8 +332,10 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
     const auto received=destination.size();
     if(state.Refreshing&&window.value("Error",std::string{}).empty()
         &&(state.RefreshRows.size()>=state.RefreshRequired||!window.value("HasMore",false))){
-        if(state.Rows!=state.RefreshRows){state.Rows=std::move(state.RefreshRows);state.RowsRevision=++RowsClock;}
-        state.RefreshRows=json::array();state.RefreshRequired=0;state.Refreshing=false;
+        if(state.Rows!=state.RefreshRows){state.Rows=std::move(state.RefreshRows);state.RowIndex=std::move(state.RefreshRowIndex);state.RowsRevision=++RowsClock;state.RowIndexRevision=state.RowsRevision;}
+        state.RefreshRows=json::array();state.RefreshRowIndex.clear();state.RefreshRequired=0;state.Refreshing=false;
+    }else if(!state.Refreshing&&category==0){
+        state.RowIndexRevision=state.RowsRevision;
     }
     if(appendOnly&&state.RowsRevision!=previousRevision){
         // Extend the chain, or start one at the revision these rows were appended to (never at 0,
@@ -390,7 +399,7 @@ inline void RefreshSourceMetadata(const HelpyCacheSources::Plan& plan,const std:
     if(!changed)return;
     // Metadata-only source discovery updates the existing browse in place;
     // only source-restricted result sets need another membership query.
-    std::erase_if(state.Cache,[](const auto& pair){return pair.first.starts_with("__helpysource:");});
+    std::erase_if(state.Cache,[](const auto& pair){return pair.first.find(":__helpysource:")!=pair.first.npos;});
     ++state.AppliedRevision;state.RowsRevision=++RowsClock;
     if(!state.Stopped&&state.Query.starts_with("__helpysource:"))Retry(0);
 }

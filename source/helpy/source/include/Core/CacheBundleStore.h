@@ -27,22 +27,30 @@ inline HelpyCacheSources::Plan Plan(const HelpySourceCache::Snapshot& snapshot){
 inline bool ActiveOwner(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot,const HelpyCacheSources::Plan& plan){return snapshot.SourceKeys.contains(row.Source)&&CacheBundle::Owned(row,plan,snapshot.NativePlugins);}
 inline bool ActiveOwner(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot){return ActiveOwner(row,snapshot,Plan(snapshot));}
 // Cached presentation never proves that a mod is enabled in this runtime.
-inline bool Browsable(const Json& value,const HelpySourceCache::Snapshot& snapshot){
-    const auto row=CacheBundle::Parse(value);
+inline bool Browsable(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot){
     if(row.Owner=="core")return true;
     if(row.Owner.starts_with("plugins/"))return !snapshot.Authoritative||snapshot.NativePlugins.contains(row.Source);
     if((!snapshot.PresentationOnly&&(!snapshot.Authoritative||snapshot.Provisional))||!snapshot.SourceKeys.contains(row.Source))return false;
-    auto aliases=value.at("Data").value("CacheOwners",Json::array());aliases.push_back(row.Owner);
-    for(const auto& owner:aliases)if(owner.is_string()){
-        const auto token=owner.get<std::string>();if(!token.starts_with("mods/")||!ContentSource::Valid(token))continue;
+    const auto checkOwner=[&](const std::string& token){
+        if(!token.starts_with("mods/")||!ContentSource::Valid(token))return false;
+        const auto mod=token.substr(5);
         for(const auto* owners:{&snapshot.Owners,&snapshot.DeclaredOwners}){
-            const auto group=owners->find(row.Source);if(group!=owners->end()&&group->second.contains(token.substr(5)))return true;
+            const auto group=owners->find(row.Source);if(group!=owners->end()&&group->second.contains(mod))return true;
         }
-    }return false;
+        return false;
+    };
+    if(checkOwner(row.Owner))return true;
+    if(const auto found=row.Data.find("CacheOwners");found!=row.Data.end()&&found->is_array()){
+        for(const auto& owner:*found)if(owner.is_string()&&checkOwner(owner.get_ref<const std::string&>()))return true;
+    }
+    return false;
+}
+inline bool Browsable(const Json& value,const HelpySourceCache::Snapshot& snapshot){
+    return Browsable(CacheBundle::Parse(value),snapshot);
 }
 inline Json Read(const fs::path& cache,const fs::path& root,const HelpySourceCache::Snapshot& snapshot,const std::string& locale,const std::string& kind={},bool stale=true){
     auto result=Json::array();std::map<std::string,size_t> seen;size_t bytes=0;const auto plan=Plan(snapshot);
-    if(stale)try{for(auto row:HelpyPresentationCache::Records(cache,locale,kind)){if(!Browsable(row,snapshot))continue;seen.emplace(row.at("Kind").get<std::string>()+"|"+row.at("Path").get<std::string>(),result.size());result.push_back(std::move(row));}}catch(...){}
+    if(stale)try{for(auto& row:HelpyPresentationCache::ParsedRecords(cache,locale,kind)){if(!Browsable(row,snapshot))continue;seen.emplace(row.Kind+"|"+row.Path,result.size());result.push_back(CacheBundle::Document(row));}}catch(...){}
     const auto learned=Directory(cache,cache.parent_path());
     for(const auto& folder:std::set<fs::path>{Directory(cache,root),learned}){
     const auto index=Index(folder);
@@ -55,8 +63,9 @@ inline Json Read(const fs::path& cache,const fs::path& root,const HelpySourceCac
             const auto text=CacheBundleIO::Read(folder/(digest+".json"),CacheBundle::MaxMetadata);
             bytes+=text.size();if(bytes>CacheBundle::MaxMetadata)throw std::runtime_error("[RS-CACHE-005] Active bundle references exceed the metadata limit.");
             if(CacheBundleIO::Hash(text)!=digest)continue;
-            for(auto row:CacheBundle::Records(Parse(text))){
-                if(row.Kind!=entry.value("Kind",std::string{})||row.Source!=source||row.Owner!=entry.value("Owner",std::string{})||!ActiveOwner(row,snapshot,plan)||(!kind.empty()&&row.Kind!=kind))continue;
+            const auto entryKind=entry.value("Kind",std::string{}),entryOwner=entry.value("Owner",std::string{});
+            for(auto& row:CacheBundle::Records(Parse(text))){
+                if(row.Kind!=entryKind||row.Source!=source||row.Owner!=entryOwner||!ActiveOwner(row,snapshot,plan)||(!kind.empty()&&row.Kind!=kind))continue;
                 const auto identity=row.Kind+"|"+row.Path;const auto [found,inserted]=seen.emplace(identity,result.size());
                 if(!inserted){
                     auto& cached=result.at(found->second).at("Data");
@@ -84,11 +93,11 @@ inline Json Read(const fs::path& cache,const fs::path& root,const HelpySourceCac
                 }
                 row.Data["CacheSourceVerified"]=current;row.Data["CheckingChanges"]=true;
                 if(row.Kind=="items"&&current&&folder==learned)row.Data["LiveLearned"]=true;
-                if(snapshot.ContainerAssets&&snapshot.ContainerAssets->contains(HelpyCacheSources::AssetKey(row.Path))&&CacheBundle::OriginalOwnerProven(row,plan,snapshot.NativePlugins)){
+                const bool proven=CacheBundle::OriginalOwnerProven(row,plan,snapshot.NativePlugins);
+                if(proven&&snapshot.ContainerAssets&&snapshot.ContainerAssets->contains(HelpyCacheSources::AssetKey(row.Path))){
                     const auto fields=ItemSource::Fields(ItemSource::Describe(row.Path,plan,snapshot.NativePlugins));
                     for(const auto& [field,value]:fields.items())row.Data[field]=value;
-                }
-                if(!CacheBundle::OriginalOwnerProven(row,plan,snapshot.NativePlugins)){
+                }else if(!proven){
                     row.Data["CachedSourceName"]=row.Data["SourceName"];row.Data["SourceKind"]="unknown";row.Data["SourceName"]="";
                     row.Data["SourceEvidence"]="Shared namespace reference; original provider awaits native exact-path attribution";
                 }

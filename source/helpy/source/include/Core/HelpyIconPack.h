@@ -32,16 +32,19 @@ inline void Check(Progress& p){if(p.Cancel)throw std::runtime_error("[RS-CACHE-0
 inline bool Digest(const std::string& text){return text.size()==64&&text.find_first_not_of("0123456789abcdef")==text.npos;}
 template<class Input> inline nlohmann::json Json(const Input& input){return nlohmann::json::parse(input,[](int depth,nlohmann::json::parse_event_t,nlohmann::json&){if(depth>16)throw std::runtime_error("Icon pack JSON nesting exceeds its limit");return true;});}
 class Sha256 {
-    BCRYPT_ALG_HANDLE Algorithm{};BCRYPT_HASH_HANDLE Handle{};
+    BCRYPT_HASH_HANDLE Handle{};
 public:
-    Sha256(){if(BCryptOpenAlgorithmProvider(&Algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)throw std::runtime_error("SHA-256 unavailable");
-        if(BCryptCreateHash(Algorithm,&Handle,nullptr,0,nullptr,0,0)<0){BCryptCloseAlgorithmProvider(Algorithm,0);Algorithm=nullptr;throw std::runtime_error("SHA-256 initialization failed");}}
-    ~Sha256(){if(Handle)BCryptDestroyHash(Handle);if(Algorithm)BCryptCloseAlgorithmProvider(Algorithm,0);}
+    Sha256(){
+        const auto algorithm=CacheBundleIO::Sha256Algorithm();
+        if(!algorithm)throw std::runtime_error("SHA-256 unavailable");
+        if(BCryptCreateHash(algorithm,&Handle,nullptr,0,nullptr,0,0)<0)throw std::runtime_error("SHA-256 initialization failed");
+    }
+    ~Sha256(){if(Handle)BCryptDestroyHash(Handle);}
     Sha256(const Sha256&)=delete;Sha256& operator=(const Sha256&)=delete;
     void Add(const char* data,size_t length){if(length>ULONG_MAX||BCryptHashData(Handle,reinterpret_cast<PUCHAR>(const_cast<char*>(data)),static_cast<ULONG>(length),0)<0)throw std::runtime_error("SHA-256 update failed");}
     void Add(const std::string& value){Add(value.data(),value.size());}
     std::string Finish(){std::array<unsigned char,32> bytes{};if(BCryptFinishHash(Handle,bytes.data(),ULONG(bytes.size()),0)<0)throw std::runtime_error("SHA-256 finish failed");
-        constexpr char digits[]="0123456789abcdef";std::string result;for(const auto c:bytes){result+=digits[c>>4];result+=digits[c&15];}return result;}
+        constexpr char digits[]="0123456789abcdef";std::string result;result.reserve(64);for(const auto c:bytes){result+=digits[c>>4];result+=digits[c&15];}return result;}
 };
 inline std::string Hash(const std::vector<char>& bytes){Sha256 sha;sha.Add(bytes.data(),bytes.size());return sha.Finish();}
 inline void Safe(const fs::path& path){

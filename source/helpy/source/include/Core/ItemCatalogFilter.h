@@ -12,6 +12,7 @@ inline std::string Searchable(const nlohmann::json& row,const std::string& categ
 }
 struct Query {
     ItemSource::Kind Source=ItemSource::Kind::All;std::string Category,Family,Slot,Provider;
+    ItemSource::ProviderMatcher ProviderMatch;
     // Words: terms every match contains (all terms of a plain AND query). Index prefilters
     // narrow by these and may clear them; a boolean query still applies Text in full.
     std::vector<std::string> Words;ItemSearchExpression::Expression Text;
@@ -21,6 +22,7 @@ struct Query {
         if(text.starts_with(slotPrefix)){const auto split=text.find(' ');Slot=text.substr(slotPrefix.size(),split==text.npos?text.npos:split-slotPrefix.size());if(!LoadoutEligibility::Valid(Slot))throw std::runtime_error("Invalid native loadout slot filter");text=split==text.npos?std::string{}:text.substr(split+1);}
         Source=ItemSource::TakeFilter(text);
         Provider=ItemSource::TakeProvider(text);
+        ProviderMatch=ItemSource::ProviderMatcher(Provider);
         constexpr std::string_view prefix="__helpycat:";
         if(text.starts_with(prefix)){const auto split=text.find(' ');Category=HelpyCacheSources::Lower(text.substr(prefix.size(),split==text.npos?text.npos:split-prefix.size()));text=split==text.npos?std::string{}:text.substr(split+1);}
         Family=ItemFamily::TakeFilter(text);if(text.size()>256)throw std::runtime_error("Catalog search text exceeds 256 characters.");
@@ -34,7 +36,7 @@ struct Query {
         if(!row.is_object())return false;
         if(!Slot.empty()&&!LoadoutEligibility::Matches(row,Slot))return false;
         const auto category=Category.empty()&&Words.empty()&&!Boolean()?std::string{}:ItemCategory::Resolve(row);
-        if(((Source!=ItemSource::Kind::All||!Provider.empty())&&!ItemSource::Matches(Source,ItemSource::Row(row),Provider))||(!Category.empty()&&HelpyCacheSources::Lower(category)!=Category)||!ItemFamily::MatchesRow(Family,row))return false;
+        if(((Source!=ItemSource::Kind::All||!ProviderMatch.Empty)&&!ProviderMatch.Matches(Source,ItemSource::Row(row)))||(!Category.empty()&&HelpyCacheSources::Lower(category)!=Category)||!ItemFamily::MatchesRow(Family,row))return false;
         if(Boolean())return Text.Matches(Searchable(row,category));
         if(Words.empty())return true;
         const auto searchable=Searchable(row,category);

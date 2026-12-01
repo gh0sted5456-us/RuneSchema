@@ -23,15 +23,15 @@
 namespace PS::HelpyAchievements {
 using Json = nlohmann::json; using Clock = std::chrono::steady_clock;
 namespace A = ModAchievements;
-struct Loaded { std::vector<A::Definition> Definitions; std::map<std::string, std::string> Errors; std::map<std::string, size_t> Counts; bool Available = true; };
+struct Loaded { std::vector<A::Definition> Definitions; std::map<std::string, std::string> Errors; std::map<std::string, size_t> Counts; std::string Stamp; bool Available = true, Unchanged = false; };
 
 inline std::vector<A::Definition> Definitions;
 inline std::map<std::string, std::string> Errors;  // owner -> first validation problem, for Profile and Mods.
 inline std::map<std::string, size_t> Counts;        // owner -> achievements defined.
 inline A::Progress Progress;
 inline std::deque<A::Unlock> Popups;                // Consumed by the bottom HUD overlay.
-inline std::string Status;
-inline bool ProgressLoaded = false, Dirty = false, PollPending = false, Available = true;
+inline std::string Status, LoadedStamp;
+inline bool ProgressLoaded = false, Dirty = false, PollPending = false, Available = true, CheckedAvailability = false;
 inline uint64_t SnapshotRevision = ~uint64_t{}, Revision = 0;
 inline std::future<Loaded> Loading;
 inline Json WatchSent;
@@ -88,11 +88,23 @@ inline bool Discover(const Json& rows, bool includeDisabled, bool ue4ss, Json& s
     return sources.is_array();
 }
 // Reads every achievements.json the plugin reports: UE4SS mods and RuneSchema mods alike. Runs off the UI thread.
-inline Loaded Read(const Json& rows, bool includeDisabled = false, bool ue4ss = true) {
+inline Loaded Read(const Json& rows, bool includeDisabled = false, bool ue4ss = true, const std::string& previousStamp = {}) {
     Loaded result;
     Json sources;
     try { if (!Discover(rows, includeDisabled, ue4ss, sources)) { result.Available = false; return result; } }
     catch (...) { result.Available = false; return result; }
+    std::string stamp;
+    for (const auto& source : sources) {
+        if (!source.is_object() || !source.contains("File") || !source["File"].is_string()) continue;
+        const auto& pathText = source["File"].get_ref<const std::string&>();
+        const auto file = std::filesystem::u8path(pathText);
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(file, ec);
+        const auto bytes = ec ? uintmax_t{0} : std::filesystem::file_size(file, ec);
+        stamp += source.value("Owner", std::string{}) + "|" + pathText + "|" + std::to_string(ec ? 0ll : mtime.time_since_epoch().count()) + "|" + std::to_string(bytes) + "\n";
+    }
+    result.Stamp = std::move(stamp);
+    if (!previousStamp.empty() && result.Stamp == previousStamp) { result.Unchanged = true; return result; }
     for (const auto& source : sources) try {
         if (!source.is_object() || !source.contains("File") || !source["File"].is_string()) continue;
         const auto file = std::filesystem::u8path(source["File"].get<std::string>());
@@ -133,16 +145,23 @@ inline void Save(bool force) {
 inline void Observe(const Json& rows, uint64_t revision) {
     if (Loading.valid() && Loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto loaded = Loading.get();
-        Definitions = std::move(loaded.Definitions); Errors = std::move(loaded.Errors); Counts = std::move(loaded.Counts);
-        if (loaded.Available != Available || !loaded.Available) Status = loaded.Available ? std::string{} : std::string(PluginMissing);
-        Available = loaded.Available;
-        WatchSent = nullptr; ++Revision;
+        CheckedAvailability = true;
+        if (!loaded.Unchanged) {
+            Definitions = std::move(loaded.Definitions); Errors = std::move(loaded.Errors); Counts = std::move(loaded.Counts);
+            LoadedStamp = std::move(loaded.Stamp);
+            if (loaded.Available != Available || !loaded.Available) Status = loaded.Available ? std::string{} : std::string(PluginMissing);
+            Available = loaded.Available;
+            WatchSent = nullptr; ++Revision;
+        }
     }
+    // Plugins cannot be hot-loaded into a running Helpy session; stop scanning if Achievements is absent.
+    if (CheckedAvailability && !Available) return;
     // UE4SS mods can be added or toggled outside Helpy, so the folders are rescanned now and then as well.
     const auto now = Clock::now();
     if ((revision == SnapshotRevision && now < NextScan) || Loading.valid()) return;
     SnapshotRevision = revision; NextScan = now + std::chrono::seconds(30);
-    Loading = std::async(std::launch::async, [rows] { return Read(rows); });
+    const auto previousStamp = LoadedStamp;
+    Loading = std::async(std::launch::async, [rows, previousStamp] { return Read(rows, false, true, previousStamp); });
 }
 // Applies one GameplayEvents reply. Runs on the UI thread (from HelpyCoreLink::Drain).
 inline void Apply(bool ok, const Json& reply, const Json& watch, bool watching) {

@@ -26,6 +26,11 @@ public:
         std::vector<unsigned char> Pixels;
         float Aspect()const{return Height?float(Width)/Height:1.f;}
     };
+    struct StartupSync {
+        double Elapsed=-1.,ReadyElapsed=-1.,ReadySeconds=2.5;
+        float FadeIn=1.f;
+        const char* ReadyLabel=nullptr;
+    };
 private:
     static constexpr const wchar_t* ClassName=L"RuneSchema.Helpy.DiagnosticToasts.v1";
     static constexpr COLORREF ColorKey=RGB(255,0,255);
@@ -184,53 +189,77 @@ private:
     };
     static void BlendStartupPng(StartupSurface& dst,const StartupPng& image,float cx,float cy,
                                 float width,float height,float opacity,float angle=0.f){
-        if(image.Pixels.empty()||opacity<=0)return;
+        if(image.Pixels.empty()||image.Width<1||image.Height<1||opacity<=0||width<=0||height<=0)return;
         const float cosine=std::cos(angle),sine=std::sin(angle);
         const float hx=(std::abs(cosine)*width+std::abs(sine)*height)*.5f;
         const float hy=(std::abs(sine)*width+std::abs(cosine)*height)*.5f;
+        const int maxX=image.Width-1,maxY=image.Height-1;
         for(int y=std::max(0,int(std::floor(cy-hy)));y<std::min(dst.Height,int(std::ceil(cy+hy)));++y)
             for(int x=std::max(0,int(std::floor(cx-hx)));x<std::min(dst.Width,int(std::ceil(cx+hx)));++x){
                 const float dx=x+.5f-cx,dy=y+.5f-cy;
                 const float u=(cosine*dx+sine*dy)/width+.5f,v=(-sine*dx+cosine*dy)/height+.5f;
                 if(u<0||u>=1||v<0||v>=1)continue;
-                const auto* rgba=&image.Pixels[(size_t(v*image.Height)*image.Width+size_t(u*image.Width))*4];
-                const unsigned alpha=unsigned(rgba[3]*opacity+.5f),keep=255-alpha;
+                const float sx=u*image.Width-.5f,sy=v*image.Height-.5f;
+                const int x0=std::clamp(int(std::floor(sx)),0,maxX),y0=std::clamp(int(std::floor(sy)),0,maxY);
+                const int x1=std::min(x0+1,maxX),y1=std::min(y0+1,maxY);
+                const float fx=std::clamp(sx-x0,0.f,1.f),fy=std::clamp(sy-y0,0.f,1.f);
+                const auto* p00=&image.Pixels[(size_t(y0)*image.Width+size_t(x0))*4];
+                const auto* p10=&image.Pixels[(size_t(y0)*image.Width+size_t(x1))*4];
+                const auto* p01=&image.Pixels[(size_t(y1)*image.Width+size_t(x0))*4];
+                const auto* p11=&image.Pixels[(size_t(y1)*image.Width+size_t(x1))*4];
+                const float w00=(1-fx)*(1-fy),w10=fx*(1-fy),w01=(1-fx)*fy,w11=fx*fy;
+                const auto sample=[&](unsigned ch){return p00[ch]*w00+p10[ch]*w10+p01[ch]*w01+p11[ch]*w11;};
+                const unsigned alpha=unsigned(sample(3)*opacity+.5f),keep=255-alpha;
                 if(!alpha)continue;
+                const unsigned sr=unsigned(std::clamp(sample(0),0.f,255.f)+.5f);
+                const unsigned sg=unsigned(std::clamp(sample(1),0.f,255.f)+.5f);
+                const unsigned sb=unsigned(std::clamp(sample(2),0.f,255.f)+.5f);
                 auto& out=dst.Pixels[size_t(y)*dst.Width+x];
-                const auto channel=[&](unsigned index,unsigned shift){
-                    return (rgba[index]*alpha+((out>>shift)&255)*keep+127)/255;
+                const auto channel=[&](unsigned src,unsigned shift){
+                    return (src*alpha+((out>>shift)&255)*keep+127)/255;
                 };
-                out=((alpha+((out>>24)*keep+127)/255)<<24)|(channel(0,16)<<16)|(channel(1,8)<<8)|channel(2,0);
+                out=((alpha+((out>>24)*keep+127)/255)<<24)|(channel(sr,16)<<16)|(channel(sg,8)<<8)|channel(sb,0);
             }
     }
-    void PaintStartup(StartupSurface& surface,double elapsed){
+    void PaintStartup(StartupSurface& surface,double elapsed,const StartupSync& sync={}){
         const Fonts fonts(m_theme,m_scale);
         SetBkMode(surface.Dc,TRANSPARENT);
+        const bool loaded=sync.ReadyElapsed>=0;
+        const float settle=loaded?float(std::clamp(sync.ReadyElapsed/.45,0.,1.)):0.f;
         const auto split=m_fps.find('\n');
-        RECT label{Spacing(8),int(m_startupLayout.TextY),m_width-Spacing(8),int(m_startupLayout.TipY)};
-        Text(surface.Dc,fonts.Regular,RGB(255,255,255),Wide(m_fps.substr(0,split)),label,DT_CENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-        if(split!=m_fps.npos){
-            RECT tip{Spacing(12),int(m_startupLayout.TipY),m_width-Spacing(12),surface.Height-Spacing(8)};
+        const std::string heading=loaded&&sync.ReadyLabel?std::string(sync.ReadyLabel):m_fps.substr(0,split);
+        const int labelTop=loaded?std::max(0,int(m_startupLayout.WheelY-m_startupLayout.WheelRadius)):int(m_startupLayout.TextY);
+        RECT label{Spacing(8),labelTop,m_width-Spacing(8),int(m_startupLayout.TipY)};
+        Text(surface.Dc,loaded?fonts.Heading:fonts.Regular,RGB(255,255,255),Wide(heading),label,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        const int tipTop=int(m_startupLayout.TipY);
+        if(!loaded&&split!=m_fps.npos){
+            RECT tip{Spacing(12),tipTop,m_width-Spacing(12),surface.Height-Spacing(8)};
             Text(surface.Dc,fonts.Small,RGB(255,255,255),Wide(m_fps.substr(split+1)),tip,DT_CENTER|DT_WORDBREAK|DT_END_ELLIPSIS);
         }
         GdiFlush();
-        const auto color=Color(m_theme.text);
-        for(int y=std::max(0,int(m_startupLayout.TextY));y<surface.Height;++y)
+        const auto mainColor=Color(loaded?m_theme.accentHover:m_theme.text);
+        const auto tipColor=Color(m_theme.textDisabled);
+        for(int y=std::max(0,labelTop);y<surface.Height;++y){
+            const auto color=y>=tipTop?tipColor:mainColor;
             for(int x=0;x<surface.Width;++x){
                 auto& pixel=surface.Pixels[size_t(y)*surface.Width+x];
                 const auto coverage=std::max({pixel&255u,(pixel>>8)&255u,(pixel>>16)&255u});
                 pixel=(coverage<<24)|((GetRValue(color)*coverage/255)<<16)|
                     ((GetGValue(color)*coverage/255)<<8)|(GetBValue(color)*coverage/255);
             }
+        }
         const auto animation=LoadingIndicator::Startup(elapsed,m_animate);
+        const float rune=loaded?animation.RuneAlpha+(1.f-animation.RuneAlpha)*settle:animation.RuneAlpha;
         const float center=m_width*.5f,logoY=m_startupLayout.LogoY,side=m_startupLayout.RuneSize;
         const float gameWidth=m_startupLayout.GameWidth;
-        BlendStartupPng(surface,m_startupGame,center,logoY,gameWidth,
-                        gameWidth/std::max(.2f,m_startupGame.Aspect()),1-animation.RuneAlpha);
-        BlendStartupPng(surface,m_startupRune,center,logoY,side,side,
-                        m_startupGame.Pixels.empty()?1.f:animation.RuneAlpha);
-        const float wheel=m_startupLayout.WheelRadius*2;
-        BlendStartupPng(surface,m_startupWheel,center,m_startupLayout.WheelY,wheel,wheel,1,animation.Angle);
+        if(rune<1.f)BlendStartupPng(surface,m_startupGame,center,logoY,gameWidth,
+                        gameWidth/std::max(.2f,m_startupGame.Aspect()),1.f-rune);
+        if(rune>0.f||m_startupGame.Pixels.empty())BlendStartupPng(surface,m_startupRune,center,logoY,side,side,
+                        m_startupGame.Pixels.empty()?1.f:rune);
+        if(!loaded){
+            const float wheel=m_startupLayout.WheelRadius*2;
+            BlendStartupPng(surface,m_startupWheel,center,m_startupLayout.WheelY,wheel,wheel,1,animation.Angle);
+        }
     }
     void Paint(HDC dc,RECT bounds){
         const HBRUSH clear=CreateSolidBrush(ColorKey);
@@ -362,8 +391,9 @@ public:
 #endif
     void Hide(){if(m_window&&m_showing)ShowWindow(m_window,SW_HIDE);m_showing=false;}
     void Close(){if(m_window){DestroyWindow(m_window);m_window=nullptr;}if(m_logo){DestroyIcon(m_logo);m_logo=nullptr;}StartupLogos({},{},{});if(m_registered){UnregisterClassW(ClassName,m_module);m_registered=false;}m_showing=false;m_game=nullptr;m_monitor=nullptr;m_nextUpdate={};}
+    bool Showing()const{return m_showing;}
     bool TakeModsRequest(){const bool requested=m_viewMods;m_viewMods=false;return requested;}
-    void Update(HINSTANCE module,HWND game,const DiagnosticToastFeed::Feed& feed,const HelpyImGuiTheme::Theme& theme,bool show,std::string_view fps={},const ServerModVersions::Summary& versions={},Mode mode=Mode::Notifications,const HelpyHudLayout::Settings& hud={}){
+    void Update(HINSTANCE module,HWND game,const DiagnosticToastFeed::Feed& feed,const HelpyImGuiTheme::Theme& theme,bool show,std::string_view fps={},const ServerModVersions::Summary& versions={},Mode mode=Mode::Notifications,const HelpyHudLayout::Settings& hud={},const StartupSync& startupSync={}){
         if(!show||!game||!IsWindow(game)||(feed.Empty()&&fps.empty())){Hide();return;}
         const auto label=mode==Mode::Coordinates?HelpyHudLayout::CoordinateText(std::string(fps),hud):std::string(fps);const bool fpsChanged=m_fps!=label;
         const bool modeChanged=m_mode!=mode;
@@ -460,14 +490,21 @@ public:
         if(m_mode==Mode::Startup){
             StartupSurface surface(m_width,actualHeight);
             if(!surface.Pixels){Hide();return;}
-            PaintStartup(surface,std::chrono::duration<double>(now-m_started).count());
+            const double elapsed=startupSync.Elapsed>=0.?startupSync.Elapsed:std::chrono::duration<double>(now-m_started).count();
+            PaintStartup(surface,elapsed,startupSync);
+            const float fadeOut=startupSync.ReadyElapsed>=0.?float(std::clamp((startupSync.ReadySeconds-startupSync.ReadyElapsed)/.5,0.,1.)):1.f;
+            const BYTE alpha=static_cast<BYTE>(std::clamp(std::lround(255.f*std::clamp(startupSync.FadeIn,0.f,1.f)*fadeOut),0l,255l));
             POINT position{x,y},origin{};
             SIZE size{m_width,actualHeight};
-            BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+            BLENDFUNCTION blend{AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
             if(!UpdateLayeredWindow(m_window,nullptr,&position,&size,surface.Dc,&origin,0,&blend,ULW_ALPHA)){
                 Hide();return;
             }
-            if(!m_showing)ShowWindow(m_window,SW_SHOWNOACTIVATE);
+            // Re-assert topmost Z-order so the Win32 startup fallback stays above borderless/fullscreen game window transitions.
+            RECT current{};GetWindowRect(m_window,&current);
+            const bool moved=!m_showing||current.left!=x||current.top!=y||static_cast<int>(current.right-current.left)!=m_width||static_cast<int>(current.bottom-current.top)!=actualHeight;
+            if(moved)SetWindowPos(m_window,HWND_TOPMOST,x,y,m_width,actualHeight,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+            else SetWindowPos(m_window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
             m_showing=true;
             return;
         }

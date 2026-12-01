@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -20,7 +21,9 @@ inline constexpr size_t TileTabSize=offsetof(RuneSchemaNavTabV1,IconFlags)+sizeo
 inline constexpr size_t LegalTabSize=offsetof(RuneSchemaNavTabV1,Legal)+sizeof(const char*);
 inline constexpr size_t MaxLegalBytes=1200;
 inline std::shared_mutex Mutex;
+inline std::mutex PendingMutex;
 inline std::map<std::string,Tab> Tabs;
+inline std::shared_ptr<const std::vector<Tab>> Snapshot=std::make_shared<const std::vector<Tab>>();
 // One pending route requested by an owned plugin event; the window takes it on its next frame.
 inline std::string PendingRoute;
 // Host service: {"Route":"<owner>.route"} opens one of the caller's own routes and brings Helpy forward.
@@ -29,6 +32,27 @@ inline bool Label(const char* text,size_t limit,bool empty=false) {
     if(!text)return false;
     size_t n=0;for(;n<=limit&&text[n];++n)if(static_cast<unsigned char>(text[n])<32||text[n]=='#')return false;
     return n<=limit&&(empty||n>0);
+}
+// Widget button labels may carry one safe ImGui "##id" disambiguation suffix (never "###" or control chars).
+inline bool ButtonLabel(const char* text,size_t limit) {
+    if(!text)return false;
+    size_t n=0;bool seenId=false;
+    for(;n<=limit&&text[n];++n){
+        const auto c=static_cast<unsigned char>(text[n]);
+        if(c<32||c==127)return false;
+        if(c=='#'){
+            if(seenId||n==0||text[n+1]!='#'||text[n+2]=='#'||!text[n+2])return false;
+            seenId=true;++n;
+        }
+    }
+    return n>0&&n<=limit;
+}
+// Caller holds unique_lock on Mutex.
+inline void RebuildSnapshotLocked() {
+    auto rows=std::make_shared<std::vector<Tab>>();
+    rows->reserve(Tabs.size());
+    for(const auto& [_,tab]:Tabs)rows->push_back({tab.Owner,tab.Route,tab.Title,tab.Icon,{},{},tab.Description,tab.IconPath,tab.IconFlags,tab.Legal});
+    Snapshot=std::move(rows);
 }
 // A legal notice: printable text and line breaks, at most MaxLegalBytes.
 inline bool Notice(const char* text){
@@ -64,24 +88,30 @@ inline int32_t Register(const char* owner,const RuneSchemaNavTabV1* tab,const st
     std::unique_lock lock(Mutex);
     if(Tabs.contains(route))return RS_PLUGIN_DUPLICATE;
     if(Tabs.size()>=64)return RS_PLUGIN_FAILED;
-    Tabs.emplace(route,Tab{owner,route,tab->Title,tab->Icon,tab->Draw,tab->Context,std::move(description),std::move(icon),flags,std::move(legal)});return RS_PLUGIN_OK;
+    Tabs.emplace(route,Tab{owner,route,tab->Title,tab->Icon,tab->Draw,tab->Context,std::move(description),std::move(icon),flags,std::move(legal)});
+    RebuildSnapshotLocked();return RS_PLUGIN_OK;
+}
+inline std::shared_ptr<const std::vector<Tab>> ReadSnapshot() {
+    std::shared_lock lock(Mutex);
+    return Snapshot;
 }
 inline std::vector<Tab> Read() {
-    std::shared_lock lock(Mutex);std::vector<Tab> rows;
-    for(const auto& [_,tab]:Tabs)rows.push_back({tab.Owner,tab.Route,tab.Title,tab.Icon,{},{},tab.Description,tab.IconPath,tab.IconFlags,tab.Legal});
-    return rows; // Never let a copied callback outlive the unload gate.
+    const auto snapshot=ReadSnapshot();
+    return snapshot?*snapshot:std::vector<Tab>{}; // Never let a copied callback outlive the unload gate.
 }
 inline void Remove(const std::string& owner) {
-    std::unique_lock lock(Mutex);std::erase_if(Tabs,[&](const auto& row){return row.second.Owner==owner;});
-    if(PendingRoute.starts_with(owner+"."))PendingRoute.clear();
+    {std::unique_lock lock(Mutex);std::erase_if(Tabs,[&](const auto& row){return row.second.Owner==owner;});RebuildSnapshotLocked();}
+    {std::lock_guard pending(PendingMutex);if(PendingRoute.starts_with(owner+"."))PendingRoute.clear();}
 }
 // Selects a route only if that owner registered it. Opening never authorizes anything.
+// Uses shared_lock on Mutex + separate PendingMutex so calling helpy.open from Draw() never deadlocks.
 inline int32_t RequestOpen(const std::string& owner,const std::string& route) {
-    std::unique_lock lock(Mutex);const auto found=Tabs.find(route);
+    std::shared_lock lock(Mutex);const auto found=Tabs.find(route);
     if(found==Tabs.end()||found->second.Owner!=owner)return RS_PLUGIN_NOT_FOUND;
+    std::lock_guard pending(PendingMutex);
     PendingRoute=route;return RS_PLUGIN_OK;
 }
-inline std::string TakePendingRoute() {std::unique_lock lock(Mutex);return std::exchange(PendingRoute,{});}
+inline std::string TakePendingRoute() {std::lock_guard lock(PendingMutex);return std::exchange(PendingRoute,{});}
 inline int32_t Draw(const std::string& route,const RuneSchemaNavUiV1& ui) {
     std::shared_lock lock(Mutex);const auto found=Tabs.find(route);
     if(found==Tabs.end())return RS_PLUGIN_NOT_FOUND;

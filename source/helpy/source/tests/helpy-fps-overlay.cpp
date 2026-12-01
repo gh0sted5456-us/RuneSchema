@@ -40,7 +40,8 @@ int main(){
     const PS::HelpyDiagnosticOverlay::StartupPng sprite{1,1,{255,224,160,192}};
     overlay.StartupLogos(sprite,sprite,sprite);
     overlay.Update(module,game,feed,theme,true,"Registering game content",{},startupMode);
-    const auto startupWindow=FindOverlay();Check(startupWindow&&IsWindowVisible(startupWindow));
+    const auto startupWindow=FindOverlay();Check(startupWindow&&IsWindowVisible(startupWindow)&&overlay.Showing());
+    Check((GetWindowLongPtrW(startupWindow,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0);
     GetWindowRect(startupWindow,&bounds);
     POINT center{client.right/2,client.bottom/2};ClientToScreen(game,&center);Check(std::abs((bounds.left+bounds.right)/2-center.x)<3&&std::abs((bounds.top+bounds.bottom)/2-center.y)<3);
     Check(SendMessageW(startupWindow,WM_NCHITTEST,0,0)==HTTRANSPARENT);

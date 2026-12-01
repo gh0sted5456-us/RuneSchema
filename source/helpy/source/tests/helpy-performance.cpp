@@ -85,6 +85,18 @@ int main(){
         HelpyStartupProgress::Poll(true,42,none);Check(HelpyStartupProgress::Finished&&!HelpyStartupProgress::Visible());
         HelpyStartupProgress::Poll(true,43,none);Check(!HelpyStartupProgress::Finished&&HelpyStartupProgress::Visible());
         HelpyStartupProgress::Shutdown();
+        // Fast boot: if loading completes before the intro HUD ever presents, hold ReadySeconds until MarkPresented().
+        HelpyStartupProgress::Poll(true,44,none);
+        HelpyStartupProgress::Apply({{"Complete",true},{"FrontendReady",true}});
+        Check(HelpyStartupProgress::Finished&&HelpyStartupProgress::WaitingPresentation&&HelpyStartupProgress::Visible());
+        HelpyStartupProgress::FinishedAt=HelpyStartupProgress::Clock::now()-std::chrono::seconds(5);
+        Check(HelpyStartupProgress::Visible()&&HelpyStartupProgress::ReadyElapsed()==0.);
+        HelpyStartupProgress::MarkPresented();
+        Check(HelpyStartupProgress::EverPresented&&!HelpyStartupProgress::WaitingPresentation&&HelpyStartupProgress::Visible());
+        HelpyStartupProgress::FinishedAt=HelpyStartupProgress::Clock::now()-std::chrono::seconds(4);
+        Check(!HelpyStartupProgress::Visible());
+        HelpyStartupProgress::Shutdown();
+        Check(HelpyStartupProgress::FinishedPid==0&&!HelpyStartupProgress::EverPresented);
     }
     HelpyStartupProgress::SetTips(nlohmann::json::array());Check(HelpyStartupProgress::Tip(0).empty());
 }

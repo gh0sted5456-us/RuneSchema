@@ -464,7 +464,7 @@ json DescribeItemWithSource(UObject* object,const ItemSource::Info* knownSource)
         {"Consumable",consumable},{"QuestItem",quest},{"Tags",tags},
         {"bSoftDeleted",ItemBool(object,{"bSoftDeleted","IsSoftDeleted","bIsSoftDeleted","IsSoftDelete","bIsSoftDelete"})},
         {"Class",to_string(object->GetClassPrivate()->GetPathName())},
-        {"Cooked",CookedAssets::VerifiedLoadedObject(object)},{"AppearanceGroup",ItemAppearanceMetadata::Group(object)}};
+        {"Cooked",cooked},{"AppearanceGroup",ItemAppearanceMetadata::Group(object)}};
     row.update(NativeItemBadges(object,tags));row.update(NativeLoadoutFields(object));
     auto source=knownSource?*knownSource:ItemSource::Describe(path,*HelpySourceCache::SharedItemPlan(),*HelpySourceCache::SharedNativePluginRoots(),
         runtimeClone?provenance.value("CreatingMod",std::string{}):std::string{},
@@ -607,6 +607,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     json rows=json::array();ItemSearchExpression::Expression queryTokens;std::string categoryFilter,searchQuery=query;
     const auto sourceFilter=ItemSource::TakeFilter(searchQuery);
     const auto providerFilter=ItemSource::TakeProvider(searchQuery);
+    const ItemSource::ProviderMatcher providerMatch(providerFilter);
     // Shared immutable copies: rebuilt only when the plan or the published manifest changes, not per window.
     const auto sharedPlan=HelpySourceCache::SharedItemPlan();const auto sharedPlugins=HelpySourceCache::SharedNativePluginRoots();
     const auto& sourcePlan=*sharedPlan;const auto& nativePlugins=*sharedPlugins;
@@ -688,8 +689,8 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     static std::chrono::steady_clock::time_point nextLoadedRefresh{};
     const bool useClassIndex=classIndex&&FUObjectHashTables::IsAvailable();
     if(useClassIndex){
-        static ScopeText<std::uint64_t,std::string,std::uint64_t,bool> indexedScopeText;
-        const auto& scope=indexedScopeText.Get(generation,HelpySourceCache::Current.CatalogKey,AssetProvenance::Revision(),mountedFirst);
+        static ScopeText<std::uint64_t,std::string,std::uint64_t> indexedScopeText;
+        const auto& scope=indexedScopeText.Get(generation,HelpySourceCache::Current.CatalogKey,AssetProvenance::Revision());
         if(scope!=indexedScope||(mountedFirst&&offset==0&&now>=nextLoadedRefresh)){
             nextLoadedRefresh=now+std::chrono::seconds(2);
             TArray<UObject*> items;UECustom::UObjectGlobals::GetObjectsOfClass(itemType,items,true);
@@ -746,7 +747,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
             };
             if(mountedFirst){
                 if(!matchesFolded(cachedHint->Search)||!ItemFamily::Matches(familyFilter,cachedHint->Name))continue;
-                if(!ItemSource::Matches(sourceFilter,mountedSource(),providerFilter))continue;
+                if(!providerMatch.Matches(sourceFilter,mountedSource()))continue;
             }
             // A live object found earlier is reused while its weak handle still resolves and it stays usable;
             // otherwise (never found, unloaded, destroyed) the path is looked up again, as every slice did before.
@@ -764,7 +765,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
             const auto category=HelpyBroadItemCategory(nullptr,record.path,name,{},record.type);
             if(!categoryFilter.empty()&&AssetTemplate::Fold(category)!=categoryFilter)continue;
             const auto& source=mountedSource();
-            if(!ItemSource::Matches(sourceFilter,source,providerFilter)||!ItemFamily::Matches(familyFilter,name))continue;
+            if(!providerMatch.Matches(sourceFilter,source)||!ItemFamily::Matches(familyFilter,name))continue;
             auto entry=json{{"StableId",HelpyStableId(record.path)},{"Path",record.path},{"Name",name},{"Class",record.type},{"Category",category},
                 {"Cooked",true},{"Mounted",true},{"Loaded",false},{"Available",true},{"Reason","Mounted ItemData candidate; native fields and inventory compatibility are checked when loaded"}};
             entry.update(ItemSource::Fields(source));rows.push_back(std::move(entry));
@@ -807,7 +808,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         if(!categoryFilter.empty()&&hint->FoldedCategory!=categoryFilter)continue;
         if(!queryTokens.Empty()&&!matchesFolded(hint->Search))continue;
         const auto& source=hint->Source;
-        if(!ItemSource::Matches(sourceFilter,source,providerFilter)||!ItemFamily::Matches(familyFilter,name))continue;
+        if(!providerMatch.Matches(sourceFilter,source)||!ItemFamily::Matches(familyFilter,name))continue;
         // Reuse this slice's source decision: copying the full mount/owner
         // census again for every schema clone made large mod lists expensive.
         auto entry=fieldSet=="Detail"||segment==0?DescribeItemWithSource(object,&source):DescribeItemBasic(object,path,name,internal,tags,broadCategory);
@@ -889,7 +890,9 @@ thread_local bool GameFirstWindow=false;
 json LiveWindowRows(json page){
     if(!page.contains("Rows")||!page["Rows"].is_array())return page;
     std::size_t live=0;
+    const auto begin=std::chrono::steady_clock::now();
     for(auto& row:page["Rows"]){
+        if(live&&std::chrono::steady_clock::now()-begin>std::chrono::microseconds(1800))break;
         if(!row.is_object()||row.value("RuntimeClone",false))continue;
         const auto path=row.value("Path",std::string{});if(path.empty())continue;
         try{
@@ -937,9 +940,9 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
     const auto& rosterScope=rosterScopeText.Get(SpawnToolRequests::Generation.load(),AssetProvenance::Revision(),HelpySourceCache::Current.CatalogKey,HelpySourceCache::Current.Provisional);
     if(pathScope!=rosterScope){paths=PriorityItemPaths();for(const auto& candidate:ContainerItemMetadata())paths.push_back(candidate.path);
         std::sort(paths.begin(),paths.end());paths.erase(std::unique(paths.begin(),paths.end()),paths.end());pathDigest=CacheBundleIO::Hash(json(paths).dump());pathScope=rosterScope;}
-    const auto published=HelpySourceCache::ForClient();
+    const auto published=HelpySourceCache::ClientStatus();
     const auto sharedProviders=HelpySourceCache::SharedNativePluginRoots();const auto& pageProviders=*sharedProviders;
-    const auto fingerprint=fieldSet=="BasicRow"?published.value("CatalogKey",std::string{}):HelpySourceCache::PublishedFingerprint();
+    const auto fingerprint=fieldSet=="BasicRow"?published.CatalogKey:HelpySourceCache::PublishedFingerprint();
     static ScopeText<std::uint64_t,std::string,std::string,std::string,bool> windowScopeText;
     const auto scope=windowScopeText.Get(SpawnToolRequests::Generation.load(),fingerprint,pathDigest,fieldSet,policy.CacheFirst);
     static FocusedItemQuery::Misses cacheMisses;
@@ -965,13 +968,13 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
         static std::string lastFallback;
         const auto fallbackScope=std::to_string(SpawnToolRequests::Generation.load())+fingerprint;
         if(!policy.CacheFirst&&lastFallback!=fallbackScope){CodedLog<LogLevel::Normal>(Diagnostics::Id::CacheFallback,STR("Helpy is displaying cached references while the requested live item page is unavailable. Gameplay still requires live validation.\n"));lastFallback=fallbackScope;}
-        auto page=std::move(*bundled);checking=checking||published.value("CheckingChanges",false);
+        auto page=std::move(*bundled);checking=checking||published.CheckingChanges;
         page["CachePreview"]=checking;page["CheckingChanges"]=checking;
         if(!checking)page["PopulationStage"]="cached-items";
         return decorateSaved(std::move(page));
     };
     if(fieldSet=="BasicRow"&&policy.CacheFirst&&!policy.PassiveRefresh&&bundled){ItemRefreshPending=false;return bundlePage(false);}
-    if(fieldSet=="BasicRow"&&(!published.value("Ready",false)||!published.value("Authoritative",false))){
+    if(fieldSet=="BasicRow"&&(!published.Ready||!published.Authoritative)){
         ItemRefreshPending=false;
         if(bundled)return bundlePage(true);
         if(auto page=ItemPreviewPages.Preview(manifest,language,query,cursor,limit,pageProviders))return decorateSaved(std::move(*page));
@@ -982,9 +985,9 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
         if(basicScope!=scope){basicScope=scope;basicCache=std::make_unique<AlphabeticalItemCatalog::Cache>();basicCache->Scope(scope);ItemManifest.ResetScope();}
         // Strict reusable pages require the authoritative source census;
         // presentation previews above remain explicitly provisional.
-        if(!published.value("Ready",false)||!published.value("Authoritative",false))return {{"Rows",json::array()},{"HasMore",true},{"NextCursor","W:"+std::to_string(++waiting)},{"AlphabeticalReady",false},{"PopulationStage","checking-cache"},{"Coverage","Waiting for mounted content verification"}};
-        diskScope=PersistentItemCatalog::DiskScope(published,pathDigest,language);
-        const auto legacyScope=json::array({"item-browse-v1",published.value("Key",std::string{}),paths,language}).dump();
+        if(!published.Ready||!published.Authoritative)return {{"Rows",json::array()},{"HasMore",true},{"NextCursor","W:"+std::to_string(++waiting)},{"AlphabeticalReady",false},{"PopulationStage","checking-cache"},{"Coverage","Waiting for mounted content verification"}};
+        diskScope=PersistentItemCatalog::DiskScope(json{{"CatalogKey",published.CatalogKey}},pathDigest,language);
+        const auto legacyScope=json::array({"item-browse-v1",published.Key,paths,language}).dump();
         if(policy.CacheFirst)if(auto page=ItemPages.Lookup(manifest,diskScope,query,cursor,limit,false,{},pageProviders)){
             ItemRefreshPending=!page->value("AlphabeticalReady",false)&&policy.PassiveRefresh;
             // A verified read is still asynchronous. Keep the old presentation
@@ -993,7 +996,7 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
                 if(bundled)return bundlePage(true);
             if(!ItemRefreshPumping&&!page->value("AlphabeticalReady",false))
                 if(auto preview=ItemPreviewPages.Preview(manifest,language,query,cursor,limit,pageProviders))return decorateSaved(std::move(*preview));
-            (*page)["CheckingChanges"]=published.value("CheckingChanges",false);
+            (*page)["CheckingChanges"]=published.CheckingChanges;
             // Shared immutable copies; the captured pointers keep them alive for a deferred repair.
             const auto plan=HelpySourceCache::SharedItemPlan();const auto nativePlugins=HelpySourceCache::SharedNativePluginRoots();
             const auto repair=[plan,nativePlugins](json& row){
@@ -1002,9 +1005,9 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
                 const auto fields=ItemSource::Fields(info);bool changed=false;
                 for(const auto& [key,value]:fields.items())if(!row.contains(key)||row[key]!=value){row[key]=value;changed=true;}return changed;
             };
-            for(auto& row:(*page)["Rows"])repair(row);
             if((*page).value("AlphabeticalReady",false))ItemManifest.Repair(manifest,diskScope,repair,json(pageProviders).dump());
             if(bundled)return bundlePage(!page->value("AlphabeticalReady",false));
+            for(auto& row:(*page)["Rows"])repair(row);
             if(!ItemRefreshPumping&&(*page)["Rows"].empty()&&!query.empty()&&BundleItems.Awaiting())return awaitingBundle();
             if(cacheMisses.NeedsLive(scope,query,*page)){auto live=focused(0);live["Reset"]=true;return live;}return *page;
         }
@@ -1034,7 +1037,7 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
             }
     }
     result["PopulationStage"]=cache.Ready()?"items-ready":"discovering-items";
-    result["CheckingChanges"]=published.value("CheckingChanges",false);
+    result["CheckingChanges"]=published.CheckingChanges;
     if(fieldSet=="BasicRow"&&!cache.Ready()&&!ItemPages.Failure.empty())result["Coverage"]="Saved catalogue not reusable: "+ItemPages.Failure+". Rebuilding presentation data; gameplay remains live-validated.";
     if(bundled&&policy.UseBundle(cache.Ready(),result["Rows"].empty()))return bundlePage(!cache.Ready());
     if(fieldSet=="BasicRow"&&!ItemRefreshPumping&&result["Rows"].empty()&&!query.empty()&&BundleItems.Awaiting())return awaitingBundle();

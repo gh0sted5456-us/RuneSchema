@@ -21,14 +21,23 @@ inline Json Index(const fs::path& folder){
     if(value.value("Version",0)!=1||!value.at("Sources").is_object()||value["Sources"].size()>MaxSources)throw std::runtime_error("[RS-CACHE-002] Invalid presentation cache index.");
     for(const auto& [id,entry]:value["Sources"].items())if(!CacheBundleIO::Digest(id)||!ContentSource::Valid(entry.at("Owner").get<std::string>())||!CacheBundleIO::Digest(entry.at("Fingerprint").get<std::string>())||!CacheBundleIO::Digest(entry.at("SHA256").get<std::string>())||!CacheBundle::Text(entry.at("Locale"),64)||!entry.at("Revision").is_number_unsigned())throw std::runtime_error("[RS-CACHE-002] Invalid cache source entry.");return value;
 }
-inline Json Data(const fs::path& folder,const Json& entry){
+inline Json ParseVerifiedDocument(const fs::path& folder,const Json& entry){
     const auto digest=entry.at("SHA256").get<std::string>();if(!CacheBundleIO::Digest(digest))throw std::runtime_error("[RS-CACHE-002] Invalid cache data digest.");
     const auto text=CacheBundleIO::Read(folder/(digest+".json"),CacheBundle::MaxMetadata);
     if(CacheBundleIO::Hash(text)!=digest)throw std::runtime_error("[RS-CACHE-004] Cached references failed integrity verification.");
-    auto result=Json::parse(text,[](int depth,Json::parse_event_t,Json&){if(depth>20)throw std::runtime_error("[RS-CACHE-002] Cache references are too deeply nested.");return true;});(void)CacheBundle::Records(result.at("Records"));
+    auto result=Json::parse(text,[](int depth,Json::parse_event_t,Json&){if(depth>20)throw std::runtime_error("[RS-CACHE-002] Cache references are too deeply nested.");return true;});
     if(!result.at("Icons").is_object()||result["Icons"].size()>MaxImages)throw std::runtime_error("[RS-CACHE-002] Invalid artwork relationships.");
     for(const auto& [icon,pixel]:result["Icons"].items())if(!CacheBundle::Asset(icon)||!CacheBundleIO::Digest(pixel.at("SHA256").get<std::string>())||!pixel.at("Bytes").is_number_unsigned()||pixel.value("Bytes",uint64_t{})<20||pixel.value("Bytes",uint64_t{})>16+256*256*4)
         throw std::runtime_error("[RS-CACHE-002] Invalid cached artwork relationship.");return result;
+}
+inline Json Data(const fs::path& folder,const Json& entry){
+    auto result=ParseVerifiedDocument(folder,entry);
+    (void)CacheBundle::Records(result.at("Records"));
+    return result;
+}
+inline std::vector<CacheBundle::Record> ParsedDataRecords(const fs::path& folder,const Json& entry){
+    auto result=ParseVerifiedDocument(folder,entry);
+    return CacheBundle::Records(result.at("Records"));
 }
 struct Group {std::string Owner,Fingerprint,Locale,InstalledOwner;uint64_t PublishedVersion=0;Json Records=Json::array(),Icons=Json::object();};
 struct Result {size_t Records=0,Images=0,Unchanged=0,SkippedIcons=0;std::set<std::string> ChangedIcons;};
@@ -118,15 +127,29 @@ inline Result Commit(const fs::path& icons,const std::vector<Group>& groups,uint
     for(const auto& digest:previousPixels)if(!activePixels.contains(digest)){std::error_code error;fs::remove(folder/"pixels"/(digest+".rsicon"),error);}
     return result;
 }
-inline Json Records(const fs::path& icons,const std::string& locale,const std::string& kind={}){
-    const auto folder=Directory(icons);Json result=Json::array();const auto index=Index(folder);std::set<std::string> seen;std::vector<Json> entries;
+inline std::vector<CacheBundle::Record> ParsedRecords(const fs::path& icons,const std::string& locale,const std::string& kind={}){
+    const auto folder=Directory(icons);std::vector<CacheBundle::Record> result;const auto index=Index(folder);std::set<std::string> seen;std::vector<Json> entries;
     for(const auto& [id,entry]:index["Sources"].items())entries.push_back(entry);
     const auto rank=[&](const Json& entry){const auto language=entry.value("Locale",std::string{});return language==locale?0:language=="en-US"?1:2;};
     std::stable_sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
-    // Keep the loaded document alive for the whole loop. Iterating Data(...)["Records"] directly
-    // walks a member of a destroyed temporary (C++20 range-for), which GCC reads as zero rows.
-    for(const auto& entry:entries)try{const auto data=Data(folder,entry);for(auto value:data.at("Records")){auto row=CacheBundle::Parse(value);if(!kind.empty()&&kind!=row.Kind)continue;
-        if(!seen.insert(row.Kind+"|"+row.Path).second)continue;row.Data["CacheSourceVerified"]=false;row.Data["ObservedCurrent"]=false;row.Data["CacheLocale"]=entry.at("Locale");row.Data["CacheOwners"]=entry.value("Aliases",Json::array());row.Data["CacheRevision"]=entry.value("Revision",uint64_t{});row.Data["CacheFingerprint"]=entry.value("Fingerprint",std::string{});result.push_back(CacheBundle::Document(row));if(result.size()>=CacheBundle::MaxRecords)return result;}}catch(...){}
+    for(const auto& entry:entries)try{
+        auto rows=ParsedDataRecords(folder,entry);
+        const auto& entryLocale=entry.at("Locale");const auto aliases=entry.value("Aliases",Json::array());
+        const auto revision=entry.value("Revision",uint64_t{});const auto fingerprint=entry.value("Fingerprint",std::string{});
+        for(auto& row:rows){
+            if(!kind.empty()&&kind!=row.Kind)continue;
+            if(!seen.insert(row.Kind+"|"+row.Path).second)continue;
+            row.Data["CacheSourceVerified"]=false;row.Data["ObservedCurrent"]=false;row.Data["CacheLocale"]=entryLocale;
+            row.Data["CacheOwners"]=aliases;row.Data["CacheRevision"]=revision;row.Data["CacheFingerprint"]=fingerprint;
+            result.push_back(std::move(row));
+            if(result.size()>=CacheBundle::MaxRecords)return result;
+        }
+    }catch(...){}
+    return result;
+}
+inline Json Records(const fs::path& icons,const std::string& locale,const std::string& kind={}){
+    Json result=Json::array();
+    for(const auto& row:ParsedRecords(icons,locale,kind))result.push_back(CacheBundle::Document(row));
     return result;
 }
 inline fs::path IconFile(const fs::path& icons,const std::string& icon){
@@ -137,7 +160,7 @@ inline fs::path IconFile(const fs::path& icons,const std::string& icon){
         std::error_code error;const auto modified=fs::last_write_time(folder/"index.json",error);
         next=now+std::chrono::seconds(2);if(folder==location&&epoch==Epoch.load()&&!error&&modified==stamp){const auto found=files.find(icon);return found==files.end()?fs::path{}:found->second;}
         location=folder;epoch=Epoch;stamp=modified;files.clear();
-        const auto index=Index(folder);for(const auto& [id,entry]:index["Sources"].items())try{const auto data=Data(folder,entry);for(const auto& [path,pixel]:data.at("Icons").items())files[path]=folder/"pixels"/(pixel.at("SHA256").get<std::string>()+".rsicon");}catch(...){}
+        const auto index=Index(folder);for(const auto& [id,entry]:index["Sources"].items())try{const auto data=ParseVerifiedDocument(folder,entry);for(const auto& [path,pixel]:data.at("Icons").items())files[path]=folder/"pixels"/(pixel.at("SHA256").get<std::string>()+".rsicon");}catch(...){}
     }
     const auto found=files.find(icon);return found==files.end()?fs::path{}:found->second;
 }

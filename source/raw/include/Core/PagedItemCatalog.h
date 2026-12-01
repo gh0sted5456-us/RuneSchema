@@ -7,6 +7,7 @@
 #include <fstream>
 #include <future>
 #include <chrono>
+#include <cstring>
 #include <optional>
 #include <windows.h>
 // Presentation-only sorted disk pages. Every gameplay action still resolves a
@@ -47,7 +48,15 @@ inline void Save(const fs::path& manifest,const std::string& scope,const std::ve
         if(!MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Item pages commit failed");
     }catch(...){std::error_code ec;fs::remove(temp,ec);throw;}
 }
-inline Json Read(const fs::path& file,const std::string& scope,const std::string& query,const std::string& cursor,size_t limit,bool preview=false,const std::string& locale={},const std::set<std::string>& nativeProviders={}){
+inline void ValidateRow(const Json& row){
+    if(!row.is_object())throw std::runtime_error("Invalid item manifest row");
+    const auto pathIt=row.find("Path"),nameIt=row.find("Name");
+    if(pathIt==row.end()||!pathIt->is_string()||nameIt==row.end()||!nameIt->is_string())throw std::runtime_error("Invalid item manifest row");
+    const auto& path=pathIt->get_ref<const std::string&>();const auto& name=nameIt->get_ref<const std::string&>();
+    if(path.empty()||path.front()!='/'||path.size()>1024||path.find("..")!=path.npos||name.size()>4096)
+        throw std::runtime_error("Invalid item manifest path");
+}
+inline Json ReadSlices(const fs::path& file,const std::string& scope,const std::string& query,const std::string& cursor,size_t limit,bool preview=false,const std::string& locale={},const std::set<std::string>& nativeProviders={},int maxSlices=1){
     if(!limit||limit>128)throw std::runtime_error("Item page limit must be 1..128");
     if(!Current(file))throw std::runtime_error("Item page index is older than its native catalogue");
     const auto stamp=fs::last_write_time(file);const auto size=fs::file_size(file);
@@ -66,12 +75,29 @@ inline Json Read(const fs::path& file,const std::string& scope,const std::string
     const auto ticket=Hash(savedScope+"|"+std::to_string(stamp.time_since_epoch().count())+"|"+std::to_string(size));
     bool reset=false;size_t at=0;try{at=Offset(cursor,ticket);}catch(const AlphabeticalItemCatalog::Expired&){reset=true;}
     if(at>count)throw std::runtime_error("Item page offset exceeds count");
-    std::vector<std::pair<uint64_t,uint32_t>> index;index.reserve(count);uint64_t expected=0;
-    for(uint64_t i=0;i<count;++i){const auto offset=ReadNumber<uint64_t>(input);const auto length=ReadNumber<uint32_t>(input);
-        if(offset!=expected||!length||length>32768||length>bytes-offset)throw std::runtime_error("Invalid item page record bounds");index.emplace_back(offset,length);expected+=length;}
+    std::vector<std::pair<uint64_t,uint32_t>> index;index.reserve(static_cast<size_t>(count));uint64_t expected=0;
+    if(count){
+        std::vector<char> rawIndex(static_cast<size_t>(count)*12);
+        input.read(rawIndex.data(),static_cast<std::streamsize>(rawIndex.size()));
+        if(!input)throw std::runtime_error("Truncated item page index");
+        for(uint64_t i=0;i<count;++i){
+            uint64_t offset=0;uint32_t length=0;
+            std::memcpy(&offset,rawIndex.data()+i*12,sizeof(offset));
+            std::memcpy(&length,rawIndex.data()+i*12+sizeof(offset),sizeof(length));
+            if(offset!=expected||!length||length>32768||length>bytes-offset)throw std::runtime_error("Invalid item page record bounds");
+            index.emplace_back(offset,length);expected+=length;
+        }
+    }
     if(expected!=bytes)throw std::runtime_error("Incomplete item page index");
     const uint64_t start=12+headerBytes+count*12;const ItemCatalogFilter::Query match(query);Json rows=Json::array();size_t scanned=0;uint64_t readBytes=start;
-    const auto readRow=[&](size_t position){const auto [offset,length]=index[position];input.seekg(start+offset);std::string data(length,'\0');input.read(data.data(),length);if(!input)throw std::runtime_error("Incomplete item page record");readBytes+=length;return Json::parse(data);};
+    std::string recordBuf;
+    const auto readRow=[&](size_t position){
+        const auto [offset,length]=index[position];
+        input.seekg(static_cast<std::streamoff>(start+offset));
+        recordBuf.resize(length);input.read(recordBuf.data(),length);
+        if(!input)throw std::runtime_error("Incomplete item page record");
+        readBytes+=length;return Json::parse(recordBuf);
+    };
     auto prefix=match.Family.empty()?(match.Words.empty()?std::string{}:match.Words.front()):match.Family.substr(0,match.Family.find('_'));
     size_t origin=0;
     if(prefix.size()>=3&&count){
@@ -80,20 +106,26 @@ inline Json Read(const fs::path& file,const std::string& scope,const std::string
         if(first<count)origin=first;
     }
     // Visit likely names first, then wrap through every remaining row so aliases are retained.
-    for(;at<count&&rows.size()<limit&&scanned<2048;++at,++scanned){
-        auto row=readRow((origin+at)%count);AlphabeticalItemCatalog::Cache checked;checked.Restore(Json::array({row}));
+    const size_t scanLimit=static_cast<size_t>((std::max)(1,maxSlices))*2048;
+    for(;at<count&&rows.size()<limit&&scanned<scanLimit;++at,++scanned){
+        if(maxSlices>1&&scanned>0&&(scanned%2048)==0&&(!rows.empty()||query.empty()))break;
+        auto row=readRow((origin+at)%count);
+        ItemName::Repair(row);ValidateRow(row);
         if(!row.value("RuntimeClone",false)&&(row.contains("SourceKind")||!nativeProviders.empty())){
             const auto info=ItemSource::Reattribute(row,{},nativeProviders);
             if(info.Group==ItemSource::Kind::Vanilla||info.Group==ItemSource::Kind::Expansion)row.update(ItemSource::Fields(info));
         }
-        ItemName::Repair(row);ItemCategory::Repair(row);if(match(row))rows.push_back(std::move(row));
+        ItemCategory::Repair(row);if(match(row))rows.push_back(std::move(row));
     }
     if(fs::file_size(file)!=size||fs::last_write_time(file)!=stamp)throw std::runtime_error("Item pages changed while reading");
-    const bool filtering=at<count&&scanned==2048&&rows.size()<limit;
+    const bool filtering=at<count&&scanned>=2048&&rows.size()<limit;
     Json result={{"Rows",std::move(rows)},{"HasMore",at<count},{"NextCursor","P:"+std::to_string(ticket)+":"+std::to_string(at)},
         {"AlphabeticalReady",true},{"IndexedItems",count},{"Scanned",at},{"CacheHit",true},{"PopulationStage",filtering?"filtering-cache":"cached-items"},
         {"PopulationDone",at},{"PopulationTotal",count},{"ReadRecords",scanned},{"ReadBytes",readBytes},{"Coverage","Source-verified paged item cache; live assets checked on use"}};
     if(reset){result["Reset"]=true;result["CursorRecovered"]=true;}return result;
+}
+inline Json Read(const fs::path& file,const std::string& scope,const std::string& query,const std::string& cursor,size_t limit,bool preview=false,const std::string& locale={},const std::set<std::string>& nativeProviders={}){
+    return ReadSlices(file,scope,query,cursor,limit,preview,locale,nativeProviders,1);
 }
 class Store {
     struct Result {std::string Key,Scope;Json Window;std::string Error;};PS::ProcessExitFuture<Result> m_read;std::string m_scope,m_key,m_failed;Json m_window;
@@ -108,17 +140,9 @@ public:
         const auto key=Json::array({scope,query,cursor,limit,preview,locale,nativeProviders}).dump();if(m_key==key&&!m_window.is_null())return m_window;
         if(!m_read.valid())m_read=std::async(std::launch::async,[manifest,scope,query,cursor,limit,key,preview,locale,nativeProviders]{
             try{
-                auto page=Read(File(manifest),scope,query,cursor,limit,preview,locale,nativeProviders);
-                const bool recovered=page.value("CursorRecovered",false);size_t records=page.value("ReadRecords",size_t{});uint64_t bytes=page.value("ReadBytes",uint64_t{});
-                // A filtered query need not bounce across the host/UI boundary
-                // for every empty 2048-record disk slice. Stay on this worker
-                // for up to eight slices, stopping as soon as a match appears.
-                for(int slices=1;!query.empty()&&slices<8&&page["Rows"].empty()&&page.value("HasMore",false);++slices){
-                    page=Read(File(manifest),scope,query,page.at("NextCursor").get<std::string>(),limit,preview,locale,nativeProviders);
-                    records+=page.value("ReadRecords",size_t{});bytes+=page.value("ReadBytes",uint64_t{});
-                }
-                page["ReadRecords"]=records;page["ReadBytes"]=bytes;
-                if(recovered){page["Reset"]=true;page["CursorRecovered"]=true;}
+                // A filtered query need not bounce across the host/UI boundary or reopen the
+                // index file for every empty 2048-record disk slice.
+                auto page=ReadSlices(File(manifest),scope,query,cursor,limit,preview,locale,nativeProviders,query.empty()?1:8);
                 if(preview){page["CachePreview"]=true;page["CheckingChanges"]=true;page["PopulationStage"]="cached-items-verifying";page["Coverage"]="Saved presentation cache; mounted content verification is still pending. Gameplay actions always resolve live assets.";
                     if(page["Rows"].empty()&&!page.value("HasMore",false)){page["HasMore"]=true;page["AlphabeticalReady"]=false;}
                 }

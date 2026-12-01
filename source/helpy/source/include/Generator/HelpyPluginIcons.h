@@ -17,12 +17,14 @@ inline constexpr uintmax_t MaxFileBytes = 1024 * 1024;
 inline constexpr UINT MaxSide = 256;
 struct Entry { Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> View; bool Failed = false; };
 inline ID3D11Device* Device = nullptr; // set by the window each frame
-inline std::map<std::wstring, Entry> Cache;
+inline std::map<std::wstring, Entry, std::less<>> Cache;
 inline void Release() { Cache.clear(); }
 inline ID3D11ShaderResourceView* Load(const std::filesystem::path& path) {
     if (path.empty() || !Device) return nullptr;
-    auto& entry = Cache[path.wstring()];
-    if (entry.View || entry.Failed) return entry.View.Get();
+    const auto& key = path.native();
+    auto found = Cache.find(key);
+    if (found != Cache.end()) return found->second.View.Get();
+    auto& entry = Cache[key];
     entry.Failed = true; // one attempt per path until the device is recreated
     try {
         RuneSchemaData::Safe(path);

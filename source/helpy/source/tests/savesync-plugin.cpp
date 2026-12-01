@@ -1,5 +1,6 @@
 // Loads RuneSchema.SaveSync.dll with a fake Helpy host: registration, the helpy.save-sync service
 // and the Save Sync page. Device-to-device sync is covered by save-sync.cpp.
+#include "Core/HelpyPluginNavigation.h"
 #include "Runtime/RuneSchemaPluginApi.h"
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -24,7 +25,7 @@ int32_t RS_PLUGIN_CALL Call(const char*, const char* service, const char*, char*
 }
 int32_t RS_PLUGIN_CALL Nav(const char*, const RuneSchemaNavTabV1* tab) { Tab = tab; return RS_PLUGIN_OK; }
 void RS_PLUGIN_CALL Text(void*, const char* t) { Texts.push_back(t); }
-int32_t RS_PLUGIN_CALL Button(void*, const char* t) { Texts.push_back(std::string("[") + t + "]"); return Click == t; }
+int32_t RS_PLUGIN_CALL Button(void*, const char* t) { assert(PS::HelpyPluginNavigation::ButtonLabel(t, 256)); Texts.push_back(std::string("[") + t + "]"); return Click == t; }
 void RS_PLUGIN_CALL Separator(void*) {}
 int32_t RS_PLUGIN_CALL Input(void*, const char*, char*, uint32_t) { return 0; }
 Json Ask(const Json& request) {

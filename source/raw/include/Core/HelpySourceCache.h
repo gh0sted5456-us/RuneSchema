@@ -261,8 +261,14 @@ inline std::string PublishedCatalogKey(){Requested=true;std::lock_guard lock(Pub
 inline uint64_t InspectingRevision=0;
 inline bool RefreshingFiles=true;
 inline bool HexKey(const std::string& key){return key.size()==16&&key.find_first_not_of("0123456789abcdef")==key.npos;}
+struct ClientSummary {bool Ready=false,Authoritative=false,CheckingChanges=false;std::string Key,CatalogKey;};
+inline ClientSummary ClientStatus(){Requested=true;std::lock_guard lock(PublishedMutex);
+    const auto plan=HelpyCacheSources::CurrentStatus();
+    const bool checking=Published.value("Provisional",false)||Published.value("PlanRevision",uint64_t{})!=plan.Revision;
+    const bool ready=Published.value("Ready",false)&&plan.Complete&&!(checking&&Published.value("ContentRevision",uint64_t{})!=plan.ContentRevision);
+    return {ready,Published.value("Authoritative",false),checking,Published.value("Key",std::string{}),Published.value("CatalogKey",std::string{})};}
 inline nlohmann::json ForClient(std::string_view known={}){Requested=true;std::lock_guard lock(PublishedMutex);
-    const auto plan=HelpyCacheSources::Snapshot();
+    const auto plan=HelpyCacheSources::CurrentStatus();
     // The reply depends only on Published and these plan fields, so an equal stamp means an identical reply.
     const auto stamp=std::to_string(PublishedBoot)+":"+std::to_string(PublishedGeneration)+":"+std::to_string(plan.Revision)+":"
         +std::to_string(plan.ContentRevision)+":"+(plan.Complete?"1":"0");

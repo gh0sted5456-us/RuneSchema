@@ -138,6 +138,25 @@ inline std::vector<std::string> Providers(const std::string& provider){
     while(begin<=provider.size()){const auto end=provider.find('|',begin);out.push_back(provider.substr(begin,end==provider.npos?provider.npos:end-begin));if(end==provider.npos)break;begin=end+1;}
     return out;
 }
+struct ProviderMatcher {
+    bool Empty=true,Negated=false;std::string Single;std::vector<std::string> Values;
+    ProviderMatcher()=default;
+    explicit ProviderMatcher(const std::string& provider):Empty(provider.empty()){
+        if(Empty)return;
+        if(provider.front()=='!'){Negated=true;Values=Providers(provider.substr(1));}
+        else if(provider.find('|')==provider.npos){Single=provider;}
+        else{Values=Providers(provider);}
+    }
+    bool Matches(Kind filter,const Info& info)const{
+        if(filter!=Kind::All&&filter!=info.Group)return false;
+        if(Empty)return true;
+        const auto own=Provider(info);
+        if(Negated){for(const auto& value:Values)if(own==value)return false;return true;}
+        if(!Single.empty())return own==Single;
+        for(const auto& value:Values)if(own==value)return true;
+        return false;
+    }
+};
 inline bool Matches(Kind filter,const Info& info,const std::string& provider={}){
     if(filter!=Kind::All&&filter!=info.Group)return false;if(provider.empty())return true;
     const auto own=Provider(info);

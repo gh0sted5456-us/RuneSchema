@@ -66,14 +66,12 @@ inline void PollBuild(){
     if(!RemoteBuild({{"Action","IconCacheBuildRead"}},reply)||!reply.is_object())return;
     if(active&&BuildState.value("Refresh",false)&&!reply.value("Active",false)){
         const auto stage=reply.value("Stage",std::string{});
-        {
-            nlohmann::json manifest;
-            if(RemoteBuild({{"Action","IconCacheBuildRead"},{"IncludeManifest",true}},manifest)
-                &&manifest.value("Sequence",uint64_t{})==reply.value("Sequence",uint64_t{})){
-                if(manifest.contains("RefreshedIcons")&&manifest["RefreshedIcons"].is_array()&&!manifest["RefreshedIcons"].empty())
-                    ItemIconCache::InvalidateIcons(manifest["RefreshedIcons"].get<std::vector<std::string>>());
-                if(manifest.contains("ItemIcons"))LazyCatalog::RecordNativeIcons(manifest["ItemIcons"]);
-            }
+        nlohmann::json manifest;
+        if(RemoteBuild({{"Action","IconCacheBuildRead"},{"IncludeManifest",true}},manifest)&&manifest.is_object()
+            &&manifest.value("Sequence",uint64_t{})==reply.value("Sequence",uint64_t{})){
+            if(manifest.contains("RefreshedIcons")&&manifest["RefreshedIcons"].is_array()&&!manifest["RefreshedIcons"].empty())
+                ItemIconCache::InvalidateIcons(manifest["RefreshedIcons"].get<std::vector<std::string>>());
+            if(manifest.contains("ItemIcons"))LazyCatalog::RecordNativeIcons(manifest["ItemIcons"]);
         }
         if(stage=="Complete")Status="Live icon refresh finished.";
         else if(stage=="Completed with failures")Status="Live icon refresh finished with failures. See Icon Cache for details.";
