@@ -1122,12 +1122,13 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
     const bool populationWait=!lazy.Stopped&&lazy.LastError.empty()&&(state.CatalogRevision!=revision||!lazy.Started||lazy.Pending||lazy.PreparingAlphabetical||hasMore)&&state.Matches.empty();
     if(populationWait){if(localCatalog)ImGui::TextDisabled("Checking the cached matching items…");else{const auto progress=ItemPopulation::Describe(lazy.PopulationStage,false,lazy.PopulationDone,{},lazy.CheckingChanges,lazy.PopulationTotal);DrawLoadingSpinner(theme,progress.Label.c_str());}}
     else if(catalog.contains("Items")&&catalog["Items"].is_array()) {
-        const auto& items=catalog["Items"];const int total=static_cast<int>(page.Count);
+        const auto& items=catalog["Items"];const int total=static_cast<int>(page.Count);int pageLastVisible=0;
         if(!state.GridView) {
             const float iconSize=theme.Y(theme.listIconSize);const float itemHeight=std::max(ImGui::GetTextLineHeight()+theme.Y(4.0f),iconSize);const float rowHeight=itemHeight+ImGui::GetStyle().ItemSpacing.y;
             ImGuiListClipper clipper;clipper.Begin(total,rowHeight);
             while(clipper.Step()) {
                 const int visibleFirst=clipper.DisplayStart,visibleLast=clipper.DisplayEnd;
+                pageLastVisible=std::max(pageLastVisible,visibleLast);
                 for(int rowIndex=visibleFirst;rowIndex<visibleLast;++rowIndex) {
                     const auto index=state.Matches[page.First+static_cast<size_t>(rowIndex)];if(index>=items.size())continue;
                     const auto& row=items[index];const auto path=row.value("Path",std::string{}),name=ItemPresentation::Name(row,theme.itemInternalNames),iconPath=IconForRow(row);const bool fits=path.size()<selectedCapacity,selectedThis=IsSelected(state,path);
@@ -1167,6 +1168,7 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
             const int gridRows=(total+columns-1)/columns;ImGuiListClipper clipper;clipper.Begin(gridRows,gridRowHeight);
             while(clipper.Step()) {
                 const int visibleFirstRow=clipper.DisplayStart,visibleLastRow=clipper.DisplayEnd;const int visibleFirst=visibleFirstRow*columns,visibleLast=std::min(total,visibleLastRow*columns);
+                pageLastVisible=std::max(pageLastVisible,visibleLast);
                 for(int gridRow=visibleFirstRow;gridRow<visibleLastRow;++gridRow) {
                     for(int col=0;col<columns;++col) {
                         const int rowIndex=gridRow*columns+col;if(rowIndex>=total)break;const auto index=state.Matches[page.First+static_cast<size_t>(rowIndex)];if(index>=items.size())continue;
@@ -1186,6 +1188,23 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
                         ImGui::PopID();ImGui::PopID();if(col<columns-1&&rowIndex+1<total)ImGui::SameLine();
                     }
                 }
+            }
+        }
+        // Prefetch the rest of the current page at normal priority (starting
+        // just past the visible window) so disk lookups and Unreal async
+        // package loads run in parallel across the entire page without
+        // crowding out visible high-priority cards.
+        if(total>0) {
+            const auto& cacheState=ItemIconCache::detail::State();
+            const int start=pageLastVisible%total;
+            for(int offset=0;offset<total&&cacheState.Queued.size()<ItemIconCache::detail::MaxQueued;++offset) {
+                const int rowIndex=(start+offset)%total;
+                const auto index=state.Matches[page.First+static_cast<size_t>(rowIndex)];
+                if(index>=items.size())continue;
+                const auto iconPath=IconForRow(items[index]);
+                if(iconPath.empty()||visibleIcons.contains(iconPath))continue;
+                if(ItemIconCache::Get(iconPath)||ItemIconCache::Failed(iconPath))continue;
+                ItemIconCache::Queue(iconPath,false);
             }
         }
     }

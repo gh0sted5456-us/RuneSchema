@@ -35,7 +35,9 @@ inline std::function<void()> RemoteResetAccounting;
 inline void ConfigureRemote(std::function<bool(const std::string&)> submit,std::function<bool(nlohmann::json&)> read){RemoteSubmit=std::move(submit);RemoteRead=std::move(read);}
 inline void ClearRemote();
 namespace detail {
-    constexpr std::size_t MaxActiveRemote=4;
+    constexpr std::size_t MaxActiveRemote=16;
+    constexpr auto PendingTimeout=std::chrono::seconds(15);
+    constexpr auto TransientRetryAfter=std::chrono::seconds(8);
     constexpr std::size_t MaxDiskBatch=8;      // cached pictures uploaded per UI frame
     constexpr std::size_t MaxDiskReadBatch=32; // files per disk reader job
     constexpr double DiskWantedSeconds=0.5;    // a disk read stays wanted this long after its icon was last drawn
@@ -50,7 +52,7 @@ namespace detail {
         std::vector<ImTextureData*> RetiredTextures;
         std::unordered_set<std::string> Failed,Queued,Pending,DiskChecked,ReadyTraced;
         std::unordered_map<std::string,int> WantedFrame,Attempts;
-        std::unordered_map<std::string,std::chrono::steady_clock::time_point> RetryAt;
+        std::unordered_map<std::string,std::chrono::steady_clock::time_point> RetryAt,PendingSince,IconCooldown;
         std::deque<std::string> High,Normal;
         std::uint64_t Generation=0;
         int CacheMode=-1;
@@ -78,13 +80,12 @@ namespace detail {
     inline std::uint64_t HashPath(const std::string& value){std::uint64_t hash=1469598103934665603ull;for(unsigned char byte:value){hash^=byte;hash*=1099511628211ull;}return hash;}
     inline std::filesystem::path DiskFile(const std::string& iconPath){const bool liveOnly=HelpyRuntimePreferences::IconCacheLimitMB.load()==0;
         const auto folder=HelpySourceCache::IconDirectory(iconPath,liveOnly);return folder.empty()?std::filesystem::path{}:folder/(HelpySourceCache::Key(iconPath)+".rsicon");}
-    inline bool ReadThumbnail(const std::filesystem::path& file,int& width,int& height,std::vector<unsigned char>& pixels) {
-        std::ifstream input(file,std::ios::binary|std::ios::ate);if(!input)return false;const auto size=input.tellg();
-        if(size<16||size>16+256*256*4)return false;
-        input.seekg(0);char magic[4]{};uint32_t w=0,h=0,bytes=0;
-        input.read(magic,4);input.read(reinterpret_cast<char*>(&w),sizeof(w));input.read(reinterpret_cast<char*>(&h),sizeof(h));input.read(reinterpret_cast<char*>(&bytes),sizeof(bytes));
-        if(!input||std::string(magic,4)!="RSI3"||w<1||h<1||w>256||h>256||bytes!=w*h*4||size!=static_cast<std::streamoff>(16+bytes))return false;
-        pixels.resize(bytes);input.read(reinterpret_cast<char*>(pixels.data()),bytes);if(!input)return false;
+    inline bool DecodeThumbnail(const char* data,std::size_t size,int& width,int& height,std::vector<unsigned char>& pixels) {
+        if(!data||size<16||size>16+256*256*4)return false;
+        uint32_t w=0,h=0,bytes=0;
+        std::memcpy(&w,data+4,sizeof(w));std::memcpy(&h,data+8,sizeof(h));std::memcpy(&bytes,data+12,sizeof(bytes));
+        if(std::memcmp(data,"RSI3",4)!=0||w<1||h<1||w>256||h>256||bytes!=w*h*4||size!=16+static_cast<std::size_t>(bytes))return false;
+        pixels.resize(bytes);std::memcpy(pixels.data(),data+16,bytes);
         std::size_t alphaNonZero=0,rgbNonZero=0;
         for(std::size_t i=0;i+3<pixels.size();i+=4){
             if(pixels[i+3]!=0)++alphaNonZero;
@@ -95,6 +96,13 @@ namespace detail {
             for(std::size_t i=0;i+3<pixels.size();i+=4)pixels[i+3]=std::max({pixels[i],pixels[i+1],pixels[i+2]});
         }
         width=static_cast<int>(w);height=static_cast<int>(h);return true;
+    }
+    inline bool ReadThumbnail(const std::filesystem::path& file,int& width,int& height,std::vector<unsigned char>& pixels) {
+        std::ifstream input(file,std::ios::binary|std::ios::ate);if(!input)return false;const auto size=input.tellg();
+        if(size<16||size>16+256*256*4)return false;
+        input.seekg(0);std::vector<char> raw(static_cast<std::size_t>(size));
+        input.read(raw.data(),size);if(!input)return false;
+        return DecodeThumbnail(raw.data(),raw.size(),width,height,pixels);
     }
     inline void ReapRetired(CacheState& state) {
         for(auto it=state.RetiredTextures.begin();it!=state.RetiredTextures.end();) {
@@ -161,15 +169,18 @@ namespace detail {
     inline void ReadBatch(DiskReader& reader,DiskBatch& batch){
         for(auto& result:batch.Reads){
             try{if(!result.File.empty()){HelpyIconPack::Safe(result.File);result.Valid=ReadThumbnail(result.File,result.Width,result.Height,result.Pixels);}
-                if(result.Valid){HelpyIconPack::Index(result.File,result.Icon);
-                    // The LRU stamp only needs refreshing once per file per session, not on every read.
+                if(result.Valid){
+                    // The sidecar index and LRU stamp only need refreshing once per file per session, not on every read.
                     if(reader.Touched.size()>65536)reader.Touched.clear();
-                    if(reader.Touched.insert(result.File.string()).second){std::error_code ec;std::filesystem::last_write_time(result.File,std::filesystem::file_time_type::clock::now(),ec);}
+                    if(reader.Touched.insert(result.File.string()).second){
+                        HelpyIconPack::Index(result.File,result.Icon);
+                        std::error_code ec;std::filesystem::last_write_time(result.File,std::filesystem::file_time_type::clock::now(),ec);
+                    }
                 }
                 else if(batch.Persistent){const auto file=HelpyPresentationCache::IconFile(batch.Cache,result.Icon);if(!file.empty()){
                     const auto bytes=HelpyIconPack::Read(file,16+256*256*4);HelpyIconPack::Pixels(bytes);
                     if(HelpyIconPack::Hash(bytes)!=file.stem().string())throw std::runtime_error("[RS-CACHE-004] Cached picture checksum mismatch.");
-                    result.File=file;result.Presentation=true;result.Valid=ReadThumbnail(file,result.Width,result.Height,result.Pixels);
+                    result.File=file;result.Presentation=true;result.Valid=DecodeThumbnail(bytes.data(),bytes.size(),result.Width,result.Height,result.Pixels);
                 }}
             }catch(...){result.Valid=false;}
         }
@@ -237,11 +248,11 @@ namespace detail {
         }
         const int recentFrame=context?std::min(frame-1,state.FrameTimes.front().first):0;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
-        for(size_t uploaded=0;uploaded<MaxDiskBatch&&!state.DiskReady.empty();++uploaded){
+        for(size_t uploaded=0;uploaded<MaxDiskBatch&&!state.DiskReady.empty();){
             auto result=std::move(state.DiskReady.front());state.DiskReady.pop_front();
             if(result.Epoch==state.DiskEpoch&&(result.Presentation||result.Source==HelpySourceCache::Fingerprint(result.Icon))){
                 state.DiskChecked.insert(result.Icon);
-                if(result.Valid&&!InstallPixels(result))state.DiskChecked.erase(result.Icon);
+                if(result.Valid){++uploaded;if(!InstallPixels(result))state.DiskChecked.erase(result.Icon);}
                 if(state.Textures.contains(result.Icon)){state.Queued.erase(result.Icon);std::erase(state.High,result.Icon);std::erase(state.Normal,result.Icon);}
             }
             if(std::chrono::steady_clock::now()>=deadline)break;
@@ -273,32 +284,40 @@ namespace detail {
             if(frame-it->second>360&&!state.Textures.contains(it->first)&&!state.Failed.contains(it->first)&&!state.Pending.contains(it->first))it=state.WantedFrame.erase(it);else ++it;
         }
     }
-    inline std::string PopNext(CacheState& state) {
-        DropStaleQueued(state);std::string value;
-        if(!state.High.empty()){value=std::move(state.High.front());state.High.pop_front();}
+    inline std::string PopNext(CacheState& state,bool& fromHigh) {
+        DropStaleQueued(state);std::string value;fromHigh=false;
+        if(!state.High.empty()){fromHigh=true;value=std::move(state.High.front());state.High.pop_front();}
         else if(!state.Normal.empty()){value=std::move(state.Normal.front());state.Normal.pop_front();}
         if(!value.empty())state.Queued.erase(value);
         return value;
     }
+    inline std::string PopNext(CacheState& state) {bool ignored=false;return PopNext(state,ignored);}
     inline void ApplyResult(CacheState& state,nlohmann::json result) {
         const auto icon=result.value("Icon",std::string{});if(icon.empty())return;const auto status=result.value("Status",std::string{});
-        if(status.starts_with("World changed")){state.Pending.clear();state.High.clear();state.Normal.clear();state.Queued.clear();state.Failed.clear();state.Attempts.clear();state.RetryAt.clear();return;}
+        if(status.starts_with("World changed")){state.Pending.clear();state.PendingSince.clear();state.IconCooldown.clear();state.High.clear();state.Normal.clear();state.Queued.clear();state.Failed.clear();state.Attempts.clear();state.RetryAt.clear();return;}
         if(status=="Ready") {
-            if(result.contains("SourceKey")&&result.value("SourceKey",std::string{})!=HelpySourceCache::Fingerprint(icon)){state.Pending.erase(icon);if(state.Queued.insert(icon).second)state.High.push_back(icon);state.NextSubmit=std::chrono::steady_clock::now()+std::chrono::milliseconds(500);return;}
-            state.Pending.erase(icon);state.Attempts.erase(icon);state.RetryAt.erase(icon);const auto file=result.value("File",std::string{});
+            if(result.contains("SourceKey")&&result.value("SourceKey",std::string{})!=HelpySourceCache::Fingerprint(icon)){state.Pending.erase(icon);state.PendingSince.erase(icon);if(state.Queued.insert(icon).second)state.High.push_back(icon);state.NextSubmit=std::chrono::steady_clock::now()+std::chrono::milliseconds(500);return;}
+            state.Pending.erase(icon);state.PendingSince.erase(icon);state.IconCooldown.erase(icon);state.Attempts.erase(icon);state.RetryAt.erase(icon);const auto file=result.value("File",std::string{});
             if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("plugin-result",icon,"status='Ready' file='"+file+"' cacheHit="+(result.value("CacheHit",false)?std::string("true"):std::string("false")));
             state.DiskChecked.erase(icon);if(file.empty()||!Install(icon,std::filesystem::path(file)))state.Failed.insert(icon);
         }
         else if(status=="Error") {
-            state.Pending.erase(icon);const int attempt=++state.Attempts[icon];const auto error=result.value("Error",std::string{});
+            const auto now=std::chrono::steady_clock::now();
+            state.Pending.erase(icon);state.PendingSince.erase(icon);const int attempt=++state.Attempts[icon];const auto error=result.value("Error",std::string{});
             const bool blank=error.find("blank item icon")!=std::string::npos||error.find("blank-payload")!=std::string::npos;
-            const int maxAttempts=blank?3:3;
+            const bool transient=!blank&&(result.value("Retryable",false)||error.find("timed out")!=std::string::npos||error.find("not accepted")!=std::string::npos||error.find("expired")!=std::string::npos);
+            const int maxAttempts=transient?5:3;
             if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("plugin-result-error",icon,"attempt="+std::to_string(attempt)+" error='"+error+"'");
-            if(attempt>=maxAttempts){state.Failed.insert(icon);}
+            if(attempt>=maxAttempts){
+                state.Failed.insert(icon);state.IconCooldown.erase(icon);
+                if(transient)state.RetryAt[icon]=now+TransientRetryAfter;
+            }
             else {
-                const int delayMs=blank?(60*attempt*attempt):(90*attempt);
+                const int delayMs=blank?(60*attempt*attempt):(120*attempt);
                 if(blank&&HelpyIconTrace::Enabled())HelpyIconTrace::Event("defer-warm",icon,"attempt="+std::to_string(attempt)+" delayMs="+std::to_string(delayMs));
-                state.Queued.insert(icon);state.High.push_back(icon);state.NextSubmit=std::chrono::steady_clock::now()+std::chrono::milliseconds(delayMs);
+                if(state.Queued.insert(icon).second)state.High.push_back(icon);
+                if(blank)state.NextSubmit=now+std::chrono::milliseconds(delayMs);
+                else state.IconCooldown[icon]=now+std::chrono::milliseconds(delayMs);
             }
         }
     }
@@ -314,7 +333,7 @@ inline void InvalidateIcons(const std::vector<std::string>& icons){
             state.Textures.erase(found);
         }
         state.TextureSourceKeys.erase(icon);state.ReadyTraced.erase(icon);
-        state.DiskChecked.erase(icon);state.Failed.erase(icon);state.Attempts.erase(icon);state.RetryAt.erase(icon);
+        state.DiskChecked.erase(icon);state.Failed.erase(icon);state.Attempts.erase(icon);state.RetryAt.erase(icon);state.IconCooldown.erase(icon);
     }
 }
 inline void InvalidateSource(bool preserveUnchanged=false){
@@ -336,6 +355,8 @@ inline void InvalidateSource(bool preserveUnchanged=false){
         };
         std::erase_if(state.DiskChecked,[&](const auto& icon){return !keep(icon);});
         std::erase_if(state.Pending,[&](const auto& icon){return !keep(icon);});
+        std::erase_if(state.PendingSince,[&](const auto& value){return !keep(value.first);});
+        std::erase_if(state.IconCooldown,[&](const auto& value){return !keep(value.first);});
         std::erase_if(state.Failed,[&](const auto& icon){return !keep(icon);});
         std::erase_if(state.Queued,[&](const auto& icon){return !keep(icon);});
         std::erase_if(state.High,[&](const auto& icon){return !keep(icon);});
@@ -344,7 +365,7 @@ inline void InvalidateSource(bool preserveUnchanged=false){
         std::erase_if(state.RetryAt,[&](const auto& value){return !keep(value.first);});
         std::erase_if(state.RequestSourceKeys,[&](const auto& value){return !keep(value.first);});
     }else{
-        state.DiskChecked.clear();state.Pending.clear();state.Failed.clear();state.Queued.clear();state.High.clear();state.Normal.clear();state.Attempts.clear();state.RetryAt.clear();state.RequestSourceKeys.clear();
+        state.DiskChecked.clear();state.Pending.clear();state.PendingSince.clear();state.IconCooldown.clear();state.Failed.clear();state.Queued.clear();state.High.clear();state.Normal.clear();state.Attempts.clear();state.RetryAt.clear();state.RequestSourceKeys.clear();
     }
 }
 inline void Update() {
@@ -353,7 +374,7 @@ inline void Update() {
     if(state.CacheMode!=cacheMode){state.CacheMode=cacheMode;state.DiskChecked.clear();detail::ResetDisk(state);if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("cache-mode","",std::string("persistent=")+(cacheMode?"true":"false"));}
     const auto generation=SpawnToolRequests::CurrentGeneration();
     if(state.Generation!=generation) {
-        state.Generation=generation;state.Pending.clear();state.High.clear();state.Normal.clear();state.Queued.clear();state.Failed.clear();state.WantedFrame.clear();state.Attempts.clear();state.RetryAt.clear();state.RequestSourceKeys.clear();state.NextSubmit={};
+        state.Generation=generation;state.Pending.clear();state.PendingSince.clear();state.IconCooldown.clear();state.High.clear();state.Normal.clear();state.Queued.clear();state.Failed.clear();state.WantedFrame.clear();state.Attempts.clear();state.RetryAt.clear();state.RequestSourceKeys.clear();state.NextSubmit={};
     }
     detail::PollDisk(state); // Bounded uploads; the disk reader thread never touches ImGui.
     for(auto& [icon,texture]:state.Textures)if(texture&&texture->Status==ImTextureStatus_OK){
@@ -361,37 +382,61 @@ inline void Update() {
         if(texture->Pixels)texture->DestroyPixels();
     }
     if(RemoteRead) {
-        for(int i=0;i<16;++i){nlohmann::json result;if(!RemoteRead(result))break;detail::ApplyResult(state,std::move(result));}
+        for(int i=0;i<64;++i){nlohmann::json result;if(!RemoteRead(result))break;detail::ApplyResult(state,std::move(result));}
     } else if(!state.Pending.empty()) {
         auto result=ItemIconRequests::Read();const auto icon=result.value("Icon",std::string{});if(state.Pending.contains(icon))detail::ApplyResult(state,std::move(result));
     }
     const auto now=std::chrono::steady_clock::now();
+    for(auto it=state.PendingSince.begin();it!=state.PendingSince.end();){
+        if(!state.Pending.contains(it->first)){it=state.PendingSince.erase(it);continue;}
+        if(now-it->second<detail::PendingTimeout){++it;continue;}
+        const auto icon=it->first;it=state.PendingSince.erase(it);state.Pending.erase(icon);
+        const int attempt=++state.Attempts[icon];
+        if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("pending-timeout",icon,"attempt="+std::to_string(attempt));
+        if(attempt>=5){state.Failed.insert(icon);state.IconCooldown.erase(icon);state.RetryAt[icon]=now+detail::TransientRetryAfter;}
+        else {
+            state.IconCooldown[icon]=now+std::chrono::milliseconds(200);
+            if(state.Queued.insert(icon).second)state.High.push_back(icon);
+        }
+    }
     for(auto it=state.RetryAt.begin();it!=state.RetryAt.end();){
-        if(now>=it->second){state.Failed.erase(it->first);state.Attempts.erase(it->first);state.DiskChecked.erase(it->first);it=state.RetryAt.erase(it);}else ++it;
+        if(now>=it->second){state.Failed.erase(it->first);state.Attempts.erase(it->first);state.DiskChecked.erase(it->first);state.IconCooldown.erase(it->first);it=state.RetryAt.erase(it);}else ++it;
     }
     // Only current-frame visible demand may start a capture. Cache misses wait
     // for source identity; an already accepted capture may finish after hiding.
     if(!HelpySourceCache::Ready()||now<state.NextSubmit)return;
     const std::size_t maxActive=RemoteSubmit?detail::MaxActiveRemote:1;
+    std::vector<std::pair<std::string,bool>> deferred;
     while(state.Pending.size()<maxActive) {
-        auto next=detail::PopNext(state);if(next.empty())return;
+        bool fromHigh=false;
+        auto next=detail::PopNext(state,fromHigh);if(next.empty())break;
         if(state.Textures.contains(next)||state.Failed.contains(next)||state.Pending.contains(next))continue;
+        if(const auto cool=state.IconCooldown.find(next);cool!=state.IconCooldown.end()){
+            if(now<cool->second){deferred.emplace_back(std::move(next),fromHigh);continue;}
+            state.IconCooldown.erase(cool);
+        }
         // Newly observed cross-source icons wait for the core's copied source
         // manifest; do not burn their capture retries while it is being built.
         if(HelpySourceCache::Fingerprint(next).empty()){
-            state.Queued.insert(next);state.High.push_front(std::move(next));
-            state.NextSubmit=now+std::chrono::milliseconds(250);return;
+            deferred.emplace_back(std::move(next),fromHigh);
+            state.NextSubmit=now+std::chrono::milliseconds(250);break;
         }
         // An automatic/manual pack import may finish after the first disk
         // miss. Recheck at dispatch so cached pixels win over a new capture.
         if(detail::TryInstallDisk(next))continue;
         if(state.DiskQueued.contains(next)||state.DiskActive.contains(next)
-            ||std::any_of(state.DiskReady.begin(),state.DiskReady.end(),[&](const auto& row){return row.Icon==next;})){state.Queued.insert(next);state.High.push_front(std::move(next));return;}
-        if(HelpySourceCache::Current.Provisional){state.Queued.insert(next);state.High.push_front(std::move(next));state.NextSubmit=now+std::chrono::milliseconds(250);return;}
+            ||std::any_of(state.DiskReady.begin(),state.DiskReady.end(),[&](const auto& row){return row.Icon==next;})){
+            deferred.emplace_back(std::move(next),fromHigh);continue;
+        }
+        if(HelpySourceCache::Current.Provisional){deferred.emplace_back(std::move(next),fromHigh);state.NextSubmit=now+std::chrono::milliseconds(250);break;}
         state.RequestSourceKeys[next]=HelpySourceCache::Fingerprint(next);
         const bool accepted=RemoteSubmit?RemoteSubmit(next):ItemIconRequests::TrySubmit({{"Icon",next}});
-        if(!accepted){if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("submit-rejected",next);state.Queued.insert(next);state.High.push_front(std::move(next));state.NextSubmit=now+std::chrono::milliseconds(16);return;}
-        if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("submit",next,"accepted=true");state.Pending.insert(std::move(next));
+        if(!accepted){if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("submit-rejected",next);deferred.emplace_back(std::move(next),fromHigh);state.NextSubmit=now+std::chrono::milliseconds(16);break;}
+        if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("submit",next,"accepted=true");
+        state.PendingSince[next]=now;state.Pending.insert(std::move(next));
+    }
+    for(auto it=deferred.rbegin();it!=deferred.rend();++it){
+        if(state.Queued.insert(it->first).second)(it->second?state.High:state.Normal).push_front(std::move(it->first));
     }
 }
 // Also stops the disk reader thread; the plugin and the standalone window call this before unloading.
@@ -407,7 +452,7 @@ inline void ReleaseTextures(){
 }
 inline ImTextureData* Get(const std::string& iconPath){const auto& textures=detail::State().Textures;const auto found=textures.find(iconPath);return found==textures.end()?nullptr:found->second;}
 inline bool Failed(const std::string& iconPath){return detail::State().Failed.contains(iconPath);}
-inline void RetryFailed(){auto& state=detail::State();for(const auto& icon:state.Failed){state.DiskChecked.erase(icon);state.Attempts.erase(icon);}state.Failed.clear();state.RetryAt.clear();}
+inline void RetryFailed(){auto& state=detail::State();for(const auto& icon:state.Failed){state.DiskChecked.erase(icon);state.Attempts.erase(icon);state.IconCooldown.erase(icon);}state.Failed.clear();state.RetryAt.clear();}
 inline bool PromoteQueued(detail::CacheState& state,const std::string& iconPath) {
     if(!state.Queued.contains(iconPath))return false;
     const auto highIt=std::find(state.High.begin(),state.High.end(),iconPath);

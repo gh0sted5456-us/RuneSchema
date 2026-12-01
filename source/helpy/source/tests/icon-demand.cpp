@@ -391,6 +391,43 @@ int Run() {
     HelpySourceCache::Current.SourceKeys["game"]="1111222233334444";
     icons::InvalidateSource(true);assert(!state.Pending.contains(pendingIcon)&&!state.Queued.contains(queuedIcon)&&!state.Attempts.contains(queuedIcon));
     HelpySourceCache::Current.SourceKeys["game"]="abcdef0123456789";
+    {   // Disk-wait head-of-line non-blocking, per-icon transient cooldown/auto-recovery,
+        // pending watchdog recovery, and single-frame disk-miss draining.
+        const std::string diskBusy="/Game/Art/Test/T_DiskBusy.T_DiskBusy",diskReady="/Game/Art/Test/T_DiskReady.T_DiskReady";
+        state.DiskActive.insert(diskBusy);state.DiskChecked.insert(diskReady);
+        icons::Queue(diskBusy,true);icons::Queue(diskReady,true);
+        state.NextSubmit={};icons::Update();
+        assert(state.Pending.contains(diskReady)&&state.PendingSince.contains(diskReady)&&state.Queued.contains(diskBusy));
+        state.DiskActive.erase(diskBusy);state.Queued.erase(diskBusy);std::erase(state.High,diskBusy);
+        // Orphaned pending watchdog frees a stuck slot after PendingTimeout.
+        state.PendingSince[diskReady]=std::chrono::steady_clock::now()-icons::detail::PendingTimeout-std::chrono::seconds(1);
+        icons::Update();
+        assert(!state.Pending.contains(diskReady)&&!state.PendingSince.contains(diskReady)&&state.Queued.contains(diskReady));
+        state.Queued.erase(diskReady);std::erase(state.High,diskReady);state.IconCooldown.erase(diskReady);state.Attempts.erase(diskReady);
+        // Transient timeout uses per-icon cooldown (never stalling healthy icons) and schedules RetryAt after 5 attempts.
+        const std::string flaky="/Game/Art/Test/T_Flaky.T_Flaky",healthy="/Game/Art/Test/T_Healthy.T_Healthy";
+        state.DiskChecked.insert(flaky);state.DiskChecked.insert(healthy);
+        icons::Queue(flaky,true);state.NextSubmit={};icons::Update();assert(state.Pending.contains(flaky));
+        replies.push_back({{"Icon",flaky},{"Status","Error"},{"Retryable",true},{"Error","Item icon texture warm-up timed out"}});
+        icons::Queue(healthy,true);icons::Update();
+        assert(state.IconCooldown.contains(flaky)&&state.Pending.contains(healthy)&&!state.Pending.contains(flaky));
+        replies.push_back({{"Icon",healthy},{"Status","World changed"}}); // clean reset tested separately below
+        replies.pop_back();state.Pending.erase(healthy);state.PendingSince.erase(healthy);
+        for(int attempt=2;attempt<=5;++attempt){
+            state.IconCooldown.erase(flaky);icons::Queue(flaky,true);icons::Update();assert(state.Pending.contains(flaky));
+            replies.push_back({{"Icon",flaky},{"Status","Error"},{"Retryable",true},{"Error","Item icon texture warm-up timed out"}});
+            icons::Update();
+        }
+        assert(state.Failed.contains(flaky)&&state.RetryAt.contains(flaky));
+        state.RetryAt[flaky]=std::chrono::steady_clock::now()-std::chrono::seconds(1);
+        icons::Update();
+        assert(!state.Failed.contains(flaky)&&!state.RetryAt.contains(flaky));
+        // Disk cache misses drain in a single PollDisk pass instead of consuming GPU upload slots.
+        const auto fp=HelpySourceCache::Fingerprint("/Game/Art/Test/T_Miss_0.T_Miss_0");
+        for(int i=0;i<20;++i)state.DiskReady.push_back({"/Game/Art/Test/T_Miss_"+std::to_string(i)+".T_Miss_"+std::to_string(i),fp,{},state.DiskEpoch,0,0,{},false,false});
+        icons::Update();
+        assert(state.DiskReady.empty()&&state.DiskChecked.contains("/Game/Art/Test/T_Miss_19.T_Miss_19"));
+    }
     const auto requestsAfterSourceChecks=submissions;
     HelpyEnvironment::Configure({{"DedicatedServer",true}});
     assert(icons::detail::DiskFile("/NotRegistered/Art/T_Stale.T_Stale").empty());

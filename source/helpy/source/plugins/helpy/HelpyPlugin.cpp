@@ -92,6 +92,7 @@ struct State {const RuneSchemaHostApi* Host{};std::unique_ptr<PS::HelpyStandalon
     // Only the pending host read owns this buffer, across successive workers.
     std::vector<char> HostReadBuffer;
     PS::ProcessExitFuture<nlohmann::json> HostRead;bool ReadingMetadata=false;uint64_t ReadingRevision=0,ReadingConnection=0;
+    PS::ProcessExitFuture<nlohmann::json> SourceRead;
     std::atomic<uint64_t> ConnectionEpoch=0;
     std::atomic<bool> RelayOnly=false;
     std::atomic<bool> ToolsAvailable=false,ToolsWaiting=false;std::atomic<uint64_t> ToolsGeneration=1;
@@ -222,10 +223,12 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
                         if(!row.contains("Icon")&&row.contains("IconId")&&row["IconId"].is_number_unsigned()) {
                             const auto found=state->IconDictionary.find(row["IconId"].get<uint64_t>());if(found!=state->IconDictionary.end())row["Icon"]=found->second;
                         }
-                        const auto correlation=row.value("Path",row.value("Name",std::string("<row>")));
-                        PS::HelpyIconTrace::Event("plugin-row",correlation,
-                            "name='"+row.value("Name",std::string{})+"' icon='"+row.value("Icon",std::string("<none>"))+
-                            "' iconId="+(row.contains("IconId")?row["IconId"].dump():"0"));
+                        if(PS::HelpyIconTrace::Enabled()){
+                            const auto correlation=row.value("Path",row.value("Name",std::string("<row>")));
+                            PS::HelpyIconTrace::Event("plugin-row",correlation,
+                                "name='"+row.value("Name",std::string{})+"' icon='"+row.value("Icon",std::string("<none>"))+
+                                "' iconId="+(row.contains("IconId")?row["IconId"].dump():"0"));
+                        }
                     }
                     window.erase("Dictionary");
                     const auto rows=window.contains("Rows")&&window["Rows"].is_array()?window["Rows"].size():0;
@@ -238,7 +241,7 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
             }
             else if(kind=="icon"){
                 if(!state->LoggedIcon){diagnostic="RSMK "+std::string(PS::HelpyBranding::Version)+" native icon reply received.";state->LoggedIcon=true;}
-                state->IconResults.push_back(std::move(payload));while(state->IconResults.size()>16)state->IconResults.pop_front();}
+                state->IconResults.push_back(std::move(payload));while(state->IconResults.size()>128)state->IconResults.pop_front();}
             else if(kind=="result"){
                 if(players.is_array())state->Players.swap(players);
                 if(incoming->contains("PlayersDelta")&&incoming->at("PlayersDelta").is_object()) {
@@ -261,8 +264,8 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
 // Icons per IconSubmit call, mailbox-full retries before an icon reports an
 // error to ItemIconCache (which then applies its own retry policy), and the
 // pause after a full mailbox so a busy game thread is not polled every frame.
-constexpr std::size_t IconBatchSize=8;constexpr unsigned IconMailboxRetries=40;
-constexpr auto IconMailboxBackoff=std::chrono::milliseconds(25);
+constexpr std::size_t IconBatchSize=8;constexpr unsigned IconMailboxRetries=240;
+constexpr auto IconMailboxBackoff=std::chrono::milliseconds(50);
 // Worker thread. Batch form: {Icons:[{Icon},...]} -> {Results:[{Accepted,Retry},...]} in order.
 State::IconReply SubmitIcons(State* state,std::vector<State::IconRequest> batch,bool batched){
     State::IconReply out;
@@ -298,7 +301,7 @@ void PumpIcons(State* state){
         if(!reply.Retry.empty()&&!reply.Legacy)state->NextIconSubmit=now+IconMailboxBackoff;
         if(!reply.Failed.empty()){std::lock_guard lock(state->ToolsMutex);
             for(auto& item:reply.Failed)if(item.Connection==connection&&item.Generation==generation)
-                state->IconResults.push_back({{"Icon",std::move(item.Icon)},{"Status","Error"},{"Error","Native icon request was not accepted."}});}
+                state->IconResults.push_back({{"Icon",std::move(item.Icon)},{"Status","Error"},{"Retryable",true},{"Error","Native icon request was not accepted."}});}
     }
     std::erase_if(state->IconQueue,[&](const auto& item){return item.Connection!=connection||item.Generation!=generation;});
     if(state->IconQueue.empty()||now<state->NextIconSubmit)return;
@@ -411,7 +414,26 @@ void ConfigureTransport(State* state) {
         PS::RuneSchemaSettingsPanel::Remote=[state](const nlohmann::json& request,nlohmann::json& result){return CallCore(state,request,result);};
         PS::HelpyIconPacks::RemoteBuild=[state](const nlohmann::json& request,nlohmann::json& result){return CallCore(state,request,result);};
         PS::HelpySourceCache::RemoteStamp.clear();
-        PS::HelpySourceCache::RemoteSnapshot=[state](nlohmann::json& result){return CallCore(state,{{"Action","IconCacheSources"},{"Known",PS::HelpySourceCache::RemoteStamp}},result);};
+        PS::HelpySourceCache::RemoteSnapshot=[state](nlohmann::json& result){
+            if(state->SourceRead.valid()){
+                if(state->SourceRead.wait_for(std::chrono::seconds(0))!=std::future_status::ready){
+                    PS::HelpySourceCache::Next=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);
+                    return false;
+                }
+                try{result=state->SourceRead.get();}catch(...){return false;}
+                return result.is_object()&&!result.empty();
+            }
+            const auto known=PS::HelpySourceCache::RemoteStamp;
+            try{
+                state->SourceRead=std::async(std::launch::async,[state,known]{
+                    nlohmann::json reply;
+                    if(!CallCore(state,{{"Action","IconCacheSources"},{"Known",known}},reply))return nlohmann::json{};
+                    return reply;
+                });
+                PS::HelpySourceCache::Next=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);
+            }catch(...){}
+            return false;
+        };
         PS::ItemIconCache::RemoteResetAccounting=[state]{nlohmann::json ignored;CallCore(state,{{"Action","IconCacheResetAccounting"}},ignored);};
         PS::AuthoringClient::Remote=[state](const nlohmann::json& request,nlohmann::json& reply){return CallCore(state,request,reply);};
         PS::SpawnToolRequests::RemoteMapGroundSubmit=[state](nlohmann::json request){nlohmann::json result;return CallCore(state,{{"Action","MapGroundSubmit"},{"Request",std::move(request)}},result)&&result.value("Accepted",false);};
@@ -455,7 +477,7 @@ void ConfigureTransport(State* state) {
             [state](nlohmann::json request){return QueueCatalog(state,std::move(request));},
             [state](int category,uint64_t cancelGeneration){nlohmann::json ignored;CallCore(state,{{"Action","QueryCancel"},{"Category",category},{"CancelGeneration",cancelGeneration}},ignored);});
         PS::ItemIconCache::ConfigureRemote(
-            [state](const std::string& icon){PumpIcons(state);if(state->IconQueue.size()>=32)return false;state->IconQueue.push_back({icon,state->ConnectionEpoch.load(),state->ToolsGeneration.load()});PumpIcons(state);return true;},
+            [state](const std::string& icon){PumpIcons(state);if(state->IconQueue.size()>=64)return false;state->IconQueue.push_back({icon,state->ConnectionEpoch.load(),state->ToolsGeneration.load()});PumpIcons(state);return true;},
             [state](nlohmann::json& icon){PumpIcons(state);std::lock_guard lock(state->ToolsMutex);if(state->IconResults.empty())return false;icon=std::move(state->IconResults.front());state->IconResults.pop_front();return true;});
         SyncHost(state,true);
 }
@@ -520,7 +542,7 @@ extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(v
     state->CatalogQueue.clear();state->IconQueue.clear();
     // Joins after the in-flight core call (detaches during process exit); queued submits are dropped.
     state->Submits.Stop();state->CatalogSubmits.Stop();
-    if(!PS::ProcessExitInProgress.load()){if(state->HostRead.valid())state->HostRead.wait();}
+    if(!PS::ProcessExitInProgress.load()){if(state->HostRead.valid())state->HostRead.wait();if(state->SourceRead.valid())state->SourceRead.wait();}
     PS::HelpyUpdates::Shutdown();
     PS::HelpyDownloads::Shutdown();
     PS::HelpyMapCache::Shutdown();
