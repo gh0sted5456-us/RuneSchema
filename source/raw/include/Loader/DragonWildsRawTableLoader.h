@@ -48,6 +48,11 @@ namespace DragonWilds {
         void Apply(UECustom::UCompositeDataTable* compositeDatatable);
 
         void Apply(const nlohmann::json& data, RC::Unreal::UDataTable* table, LoadResult& outResult);
+
+        // Ingest a pre-parsed /raw DataTable patch document from a cooked WorldBuilder config table.
+        void LoadCookedDocument(const nlohmann::json& data, const RC::StringType& modName, const std::string& source) {
+            LoadDocument(data, modName, source);
+        }
     protected:
         virtual void OnLoad(const std::filesystem::path& loaderPath, const RC::StringType& modName, const EEngineLifecyclePhase& engineLifecyclePhase) override final;
         virtual void OnAutoReload(const RC::StringType& modName, const std::filesystem::path& modFilePath) override final;

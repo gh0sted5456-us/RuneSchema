@@ -125,6 +125,14 @@ namespace DragonWilds {
         };
 
     public:
+        // Queue a pre-parsed /spawns JSON document from a cooked WorldBuilder config table
+        // before loose /spawns files load so loose files override matching IDs cleanly.
+        void QueueCookedSpawnDocument(const RC::StringType& modName, const nlohmann::json& document, const std::string& source) {
+            if (!document.is_array() && !document.is_object()) return;
+            if (document.empty()) return;
+            m_spawnDocuments.push_back({modName, document, source});
+        }
+
         std::function<void(const std::string&,const std::string&)> PublishWorldState;
         std::function<void(RC::Unreal::AActor*,const std::string&)> PublishEventIdentity;
         std::function<void(RC::Unreal::AActor*,const std::string&)> PresentEventState;

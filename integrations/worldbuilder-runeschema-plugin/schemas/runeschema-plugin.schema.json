@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worldbuilder.local/schemas/runeschema-plugin.schema.json",
+  "title": "WorldBuilder RuneSchema Plugin Settings (world.json -> plugins.runeSchema)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "enabled": { "type": "boolean", "default": true },
+    "exportFormat": {
+      "type": "string",
+      "enum": ["rawJson", "cookedPak", "both"],
+      "default": "rawJson",
+      "description": "rawJson emits loose regions/spawns/raw files; cookedPak cooks DT_<WorldId>_RuneSchemaConfig (FGameplayTagTableRow) into the IoStore pak; both cooks defaults and emits loose overrides."
+    },
+    "modId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "contentRoot": { "type": "string", "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]+$" },
+    "minimumRuneSchemaVersion": { "type": "string", "default": "0.9.0.9" },
+    "requireRegionBridge": { "type": "boolean", "default": true },
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "group": { "type": "string", "maxLength": 64 },
+        "regionTag": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$" },
+        "weatherTag": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$" },
+        "weatherType": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "description": { "type": "string", "maxLength": 512 },
+        "world": { "type": "string", "pattern": "^/", "default": "/Game/Maps/World/L_World.L_World" },
+        "powerLevel": { "type": "integer", "minimum": 0, "maximum": 999, "default": 1 },
+        "regionId": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "overview": { "type": "boolean", "default": false },
+        "spawnNativeRegion": { "type": "boolean", "default": true },
+        "showBanner": { "type": "boolean", "default": true },
+        "bannerOnEveryEntry": { "type": "boolean", "default": true },
+        "bannerCooldownSeconds": { "type": "number", "minimum": 0, "maximum": 86400, "default": 5 },
+        "enableFarSystems": { "type": "boolean", "default": true },
+        "questRegion": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "journalMapRegion": { "type": "string", "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]+$" },
+        "journalRegionId": { "type": "integer", "minimum": 0 },
+        "teleportTargetName": { "type": "string", "maxLength": 128 },
+        "boundsMode": { "type": "string", "enum": ["autoTerrain", "custom"], "default": "autoTerrain" },
+        "min": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000000, "maximum": 10000000 } },
+        "max": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000000, "maximum": 10000000 } },
+        "minZ": { "type": "number", "minimum": -10000000, "maximum": 10000000 },
+        "maxZ": { "type": "number", "minimum": -10000000, "maximum": 10000000 },
+        "landingLocation": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000000, "maximum": 10000000 } },
+        "polygon": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 256,
+          "items": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "number" } }
+        },
+        "exportMapImage": { "type": "boolean", "default": true },
+        "cookMapTexture": { "type": "boolean", "default": false },
+        "image": { "type": "string", "maxLength": 260, "pattern": "(?i)\\.png$" },
+        "mapTexture": { "type": "string", "maxLength": 512, "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]+$" },
+        "markers": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "object",
+            "required": ["id", "location"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 96 },
+              "kind": { "type": "string", "maxLength": 32 },
+              "world": { "type": "string", "pattern": "^/" },
+              "location": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "number" } }
+            }
+          }
+        }
+      }
+    },
+    "regionBridge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "navMesh": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "boundsMode": { "type": "string", "enum": ["playerFollowing", "regionBounds"], "default": "playerFollowing" },
+            "genRadiusCm": { "type": "number", "minimum": 1000, "maximum": 100000, "default": 9500 },
+            "remRadiusCm": { "type": "number", "minimum": 1000, "maximum": 150000, "default": 12500 },
+            "hysteresisM": { "type": "number", "minimum": 5, "maximum": 500, "default": 45 }
+          }
+        },
+        "weather": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "syncFromWorldSky": { "type": "boolean", "default": true },
+            "profile": { "type": "string", "enum": ["dynamic", "clear", "overcast", "rain", "storm", "snow"], "default": "dynamic" },
+            "fallbackWeatherTag": { "type": "string", "maxLength": 128 }
+          }
+        },
+        "utilityMagic": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "enabled": { "type": "boolean", "default": true } }
+        },
+        "groundSafety": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "traceUpCm": { "type": "number", "minimum": 50, "maximum": 50000, "default": 500 },
+            "traceDownCm": { "type": "number", "minimum": 100, "maximum": 100000, "default": 1500 }
+          }
+        },
+        "eventOverlap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "enabled": { "type": "boolean", "default": true } }
+        },
+        "building": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "allowBuilding": { "type": "boolean", "default": true } }
+        }
+      }
+    },
+    "spawns": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exportNativeBuildings": { "type": "boolean", "default": true },
+        "exportActors": { "type": "boolean", "default": true },
+        "exportAiSpawns": { "type": "boolean", "default": true }
+      }
+    },
+    "rawPatches": {
+      "type": "array",
+      "items": { "type": "object" }
+    }
+  }
+}

@@ -180,6 +180,139 @@
           "pattern": "^[A-Za-z0-9_.-]{1,64}$",
           "type": "string"
         },
+        "RegionBridge": {
+          "additionalProperties": false,
+          "description": "Optional per-region RuneSchema.RegionBridge far-region tuning overrides.",
+          "patternProperties": {
+            "^\\$": null
+          },
+          "properties": {
+            "AllowBuilding": {
+              "default": true,
+              "type": "boolean"
+            },
+            "EventOverlap": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^\\$": null
+              },
+              "properties": {
+                "Enabled": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "GroundSafety": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^\\$": null
+              },
+              "properties": {
+                "Enabled": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "TraceDownCm": {
+                  "default": 1500,
+                  "maximum": 100000,
+                  "minimum": 100,
+                  "type": "number"
+                },
+                "TraceUpCm": {
+                  "default": 500,
+                  "maximum": 50000,
+                  "minimum": 50,
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "NavMesh": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^\\$": null
+              },
+              "properties": {
+                "BoundsMode": {
+                  "default": "playerFollowing",
+                  "enum": [
+                    "playerFollowing",
+                    "regionBounds"
+                  ],
+                  "type": "string"
+                },
+                "Enabled": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "GenRadiusCm": {
+                  "default": 9500,
+                  "maximum": 100000,
+                  "minimum": 1000,
+                  "type": "number"
+                },
+                "HysteresisM": {
+                  "default": 45,
+                  "maximum": 500,
+                  "minimum": 5,
+                  "type": "number"
+                },
+                "RemRadiusCm": {
+                  "default": 12500,
+                  "maximum": 150000,
+                  "minimum": 1000,
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "UtilityMagic": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^\\$": null
+              },
+              "properties": {
+                "Enabled": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "Weather": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^\\$": null
+              },
+              "properties": {
+                "Enabled": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "FallbackWeatherTag": {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+                  "type": "string"
+                },
+                "Profile": {
+                  "enum": [
+                    "dynamic",
+                    "clear",
+                    "overcast",
+                    "rain",
+                    "storm",
+                    "snow"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "RegionId": {
           "description": "Optional native MapRegion.RegionID byte (0..31 maps to RevealedMapRegionsBitmap bits). Auto-allocated from unused bits if omitted.",
           "maximum": 255,

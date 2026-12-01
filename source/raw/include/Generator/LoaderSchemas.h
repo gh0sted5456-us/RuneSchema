@@ -1576,6 +1576,36 @@ inline nlohmann::json LoaderSchemas() {
                 {"World",{{"type","string"},{"minLength",2},{"maxLength",256},{"pattern","^/"}}},
                 {"Location",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",coord}}}
             }}};
+        const json regionBridgeConfig={{"type","object"},{"additionalProperties",false},
+            {"patternProperties",{{"^\\$",{}}}},
+            {"description","Optional per-region RuneSchema.RegionBridge far-region tuning overrides."},
+            {"properties",{
+                {"NavMesh",{{"type","object"},{"additionalProperties",false},{"patternProperties",{{"^\\$",{}}}},
+                    {"properties",{
+                        {"Enabled",{{"type","boolean"},{"default",true}}},
+                        {"BoundsMode",{{"type","string"},{"enum",{"playerFollowing","regionBounds"}},{"default","playerFollowing"}}},
+                        {"GenRadiusCm",{{"type","number"},{"minimum",1000},{"maximum",100000},{"default",9500}}},
+                        {"RemRadiusCm",{{"type","number"},{"minimum",1000},{"maximum",150000},{"default",12500}}},
+                        {"HysteresisM",{{"type","number"},{"minimum",5},{"maximum",500},{"default",45}}}
+                    }}}},
+                {"Weather",{{"type","object"},{"additionalProperties",false},{"patternProperties",{{"^\\$",{}}}},
+                    {"properties",{
+                        {"Enabled",{{"type","boolean"},{"default",true}}},
+                        {"Profile",{{"type","string"},{"enum",{"dynamic","clear","overcast","rain","storm","snow"}}}},
+                        {"FallbackWeatherTag",{{"type","string"},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"},{"maxLength",128}}}
+                    }}}},
+                {"UtilityMagic",{{"type","object"},{"additionalProperties",false},{"patternProperties",{{"^\\$",{}}}},
+                    {"properties",{{"Enabled",{{"type","boolean"},{"default",true}}}}}}},
+                {"GroundSafety",{{"type","object"},{"additionalProperties",false},{"patternProperties",{{"^\\$",{}}}},
+                    {"properties",{
+                        {"Enabled",{{"type","boolean"},{"default",true}}},
+                        {"TraceUpCm",{{"type","number"},{"minimum",50},{"maximum",50000},{"default",500}}},
+                        {"TraceDownCm",{{"type","number"},{"minimum",100},{"maximum",100000},{"default",1500}}}
+                    }}}},
+                {"EventOverlap",{{"type","object"},{"additionalProperties",false},{"patternProperties",{{"^\\$",{}}}},
+                    {"properties",{{"Enabled",{{"type","boolean"},{"default",true}}}}}}},
+                {"AllowBuilding",{{"type","boolean"},{"default",true}}}
+            }}};
         const json regionEntry={{"type","object"},{"required",{"Min","Max"}},{"additionalProperties",false},
             {"patternProperties",{{"^\\$",{}}}},
             {"properties",{
@@ -1583,6 +1613,8 @@ inline nlohmann::json LoaderSchemas() {
                 {"Title",{{"type","string"},{"minLength",1},{"maxLength",64},{"description","Display name shown in Helpy map tabs and region lookups."}}},
                 {"Group",{{"type","string"},{"maxLength",64},{"description","Optional parent region group name."}}},
                 {"RegionTag",{{"type","string"},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"},{"maxLength",128},{"description","Optional GameplayTag identifier such as Location.Region.SkyIsle."}}},
+                {"WeatherTag",{{"type","string"},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"},{"maxLength",128},{"description","Optional vanilla GameplayTag (for example Location.Region.Brynmoor.Swamp) selecting which RegionalWeather entry to enroll this region's RegionTag into."}}},
+                {"WeatherType",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"},{"description","Optional EWeatherType preset name (for example Rain_Heavy, Rain_Storm, Sunny, Fog, Cloudy, Sandstorm) selecting which RegionalWeather entry to enroll into."}}},
                 {"Description",{{"type","string"},{"maxLength",512}}},
                 {"World",{{"type","string"},{"minLength",2},{"maxLength",256},{"pattern","^/"},{"default","/Game/Maps/World/L_World.L_World"}}},
                 {"Min",xy},{"Max",xy},
@@ -1598,8 +1630,11 @@ inline nlohmann::json LoaderSchemas() {
                 {"RegionId",{{"type","integer"},{"minimum",0},{"maximum",255},{"description","Optional native MapRegion.RegionID byte (0..31 maps to RevealedMapRegionsBitmap bits). Auto-allocated from unused bits if omitted."}}},
                 {"PowerLevel",{{"type","integer"},{"minimum",0},{"maximum",999},{"default",1},{"description","Optional native MapRegion.PowerLevel value."}}},
                 {"SpawnNativeRegion",{{"type","boolean"},{"default",true},{"description","When true (default), spawns a transient /Script/Dominion.MapRegion spline actor in the matching world so entering it triggers the native region-name banner and MapRegionTag."}}},
+                {"ShowBanner",{{"type","boolean"},{"default",true},{"description","When true (default), entering this region displays the native region-name banner."}}},
                 {"BannerOnEveryEntry",{{"type","boolean"},{"default",false},{"description","When true, clears this custom region's reveal bit and banner cooldown after the player leaves so the native region-name banner reappears on every visit."}}},
                 {"BannerCooldownSeconds",{{"type","number"},{"minimum",0},{"maximum",86400},{"default",0},{"description","Minimum seconds after leaving a BannerOnEveryEntry region before re-arming its native region-name banner."}}},
+                {"EnableFarSystems",{{"type","boolean"},{"default",true},{"description","When true (default), enrolls custom regions into universal far-region native systems (dynamic AI NavMesh, Weather tables, Utility Magic placement, global building cell, and sublevel load ground-safety)."}}},
+                {"RegionBridge",regionBridgeConfig},
                 {"Polygon",{{"type","array"},{"minItems",3},{"maxItems",256},{"items",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",coord}}},{"description","Optional closed boundary spline vertices [X, Y] for the native MapRegion actor. Defaults to the 4 corners of Min/Max."}}},
                 {"Markers",{{"type","array"},{"maxItems",1024},{"items",regionMarker}}}
             }}};

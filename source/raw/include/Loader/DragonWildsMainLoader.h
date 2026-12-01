@@ -33,6 +33,8 @@ namespace DragonWilds {
     class DragonWildsSpawnLoader;
     class DragonWildsStringModLoader;
     class DragonWildsBuildingModLoader;
+    class DragonWildsRegionLoader;
+    class DragonWildsRawTableLoader;
 
 	class DragonWildsMainLoader {
 	public:
@@ -62,6 +64,8 @@ namespace DragonWilds {
         DragonWildsStringModLoader* m_stringLoader = nullptr;
         DragonWildsBuildingModLoader* m_buildingLoader = nullptr;
         DragonWildsSpawnLoader* m_spawnLoader = nullptr;
+        DragonWildsRegionLoader* m_regionLoader = nullptr;
+        DragonWildsRawTableLoader* m_rawTableLoader = nullptr;
 
         std::unique_ptr<PS::FileWatchWrapper> m_fileWatcher;
 
@@ -108,6 +112,7 @@ namespace DragonWilds {
 
         void InitializeMods(EEngineLifecyclePhase engineLifecyclePhase);
         void LoadMods(EEngineLifecyclePhase engineLifecyclePhase);
+        void LoadWorldBuilderCookedConfigs();
     private:
         static std::filesystem::path GetModsPath();
 

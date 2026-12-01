@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Loader/DragonWildsModLoaderBase.h"
+#include "MapAreas.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Unreal/Hooks.hpp"
 #include "nlohmann/json.hpp"
@@ -22,6 +23,10 @@ namespace DragonWilds {
     public:
         DragonWildsRegionLoader();
         ~DragonWildsRegionLoader() override;
+
+        // Ingest a pre-parsed /regions JSON document from a cooked WorldBuilder config table.
+        // Loose /regions/*.json(c) files loaded afterwards override matching Owner/Id entries.
+        void ApplyCookedRegionsDocument(const std::string& owner, const std::string& sourceKey, const nlohmann::json& data);
 
     protected:
         bool WantsPhase(const EEngineLifecyclePhase& phase) const override {
@@ -65,6 +70,7 @@ namespace DragonWilds {
             bool BannerOnEveryEntry = false;
             double BannerCooldownSeconds = 0.0;
             bool EnableFarSystems = true;
+            PS::MapAreas::RegionBridgeConfig Bridge;
             bool IsFar = false;
             bool HasShownBanner = false;
             bool PlayerWasInside = false;

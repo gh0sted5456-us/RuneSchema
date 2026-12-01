@@ -77,6 +77,24 @@ inline bool TagName(std::string_view value){
         std::all_of(value.begin(),value.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-'||c=='.';});
 }
 
+struct RegionBridgeConfig {
+    bool HasOverrides=false;
+    bool NavMeshEnabled=true;
+    std::string NavMeshBoundsMode="playerFollowing";
+    double NavMeshGenRadiusCm=9500.0;
+    double NavMeshRemRadiusCm=12500.0;
+    double NavMeshHysteresisM=45.0;
+    bool WeatherEnabled=true;
+    std::string WeatherProfile;
+    std::string WeatherFallbackTag;
+    bool UtilityMagicEnabled=true;
+    bool GroundSafetyEnabled=true;
+    double GroundSafetyTraceUpCm=500.0;
+    double GroundSafetyTraceDownCm=1500.0;
+    bool EventOverlapEnabled=true;
+    bool AllowBuilding=true;
+};
+
 struct Area {
     std::string Owner,Id,Title,Image,World{DefaultWorld};
     Point Min,Max;
@@ -92,6 +110,7 @@ struct Area {
     bool BannerOnEveryEntry=false;
     double BannerCooldownSeconds=0.0;
     bool EnableFarSystems=true;
+    RegionBridgeConfig RegionBridge;
     std::vector<Point> Polygon;
     std::optional<std::array<double,3>> LandingLocation;
     bool Contains(Point p)const{return p.X>=Min.X&&p.X<=Max.X&&p.Y>=Min.Y&&p.Y<=Max.Y;}
@@ -187,6 +206,98 @@ inline Area ParseArea(const Json& body,const std::string& owner){
         if(!body["EnableFarSystems"].is_boolean())throw std::runtime_error("EnableFarSystems must be true or false");
         area.EnableFarSystems=body["EnableFarSystems"].get<bool>();
     }
+    if(body.contains("RegionBridge")&&!body["RegionBridge"].is_null()){
+        const auto& rb=body["RegionBridge"];
+        if(!rb.is_object())throw std::runtime_error("RegionBridge must be an object");
+        auto& cfg=area.RegionBridge;
+        cfg.HasOverrides=true;
+        const auto requireBool=[](const Json& obj,const char* key,bool& dst){
+            if(!obj.contains(key)||obj[key].is_null())return;
+            if(!obj[key].is_boolean())throw std::runtime_error(std::string("RegionBridge.")+key+" must be true or false");
+            dst=obj[key].get<bool>();
+        };
+        const auto requireRange=[](const Json& obj,const char* key,double lo,double hi,double& dst){
+            if(!obj.contains(key)||obj[key].is_null())return;
+            if(!obj[key].is_number())throw std::runtime_error(std::string("RegionBridge.")+key+" must be a number");
+            const double v=obj[key].get<double>();
+            if(!std::isfinite(v)||v<lo||v>hi)throw std::runtime_error(std::string("RegionBridge.")+key+" is out of range");
+            dst=v;
+        };
+        for(const auto& [k,_]:rb.items()){
+            if(k.starts_with('$'))continue;
+            if(k!="NavMesh"&&k!="Weather"&&k!="UtilityMagic"&&k!="GroundSafety"&&k!="EventOverlap"&&k!="AllowBuilding")
+                throw std::runtime_error("RegionBridge has unknown field '"+k+"'");
+        }
+        if(rb.contains("NavMesh")&&!rb["NavMesh"].is_null()){
+            const auto& nm=rb["NavMesh"];
+            if(!nm.is_object())throw std::runtime_error("RegionBridge.NavMesh must be an object");
+            for(const auto& [k,_]:nm.items()){
+                if(k.starts_with('$'))continue;
+                if(k!="Enabled"&&k!="BoundsMode"&&k!="GenRadiusCm"&&k!="RemRadiusCm"&&k!="HysteresisM")
+                    throw std::runtime_error("RegionBridge.NavMesh has unknown field '"+k+"'");
+            }
+            requireBool(nm,"Enabled",cfg.NavMeshEnabled);
+            if(nm.contains("BoundsMode")&&!nm["BoundsMode"].is_null()){
+                if(!nm["BoundsMode"].is_string())throw std::runtime_error("RegionBridge.NavMesh.BoundsMode must be text");
+                const auto mode=nm["BoundsMode"].get<std::string>();
+                if(mode!="playerFollowing"&&mode!="regionBounds")
+                    throw std::runtime_error("RegionBridge.NavMesh.BoundsMode must be playerFollowing or regionBounds");
+                cfg.NavMeshBoundsMode=mode;
+            }
+            requireRange(nm,"GenRadiusCm",1000.0,100000.0,cfg.NavMeshGenRadiusCm);
+            requireRange(nm,"RemRadiusCm",1000.0,150000.0,cfg.NavMeshRemRadiusCm);
+            if(cfg.NavMeshRemRadiusCm<cfg.NavMeshGenRadiusCm)cfg.NavMeshRemRadiusCm=cfg.NavMeshGenRadiusCm;
+            requireRange(nm,"HysteresisM",5.0,500.0,cfg.NavMeshHysteresisM);
+        }
+        if(rb.contains("Weather")&&!rb["Weather"].is_null()){
+            const auto& w=rb["Weather"];
+            if(!w.is_object())throw std::runtime_error("RegionBridge.Weather must be an object");
+            for(const auto& [k,_]:w.items()){
+                if(k.starts_with('$'))continue;
+                if(k!="Enabled"&&k!="Profile"&&k!="FallbackWeatherTag")
+                    throw std::runtime_error("RegionBridge.Weather has unknown field '"+k+"'");
+            }
+            requireBool(w,"Enabled",cfg.WeatherEnabled);
+            if(w.contains("Profile")&&!w["Profile"].is_null()){
+                if(!w["Profile"].is_string())throw std::runtime_error("RegionBridge.Weather.Profile must be text");
+                const auto prof=w["Profile"].get<std::string>();
+                if(prof!="dynamic"&&prof!="clear"&&prof!="overcast"&&prof!="rain"&&prof!="storm"&&prof!="snow")
+                    throw std::runtime_error("RegionBridge.Weather.Profile must be dynamic, clear, overcast, rain, storm, or snow");
+                cfg.WeatherProfile=prof;
+            }
+            cfg.WeatherFallbackTag=Text(w,"FallbackWeatherTag",128);
+            if(!cfg.WeatherFallbackTag.empty()&&!TagName(cfg.WeatherFallbackTag))
+                throw std::runtime_error("RegionBridge.Weather.FallbackWeatherTag must be a GameplayTag path");
+        }
+        if(rb.contains("UtilityMagic")&&!rb["UtilityMagic"].is_null()){
+            const auto& um=rb["UtilityMagic"];
+            if(!um.is_object())throw std::runtime_error("RegionBridge.UtilityMagic must be an object");
+            for(const auto& [k,_]:um.items()){
+                if(!k.starts_with('$')&&k!="Enabled")throw std::runtime_error("RegionBridge.UtilityMagic has unknown field '"+k+"'");
+            }
+            requireBool(um,"Enabled",cfg.UtilityMagicEnabled);
+        }
+        if(rb.contains("GroundSafety")&&!rb["GroundSafety"].is_null()){
+            const auto& gs=rb["GroundSafety"];
+            if(!gs.is_object())throw std::runtime_error("RegionBridge.GroundSafety must be an object");
+            for(const auto& [k,_]:gs.items()){
+                if(!k.starts_with('$')&&k!="Enabled"&&k!="TraceUpCm"&&k!="TraceDownCm")
+                    throw std::runtime_error("RegionBridge.GroundSafety has unknown field '"+k+"'");
+            }
+            requireBool(gs,"Enabled",cfg.GroundSafetyEnabled);
+            requireRange(gs,"TraceUpCm",50.0,50000.0,cfg.GroundSafetyTraceUpCm);
+            requireRange(gs,"TraceDownCm",100.0,100000.0,cfg.GroundSafetyTraceDownCm);
+        }
+        if(rb.contains("EventOverlap")&&!rb["EventOverlap"].is_null()){
+            const auto& eo=rb["EventOverlap"];
+            if(!eo.is_object())throw std::runtime_error("RegionBridge.EventOverlap must be an object");
+            for(const auto& [k,_]:eo.items()){
+                if(!k.starts_with('$')&&k!="Enabled")throw std::runtime_error("RegionBridge.EventOverlap has unknown field '"+k+"'");
+            }
+            requireBool(eo,"Enabled",cfg.EventOverlapEnabled);
+        }
+        requireBool(rb,"AllowBuilding",cfg.AllowBuilding);
+    }
     if(body.contains("Polygon")&&!body["Polygon"].is_null()){
         const auto& poly=body["Polygon"];
         if(!poly.is_array()||poly.size()<3||poly.size()>256)throw std::runtime_error("Polygon must be an array of 3..256 [X, Y] points");
@@ -242,6 +353,20 @@ inline Json ToJson(const Area& area){
     if(area.BannerOnEveryEntry)out["BannerOnEveryEntry"]=true;
     if(area.BannerCooldownSeconds>0.0)out["BannerCooldownSeconds"]=area.BannerCooldownSeconds;
     if(!area.EnableFarSystems)out["EnableFarSystems"]=false;
+    if(area.RegionBridge.HasOverrides){
+        const auto& c=area.RegionBridge;
+        Json weather={{"Enabled",c.WeatherEnabled}};
+        if(!c.WeatherProfile.empty())weather["Profile"]=c.WeatherProfile;
+        if(!c.WeatherFallbackTag.empty())weather["FallbackWeatherTag"]=c.WeatherFallbackTag;
+        out["RegionBridge"]={
+            {"NavMesh",{{"Enabled",c.NavMeshEnabled},{"BoundsMode",c.NavMeshBoundsMode},{"GenRadiusCm",c.NavMeshGenRadiusCm},{"RemRadiusCm",c.NavMeshRemRadiusCm},{"HysteresisM",c.NavMeshHysteresisM}}},
+            {"Weather",std::move(weather)},
+            {"UtilityMagic",{{"Enabled",c.UtilityMagicEnabled}}},
+            {"GroundSafety",{{"Enabled",c.GroundSafetyEnabled},{"TraceUpCm",c.GroundSafetyTraceUpCm},{"TraceDownCm",c.GroundSafetyTraceDownCm}}},
+            {"EventOverlap",{{"Enabled",c.EventOverlapEnabled}}},
+            {"AllowBuilding",c.AllowBuilding}
+        };
+    }
     if(!area.Polygon.empty()){
         Json poly=Json::array();
         for(const auto& pt:area.Polygon)poly.push_back(Json::array({pt.X,pt.Y}));

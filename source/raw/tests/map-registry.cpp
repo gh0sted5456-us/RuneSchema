@@ -1,4 +1,5 @@
 // Map registry: area/marker validation, ownership, limits, travel lookup, /regions document parsing and the Exchange contract.
+#include "CookedWorldConfig.h"
 #include "RegionDefinitions.h"
 #include "Runtime/MapRegistry.h"
 #include <iostream>
@@ -127,6 +128,62 @@ int main(){
         const auto ambig=R::Exchange({{"Op","FindRegion"},{"Body","SkyIsle"}});
         assert(!ambig.value("Accepted",true)&&ambig.value("Error",std::string{}).find("ambiguous")!=std::string::npos);
         assert(R::FindRegion("OtherMod/SkyIsle")->Title=="Other Isle");
+
+        // Per-region RegionBridge sub-object parsing, round-trip, and invalid-field rejection.
+        const json bridgedRegion={
+            {"SunkenKeep",{
+                {"Title","Sunken Keep"},
+                {"Min",{-4760000,4735000}},
+                {"Max",{-4725000,4765000}},
+                {"MinZ",40000},{"MaxZ",90000},
+                {"LandingLocation",{-4743000,4750000,60500}},
+                {"RegionBridge",{
+                    {"NavMesh",{{"Enabled",true},{"BoundsMode","regionBounds"},{"GenRadiusCm",11000},{"RemRadiusCm",14000},{"HysteresisM",60}}},
+                    {"Weather",{{"Enabled",true},{"Profile","rain"},{"FallbackWeatherTag","Location.Region.Brynmoor.Swamp"}}},
+                    {"UtilityMagic",{{"Enabled",false}}},
+                    {"GroundSafety",{{"Enabled",true},{"TraceUpCm",800},{"TraceDownCm",2500}}},
+                    {"EventOverlap",{{"Enabled",true}}},
+                    {"AllowBuilding",false}
+                }}
+            }}
+        };
+        const auto parsedBridge=PS::RegionDefinitions::ParseDocument(bridgedRegion,"WorldBuilderMod");
+        assert(parsedBridge.Areas.size()==1);
+        const auto& rb=parsedBridge.Areas[0].RegionBridge;
+        assert(rb.HasOverrides&&rb.NavMeshEnabled&&rb.NavMeshBoundsMode=="regionBounds"&&rb.NavMeshGenRadiusCm==11000.0&&rb.NavMeshRemRadiusCm==14000.0&&rb.NavMeshHysteresisM==60.0);
+        assert(rb.WeatherEnabled&&rb.WeatherProfile=="rain"&&rb.WeatherFallbackTag=="Location.Region.Brynmoor.Swamp");
+        assert(!rb.UtilityMagicEnabled&&rb.GroundSafetyEnabled&&rb.GroundSafetyTraceUpCm==800.0&&rb.GroundSafetyTraceDownCm==2500.0&&rb.EventOverlapEnabled&&!rb.AllowBuilding);
+        const auto bridgeRoundTrip=A::AreaFrom(A::ToJson(parsedBridge.Areas[0]));
+        assert(bridgeRoundTrip.RegionBridge.HasOverrides&&bridgeRoundTrip.RegionBridge.NavMeshBoundsMode=="regionBounds"&&!bridgeRoundTrip.RegionBridge.AllowBuilding);
+        assert(Rejects({{"Id","BadBridge"},{"Min",{0,0}},{"Max",{5000,5000}},{"RegionBridge",{{"NavMesh",{{"BoundsMode","invalid"}}}}}}));
+        assert(Rejects({{"Id","BadWeather"},{"Min",{0,0}},{"Max",{5000,5000}},{"RegionBridge",{{"Weather",{{"Profile","tornado"}}}}}}));
+
+        // CookedWorldConfig: mod.json table discovery + FGameplayTagTableRow parsing + out-of-order RegionBridge merge + loose override precedence.
+        const auto tables=PS::CookedWorldConfig::ExtractCookedConfigTablesFromModJson({
+            {"cookedConfigTable","/Game/Mods/AstralWorldSunkenKeep/RuneSchema/DT_SunkenKeep_RuneSchemaConfig"}
+        });
+        assert(tables.size()==1&&tables[0]=="/Game/Mods/AstralWorldSunkenKeep/RuneSchema/DT_SunkenKeep_RuneSchemaConfig.DT_SunkenKeep_RuneSchemaConfig");
+        assert(PS::CookedWorldConfig::NormalizeCookedTablePath("/Script/Engine/Bad").empty());
+        const std::vector<PS::CookedWorldConfig::Row> cookedRows{
+            {"Meta","RuneSchema.Config.Meta",R"({"schema":1,"worldId":"SunkenKeep","modId":"AstralWorldSunkenKeep","version":2,"originCm":[-4743000,4750000,60000]})"},
+            {"RegionBridge_SunkenKeep","RuneSchema.Config.RegionBridge.SunkenKeep",R"({"Weather":{"Enabled":true,"Profile":"storm"},"AllowBuilding":false})"},
+            {"Region_SunkenKeep","RuneSchema.Config.Region.SunkenKeep",R"({"Title":"Sunken Keep Cooked","Min":[-4760000,4735000],"Max":[-4725000,4765000],"MinZ":40000,"MaxZ":90000})"},
+            {"Spawns_AI","RuneSchema.Config.Spawns.AI",R"([{"Id":"guard_01","Type":"AISpawnPoint","Location":[-4743000,4750000,60500]}])"},
+            {"RawPatch_AstralRealms","RuneSchema.Config.RawPatch.AstralRealms",R"({"/Game/Mods/AstralGate/Worlds/DT_AstralRealms.DT_AstralRealms":{"SunkenKeep":{"Tag":"AstralGate.Realm.SunkenKeep","DevComment":"v1|Sunken Keep"}}})"},
+            {"Region_Broken","RuneSchema.Config.Region.Broken",R"({"Min":[0,0],"Max":[10,10]})"}
+        };
+        const auto cooked=PS::CookedWorldConfig::ParseRows(cookedRows,"AstralWorldSunkenKeep");
+        assert(cooked.Metadata.has_value()&&cooked.Metadata->WorldId=="SunkenKeep"&&cooked.Metadata->Version==2);
+        assert(cooked.RegionCount==1&&cooked.RegionBridgeCount==1&&cooked.SpawnGroupCount==1&&cooked.RawPatchCount==1);
+        assert(cooked.Warnings.size()==1); // Region_Broken rejected without discarding SunkenKeep
+        const auto cookedDoc=PS::RegionDefinitions::ParseDocument(cooked.RegionsDocument,"AstralWorldSunkenKeep");
+        assert(cookedDoc.Areas.size()==1&&cookedDoc.Areas[0].Title=="Sunken Keep Cooked"&&cookedDoc.Areas[0].RegionBridge.WeatherProfile=="storm"&&!cookedDoc.Areas[0].RegionBridge.AllowBuilding);
+        R::RegisterParsedArea(cookedDoc.Areas[0]);
+        assert(R::FindRegion("AstralWorldSunkenKeep/SunkenKeep")->Title=="Sunken Keep Cooked");
+        // Loose file overrides cooked region with the same Owner/Id.
+        const auto looseOverride=PS::RegionDefinitions::ParseDocument({{"SunkenKeep",{{"Title","Sunken Keep Loose Override"},{"Min",{-4760000,4735000}},{"Max",{-4725000,4765000}}}}},"AstralWorldSunkenKeep");
+        R::RegisterParsedArea(looseOverride.Areas[0]);
+        assert(R::FindRegion("AstralWorldSunkenKeep/SunkenKeep")->Title=="Sunken Keep Loose Override");
 
         std::cout<<"PASS: map registry validates areas and markers, keys them per mod, enforces limits and finds travel areas by world.\n";
         return 0;

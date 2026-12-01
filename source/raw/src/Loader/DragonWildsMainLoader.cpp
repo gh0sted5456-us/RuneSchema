@@ -74,6 +74,8 @@
 #include "Runtime/Storefront.h"
 #include "Runtime/NativeExecutableDiscovery.h"
 #include "Runtime/NativeHookPatterns.h"
+#include "CookedWorldConfig.h"
+#include "SDK/Classes/KismetSystemLibrary.h"
 #include "Loader/DragonWildsRawTableLoader.h"
 #include "Loader/DragonWildsAssetModLoader.h"
 #include "Loader/DragonWildsBlueprintModLoader.h"
@@ -989,6 +991,8 @@ namespace DragonWilds {
         m_stringLoader = nullptr;
         m_buildingLoader = nullptr;
         m_spawnLoader = nullptr;
+        m_regionLoader = nullptr;
+        m_rawTableLoader = nullptr;
         PS::StartupTrace::Mark("shutdown complete");
     }
 
@@ -1604,9 +1608,13 @@ namespace DragonWilds {
         // Skill declarations are read at GameInstance startup, before the data registrar enrolls them.
         RegisterLoader(std::make_unique<DragonWildsSkillLoader>());
         RegisterLoader(std::make_unique<DragonWildsEnumLoader>());
-        RegisterLoader(std::make_unique<DragonWildsRegionLoader>());
+        auto regionLoader = std::make_unique<DragonWildsRegionLoader>();
+        m_regionLoader = regionLoader.get();
+        RegisterLoader(std::move(regionLoader));
 
-        RegisterLoader(std::make_unique<DragonWildsRawTableLoader>());
+        auto rawTableLoader = std::make_unique<DragonWildsRawTableLoader>();
+        m_rawTableLoader = rawTableLoader.get();
+        RegisterLoader(std::move(rawTableLoader));
 
         auto assets=std::make_unique<DragonWildsAssetModLoader>();
         auto* assetService=assets.get();
@@ -1990,6 +1998,127 @@ namespace DragonWilds {
         }
     }
 
+    void DragonWildsMainLoader::LoadWorldBuilderCookedConfigs()
+    {
+        auto readRowTag = [](UScriptStruct* rowStruct, void* rowPtr) -> std::string {
+            if (!rowStruct || !rowPtr) return {};
+            auto* tagProp = DragonWilds::PropertyHelper::GetPropertyByName(rowStruct, TEXT("Tag"));
+            if (!tagProp) return {};
+            if (auto* nameProp = CastField<FNameProperty>(tagProp)) {
+                return RC::to_string(nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(rowPtr)).ToString());
+            }
+            if (auto* structProp = CastField<FStructProperty>(tagProp); structProp && structProp->GetStruct()) {
+                if (auto* innerName = CastField<FNameProperty>(
+                        DragonWilds::PropertyHelper::GetPropertyByName(structProp->GetStruct().Get(), TEXT("TagName")))) {
+                    void* innerPtr = structProp->ContainerPtrToValuePtr<void>(rowPtr);
+                    if (innerPtr) {
+                        return RC::to_string(innerName->GetPropertyValue(innerName->ContainerPtrToValuePtr<void>(innerPtr)).ToString());
+                    }
+                }
+            }
+            return {};
+        };
+
+        auto readRowComment = [](UScriptStruct* rowStruct, void* rowPtr) -> std::string {
+            if (!rowStruct || !rowPtr) return {};
+            auto* commentProp = CastField<FStrProperty>(
+                DragonWilds::PropertyHelper::GetPropertyByName(rowStruct, TEXT("DevComment")));
+            if (!commentProp) return {};
+            const auto& fstr = commentProp->GetPropertyValue(commentProp->ContainerPtrToValuePtr<void>(rowPtr));
+            const auto& chars = fstr.GetCharArray();
+            if (chars.Num() <= 1 || !chars.GetData()) return {};
+            const int32_t len = chars.GetData()[chars.Num() - 1] == 0 ? chars.Num() - 1 : chars.Num();
+            if (len <= 0) return {};
+            return RC::to_string(RC::StringType(chars.GetData(), static_cast<size_t>(len)));
+        };
+
+        IterateModsFolder([&](const fs::path& modPath, const fs::path::string_type& modName) {
+            std::string discoverError;
+            const auto tablePaths = PS::CookedWorldConfig::DiscoverCookedConfigTables(modPath, &discoverError);
+            if (!discoverError.empty()) {
+                PS::Log<LogLevel::Warning>(STR("[cooked-config][MOD:{}] Failed to read mod.json: {}.\n"),
+                    modName, PS::ToWideSafe(discoverError.c_str()));
+                return;
+            }
+            if (tablePaths.empty()) return;
+
+            const std::string owner = RC::to_string(modName);
+            for (const auto& tablePath : tablePaths) {
+                try {
+                    const auto widePath = RC::to_generic_string(tablePath);
+                    UObject* object = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, widePath);
+                    if (!object) {
+                        UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(widePath)};
+                        object = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+                    }
+                    if (!object || !object->IsA(UDataTable::StaticClass())) {
+                        PS::Log<LogLevel::Warning>(STR("[cooked-config][MOD:{}] Could not load UDataTable '{}'.\n"),
+                            modName, widePath);
+                        continue;
+                    }
+                    auto* table = static_cast<UDataTable*>(object);
+                    UScriptStruct* rowStruct = table->GetRowStruct();
+                    if (!rowStruct) {
+                        PS::Log<LogLevel::Warning>(STR("[cooked-config][MOD:{}] Table '{}' has no RowStruct.\n"),
+                            modName, widePath);
+                        continue;
+                    }
+
+                    std::vector<PS::CookedWorldConfig::Row> rows;
+                    const auto& rowMap = table->GetRowMap();
+                    const int32_t rowCount = rowMap.Num();
+                    if (rowCount > 0) {
+                        rows.reserve(static_cast<size_t>(std::min<int32_t>(rowCount, static_cast<int32_t>(PS::CookedWorldConfig::MaxRowsPerTable))));
+                        for (const auto& [rowName, rowData] : rowMap) {
+                            if (rows.size() >= PS::CookedWorldConfig::MaxRowsPerTable) break;
+                            if (!rowData) continue;
+                            PS::CookedWorldConfig::Row row;
+                            row.RowName = RC::to_string(rowName.ToString());
+                            row.Tag = readRowTag(rowStruct, rowData);
+                            row.DevComment = readRowComment(rowStruct, rowData);
+                            rows.push_back(std::move(row));
+                        }
+                    }
+
+                    const auto parsed = PS::CookedWorldConfig::ParseRows(rows, owner);
+                    for (const auto& warning : parsed.Warnings) {
+                        PS::Log<LogLevel::Warning>(STR("[cooked-config][MOD:{}] {}.\n"),
+                            modName, PS::ToWideSafe(warning.c_str()));
+                    }
+
+                    if (m_regionLoader && m_regionLoader->HasInitialized() && !parsed.RegionsDocument.empty()) {
+                        m_regionLoader->ApplyCookedRegionsDocument(owner, "cooked:" + tablePath, parsed.RegionsDocument);
+                    }
+                    if (m_rawTableLoader && m_rawTableLoader->HasInitialized()
+                        && PS::PSConfig::Get()->IsLoaderEnabled("raw")) {
+                        for (const auto& rawDoc : parsed.RawPatchDocuments) {
+                            m_rawTableLoader->LoadCookedDocument(rawDoc.Data, modName, "cooked:" + rawDoc.Name);
+                        }
+                    }
+                    if (m_spawnLoader && PS::PSConfig::Get()->IsLoaderEnabled("spawns")) {
+                        for (const auto& spawnDoc : parsed.SpawnDocuments) {
+                            m_spawnLoader->QueueCookedSpawnDocument(modName, spawnDoc.Data, "cooked:" + spawnDoc.Name);
+                        }
+                    }
+
+                    PS::RoutineLog("regions",
+                        STR("[cooked-config] Loaded {} region(s), {} RegionBridge profile(s), {} spawn group(s), {} raw patch(es) from '{}'.\n"),
+                        parsed.RegionCount,
+                        parsed.RegionBridgeCount,
+                        parsed.SpawnGroupCount,
+                        parsed.RawPatchCount,
+                        widePath);
+                } catch (const std::exception& err) {
+                    PS::Log<LogLevel::Warning>(STR("[cooked-config][MOD:{}] Failed reading '{}': {}.\n"),
+                        modName, RC::to_generic_string(tablePath), PS::ToWideSafe(err.what()));
+                } catch (...) {
+                    PS::Log<LogLevel::Warning>(STR("[cooked-config][MOD:{}] Unknown error reading '{}'.\n"),
+                        modName, RC::to_generic_string(tablePath));
+                }
+            }
+        });
+    }
+
     void DragonWildsMainLoader::LoadMods(EEngineLifecyclePhase engineLifecyclePhase)
     {
         bool buildingOwnershipComplete=true;
@@ -2058,6 +2187,10 @@ namespace DragonWilds {
                             modName, PS::ToWideSafe(e.what()));
                 }
             });
+        }
+
+        if (engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit) {
+            LoadWorldBuilderCookedConfigs();
         }
 
         IterateModsFolder([&](const fs::path& modPath, const fs::path::string_type& modName)
