@@ -40,6 +40,12 @@ namespace DragonWilds {
         constexpr const TCHAR* NavMeshBoundsVolumeClassPath = TEXT("/Script/NavigationSystem.NavMeshBoundsVolume");
         constexpr const TCHAR* RegionWeatherActorClassPath = TEXT("/Script/Dominion.RegionSpecificGlobalWeatherActor");
         constexpr const TCHAR* BuildStructureVisualizerClassPath = TEXT("/Script/Dominion.SpellPlacementVisualizer_BuildStructure");
+        constexpr const TCHAR* SpellcastingComponentClassPath = TEXT("/Script/Dominion.SpellcastingComponent");
+        constexpr const TCHAR* NotificationQueueClassPath = TEXT("/Script/Dominion.NotificationQueue");
+        constexpr const TCHAR* PrimaryUnlockNotificationDataClassPath = TEXT("/Script/Dominion.PrimaryUnlockNotificationData");
+        constexpr const TCHAR* FadeSubsystemClassPath = TEXT("/Script/Dominion.FadeSubsystem");
+        constexpr const TCHAR* GameplayTagLibraryClassPath = TEXT("/Script/GameplayTags.BlueprintGameplayTagLibrary");
+        constexpr const char* DefaultRegisteredRegionTag = "Location.Region.Brynmoor.Swamp";
         constexpr const TCHAR* BuildingSubsystemClassPath = TEXT("/Script/Dominion.BuildingSubsystem");
         constexpr const TCHAR* CellBuildingManagerClassPath = TEXT("/Script/Dominion.CellBuildingManager");
         constexpr uint8_t SplineSpaceLocal = 0;  // ESplineCoordinateSpace::Local
@@ -51,11 +57,18 @@ namespace DragonWilds {
         constexpr uint8_t MobilityMovable = 2;        // EComponentMobility::Movable
         constexpr uint8_t CollisionQueryOnly = 1;     // ECollisionEnabled::QueryOnly
         constexpr uint8_t CollisionResponseOverlap = 1; // ECollisionResponse::ECR_Overlap
+        constexpr uint8_t SlateVisibilityCollapsed = 1; // ESlateVisibility::Collapsed
+        constexpr uint8_t PrimaryNotifAreaDiscovered = 1;   // EPrimaryNotificationType::AreaDiscovered
+        constexpr uint8_t PrimaryNotifAreaRediscovered = 2; // EPrimaryNotificationType::AreaRediscovered
         constexpr auto RegionSyncInterval = std::chrono::milliseconds(500);
         constexpr auto FarNavSyncInterval = std::chrono::milliseconds(2000);
         constexpr auto GroundSafetyStepInterval = std::chrono::milliseconds(150);
         constexpr auto GroundSafetyDuration = std::chrono::seconds(30);
         constexpr auto DeferredInitialBannerDelay = std::chrono::milliseconds(3000);
+        constexpr auto DeferredTeleportBannerDelay = std::chrono::milliseconds(1200);
+        constexpr auto DeferredBannerRetryInterval = std::chrono::milliseconds(400);
+        constexpr auto DeferredBannerMaxWait = std::chrono::seconds(12);
+        constexpr auto BannerDismissWatchdogDelay = std::chrono::seconds(9);
         constexpr double FarNavHysteresisCm = 4500.0; // 45 m
         constexpr float MainlandNavGenRadiusCm = 20000.0f;
         constexpr float MainlandNavRemRadiusCm = 30000.0f;
@@ -157,6 +170,120 @@ namespace DragonWilds {
                 }
             }
             return added;
+        }
+
+        // Uses Unreal's own UGameplayTagsManager via BlueprintGameplayTagLibrary::MatchesTag
+        // to test whether `tagName` is genuinely registered under `parentTag`.
+        // Unregistered custom FNames fail FGameplayTag::MatchesTag / MatchesAny (GetSingleTagContainer == nullptr),
+        // which causes native Utility Magic placement checks to reject every custom region.
+        bool IsGameplayTagRegisteredUnder(const std::string& tagName, const std::string& parentTag) {
+            if (tagName.empty() || parentTag.empty()) return false;
+            auto* libClass = ActorHelper::ResolveClass(GameplayTagLibraryClassPath);
+            UObject* libCdo = libClass ? libClass->GetClassDefaultObject().Get() : nullptr;
+            if (!libCdo) return false;
+            try {
+                ActorHelper::FunctionCall call(libCdo, TEXT("/Script/GameplayTags.BlueprintGameplayTagLibrary:MatchesTag"));
+                call.JsonArg(TEXT("TagOne"), nlohmann::json{{"TagName", tagName}})
+                    .JsonArg(TEXT("TagTwo"), nlohmann::json{{"TagName", parentTag}})
+                    .Arg(TEXT("bExactMatch"), false)
+                    .Invoke();
+                return call.Result<bool>();
+            } catch (...) {
+                return false;
+            }
+        }
+
+        std::string FirstRegisteredRegionTagInContainer(UObject* owner, FStructProperty* containerProp) {
+            if (!owner || !containerProp || !containerProp->GetStruct()) return {};
+            void* containerPtr = containerProp->ContainerPtrToValuePtr<void>(owner);
+            if (!containerPtr) return {};
+            auto* tagsArr = CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(containerProp->GetStruct().Get(), TEXT("GameplayTags")));
+            if (!tagsArr) return {};
+            auto* innerStructProp = CastField<FStructProperty>(tagsArr->GetInner());
+            if (!innerStructProp || !innerStructProp->GetStruct()) return {};
+            auto* nameProp = CastField<FNameProperty>(
+                PropertyHelper::GetPropertyByName(innerStructProp->GetStruct().Get(), TEXT("TagName")));
+            if (!nameProp) return {};
+
+            std::string found;
+            UECustom::FScriptArrayHelper helper(tagsArr->ContainerPtrToValuePtr<void>(containerPtr), tagsArr);
+            helper.ForEachElement([&](void* elem) {
+                if (!found.empty() || !elem) return;
+                const auto candidate = RC::to_string(
+                    nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(elem)).ToString());
+                if (IsGameplayTagRegisteredUnder(candidate, "Location.Region")) {
+                    found = candidate;
+                }
+            });
+            return found;
+        }
+
+        std::string MapWeatherProfileToEnumName(const std::string& profile) {
+            if (profile == "clear") return "Sunny";
+            if (profile == "overcast") return "Cloudy";
+            if (profile == "rain") return "Rain_Heavy";
+            if (profile == "storm") return "Rain_Storm";
+            if (profile == "snow") return "Snow";
+            return {};
+        }
+
+        UObject* FindMatchingWeatherEntry(
+            const std::vector<UObject*>& weatherEntries,
+            const std::string& weatherTag,
+            const std::string& weatherProfile,
+            const std::string& weatherType,
+            const std::string& fallbackWeatherTag)
+        {
+            if (weatherEntries.empty()) return nullptr;
+            auto matchByTag = [&](const std::string& tag) -> UObject* {
+                if (tag.empty()) return nullptr;
+                for (auto* w : weatherEntries) {
+                    auto* tagsProp = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(w->GetClassPrivate(), TEXT("RegionTags")));
+                    if (tagsProp && GameplayTagContainerHasTag(w, tagsProp, tag)) return w;
+                }
+                return nullptr;
+            };
+            auto matchByType = [&](const std::string& wantedRaw) -> UObject* {
+                if (wantedRaw.empty()) return nullptr;
+                const auto wantedType = ToLowerAscii(wantedRaw);
+                for (auto* w : weatherEntries) {
+                    auto* typeProp = PropertyHelper::GetPropertyByName(w->GetClassPrivate(), TEXT("WeatherType"));
+                    if (!typeProp) continue;
+                    UEnum* enumObj = nullptr;
+                    int64_t val = -1;
+                    if (auto* enumProp = CastField<FEnumProperty>(typeProp)) {
+                        enumObj = enumProp->GetEnum();
+                        if (auto* numProp = enumProp->GetUnderlyingProperty()) {
+                            val = numProp->GetSignedIntPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
+                        }
+                    } else if (auto* byteProp = CastField<FByteProperty>(typeProp)) {
+                        enumObj = byteProp->GetEnum();
+                        val = byteProp->GetPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
+                    }
+                    if (enumObj && val >= 0) {
+                        for (const auto& pair : enumObj->GetEnumNames()) {
+                            if (pair.Value == val) {
+                                auto nameStr = ToLowerAscii(RC::to_string(pair.Key.ToString()));
+                                if (const auto sep = nameStr.rfind("::"); sep != std::string::npos) {
+                                    nameStr = nameStr.substr(sep + 2);
+                                }
+                                if (nameStr == wantedType) return w;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return nullptr;
+            };
+
+            if (auto* byTag = matchByTag(weatherTag)) return byTag;
+            if (!weatherProfile.empty() && weatherProfile != "dynamic") {
+                if (auto* byProf = matchByType(MapWeatherProfileToEnumName(weatherProfile))) return byProf;
+            }
+            if (auto* byType = matchByType(weatherType)) return byType;
+            if (auto* byFallback = matchByTag(fallbackWeatherTag)) return byFallback;
+            return weatherEntries.front();
         }
 
         // Vanilla BP_MapRegion splines use negative 2D signed-area winding;
@@ -596,6 +723,7 @@ namespace DragonWilds {
         m_farBuildingCheatActive = false;
         m_loggedResolveFailureOnce = false;
         m_deferredBannerRegionKey.clear();
+        m_bannerWatchdogActive = false;
         m_groundSafetyActive = false;
         m_groundSafetyHolding = false;
         m_groundSafetyHasPrev = false;
@@ -604,8 +732,9 @@ namespace DragonWilds {
 
     bool DragonWildsRegionLoader::NeedsMaintenanceTick() const {
         return m_oneShotResyncPending
-            || (!m_eventDrivenActive && !m_spawnedRegions.empty())
+            || !m_spawnedRegions.empty()
             || !m_deferredBannerRegionKey.empty()
+            || m_bannerWatchdogActive
             || m_groundSafetyActive
             || !m_farPlayerNavs.empty();
     }
@@ -641,24 +770,35 @@ namespace DragonWilds {
                 auto* world = static_cast<UWorld*>(m_syncedWorld.Get());
 
                 // 1. One-shot world sync (on ClientRestart / hot-reload) or polling fallback when bridge pak is absent.
-                if (m_oneShotResyncPending || (!m_eventDrivenActive && now >= m_nextSyncAt)) {
+                //    Note: SyncNativeRegions() clears m_oneShotResyncPending only once the world, player, and
+                //    WorldMapSubsystem are actually ready so an early ClientRestart tick never aborts sync forever.
+                if ((m_oneShotResyncPending || !m_eventDrivenActive) && now >= m_nextSyncAt) {
                     m_nextSyncAt = now + RegionSyncInterval;
-                    m_oneShotResyncPending = false;
                     try {
                         SyncNativeRegions();
                     } catch (const std::exception& error) {
+                        m_oneShotResyncPending = false;
                         PS::Log<LogLevel::Warning>(STR("[regions] Native MapRegion sync error: {}\n"),
                             RC::to_generic_string(error.what()));
                     }
                     world = static_cast<UWorld*>(m_syncedWorld.Get());
                 }
 
-                // 2. Deferred initial-spawn banner (waits past opening fade/cinematic so HUD animations never stall).
+                // 2. Deferred initial-spawn / teleport banner (waits past fades & ground-safety so HUD animations never stall).
                 if (IsLiveObject(world) && !m_deferredBannerRegionKey.empty() && now >= m_deferredBannerAt) {
                     try {
                         ProcessDeferredBanner(world);
                     } catch (...) {
                         m_deferredBannerRegionKey.clear();
+                    }
+                }
+
+                // 2b. Guaranteed Region Discovered popup dismissal watchdog (recovers if Fade/Menu stalled OutAnimation).
+                if (IsLiveObject(world) && m_bannerWatchdogActive && now >= m_bannerWatchdogAt) {
+                    try {
+                        TickBannerDismissWatchdog(world);
+                    } catch (...) {
+                        m_bannerWatchdogActive = false;
                     }
                 }
 
@@ -676,6 +816,17 @@ namespace DragonWilds {
                     m_nextFarNavTickAt = now + FarNavSyncInterval;
                     try {
                         SyncFarNavForWorld(world);
+                    } catch (...) {}
+                }
+
+                // 5. Lightweight 1s teleport/membership check so any teleport method (AstralGate K2_TeleportTo,
+                //    Helpy TeleportationSubsystem, lodestones, console) always enters/exits custom regions cleanly.
+                if (IsLiveObject(world) && !m_spawnedRegions.empty() && now >= m_nextMembershipCheckAt) {
+                    m_nextMembershipCheckAt = now + std::chrono::milliseconds(1000);
+                    try {
+                        if (auto* localPlayer = FindLocalPlayerActor(world)) {
+                            SyncPlayerRegionMembership(world, localPlayer, true, false);
+                        }
                     } catch (...) {}
                 }
 
@@ -713,9 +864,11 @@ namespace DragonWilds {
                     static const FName regionEnteredName(TEXT("RS_OnRegionEntered"), FNAME_Add);
                     static const FName regionExitedName(TEXT("RS_OnRegionExited"), FNAME_Add);
                     static const FName receiveBeginPlayName(TEXT("ReceiveBeginPlay"), FNAME_Add);
+                    static const FName spawnSpellVisName(TEXT("Server_SpawnSpellPlacementVisualizer"), FNAME_Add);
                     static const FName k2TeleportToName(TEXT("K2_TeleportTo"), FNAME_Add);
                     static const FName k2SetActorLocName(TEXT("K2_SetActorLocation"), FNAME_Add);
                     static const FName k2SetActorLocRotName(TEXT("K2_SetActorLocationAndRotation"), FNAME_Add);
+                    static const FName teleportCompleteVfxName(TEXT("Multicast_NotifyPlayTeleportCompleteVFX"), FNAME_Add);
 
                     if (fnName == clientRestartName) {
                         // Local player finished spawning into a world: sync once without continuous polling.
@@ -723,6 +876,7 @@ namespace DragonWilds {
                             auto* world = object->GetWorld();
                             if (IsGameplayWorld(world)) {
                                 m_oneShotResyncPending = true;
+                                m_nextSyncAt = std::chrono::steady_clock::now();
                                 EnsureFallbackTick();
                             }
                         } catch (...) {}
@@ -731,7 +885,8 @@ namespace DragonWilds {
 
                     if (m_spawnedRegions.empty()) return;
 
-                    // Lazily-loaded Utility Magic placement visualizers: enroll custom region tags on first spawn.
+                    // Lazily-loaded Utility Magic placement visualizers (e.g. BP_SpellPlacementVisualizer_BuildStructure):
+                    // enroll custom region tags as soon as the visualizer actor initializes or spawns.
                     if (fnName == receiveBeginPlayName) {
                         static auto* visClass = ActorHelper::ResolveClass(BuildStructureVisualizerClassPath);
                         if (visClass && object->IsA(visClass)) {
@@ -743,10 +898,21 @@ namespace DragonWilds {
                         }
                         return;
                     }
+                    if (fnName == spawnSpellVisName) {
+                        static auto* spellCompClass = ActorHelper::ResolveClass(SpellcastingComponentClassPath);
+                        if (spellCompClass && object->IsA(spellCompClass)) {
+                            if (auto* world = static_cast<UWorld*>(m_syncedWorld.Get()); IsLiveObject(world)) {
+                                try {
+                                    EnrollRegionsInUtilityMagic(world);
+                                } catch (...) {}
+                            }
+                        }
+                        return;
+                    }
 
                     // Event-driven teleport / long-jump region sync (AstralGate dialer, Helpy Map Travel,
                     // lodestones, etc.): ensures immediate entry/exit + ground-safety hold even across 67 km jumps.
-                    if (!m_inFallbackTick && (fnName == k2TeleportToName || fnName == k2SetActorLocName || fnName == k2SetActorLocRotName)) {
+                    if (!m_inFallbackTick && (fnName == k2TeleportToName || fnName == k2SetActorLocName || fnName == k2SetActorLocRotName || fnName == teleportCompleteVfxName)) {
                         static auto* playerClass = ActorHelper::ResolveClass(DominionPlayerCharacterClassPath);
                         if (!playerClass || !IsLiveObject(object) || !object->IsA(playerClass)) return;
                         auto* world = static_cast<UWorld*>(m_syncedWorld.Get());
@@ -988,6 +1154,119 @@ namespace DragonWilds {
 
             return {bestUIAPI, bestFog};
         }
+
+        bool IsWorldFading(UWorld* world) {
+            if (!world) return false;
+            auto* fadeCls = ResolveClassByPathOrName(FadeSubsystemClassPath, TEXT("FadeSubsystem"));
+            if (!fadeCls) return false;
+            TArray<UObject*> fades;
+            UECustom::UObjectGlobals::GetObjectsOfClass(fadeCls, fades, true);
+            for (auto* fade : fades) {
+                if (!IsLiveObject(fade)) continue;
+                try {
+                    if (auto* statusFn = fade->GetFunctionByNameInChain(TEXT("GetFadeStatus"))) {
+                        ActorHelper::FunctionCall call(fade, statusFn);
+                        call.Invoke();
+                        if (call.Result<uint8_t>() != 0) return true;
+                    }
+                } catch (...) {}
+                try {
+                    if (auto* isFadingFn = fade->GetFunctionByNameInChain(TEXT("IsFading"))) {
+                        ActorHelper::FunctionCall call(fade, isFadingFn);
+                        call.Invoke();
+                        if (call.Result<bool>()) return true;
+                    }
+                } catch (...) {}
+            }
+            return false;
+        }
+
+        bool IsRegionDiscoveryNotificationData(UObject* notifData, UClass* primaryUnlockClass) {
+            if (!IsLiveObject(notifData) || !primaryUnlockClass || !notifData->IsA(primaryUnlockClass)) return false;
+            auto* typeProp = PropertyHelper::GetPropertyByName(notifData->GetClassPrivate(), TEXT("UnlockType"));
+            if (!typeProp) return false;
+            uint8_t unlockType = 0;
+            if (auto* byteProp = CastField<FByteProperty>(typeProp)) {
+                unlockType = byteProp->GetPropertyValue(typeProp->ContainerPtrToValuePtr<void>(notifData));
+            } else if (auto* enumProp = CastField<FEnumProperty>(typeProp)) {
+                if (auto* underlying = enumProp->GetUnderlyingProperty()) {
+                    unlockType = static_cast<uint8_t>(underlying->GetUnsignedIntPropertyValue(typeProp->ContainerPtrToValuePtr<void>(notifData)));
+                }
+            }
+            return unlockType == PrimaryNotifAreaDiscovered || unlockType == PrimaryNotifAreaRediscovered;
+        }
+    }
+
+    void DragonWildsRegionLoader::ArmBannerDismissWatchdog() {
+        m_bannerWatchdogActive = true;
+        m_bannerWatchdogAt = std::chrono::steady_clock::now() + BannerDismissWatchdogDelay;
+        EnsureFallbackTick();
+    }
+
+    void DragonWildsRegionLoader::TickBannerDismissWatchdog(UWorld* world) {
+        m_bannerWatchdogActive = false;
+        if (!world) return;
+
+        auto* queueCls = ResolveClassByPathOrName(NotificationQueueClassPath, TEXT("NotificationQueue"));
+        auto* unlockDataCls = ResolveClassByPathOrName(PrimaryUnlockNotificationDataClassPath, TEXT("PrimaryUnlockNotificationData"));
+        if (!queueCls || !unlockDataCls) return;
+
+        auto* onDisplayProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(queueCls, TEXT("NotificationWidgetsOnDisplay")));
+        auto* elemStructProp = onDisplayProp ? CastField<FStructProperty>(onDisplayProp->GetInner()) : nullptr;
+        auto* elemStruct = elemStructProp ? elemStructProp->GetStruct().Get() : nullptr;
+        auto* widgetField = elemStruct ? CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(elemStruct, TEXT("NotificationWidget"))) : nullptr;
+        auto* dataField = elemStruct ? CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(elemStruct, TEXT("NotificationData"))) : nullptr;
+        if (!onDisplayProp || !widgetField) return;
+
+        TArray<UObject*> queues;
+        UECustom::UObjectGlobals::GetObjectsOfClass(queueCls, queues, true);
+
+        size_t dismissedCount = 0;
+        for (auto* queue : queues) {
+            if (!IsLiveObject(queue) || !InWorld(queue, world)) continue;
+            std::vector<UObject*> stuckWidgets;
+            try {
+                UECustom::FScriptArrayHelper helper(onDisplayProp->ContainerPtrToValuePtr<void>(queue), onDisplayProp);
+                helper.ForEachElement([&](void* elem) {
+                    if (!elem) return;
+                    UObject* widget = widgetField->GetObjectPropertyValue(widgetField->ContainerPtrToValuePtr<void>(elem));
+                    if (!IsLiveObject(widget)) return;
+                    UObject* data = dataField
+                        ? dataField->GetObjectPropertyValue(dataField->ContainerPtrToValuePtr<void>(elem))
+                        : nullptr;
+                    if (!IsLiveObject(data)) {
+                        try { data = ActorHelper::GetObjectRef(widget, TEXT("NotificationData")); } catch (...) {}
+                    }
+                    if (IsRegionDiscoveryNotificationData(data, unlockDataCls)) {
+                        stuckWidgets.push_back(widget);
+                    }
+                });
+            } catch (...) { continue; }
+
+            for (auto* widget : stuckWidgets) {
+                if (!IsLiveObject(widget)) continue;
+                try {
+                    if (auto* hideFn = widget->GetFunctionByNameInChain(TEXT("HideCompleted"))) {
+                        ActorHelper::FunctionCall(widget, hideFn).Invoke();
+                    }
+                } catch (...) {}
+                InvokeObjectParamFunction(queue, TEXT("RemoveWidgetFromQueue"), TEXT("Widget"), widget);
+                try {
+                    if (auto* visFn = widget->GetFunctionByNameInChain(TEXT("SetVisibility"))) {
+                        ActorHelper::FunctionCall(widget, visFn)
+                            .Arg(TEXT("InVisibility"), SlateVisibilityCollapsed)
+                            .Invoke();
+                    }
+                } catch (...) {}
+                ++dismissedCount;
+            }
+        }
+
+        if (dismissedCount > 0) {
+            PS::RoutineLog("regions",
+                STR("Banner watchdog dismissed {} stalled Region Discovered notification(s).\n"),
+                dismissedCount);
+        }
     }
 
     void DragonWildsRegionLoader::DispatchRegionBanner(UWorld* world, SpawnedRegion& entry) {
@@ -1018,6 +1297,7 @@ namespace DragonWilds {
         }
         if (InvokeRegionRevealed(primaryFog, regionActor, isReReveal)) {
             entry.HasShownBanner = true;
+            ArmBannerDismissWatchdog();
             PS::RoutineLog("regions",
                 STR("Banner displayed for '{}' ('{}') ({}).\n"),
                 RC::to_generic_string(entry.Key),
@@ -1029,6 +1309,12 @@ namespace DragonWilds {
     void DragonWildsRegionLoader::ProcessDeferredBanner(UWorld* world) {
         if (!world || m_deferredBannerRegionKey.empty()) {
             m_deferredBannerRegionKey.clear();
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if ((IsWorldFading(world) || m_groundSafetyHolding) && now < m_deferredBannerDeadline) {
+            m_deferredBannerAt = now + DeferredBannerRetryInterval;
+            EnsureFallbackTick();
             return;
         }
         const auto targetKey = std::move(m_deferredBannerRegionKey);
@@ -1084,18 +1370,20 @@ namespace DragonWilds {
             if (mapUIAPI) {
                 uiNotifiedOk = InvokeObjectParamFunction(mapUIAPI, TEXT("NotifyRegionChange"), TEXT("MapRegion"), regionActor);
             }
-            SyncAudioRegionState(world, regionActor, entry.RegionTag);
+            SyncAudioRegionState(world, regionActor, entry.NativeMapRegionTag.empty() ? entry.RegionTag : entry.NativeMapRegionTag);
 
             if (entry.ShowBanner) {
                 const bool cooldownReady = !entry.HasShownBanner
                     || (entry.BannerOnEveryEntry
                         && std::chrono::duration<double>(now - entry.ExitedAt).count() >= entry.BannerCooldownSeconds);
                 if (cooldownReady) {
-                    if (deferBanner) {
-                        // Delay initial-spawn banner past the opening fade/cinematic so
-                        // WBP_PrimaryNotificationQueue's fade-out animation does not stall.
+                    const bool shouldDefer = deferBanner || entry.IsFar || IsWorldFading(world) || m_groundSafetyHolding;
+                    if (shouldDefer) {
+                        // Delay initial-spawn / far-teleport banner past fades & portal transitions so
+                        // WBP_PrimaryNotificationQueue's fade-out animation never stalls.
                         m_deferredBannerRegionKey = entry.Key;
-                        m_deferredBannerAt = now + DeferredInitialBannerDelay;
+                        m_deferredBannerAt = now + (deferBanner ? DeferredInitialBannerDelay : DeferredTeleportBannerDelay);
+                        m_deferredBannerDeadline = now + DeferredBannerMaxWait;
                         bannerDeferred = true;
                         EnsureFallbackTick();
                     } else {
@@ -1107,6 +1395,7 @@ namespace DragonWilds {
                         bannerTriggered = InvokeRegionRevealed(primaryFog, regionActor, isReReveal);
                         if (bannerTriggered) {
                             entry.HasShownBanner = true;
+                            ArmBannerDismissWatchdog();
                         }
                     }
                 }
@@ -1304,6 +1593,7 @@ namespace DragonWilds {
         const auto areas = PS::MapRegistry::SnapshotAreas();
 
         if (areas.empty() && m_spawnedRegions.empty()) {
+            m_oneShotResyncPending = false;
             return;
         }
 
@@ -1354,6 +1644,7 @@ namespace DragonWilds {
                 }
             }
             if (allAlive) {
+                m_oneShotResyncPending = false;
                 MaintainBannerReEntry(world);
                 return;
             }
@@ -1390,6 +1681,54 @@ namespace DragonWilds {
         auto* powerLevelProp = CastField<FIntProperty>(PropertyHelper::GetPropertyByName(mapRegionClass, TEXT("PowerLevel")));
         auto* setPointTypeFn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
             nullptr, nullptr, TEXT("/Script/Engine.SplineComponent:SetSplinePointType"), false);
+
+        // Collect live RegionalWeather entries once so unregistered custom RegionTags can map
+        // onto a genuine UGameplayTagsManager-registered Location.Region.* tag matching their weather profile.
+        std::vector<UObject*> worldWeatherEntries;
+        if (auto* weatherActorClass = ResolveClassByPathOrName(RegionWeatherActorClassPath, TEXT("RegionSpecificGlobalWeatherActor"))) {
+            auto* weathersProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(weatherActorClass, TEXT("Weathers")));
+            auto* elemObjProp = weathersProp ? CastField<FObjectPropertyBase>(weathersProp->GetInner()) : nullptr;
+            if (weathersProp && elemObjProp) {
+                TArray<UObject*> weatherActors;
+                UECustom::UObjectGlobals::GetObjectsOfClass(weatherActorClass, weatherActors, true);
+                for (auto* wa : weatherActors) {
+                    if (!IsLiveObject(wa) || !InWorld(wa, world)) continue;
+                    UECustom::FScriptArrayHelper helper(weathersProp->ContainerPtrToValuePtr<void>(wa), weathersProp);
+                    helper.ForEachElement([&](void* elem) {
+                        if (!elem) return;
+                        if (auto* obj = elemObjProp->GetObjectPropertyValue(elem); IsLiveObject(obj)) {
+                            worldWeatherEntries.push_back(obj);
+                        }
+                    });
+                }
+            }
+        }
+
+        auto resolveNativeGameplayTag = [&](const PS::MapAreas::Area& area, const std::string& customTag) -> std::string {
+            if (!area.EnableFarSystems || (!area.RegionBridge.UtilityMagicEnabled && !area.RegionBridge.WeatherEnabled)) {
+                return customTag;
+            }
+            if (IsGameplayTagRegisteredUnder(customTag, "Location.Region")) {
+                return customTag;
+            }
+            if (!area.WeatherTag.empty() && IsGameplayTagRegisteredUnder(area.WeatherTag, "Location.Region")) {
+                return area.WeatherTag;
+            }
+            if (!area.RegionBridge.WeatherFallbackTag.empty()
+                && IsGameplayTagRegisteredUnder(area.RegionBridge.WeatherFallbackTag, "Location.Region")) {
+                return area.RegionBridge.WeatherFallbackTag;
+            }
+            if (auto* chosenWeather = FindMatchingWeatherEntry(
+                    worldWeatherEntries, area.WeatherTag, area.RegionBridge.WeatherProfile,
+                    area.WeatherType, area.RegionBridge.WeatherFallbackTag)) {
+                if (auto* tagsProp = CastField<FStructProperty>(
+                        PropertyHelper::GetPropertyByName(chosenWeather->GetClassPrivate(), TEXT("RegionTags")))) {
+                    const auto regTag = FirstRegisteredRegionTagInContainer(chosenWeather, tagsProp);
+                    if (!regTag.empty()) return regTag;
+                }
+            }
+            return DefaultRegisteredRegionTag;
+        };
 
         size_t spawnedCount = 0;
         size_t addedToSetCount = 0;
@@ -1435,6 +1774,7 @@ namespace DragonWilds {
             const std::string effectiveTag = area.RegionTag.empty()
                 ? ("Location.Region." + area.Id)
                 : area.RegionTag;
+            const std::string nativeMapRegionTag = resolveNativeGameplayTag(area, effectiveTag);
 
             try {
                 auto* actor = ActorHelper::SpawnActor(world, mapRegionClass, center, FRotator{}, [&](AActor* spawned) {
@@ -1449,7 +1789,7 @@ namespace DragonWilds {
                         PropertyHelper::CopyJsonValueToContainer(spawned, regionNameProp, area.Title);
                     }
                     if (regionTagProp) {
-                        PropertyHelper::CopyJsonValueToContainer(spawned, regionTagProp, nlohmann::json{{"TagName", effectiveTag}});
+                        PropertyHelper::CopyJsonValueToContainer(spawned, regionTagProp, nlohmann::json{{"TagName", nativeMapRegionTag}});
                     }
                     if (regionIdProp) {
                         regionIdProp->SetPropertyValue(regionIdProp->ContainerPtrToValuePtr<void>(spawned), regionId);
@@ -1557,6 +1897,7 @@ namespace DragonWilds {
                     record.Key = area.Key();
                     record.Title = area.Title;
                     record.RegionTag = effectiveTag;
+                    record.NativeMapRegionTag = nativeMapRegionTag;
                     record.WeatherTag = area.WeatherTag;
                     record.WeatherType = area.WeatherType;
                     record.RegionId = regionId;
@@ -1588,10 +1929,11 @@ namespace DragonWilds {
                             verifiedPt0 ? verifiedPt0->Z() : 0.0);
                     }
 
-                    PS::RoutineLog("regions", STR("Spawned native MapRegion '{}' ('{}', tag='{}', RegionID={}, PowerLevel={}, points={}, explicitSetAdd={}, bannerEveryEntry={}) in {}.\n"),
+                    PS::RoutineLog("regions", STR("Spawned native MapRegion '{}' ('{}', tag='{}', nativeTag='{}', RegionID={}, PowerLevel={}, points={}, explicitSetAdd={}, bannerEveryEntry={}) in {}.\n"),
                         RC::to_generic_string(area.Key()),
                         RC::to_generic_string(area.Title),
                         RC::to_generic_string(effectiveTag),
+                        RC::to_generic_string(nativeMapRegionTag),
                         static_cast<int>(regionId),
                         area.PowerLevel,
                         worldVertices.size(),
@@ -1612,6 +1954,7 @@ namespace DragonWilds {
         const size_t weatherEnrolled = EnrollRegionsInWeather(world);
         const size_t utilityMagicEnrolled = EnrollRegionsInUtilityMagic(world);
 
+        m_oneShotResyncPending = false;
         m_eventDrivenActive = (spawnedCount > 0 && bridgeVolumesCount == spawnedCount);
         if (m_eventDrivenActive) {
             CheckInitialOverlaps(world);
@@ -1662,77 +2005,26 @@ namespace DragonWilds {
             for (const auto& region : m_spawnedRegions) {
                 if (!region.EnableFarSystems || !region.Bridge.WeatherEnabled || region.RegionTag.empty()) continue;
 
-                auto matchWeatherByTag = [&](const std::string& tag) -> UObject* {
-                    if (tag.empty()) return nullptr;
-                    for (auto* w : weatherEntries) {
-                        auto* tagsProp = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(w->GetClassPrivate(), TEXT("RegionTags")));
-                        if (tagsProp && GameplayTagContainerHasTag(w, tagsProp, tag)) {
-                            return w;
-                        }
-                    }
-                    return nullptr;
-                };
-                auto matchWeatherByType = [&](const std::string& wantedRaw) -> UObject* {
-                    if (wantedRaw.empty()) return nullptr;
-                    const auto wantedType = ToLowerAscii(wantedRaw);
-                    for (auto* w : weatherEntries) {
-                        auto* typeProp = PropertyHelper::GetPropertyByName(w->GetClassPrivate(), TEXT("WeatherType"));
-                        if (!typeProp) continue;
-                        UEnum* enumObj = nullptr;
-                        int64_t val = -1;
-                        if (auto* enumProp = CastField<FEnumProperty>(typeProp)) {
-                            enumObj = enumProp->GetEnum();
-                            if (auto* numProp = enumProp->GetUnderlyingProperty()) {
-                                val = numProp->GetSignedIntPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
-                            }
-                        } else if (auto* byteProp = CastField<FByteProperty>(typeProp)) {
-                            enumObj = byteProp->GetEnum();
-                            val = byteProp->GetPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
-                        }
-                        if (enumObj && val >= 0) {
-                            for (const auto& pair : enumObj->GetEnumNames()) {
-                                if (pair.Value == val) {
-                                    auto nameStr = ToLowerAscii(RC::to_string(pair.Key.ToString()));
-                                    if (const auto sep = nameStr.rfind("::"); sep != std::string::npos) {
-                                        nameStr = nameStr.substr(sep + 2);
-                                    }
-                                    if (nameStr == wantedType) {
-                                        return w;
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    return nullptr;
-                };
-
-                UObject* chosenWeather = matchWeatherByTag(region.WeatherTag);
-                // Map optional RegionBridge.Weather.Profile onto EWeatherType presets.
-                if (!chosenWeather && !region.Bridge.WeatherProfile.empty() && region.Bridge.WeatherProfile != "dynamic") {
-                    std::string mappedType;
-                    if (region.Bridge.WeatherProfile == "clear") mappedType = "Sunny";
-                    else if (region.Bridge.WeatherProfile == "overcast") mappedType = "Cloudy";
-                    else if (region.Bridge.WeatherProfile == "rain") mappedType = "Rain_Heavy";
-                    else if (region.Bridge.WeatherProfile == "storm") mappedType = "Rain_Storm";
-                    else if (region.Bridge.WeatherProfile == "snow") mappedType = "Snow";
-                    chosenWeather = matchWeatherByType(mappedType);
-                }
-                if (!chosenWeather) {
-                    chosenWeather = matchWeatherByType(region.WeatherType);
-                }
-                if (!chosenWeather) {
-                    chosenWeather = matchWeatherByTag(region.Bridge.WeatherFallbackTag);
-                }
-                // Default to Weathers[0] (primary dynamic weather profile).
-                if (!chosenWeather) {
-                    chosenWeather = weatherEntries.front();
-                }
+                UObject* chosenWeather = FindMatchingWeatherEntry(
+                    weatherEntries,
+                    region.WeatherTag,
+                    region.Bridge.WeatherProfile,
+                    region.WeatherType,
+                    region.Bridge.WeatherFallbackTag);
+                if (!chosenWeather) continue;
 
                 auto* tagsProp = CastField<FStructProperty>(
                     PropertyHelper::GetPropertyByName(chosenWeather->GetClassPrivate(), TEXT("RegionTags")));
-                if (tagsProp && AppendTagToGameplayTagContainer(chosenWeather, tagsProp, region.RegionTag)) {
-                    ++enrolled;
+                if (tagsProp) {
+                    bool added = false;
+                    if (!region.NativeMapRegionTag.empty()
+                        && AppendTagToGameplayTagContainer(chosenWeather, tagsProp, region.NativeMapRegionTag)) {
+                        added = true;
+                    }
+                    if (AppendTagToGameplayTagContainer(chosenWeather, tagsProp, region.RegionTag)) {
+                        added = true;
+                    }
+                    if (added) ++enrolled;
                 }
             }
         }
@@ -1752,9 +2044,15 @@ namespace DragonWilds {
             size_t added = 0;
             for (const auto& region : m_spawnedRegions) {
                 if (!region.EnableFarSystems || !region.Bridge.UtilityMagicEnabled || region.RegionTag.empty()) continue;
-                if (AppendTagToGameplayTagContainer(target, permProp, region.RegionTag)) {
-                    ++added;
+                bool enrolledOne = false;
+                if (!region.NativeMapRegionTag.empty()
+                    && AppendTagToGameplayTagContainer(target, permProp, region.NativeMapRegionTag)) {
+                    enrolledOne = true;
                 }
+                if (AppendTagToGameplayTagContainer(target, permProp, region.RegionTag)) {
+                    enrolledOne = true;
+                }
+                if (enrolledOne) ++added;
             }
             return added;
         };

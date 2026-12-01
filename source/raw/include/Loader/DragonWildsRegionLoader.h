@@ -56,6 +56,7 @@ namespace DragonWilds {
             std::string Key;
             std::string Title;
             std::string RegionTag;
+            std::string NativeMapRegionTag;
             std::string WeatherTag;
             std::string WeatherType;
             uint8_t RegionId = 0;
@@ -94,6 +95,7 @@ namespace DragonWilds {
         RC::Unreal::Hook::GlobalCallbackId m_processEventId = RC::Unreal::Hook::ERROR_ID;
         RC::Unreal::Hook::GlobalCallbackId m_fallbackTickId = RC::Unreal::Hook::ERROR_ID;
         std::chrono::steady_clock::time_point m_nextSyncAt{};
+        std::chrono::steady_clock::time_point m_nextMembershipCheckAt{};
         std::chrono::steady_clock::time_point m_nextFarNavTickAt{};
         PS::WeakObjectHandle m_syncedWorld;
         PS::WeakObjectHandle m_syncedSubsystem;
@@ -110,6 +112,9 @@ namespace DragonWilds {
         bool m_loggedResolveFailureOnce = false;
         std::string m_deferredBannerRegionKey;
         std::chrono::steady_clock::time_point m_deferredBannerAt{};
+        std::chrono::steady_clock::time_point m_deferredBannerDeadline{};
+        bool m_bannerWatchdogActive = false;
+        std::chrono::steady_clock::time_point m_bannerWatchdogAt{};
         bool m_groundSafetyActive = false;
         bool m_groundSafetyHolding = false;
         bool m_groundSafetyHasPrev = false;
@@ -137,6 +142,8 @@ namespace DragonWilds {
         void HandleRegionExited(RC::Unreal::UWorld* world, SpawnedRegion& entry);
         void DispatchRegionBanner(RC::Unreal::UWorld* world, SpawnedRegion& entry);
         void ProcessDeferredBanner(RC::Unreal::UWorld* world);
+        void ArmBannerDismissWatchdog();
+        void TickBannerDismissWatchdog(RC::Unreal::UWorld* world);
         void CheckInitialOverlaps(RC::Unreal::UWorld* world);
         void MaintainBannerReEntry(RC::Unreal::UWorld* world);
         void DestroySpawnedRegions(RC::Unreal::UWorld* expectedWorld);

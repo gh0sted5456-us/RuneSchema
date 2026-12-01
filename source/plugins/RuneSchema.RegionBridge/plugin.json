@@ -12,7 +12,8 @@
     "regions.far-navmesh",
     "regions.weather-enrollment",
     "regions.utility-magic",
-    "regions.ground-safety"
+    "regions.ground-safety",
+    "regions.far-spell-payload"
   ],
   "CookedObjects": [
     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume"
