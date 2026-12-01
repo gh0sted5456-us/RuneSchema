@@ -5,9 +5,6 @@
 #include "Unreal/UObjectHashTables.hpp"
 #include "Runtime/Storefront.h"
 #include <string_view>
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-#include "Runtime/PluginRuntimeServices.h"
-#endif
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -85,10 +82,6 @@ namespace UECustom {
 
     UObject* UObjectGlobals::StaticFindObject(UClass* ObjectClass, UObject* InObjectPackage, const TCHAR* OrigInName, bool bExactClass)
     {
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-        const auto* host=PS::PluginRuntimeServices::Host;
-        return host&&host->FindObject?static_cast<UObject*>(host->FindObject(ObjectClass,InObjectPackage,OrigInName,bExactClass?1:0)):nullptr;
-#else
         // Each storefront's validated native signature uses the object hash tables.
         // The public UE4SS finder rejects bare names on this host, while a
         // full object-array walk for every lookup stalls mod loading.
@@ -118,20 +111,11 @@ namespace UECustom {
                 OrigInName?OrigInName:TEXT("<null>"),PS::ToWideSafe(error.what()));
             return nullptr;
         }
-#endif
     }
 
     void UObjectGlobals::GetObjectsOfClass(const UClass* ClassToLookFor, TArray<UObject*>& Results, bool bIncludeDerivedClasses,
                                            EObjectFlags ExcludeFlags, EInternalObjectFlags ExclusionInternalFlags)
     {
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-        const auto* host=PS::PluginRuntimeServices::Host;if(!host||!host->ForEachObjectOfClass)return;
-        const auto visitor=[](void* context,void* object)->int32_t {
-            static_cast<TArray<UObject*>*>(context)->Add(static_cast<UObject*>(object));return RS_PLUGIN_OK;
-        };
-        host->ForEachObjectOfClass(const_cast<UClass*>(ClassToLookFor),bIncludeDerivedClasses?1:0,
-            static_cast<uint64_t>(ExcludeFlags),static_cast<uint32_t>(ExclusionInternalFlags),visitor,&Results);
-#else
         if(!ClassToLookFor)return;
         using NativeGetObjects=void(*)(const UClass*,TArray<UObject*>&,bool,EObjectFlags,EInternalObjectFlags);
         static const auto nativeGetObjects=reinterpret_cast<NativeGetObjects>(
@@ -166,6 +150,5 @@ namespace UECustom {
                 &&(bIncludeDerivedClasses?object->IsA(ClassToLookFor):object->GetClassPrivate()==ClassToLookFor))Results.Add(object);
             return LoopAction::Continue;
         });
-#endif
     }
 }

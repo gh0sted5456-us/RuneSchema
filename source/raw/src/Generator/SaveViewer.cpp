@@ -17,7 +17,6 @@
 #include "Runtime/HostServices.h"
 #include "Runtime/Storefront.h"
 #include "Runtime/J4SSavesBridge.h"
-#include <imgui.h>
 #include <set>
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
@@ -62,22 +61,6 @@ namespace {
         }
         std::ranges::sort(files,[](const auto& left,const auto& right){return left.filename()<right.filename();});
         return files;
-    }
-    bool ImportSelector(const char* label,char* destination,size_t capacity) {
-        const auto folder=ImportFolder();bool changed=false;
-        ImGui::TextWrapped("Shared save input: %s",folder.string().c_str());
-        auto current=destination[0]?fs::path(std::u8string(destination,destination+std::strlen(destination))).filename().string():std::string("Select imported save");
-        if(ImGui::BeginCombo(label,current.c_str())) {
-            for(const auto& file:ImportedSaves()) {
-                const auto utf8=file.u8string();const std::string value(utf8.begin(),utf8.end());
-                if(ImGui::Selectable(file.filename().string().c_str(),value==destination)) {
-                    if(value.size()>=capacity)throw std::runtime_error("Imported save path exceeds UI capacity");
-                    std::snprintf(destination,capacity,"%s",value.c_str());changed=true;
-                }
-            }
-            ImGui::EndCombo();
-        }
-        return changed;
     }
     json Read(const fs::path& path) {
         const auto size=fs::file_size(path);
@@ -242,7 +225,6 @@ namespace {
             {"Coverage","Active-world BuildingPieceData registry. World saves remain authoritative for placed instances; no RuneSchema building manifest is used."}};
     }
 }
-#include "SaveCleanupPanel.inl"
 #include "NpcExportPanel.inl"
 #include "SaveAuthoring.inl"
 #include "CharacterSaveEditor.inl"

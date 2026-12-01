@@ -91,11 +91,6 @@ try {
         }
         return $true
     }
-    function Get-GitHubHeaders {
-        $headers = @{ 'User-Agent' = 'RuneSchema-Builder' }
-        if ($env:GITHUB_TOKEN) { $headers.Authorization = "Bearer $($env:GITHUB_TOKEN)" }
-        return $headers
-    }
     function Ensure-BuildDependencies {
         if (Test-Path -LiteralPath $CleanBase -PathType Container) {
             return

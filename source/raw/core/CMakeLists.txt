@@ -750,7 +750,6 @@ if(PROJECT_IS_TOP_LEVEL)
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/Spawn/PlayerRules.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Misc/DragonWildsDataRegistrar.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/SaveViewer.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/SaveCleanupPanel.inl"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Core/PersistencePruner.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Core/AppearanceDefaults.cpp")
     add_executable(ammo-family-rules ../tests/ammo-family-rules.cpp)

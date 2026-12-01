@@ -15,9 +15,6 @@
 #include "SDK/Helper/PropertyHelper.h"
 #include "SDK/Helper/ArrayFieldPatch.h"
 #include "SDK/DragonWildsSignatures.h"
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-#include "Runtime/PluginRuntimeServices.h"
-#endif
 #include "Utility/Logging.h"
 #include "Loader/DefinitionRegistry.h"
 #include "Loader/VirtualDefinitionId.h"
@@ -227,11 +224,7 @@ namespace DragonWilds {
         }
         else
         {
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-            throw std::runtime_error("Unhandled native property '"+RC::to_string(PropertyName)+"' ("+RC::to_string(ClassName)+")");
-#else
             PS::Log<RC::LogLevel::Warning>(STR("Unhandled property '{}' with class of {} and type of {}\n"), PropertyName, ClassName, Type.GetCharArray());
-#endif
         }
     }
 
@@ -1063,13 +1056,8 @@ namespace DragonWilds {
 
     FFieldClass* PropertyHelper::FindFieldClassByName(const RC::StringType& Name)
     {
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-        const auto* host=PS::PluginRuntimeServices::Host;
-        return host&&host->FindFieldClass?static_cast<FFieldClass*>(host->FindFieldClass(Name.c_str())):nullptr;
-#else
         auto NewName = FName(Name, FNAME_Add);
         return FindFieldClassByName(NewName);
-#endif
     }
 
     FField* PropertyHelper::GetNextField(FField* Field)
@@ -1084,24 +1072,15 @@ namespace DragonWilds {
 
     TMap<FName, FFieldClass*>* PropertyHelper::GetNameToFieldClassMap()
     {
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-        return nullptr;
-#else
         using NativeGetMap = TMap<FName, FFieldClass*>&(*)();
         static const auto nativeGetMap = reinterpret_cast<NativeGetMap>(
             DragonWilds::SignatureManager::GetSignature("FFieldClass::GetNameToFieldClassMap"));
         if (nativeGetMap) return &nativeGetMap();
         return &FFieldClass::GetNameToFieldClassMap();
-#endif
     }
 
     bool PropertyHelper::IsPropertyA(RC::Unreal::FField* Field, RC::Unreal::FFieldClass* FieldClass)
     {
-#ifdef RUNESCHEMA_PLUGIN_CLIENT
-        const auto* host=PS::PluginRuntimeServices::Host;
-        return host&&host->IsFieldA&&host->IsFieldA(Field,FieldClass)!=0;
-#else
         return Field && FieldClass && Field->IsA(FieldClass);
-#endif
     }
 }

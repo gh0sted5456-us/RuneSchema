@@ -30,12 +30,6 @@ saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
 #include "NativeLoad.h"
 #include "PortableExport.h"
 #include <cstdio>
-#ifdef J4S_PRIVATE_NATIVE_LOAD_PROBE
-#include "../tests/NativePrimaryProbe.h"
-#endif
-#ifdef J4S_PRIVATE_NATIVE_BOUNDARY_PROBE
-#include "../tests/NativeBoundaryProbe.h"
-#endif
 
 #ifdef J4S_STEAM_CLOUD_PREVIEW
 void RegisterSteamCloudPreview(const RC::LuaMadeSimple::Lua&, std::string);

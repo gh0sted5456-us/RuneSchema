@@ -5,7 +5,6 @@
 #include "SDK/Helper/PropertyHelper.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/WeakObjectHandle.h"
-#include "SDK/WeakObjectHandle.h"
 #include "Unreal/Hooks.hpp"
 #include "Unreal/AActor.hpp"
 #include "Unreal/CoreUObject/UObject/Class.hpp"

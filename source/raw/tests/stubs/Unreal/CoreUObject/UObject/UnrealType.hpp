@@ -5,14 +5,19 @@
 #include <cstring>
 #include <functional>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 #include <Unreal/Core/HAL/UnrealMemory.hpp>
 namespace RC::Unreal {
-using int32=int32_t;using uint32=uint32_t;using uint8=uint8_t;
+using int32=int32_t;using uint32=uint32_t;using uint64=uint64_t;using uint8=uint8_t;
+inline constexpr uint64 CPF_IsPlainOldData = 0x0000000040000000ULL;
 struct FProperty {
     int32 size,alignment;uint8 marker;
+    uint64 flags=0;
+    bool isEnum=false,isNumeric=false;
     int32 GetSize() const {return size;} int32 GetElementSize() const {return size;}
     int32 GetMinAlignment() const {return alignment;}
+    bool HasAnyPropertyFlags(uint64 mask) const {return (flags & mask) != 0;}
     int live=0;
     bool failInitialize=false;
     void InitializeValue(void* p) {
@@ -29,6 +34,15 @@ struct FProperty {
     bool Identical(const void* a,const void* b) {return std::memcmp(a,b,size)==0;}
     uint32 GetValueTypeHash(const void*) {return 1;}
 };
+struct FEnumProperty : FProperty {};
+struct FNumericProperty : FProperty {};
+template <class T>
+inline T* CastField(FProperty* property) {
+    if (!property) return nullptr;
+    if constexpr (std::is_same_v<T, FEnumProperty>) return property->isEnum ? static_cast<T*>(property) : nullptr;
+    if constexpr (std::is_same_v<T, FNumericProperty>) return property->isNumeric ? static_cast<T*>(property) : nullptr;
+    return nullptr;
+}
 struct FScriptArray {
     std::vector<uint8> bytes;
     int32 count=0;

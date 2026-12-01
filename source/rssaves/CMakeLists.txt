@@ -2,7 +2,6 @@
 # Included twice:
 #  - from source/raw (the universal build, where the UE4SS target exists): builds the plugin DLL;
 #  - from source/raw/core (the contract-test build): builds the save store and its tests.
-set(RSSAVES_VERSION "1.3.2")
 
 add_library(RSSavesStore STATIC
     src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp src/BypassRestore.cpp)

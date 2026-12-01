@@ -19,7 +19,6 @@
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <algorithm>
 #include <fstream>
 #include <format>
 #include <filesystem>

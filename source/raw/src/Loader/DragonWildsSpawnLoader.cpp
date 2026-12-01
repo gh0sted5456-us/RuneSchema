@@ -82,7 +82,6 @@ using namespace DragonWilds::SpawnRuntime;
 #include "Unreal/CoreUObject/UObject/Class.hpp"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Unreal/CoreUObject/UObject/FStrProperty.hpp"
-#include "Unreal/Property/FEnumProperty.hpp"
 #include "Unreal/Property/FTextProperty.hpp"
 #include "Helpers/Casting.hpp"
 #include "Unreal/Engine/UDataTable.hpp"
@@ -120,7 +119,6 @@ using namespace DragonWilds::SpawnRuntime;
 #include "Generator/QuickMenuDecorations.h"
 #include "Generator/QuickMenuCatalogRules.h"
 #include "Generator/SpawnAuthoring.h"
-#include "Generator/AssetSearch.h"
 #include "Generator/HelpyIconTrace.h"
 #include "Generator/HelpyQueryService.h"
 #include "Generator/ItemIconThumbnail.h"
@@ -141,7 +139,6 @@ using namespace DragonWilds::SpawnRuntime;
 #include "Core/JsonLoadOrderMerge.h"
 #include "Runtime/HostServices.h"
 #include "Core/RuneSchemaDataRoot.h"
-#include "Core/CacheBundleIO.h"
 #include "Core/RegistryEnrollment.h"
 #include "Runtime/Storefront.h"
 

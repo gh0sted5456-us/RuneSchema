@@ -23,16 +23,15 @@ static void Check(bool value, const char* message)
 
 int main(int argc, char** argv)
 {
-    Check(argc >= 10, "host, loaders, player rules, registrar, save viewer, cleanup panel, pruner, and appearance defaults supplied");
+    Check(argc >= 9, "host, loaders, player rules, registrar, save viewer, pruner, and appearance defaults supplied");
     const auto host = Read(argv[1]);
     const auto mainLoader = Read(argv[2]);
     const auto buildingLoader = Read(argv[3]);
     const auto playerRules = Read(argv[4]);
     const auto registrar = Read(argv[5]);
     const auto saveViewer = Read(argv[6]);
-    const auto cleanupPanel = Read(argv[7]);
-    const auto pruner = Read(argv[8]);
-    const auto appearanceDefaults = Read(argv[9]);
+    const auto pruner = Read(argv[7]);
+    const auto appearanceDefaults = Read(argv[8]);
     Check(host.find("RSDragonwilds") != std::string::npos
         && host.find("Saved") != std::string::npos
         && host.find("RuneSchema") != std::string::npos,
@@ -93,9 +92,6 @@ int main(int argc, char** argv)
     Check(registrar.find("PublishRegistry") != std::string::npos
         && registrar.find("snapshot.Journals") != std::string::npos,
         "native item, recipe, quest, and journal registries feed pruning");
-    Check(cleanupPanel.find("Remove invalid item/recipe/quest PersistenceIDs") != std::string::npos
-        && cleanupPanel.find("ReadRegistry()") != std::string::npos,
-        "Safe Clean exposes explicit live-registry orphan repair");
     Check(registrar.find("RegisterInitGameStatePreCallback") == std::string::npos
         && registrar.find("SaveLoadHookPaths") == std::string::npos
         && registrar.find("[REGISTRY][LIFECYCLE][SEALED]") != std::string::npos
