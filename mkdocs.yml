@@ -147,6 +147,7 @@ nav:
           - Clone an item: modders/item-clones.md
           - Append & targeted patches: modders/append-and-targeted-patches.md
           - Quests & Quest Boards: modders/quests-and-questboards.md
+          - Bink videos & movies: modders/bink-videos.md
           - Craftable quest scrolls: QUEST-SCROLLS.md
           - Quest alternatives & NPC equipment: QUEST-ALTERNATIVES-AND-NPC-EQUIPMENT.md
           - Test & package: modders/testing-and-compatibility.md
