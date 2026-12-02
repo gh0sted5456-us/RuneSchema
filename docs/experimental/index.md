@@ -44,9 +44,9 @@ hide:
   </article>
   <article class="rs-bento__card">
     <span class="rs-badge">Creator APIs</span>
-    <h3>Skills Loader, Map Registry & Automation</h3>
-    <p>Enroll cooked custom skills with XP hooks, add custom world map areas/markers to Helpy, or connect local tooling over the opt-in automation channel.</p>
-    <a href="reference/loaders/skills/">Skills loader →</a> · <a href="reference/loaders/spells/">Spells loader →</a> · <a href="MAP-REGISTRY/">World map API →</a>
+    <h3>Skills, Spells, Regions &amp; Videos</h3>
+    <p>Author custom skills (<code>NewSkills</code>), UtilityMagic spells (<code>spells</code>), far-region maps (<code>regions</code> + <code>RegionBridge</code>), and Bink <code>.bk2</code> preview videos from JSON alone or cooked PAKs.</p>
+    <a href="modders/utility-spells/">Utility spells →</a> · <a href="modders/custom-skills/">Custom skills →</a> · <a href="modders/custom-regions/">Regions →</a> · <a href="modders/bink-videos/">Videos →</a>
   </article>
 </div>
 
@@ -58,7 +58,8 @@ hide:
   <a href="HELPY-SUPPORT/">Helpy, overlay & controllers<small>Native D3D11/D3D12/Vulkan overlay, controller navigation, and Character Sheet.</small></a>
   <a href="RSSAVES/">Saves & recovery<small>RSSaves, character/world snapshots, mod-owned saves, and Save Sync.</small></a>
   <a href="SERVER-CONTROL/">Servers, multiplayer & access<small>Server mod comparison, Settings Menu PIN access, Item Delivery, and world policies.</small></a>
-  <a href="reference/loaders/skills/">Cooked content & new loaders<small>Skills loader, cooked table extensions, world components, and effect overrides.</small></a>
+  <a href="reference/loaders/skills/">New 1.0 loaders (skills, spells, regions)<small>JSON &amp; cooked skills, UtilityMagic spells, custom regions, table extensions, and world components.</small></a>
+  <a href="modders/utility-spells/">1.0 creator how-to guides<small>Step-by-step walkthroughs for UtilityMagic spells, custom skills, custom regions, and Bink .bk2 videos.</small></a>
   <a href="SHARED-HUD/">Mod, HUD & plugin APIs<small>Shared HUD, map additions, local profiles, plugin server requests, and automation.</small></a>
   <a href="../DOCUMENTATION-CHANNELS/">Documentation channel rules<small>How experimental guides are authored, audited, and promoted to main.</small></a>
 </div>

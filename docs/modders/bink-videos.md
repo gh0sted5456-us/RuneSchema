@@ -1,6 +1,6 @@
-# Recording & Associating Videos (Skills, Quests, Events)
+# Recording & Associating Videos (Skills, Spells, Quests, Events)
 
-This guide walks through recording gameplay clips, converting them into Dragonwilds' native **Bink 2 (`.bk2`)** format, and associating them with **Skill Perks**, **Quests & Objectives**, and **Events / Boss Encounters** — without needing Unreal Editor or a `.pak` file.
+This guide walks through recording gameplay clips, converting them into Dragonwilds' native **Bink 2 (`.bk2`)** format, and associating them with **Skill Perks**, **Utility Spell Unlocks**, **Quests & Objectives**, and **Events / Boss Encounters** — without needing Unreal Editor or a `.pak` file.
 
 RuneSchema supports **both** ways of supplying a video on every `Video` field:
 
@@ -242,3 +242,24 @@ On Windows, Unreal's Bink plugin opens videos via the OS filesystem (`BinkPlugin
    - **Both `Video` and `Videos` set**: Use either `Video` (one clip) or `Videos` (1–8 clips), not both on the same quest or event.
    - **No audio or unwanted audio**: Toggle `"Sound": "Simple"` vs `"Sound": "None"` (and confirm whether audio was included when encoding in RAD Video Tools).
    - **Video plays once instead of looping**: Set `"Looping": true` (default for skills is `true`; default for quests/events is `false`).
+
+---
+
+## Utility Spell Unlock Previews (`spells` Loader)
+
+When defining a `NewSpell` with an `Unlock` block in `mods/<ModName>/spells/*.json(c)`, add `Unlock.Video` to attach a looping `.bk2` preview directly to the auto-generated perk's `PerkUsageVideo`:
+
+```jsonc
+{
+  "NewSpells": {
+    "SwiftWindstep": {
+      "Name": "Swift Windstep",
+      "Unlock": {
+        "Skill": "/Game/Gameplay/Character/Player/Skills/SKILL_Magic.SKILL_Magic",
+        "Level": 5,
+        "Video": "videos/swift_windstep.bk2"
+      }
+    }
+  }
+}
+```

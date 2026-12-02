@@ -13,7 +13,9 @@ remove safely.
 | Change a row in an existing DataTable | `raw` | `paks` if the table itself is new cooked content. |
 | Add a building or crafting station | `buildings` + cooked actor/data in `paks` | `recipes` for station output; `quests` for unlocks. |
 | Add a recipe to a crafting/processing station | `recipes` | `assets` only if the item also needs tuning. |
-| Add a custom skill with XP hooks &amp; perks *(1.0 pre-release)* | `skills` + cooked SkillData in `paks` | `raw` or `assets` for skill-related items/perks. |
+| Add a custom skill with XP hooks &amp; perks *(1.0 pre-release)* | `skills` (JSON `NewSkills` or cooked `SkillData` in `paks`) | Follow [Custom skills &amp; perks](modders/custom-skills.md); pair with `spells` for spell perks. |
+| Add or tune a UtilityMagic spell, combination, or detection FX *(1.0 pre-release)* | `spells` (`NewSpells`, `UtilitySpells`, `Combinations`, `DetectionFX`, `RequirementText`) | Follow [Utility spells](modders/utility-spells.md); add `paks` only for custom cooked GEs/BPs. |
+| Add a custom world region, map tab, or island level *(1.0 pre-release)* | `regions` (+ `RegionBridge` far-region NavMesh, weather &amp; UtilityMagic) | Follow [Custom regions &amp; maps](modders/custom-regions.md); reference in `quests`/`journal`/`spawns`. |
 | Add a quest-driven character | `quests`, `npc`, and `dialogue` | `events`, `spawns`, `journal`, or `lore`. |
 | Offer craftable quest contracts on a Quest Board | `quests`, `assets`, and `recipes` | Follow [Quests &amp; Quest Boards](modders/quests-and-questboards.md). |
 | Change supported UI text, font, or color | `blueprints` or `strings` | `paks` only for new cooked fonts or widget classes. |
@@ -34,11 +36,11 @@ between replacement, `$Append`, and `$Patch`.
     <input id="rs-loader-search" class="rs-table-filter__input" type="search" placeholder="Filter by folder name, feature, or category…" autocomplete="off">
   </div>
   <div class="rs-filter-bar" role="group" aria-label="Filter loaders by category">
-    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (26)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (28)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="content" aria-pressed="false">Content (7)</button>
-    <button type="button" class="rs-chip" data-rs-filter-cat="world" aria-pressed="false">World (7)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="world" aria-pressed="false">World (8)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="stories" aria-pressed="false">Stories (4)</button>
-    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (5)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (6)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="companions" aria-pressed="false">Companions (3)</button>
   </div>
   <p class="rs-table-filter__status" role="status" aria-live="polite"></p>
@@ -67,6 +69,7 @@ between replacement, `$Append`, and `$Patch`.
     <tr data-rs-cat="world"><td><code>effects</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Supported gameplay effects</td><td><a href="../reference/loaders/effects/">Guide</a> · <a href="../schemas/effects.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="world"><td><code>events</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Encounters and event stages</td><td><a href="../reference/loaders/events/">Guide</a> · <a href="../schemas/events.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="world"><td><code>npc</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Transient NPC actors and world interactions</td><td><a href="../reference/loaders/npc/">Guide</a> · <a href="../schemas/npc.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="world"><td><code>regions</code></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>Custom world regions, map bounds, banners, far-region NavMesh &amp; island streaming</td><td><a href="../experimental/reference/loaders/regions/">1.0 guide</a> · <a href="../modders/custom-regions/">How-to</a> · <a href="../schemas/regions.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="world"><td><code>spawns</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Enemies, resources, props &amp; placed actors</td><td><a href="../reference/loaders/spawns/">Guide</a> · <a href="../schemas/spawns.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="world"><td><code>vendors</code></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Shops and merchant offers</td><td><a href="../reference/loaders/vendors/">Guide</a> · <a href="../schemas/vendors.schema.json">Schema</a></td></tr>
 
@@ -79,7 +82,8 @@ between replacement, `$Append`, and `$Patch`.
     <tr data-rs-cat="presentation"><td><code>nameplates</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>In-world nameplate displays</td><td><a href="../reference/loaders/nameplates/">Guide</a> · <a href="../schemas/nameplates.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>niagara</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Niagara visual-effect settings</td><td><a href="../reference/loaders/niagara/">Guide</a> · <a href="../schemas/niagara.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>players</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Player profiles and appearance rules</td><td><a href="../reference/loaders/players/">Guide</a> · <a href="../schemas/players.schema.json">Schema</a></td></tr>
-    <tr data-rs-cat="presentation"><td><code>skills</code></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>Cooked SkillData enrollment, XP hooks &amp; perks</td><td><a href="../experimental/reference/loaders/skills/">1.0 guide</a> · <a href="../schemas/skills.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>skills</code></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>JSON &amp; cooked SkillData enrollment, XP hooks, perks &amp; minor stat bands</td><td><a href="../experimental/reference/loaders/skills/">1.0 guide</a> · <a href="../modders/custom-skills/">How-to</a> · <a href="../schemas/skills.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>spells</code></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>UtilityMagic spells, skill unlocks, tuning patches, combinations &amp; detection FX</td><td><a href="../experimental/reference/loaders/spells/">1.0 guide</a> · <a href="../modders/utility-spells/">How-to</a> · <a href="../schemas/spells.schema.json">Schema</a></td></tr>
 
     <tr data-rs-cat="companions"><td><code>paks</code></td><td><span class="rs-badge">Companion</span></td><td>Cooked Unreal containers (<code>.pak</code>/<code>.utoc</code>/<code>.ucas</code>)</td><td><a href="../PAK-CONTENT-GUIDE/">PAK guide</a></td></tr>
     <tr data-rs-cat="companions"><td><code>logicmods</code></td><td><span class="rs-badge">Companion</span></td><td>Cooked packages whose <code>ModActor</code> starts via RuneSchema's Lua helper</td><td><a href="../PSEUDO-LOADERS/">Companions</a></td></tr>
@@ -117,9 +121,9 @@ and review [cooked registry lanes &amp; limits](COOKED-PAK-REGISTRY-MANIFEST.md)
 ## Open the detailed loader reference {#open-the-detailed-loader-reference}
 
 - **Content**: [assets](reference/loaders/assets.md), [blueprints](reference/loaders/blueprints.md), [equipment](reference/loaders/equipment.md), [raw tables](reference/loaders/raw.md), [recipes](reference/loaders/recipes.md), [registry](reference/loaders/registry.md), [strings](reference/loaders/strings.md).
-- **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
+- **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [regions (1.0 pre-release)](experimental/reference/loaders/regions.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
 - **Stories**: [dialogue](reference/loaders/dialogue.md), [journal](reference/loaders/journal.md), [lore](reference/loaders/lore.md), [quests](reference/loaders/quests.md).
-- **Presentation &amp; Skills**: [enums](reference/loaders/enums.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), and [skills (1.0 pre-release)](experimental/reference/loaders/skills.md).
+- **Presentation, Skills &amp; Spells**: [enums](reference/loaders/enums.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), [skills (1.0 pre-release)](experimental/reference/loaders/skills.md), and [spells (1.0 pre-release)](experimental/reference/loaders/spells.md).
 
 ## File order &amp; compatibility patches
 

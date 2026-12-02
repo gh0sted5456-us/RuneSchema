@@ -139,10 +139,23 @@
         "Spells loader": "experimental/reference/loaders/spells.md"
       },
       {
-        "Utility spells guide": "modders/utility-spells.md"
+        "Raw table reference": "experimental/reference/loaders/raw.md"
+      }
+    ]
+  },
+  {
+    "Creator how-tos (1.0)": [
+      {
+        "Utility spells how-to": "experimental/modders/utility-spells.md"
       },
       {
-        "Raw table reference": "experimental/reference/loaders/raw.md"
+        "Custom skills & perks how-to": "experimental/modders/custom-skills.md"
+      },
+      {
+        "Custom regions & maps how-to": "experimental/modders/custom-regions.md"
+      },
+      {
+        "Bink videos & movies how-to": "experimental/modders/bink-videos.md"
       }
     ]
   },

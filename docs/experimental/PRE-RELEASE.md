@@ -68,6 +68,9 @@ candidate builds against UE4SS v4.0.0+).
   - The mod menu checks for open requests every 250 ms, and allows 15 s of silence before reporting itself inactive.
   - Startup intro HUD stays sticky across initial game load and cleanly hands off once the world/menu settles.
 - **`[loaderLogging]`** in `settings.ini` turns on one loader's routine per-file, per-entry and per-hook lines. Every loader is off by default, so the log keeps summaries, warnings and errors. Skill hook and trigger lines are now only logged with `skills = true` there, and `skillFunctionWatch` logs one summary line instead of one line per function.
+- **Retired `RuneSchema.DeveloperTools`:** removed the bundled Developer Tools / DevMenu plugin while keeping `RuneSchema.ModMenu2` and Helpy's authoring tools intact.
+- **Character Select `AchievementWarning` layout:** relocated the achievement warning banner to the top-left of the Character Select screen so extra modded skill rows never collide with it.
+- **UE4SS Lua off-thread async safety:** `packages-loader.lua` shims `LoopAsync`, `ExecuteWithDelay`, and `ExecuteAsync` callbacks onto the game thread so companion Lua timers cannot crash inside `UObject` calls.
 
 Built against UE4SS v4.0.0. Not yet tested in game.
 
@@ -90,11 +93,12 @@ Built against UE4SS v4.0.0. Not yet tested in game.
 
 **For mod authors**
 
-- New [`skills` loader](reference/loaders/skills.md): a mod's cooked SkillData
-  is enrolled at startup, every character gets a record for it, and it appears
-  in the Skills panel. XP comes from game functions the mod declares. The
+- New [`spells` (Utility Magic) loader](reference/loaders/spells.md) ([how-to guide](modders/utility-spells.md)): register custom Utility Magic spells (`NewSpells`) or patch vanilla rows (`UtilitySpells`, `Combinations`, `DetectionFX`, `RequirementText`), link spell unlocks directly from skill perks (`OwningPerk`), and enroll custom `UtilitySpellPlacementVisualizer` subclasses across custom regions. Includes certified `UtilitySpell` SafeSave cleanup for `SpellsUnlocked`, `SpellsNew`, and the 48-slot positional `SelectedSpells` array.
+- New [`skills` loader](reference/loaders/skills.md) ([how-to guide](modders/custom-skills.md)): define skills either as pure JSON (`NewSkills`) or cooked `SkillData`, grant XP from hooked game functions (`XPSources`, `XPFromSkills`, `SpellXP`), and wire `Perks` and `MinorPerks`. The
   [skill probe](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/tools/skill-probe)
-  finds those functions.
+  finds hookable game functions.
+- New [`regions` loader](reference/loaders/regions.md) ([how-to guide](modders/custom-regions.md)): register custom islands and areas with native `MapRegion` banners, `RegionBridge` far-region NavMesh/weather/UtilityMagic/ground safety, and `$MainlandAttachment` / combined `Atlas` maps in Helpy.
+- **Bink 2 (`.bk2`) videos & movies** ([how-to guide](modders/bink-videos.md)): play custom `UBinkMediaPlayer` `.bk2` clips from Skill Perks (`Video`), Utility Spell unlocks (`Unlock.Video`), Quests/Objectives, and Events/Boss Intros.
 - Soft object paths with a sub path (`Package.Asset:SubObject`) are read and
   written in the engine's UTF-8 form, which Dragonwilds uses.
 - Cooked native families (trees, farm plants and others) declared in a PAK now

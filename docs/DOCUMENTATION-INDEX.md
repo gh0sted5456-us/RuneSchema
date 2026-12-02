@@ -5,7 +5,7 @@ role hub or search directly; use the loader reference and JSON schemas when you
 need exact field names.
 
 For upcoming **1.0 pre-release** features (UE4SS v4.0.0+, bundled RSSaves,
-`skills` loader, Vortex FOMOD, and Linux/Proton tooling), see the
+`skills` / `spells` / `regions` loaders, Bink `.bk2` videos, Vortex FOMOD, and Linux/Proton tooling), see the
 [1.0 Pre-release hub](experimental/index.md) and
 [pending changelog](experimental/PRE-RELEASE.md).
 
@@ -37,13 +37,14 @@ For upcoming **1.0 pre-release** features (UE4SS v4.0.0+, bundled RSSaves,
 4. [Patch a cooked item](modders/cooked-item-patches.md) or [clone an item variant](modders/item-clones.md)
 5. [Understand `$Append`, `$Match`, and `$Patch`](modders/append-and-targeted-patches.md)
 6. [Build quests &amp; Quest Boards](modders/quests-and-questboards.md) · [Craftable quest scrolls](QUEST-SCROLLS.md) · [Quest alternatives &amp; NPC equipment](QUEST-ALTERNATIVES-AND-NPC-EQUIPMENT.md)
-7. [Build an offline Helpy cache from PAKs](modders/offline-helpy-cache.md)
-8. [Test &amp; package your mod](modders/testing-and-compatibility.md) · [Mod packaging guide](MOD-PACKAGING.md)
+7. [Add Utility Magic spells](modders/utility-spells.md) · [Build custom skills &amp; perks](modders/custom-skills.md) · [Create custom regions &amp; maps](modders/custom-regions.md) · [Add Bink (`.bk2`) videos &amp; movies](modders/bink-videos.md)
+8. [Build an offline Helpy cache from PAKs](modders/offline-helpy-cache.md)
+9. [Test &amp; package your mod](modders/testing-and-compatibility.md) · [Mod packaging guide](MOD-PACKAGING.md)
 
 ### Cooked content, loaders &amp; tooling
 
 1. [Creator hub](modders/index.md) · [Your first mod](AUTHORING-GUIDE.md) · [First cooked item](modders/first-cooked-item.md)
-2. [Interactive loader folder guide](LOADER-WALKTHROUGHS.md) · [28 JSON schemas](SCHEMAS.md) · [Examples](EXAMPLES.md)
+2. [Interactive loader folder guide](LOADER-WALKTHROUGHS.md) · [30 JSON schemas](SCHEMAS.md) · [Examples](EXAMPLES.md)
 3. [PAKs &amp; mounting](PAK-CONTENT-GUIDE.md)
 4. [Weapons, ranged attacks &amp; magic](WEAPONS-AND-ITEMS.md) · [Custom armor](CUSTOM-ARMOR.md)
 5. [Stations &amp; recipes](STATIONS-AND-RECIPES.md) · [Recipe discovery](RECIPE-DISCOVERY.md) · [Recipe station inspection](HELPY-RECIPE-STATIONS.md)
@@ -63,7 +64,7 @@ For upcoming **1.0 pre-release** features (UE4SS v4.0.0+, bundled RSSaves,
 
 - [Ask RuneSchema (FAQ answerer)](ASK-RUNESCHEMA.md)
 - [Diagnostic Code Explorer](ERROR-CODES.md)
-- [All 23 loader references](LOADER-WALKTHROUGHS.md#open-the-detailed-loader-reference) and [JSON schema directory](SCHEMAS.md)
+- [All 25 loader references](LOADER-WALKTHROUGHS.md#open-the-detailed-loader-reference) and [JSON schema directory](SCHEMAS.md)
 - [Cache ownership &amp; paths](HELPY-CACHE-OWNERSHIP.md) · [Character copies](CHARACTER-EDITOR-NATIVE.md) · [Combat fallback switches](COMBAT-FALLBACK-SETTINGS.md)
 - [About RuneSchema &amp; package reference for Nexus/CurseForge](MOD-HOSTS-AND-GETTING-STARTED.md)
 - Releases: [0.9.0.8](RELEASE-0.9.0.8.md) · [0.9.0.7HF](RELEASE-0.9.0.7HF.md) · [0.9.0.7](RELEASE-0.9.0.7.md) · [0.8.0.3](RELEASE-0.8.0.3.md) ([changelog](CHANGELOG-0.8.0.3.md)) · [0.8.0.2](RELEASE-0.8.0.2.md) · [0.8.0.1](RELEASE-0.8.0.1.md) · [0.8.0.0](RELEASE-0.8.0.0.md) · [Development history](ALPHA-CHANGELOG.md)

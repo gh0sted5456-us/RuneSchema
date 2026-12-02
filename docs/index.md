@@ -37,11 +37,11 @@ hide:
 
 <section class="rs-stats" aria-label="Framework capabilities at a glance">
   <a class="rs-stat" href="LOADER-WALKTHROUGHS/">
-    <span class="rs-stat__value">23</span>
+    <span class="rs-stat__value">25</span>
     <span class="rs-stat__label">Specialized data loaders</span>
   </a>
   <a class="rs-stat" href="SCHEMAS/">
-    <span class="rs-stat__value">28</span>
+    <span class="rs-stat__value">30</span>
     <span class="rs-stat__label">Published JSON schemas</span>
   </a>
   <a class="rs-stat" href="ERROR-CODES/">
@@ -72,7 +72,7 @@ hide:
       <span class="rs-channel__ver">1.0</span>
       <span class="rs-badge rs-badge--amber">Pre-release</span>
     </div>
-    <p>Built on <strong>UE4SS v4.0.0+</strong>. Adds bundled RSSaves, the <code>skills</code> loader, parallel per-page icon streaming, sticky intro HUD, and unified Windows/Game Pass/Proton Vortex FOMOD.</p>
+    <p>Built on <strong>UE4SS v4.0.0+</strong>. Adds bundled RSSaves, the <code>skills</code>, <code>spells</code> (UtilityMagic), and <code>regions</code> loaders, Bink <code>.bk2</code> video support, parallel per-page icon streaming, sticky intro HUD, and unified Windows/Game Pass/Proton Vortex FOMOD.</p>
     <span class="rs-channel__cta">Explore 1.0 pre-release &amp; status →</span>
   </a>
 </div>
@@ -103,7 +103,7 @@ hide:
     <ul class="rs-path__links">
       <li><a href="modders/fmodel-to-mod/">FModel export to first mod →</a></li>
       <li><a href="LOADER-WALKTHROUGHS/">Interactive loader guide →</a></li>
-      <li><a href="SCHEMAS/">28 JSON schemas directory →</a></li>
+      <li><a href="SCHEMAS/">30 JSON schemas directory →</a></li>
     </ul>
   </article>
   <article class="rs-path">
@@ -184,8 +184,8 @@ hide:
   </article>
   <article class="rs-bento__card">
     <span class="rs-badge rs-badge--info">Authoring</span>
-    <h3>JSONC Patches, Cooked PAKs &amp; Skills</h3>
-    <p>Combine lightweight <code>$Append</code> / <code>$Patch</code> table edits with cooked Unreal assets, registry declarations, custom skills, Lua companions, and 28 editor-ready JSON schemas.</p>
+    <h3>JSONC Patches, Cooked PAKs &amp; 1.0 Loaders</h3>
+    <p>Combine lightweight <code>$Append</code> / <code>$Patch</code> table edits with cooked Unreal assets, registry declarations, custom skills, utility spells, custom regions, Bink <code>.bk2</code> videos, Lua companions, and 30 editor-ready JSON schemas.</p>
     <a href="modders/">Creator hub →</a> · <a href="SCHEMAS/">JSON schemas →</a>
   </article>
   <article class="rs-bento__card">
@@ -210,7 +210,7 @@ hide:
     <button type="button" class="rs-chip" data-rs-cat="servers" aria-pressed="false">Servers</button>
     <button type="button" class="rs-chip" data-rs-cat="reference" aria-pressed="false">Reference</button>
   </div>
-  <p class="rs-finder__count" id="rs-guide-count" role="status" aria-live="polite">20 quick guides · use site search for all documentation</p>
+  <p class="rs-finder__count" id="rs-guide-count" role="status" aria-live="polite">23 quick guides · use site search for all documentation</p>
   <ul class="rs-finder__list" id="rs-guide-list">
     <li data-rs-category="players" data-rs-keywords="download setup steam gamepass xbox epic upgrade install"><a href="INSTALLATION/">Install or update RuneSchema <span class="rs-finder__tag">Players</span></a></li>
     <li data-rs-category="players" data-rs-keywords="vortex fomod linux proton steam deck gamepass dwmapi"><a href="experimental/VORTEX-INSTALLATION/">Install with Vortex (Windows &amp; Proton) <span class="rs-finder__tag">Players</span></a></li>
@@ -228,10 +228,13 @@ hide:
     <li data-rs-category="creators" data-rs-keywords="pak asset register item cooked"><a href="modders/first-cooked-item/">Add a cooked item <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="creators" data-rs-keywords="crafting processing station recipe"><a href="STATIONS-AND-RECIPES/">Connect stations and recipes <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="creators" data-rs-keywords="weapon combat spell attack"><a href="WEAPONS-AND-ITEMS/">Register attacks and spells <span class="rs-finder__tag">Creators</span></a></li>
-    <li data-rs-category="creators" data-rs-keywords="skill skills xp perk custom"><a href="experimental/reference/loaders/skills/">Add a custom skill (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="utility magic spell spells wheel unlock combination rune"><a href="experimental/modders/utility-spells/">Add a utility magic spell (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="skill skills xp perk minorperk custom"><a href="experimental/modders/custom-skills/">Add a custom skill &amp; perks (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="region regions island map atlas navmesh weather bridge"><a href="experimental/modders/custom-regions/">Add a custom region &amp; map (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="bink bk2 video movie perk spell unlock quest boss intro"><a href="experimental/modders/bink-videos/">Add Bink (.bk2) videos &amp; movies (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="servers" data-rs-keywords="dedicated co-op coop host multiplayer server"><a href="servers/dedicated-setup/">Set up a dedicated server <span class="rs-finder__tag">Servers</span></a></li>
     <li data-rs-category="reference" data-rs-keywords="error warning diagnostic code log console troubleshooting"><a href="ERROR-CODES/">Look up a diagnostic code <span class="rs-finder__tag">Reference</span></a></li>
-    <li data-rs-category="reference" data-rs-keywords="schema json jsonc npc quest journal lore spawn building loader"><a href="LOADER-WALKTHROUGHS/">Choose a loader folder <span class="rs-finder__tag">Reference</span></a></li>
+    <li data-rs-category="reference" data-rs-keywords="schema json jsonc npc quest journal lore spawn building region skill spell loader"><a href="LOADER-WALKTHROUGHS/">Choose a loader folder <span class="rs-finder__tag">Reference</span></a></li>
   </ul>
   <p class="rs-finder__empty" role="status" hidden>No matching guide here. Try clearing the category filter or using site search above.</p>
 </section>

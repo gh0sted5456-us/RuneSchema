@@ -94,7 +94,7 @@ When `SpawnNativeRegion` is `true` (the default), RuneSchema spawns a transient,
 - **Universal far-region native systems (`EnableFarSystems: true`)**:
   - **AI Navigation / Dynamic NavMesh & Followers**: On server authority, locks `ARecastNavMesh.bFixedTilePoolSize = true` before enabling `UNavigationSystemV1.bGenerateNavigationOnlyAroundNavigationInvokers = true` (64 tile jobs), registers all players as invokers (`200 m / 300 m` mainland, `95 m / 125 m` far), maintains a transient `ANavMeshBoundsVolume` per far player (`45 m` hysteresis), and ensures a global `CellBuildingManager` + far-region building allowance so AI pathfinding, spawners, and followers (`UFollowerComponent::ToggleFollower`) work natively at any distance.
   - **Weather** uses the selected loaded entry. `WeatherTag` takes precedence, followed by an explicit profile/type and any `FallbackWeatherTag`. With no override, the stock default is used. An unavailable explicit override leaves weather unenrolled. A region using a native fallback tag borrows its existing profile without adding that vanilla tag to another profile.
-  - **Utility Magic**: Enrolls each custom region's `RegionTag` into `SpellPlacementVisualizer_BuildStructure.PermittedLocationTagsForPlacement` (both loaded CDOs and lazily-spawned visualizers) so spells like *Summon Shelter*, *Divine Rock*, and *Pile 'Em Up* validate natively.
+  - **Utility Magic**: Enrolls each custom region's `RegionTag` into `PermittedLocationTagsForPlacement` across all `UtilitySpellPlacementVisualizer` subclasses (both loaded CDOs and lazily-spawned visualizers, including `SpellPlacementVisualizer_BuildStructure` and custom mod visualizers) so spells like *Summon Shelter*, *Divine Rock*, and *Pile 'Em Up* validate natively.
   - **Sublevel Load Ground-Safety**: Monitors local players spawning into streamed far regions and snaps floor-penetrating `MOVE_Falling` pawns safely onto the surface below via downward `LineTraceSingle`.
 - Live edits in `/regions` cleanly unregister from `WorldMapSubsystem.MapRegions`, destroy, and re-spawn the transient `MapRegion` and bridge volume actors without touching save files.
 
@@ -125,4 +125,4 @@ Omit `Atlas` to keep the game’s original map image. When supplied, the cooked 
 
 ## Schema
 
-Published structural schema: [regions.schema.json](../../../schemas/regions.schema.json).
+Published structural schema: [regions.schema.json](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/schemas/regions.schema.json).

@@ -9,7 +9,7 @@ promote_to: reference/loaders/spells.md
 
 # Spells loader (UtilityMagic)
 
-> **New to UtilityMagic modding?** Start with the step-by-step [Utility Spells Modder Guide](../../../modders/utility-spells.md) for copy-paste examples, vanilla template paths, and testing tips.
+> **New to UtilityMagic modding?** Start with the step-by-step [Utility Spells How-To](../../modders/utility-spells.md) for copy-paste examples, vanilla template paths, and testing tips.
 
 The `spells` loader registers utility spells (`UtilitySpellData`) and global `UtilityMagicSettings`
 entries from `mods/<Mod>/spells/*.json(c)` at `GameInstanceInit`. It works alongside cooked
@@ -130,7 +130,7 @@ and enrolls it into `UtilitySpellDataSubsystem` with a deterministic 22-characte
 The Spellbook groups utility spells by `UtilitySpellData.OwningPerk -> PerkUnlockInfo.AssociatedSkill`.
 RuneSchema wires `OwningPerk` automatically in three ways:
 
-1. **`Unlock` block on a `NewSpell`:** RuneSchema creates `/Game/RuneSchema/<Mod>/Spells/PERK_Spell_<Id>.PERK_Spell_<Id>` with `SkillPerkModule_Spell`, sets `UtilitySpellData.OwningPerk`, enrolls the perk into `SkillPerkSubsystem`, and refreshes the per-skill perk index. `Unlock.Video` supports Bink `.bk2` preview videos (see [Videos](../../guides/videos.md)).
+1. **`Unlock` block on a `NewSpell`:** RuneSchema creates `/Game/RuneSchema/<Mod>/Spells/PERK_Spell_<Id>.PERK_Spell_<Id>` with `SkillPerkModule_Spell`, sets `UtilitySpellData.OwningPerk`, enrolls the perk into `SkillPerkSubsystem`, and refreshes the per-skill perk index. `Unlock.Video` supports Bink `.bk2` preview videos (see [Bink Videos How-To](../../modders/bink-videos.md)).
 2. **`NewSkills.Perks[].Spell` in `skills/*.json`:** When a JSON skill perk references any `UtilitySpellData` (cooked or JSON), RuneSchema automatically sets `UtilitySpellData.OwningPerk` to that perk if currently unset.
 3. **Cooked `NativeRegistries.SkillPerks`:** When a cooked mod perk contains a `SkillPerkModule_Spell` pointing to a `UtilitySpellData` whose `OwningPerk` is null, RuneSchema automatically back-links `OwningPerk` after enrollment.
 

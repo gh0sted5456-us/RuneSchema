@@ -1,6 +1,6 @@
 # JSON schemas
 
-Use RuneSchema's **28 published JSON schemas** for editor autocomplete, hover
+Use RuneSchema's **30 published JSON schemas** for editor autocomplete, hover
 hints, and quick structural checks while authoring JSON/JSONC files. Always
 confirm targets in-game as well: the live object's reflected properties and row
 layout decide what changes apply.
@@ -14,7 +14,7 @@ to activate schema validation immediately:
 }
 ```
 
-## Browse &amp; copy all 28 schemas
+## Browse &amp; copy all 30 schemas
 
 <div class="rs-table-filter" data-rs-table-filter="#rs-schema-table">
   <label class="rs-sr-only" for="rs-schema-search">Filter schemas</label>
@@ -22,12 +22,12 @@ to activate schema validation immediately:
     <input id="rs-schema-search" class="rs-table-filter__input" type="search" placeholder="Filter by schema name, loader, or purpose…" autocomplete="off">
   </div>
   <div class="rs-filter-bar" role="group" aria-label="Filter schemas by group">
-    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (28)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (30)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="focused" aria-pressed="false">Focused (5)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="content" aria-pressed="false">Content (7)</button>
-    <button type="button" class="rs-chip" data-rs-filter-cat="world" aria-pressed="false">World (7)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="world" aria-pressed="false">World (8)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="stories" aria-pressed="false">Stories (4)</button>
-    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (5)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (6)</button>
   </div>
   <p class="rs-table-filter__status" role="status" aria-live="polite"></p>
 </div>
@@ -61,6 +61,7 @@ to activate schema validation immediately:
     <tr data-rs-cat="world"><td><a href="../schemas/effects.schema.json"><code>effects.schema.json</code></a></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Gameplay effects and status modifiers (<a href="../reference/loaders/effects/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/effects.schema.json">Copy URL</button></td></tr>
     <tr data-rs-cat="world"><td><a href="../schemas/events.schema.json"><code>events.schema.json</code></a></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>World encounters and event stages (<a href="../reference/loaders/events/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/events.schema.json">Copy URL</button></td></tr>
     <tr data-rs-cat="world"><td><a href="../schemas/npc.schema.json"><code>npc.schema.json</code></a></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Transient NPC actors, loadouts &amp; interactions (<a href="../reference/loaders/npc/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/npc.schema.json">Copy URL</button></td></tr>
+    <tr data-rs-cat="world"><td><a href="../schemas/regions.schema.json"><code>regions.schema.json</code></a></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>Custom world regions, map bounds, markers &amp; RegionBridge (<a href="../experimental/reference/loaders/regions/">1.0 regions loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/regions.schema.json">Copy URL</button></td></tr>
     <tr data-rs-cat="world"><td><a href="../schemas/spawns.schema.json"><code>spawns.schema.json</code></a></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Enemies, resources, props &amp; world placement (<a href="../reference/loaders/spawns/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/spawns.schema.json">Copy URL</button></td></tr>
     <tr data-rs-cat="world"><td><a href="../schemas/vendors.schema.json"><code>vendors.schema.json</code></a></td><td><span class="rs-badge rs-badge--ok">World</span></td><td>Shops, merchant tables &amp; offers (<a href="../reference/loaders/vendors/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/vendors.schema.json">Copy URL</button></td></tr>
 
@@ -74,6 +75,7 @@ to activate schema validation immediately:
     <tr data-rs-cat="presentation"><td><a href="../schemas/niagara.schema.json"><code>niagara.schema.json</code></a></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Niagara VFX parameter adjustments (<a href="../reference/loaders/niagara/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/niagara.schema.json">Copy URL</button></td></tr>
     <tr data-rs-cat="presentation"><td><a href="../schemas/players.schema.json"><code>players.schema.json</code></a></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Player profiles &amp; appearance rules (<a href="../reference/loaders/players/">loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/players.schema.json">Copy URL</button></td></tr>
     <tr data-rs-cat="presentation"><td><a href="../schemas/skills.schema.json"><code>skills.schema.json</code></a></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>Custom skills, XP triggers &amp; perks (<a href="../experimental/reference/loaders/skills/">1.0 skills loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/skills.schema.json">Copy URL</button></td></tr>
+    <tr data-rs-cat="presentation"><td><a href="../schemas/spells.schema.json"><code>spells.schema.json</code></a></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>UtilityMagic spells, patches, combinations &amp; detection FX (<a href="../experimental/reference/loaders/spells/">1.0 spells loader</a>)</td><td><button type="button" class="rs-copy-btn" data-rs-copy="https://gh0sted5456-us.github.io/RuneSchema/schemas/spells.schema.json">Copy URL</button></td></tr>
   </tbody>
 </table>
 
