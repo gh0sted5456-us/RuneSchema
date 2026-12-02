@@ -95,6 +95,27 @@ struct RegionBridgeConfig {
     bool AllowBuilding=true;
 };
 
+struct MainlandAtlas {
+    std::string Texture;
+    Point Min,Max;
+};
+
+struct MainlandAttachment {
+    std::string Level;
+    std::array<double,3> Origin{};
+    std::optional<MainlandAtlas> Atlas;
+};
+
+inline bool OwnedMainlandPackage(std::string_view path,const std::string& owner) {
+    const auto root="/Game/Mods/"+owner+"/";
+    return path.starts_with(root) && path.size()>root.size() && !path.ends_with('/') &&
+        path.find("//")==path.npos && std::all_of(path.begin(),path.end(),[](char c){
+            return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='/';
+        });
+}
+
+inline bool SameWorld(std::string_view registered,std::string_view current);
+
 struct Area {
     std::string Owner,Id,Title,Image,World{DefaultWorld};
     Point Min,Max;
@@ -113,6 +134,7 @@ struct Area {
     RegionBridgeConfig RegionBridge;
     std::vector<Point> Polygon;
     std::optional<std::array<double,3>> LandingLocation;
+    std::optional<MainlandAttachment> Mainland;
     bool Contains(Point p)const{return p.X>=Min.X&&p.X<=Max.X&&p.Y>=Min.Y&&p.Y<=Max.Y;}
     MapProjection::Projection Project()const{
         return {{(Min.X+Max.X)/2,(Min.Y+Max.Y)/2},{1,0},{0,-1},(Max.X-Min.X)/2,(Max.Y-Min.Y)/2,MinZ,MaxZ};
@@ -142,6 +164,31 @@ inline Area ParseArea(const Json& body,const std::string& owner){
     area.Image=Text(body,"Image",260);
     if(!area.Image.empty()&&!ImagePath(area.Image))throw std::runtime_error("Map area Image must be a .png path inside the Mods folder, such as MyMod/map/area.png");
     area.World=WorldOf(body);
+    if (const auto at=body.find("$MainlandAttachment"); at!=body.end()) {
+        if (!at->is_object() || !at->contains("Level") || !at->contains("Origin") || at->size()!=(at->contains("Atlas")?3:2))
+            throw std::runtime_error("$MainlandAttachment requires Level and Origin and accepts one optional Atlas");
+        if (!SameWorld(DefaultWorld,area.World))
+            throw std::runtime_error("Mainland attachments must target the Ashenfall world");
+        auto level=Text(*at,"Level",256);
+        if (!OwnedMainlandPackage(level,owner))
+            throw std::runtime_error("Mainland Level must be a cooked map package inside the region owner's /Game/Mods folder");
+        const auto& origin=at->at("Origin");
+        if (!origin.is_array() || origin.size()!=3) throw std::runtime_error("Mainland Origin must be [X, Y, Z]");
+        area.Mainland=MainlandAttachment{std::move(level),{Number(origin[0],"Origin"),Number(origin[1],"Origin"),Number(origin[2],"Origin")},{}};
+        if (const auto atlas=at->find("Atlas"); atlas!=at->end()) {
+            if (!atlas->is_object() || atlas->size()!=3) throw std::runtime_error("Mainland Atlas requires Texture, Min and Max");
+            auto texture=Text(*atlas,"Texture",256);
+            const auto dot=texture.find('.'), slash=texture.rfind('/');
+            if (dot==texture.npos || slash==texture.npos || slash>=dot ||
+                !OwnedMainlandPackage(std::string_view(texture).substr(0,dot),owner) ||
+                texture.substr(dot+1)!=texture.substr(slash+1,dot-slash-1))
+                throw std::runtime_error("Mainland atlas Texture must be a cooked object inside the region owner's /Game/Mods folder");
+            const auto min=Pair(*atlas,"Min"),max=Pair(*atlas,"Max");
+            if (max.X-min.X<MinSize || max.Y-min.Y<MinSize || max.X-min.X>MaxSize || max.Y-min.Y>MaxSize)
+                throw std::runtime_error("Mainland atlas bounds must span 1000 to 2,000,000 cm on each axis");
+            area.Mainland->Atlas=MainlandAtlas{std::move(texture),min,max};
+        }
+    }
     const auto a=Pair(body,"Min"),b=Pair(body,"Max");
     area.Min={std::min(a.X,b.X),std::min(a.Y,b.Y)};area.Max={std::max(a.X,b.X),std::max(a.Y,b.Y)};
     const double width=area.Max.X-area.Min.X,height=area.Max.Y-area.Min.Y;
@@ -342,6 +389,12 @@ inline Json ToJson(const Area& area){
     if(!area.WeatherType.empty())out["WeatherType"]=area.WeatherType;
     if(!area.Description.empty())out["Description"]=area.Description;
     if(!area.MapTexture.empty())out["MapTexture"]=area.MapTexture;
+    if(area.Mainland){
+        auto& config=out["$MainlandAttachment"];
+        config={{"Level",area.Mainland->Level},{"Origin",area.Mainland->Origin}};
+        if(const auto& atlas=area.Mainland->Atlas)
+            config["Atlas"]={{"Texture",atlas->Texture},{"Min",{atlas->Min.X,atlas->Min.Y}},{"Max",{atlas->Max.X,atlas->Max.Y}}};
+    }
     if(!area.TeleportTargetName.empty())out["TeleportTargetName"]=area.TeleportTargetName;
     if(!area.QuestRegion.empty())out["QuestRegion"]=area.QuestRegion;
     if(!area.JournalMapRegion.empty())out["JournalMapRegion"]=area.JournalMapRegion;

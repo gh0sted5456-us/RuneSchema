@@ -12,6 +12,7 @@
 #include "Unreal/Property/FEnumProperty.hpp"
 #include "Unreal/Property/FTextProperty.hpp"
 #include "Unreal/Transform.hpp"
+#include "Unreal/Rotator.hpp"
 #include "Unreal/UObjectGlobals.hpp"
 #include "Unreal/UnrealFlags.hpp"
 #include "Unreal/World.hpp"
@@ -322,6 +323,20 @@ public:
         return *this;
     }
 
+    FnCall& Rotator(const TCHAR* name, const FRotator& value) {
+        auto* p = CastField<FStructProperty>(Param(name));
+        if (!p || !p->GetStruct() || p->GetStruct()->GetName()!=TEXT("Rotator") || p->GetElementSize()!=sizeof(FRotator))
+            throw std::runtime_error("Parameter is not FRotator");
+        std::memcpy(p->ContainerPtrToValuePtr<void>(m_buf.data()), &value, sizeof(value));
+        return *this;
+    }
+
+    bool OutBool(const TCHAR* name) const {
+        auto* p = CastField<FBoolProperty>(Param(name));
+        if (!p || !p->HasAnyPropertyFlags(CPF_OutParm)) throw std::runtime_error("Parameter is not a bool output");
+        return p->GetPropertyValueInContainer(m_buf.data());
+    }
+
     FnCall& Transform(const TCHAR* name, const FTransform& value) {
         auto* p = CastField<FStructProperty>(Param(name));
         if (!p || p->GetElementSize() != sizeof(FTransform)) throw std::runtime_error("Parameter is not FTransform");
@@ -345,6 +360,13 @@ public:
         if (!p) throw std::runtime_error("Parameter is not an FString property");
         FString s(value ? value : TEXT(""));
         p->SetPropertyValue(p->ContainerPtrToValuePtr<void>(m_buf.data()), s);
+        return *this;
+    }
+
+    FnCall& SoftObject(const TCHAR* name, const TCHAR* path) {
+        auto* p = CastField<FSoftObjectProperty>(Param(name));
+        if (!p || !p->ImportText_Direct(path,p->ContainerPtrToValuePtr<void>(m_buf.data()),m_target,0,nullptr))
+            throw std::runtime_error("Could not assign the cooked texture reference");
         return *this;
     }
 
@@ -730,7 +752,7 @@ std::string MapWeatherProfileToEnumName(const std::string& profile) {
     if (profile == "clear") return "Sunny";
     if (profile == "overcast") return "Cloudy";
     if (profile == "rain") return "Rain_Heavy";
-    if (profile == "storm") return "Rain_Storm";
+    if (profile == "storm") return "Rain_LightningStorm";
     if (profile == "snow") return "Snow";
     return {};
 }
@@ -789,7 +811,12 @@ UObject* FindMatchingWeatherEntry(
         if (auto* byProf = matchByType(MapWeatherProfileToEnumName(weatherProfile))) return byProf;
     }
     if (auto* byType = matchByType(weatherType)) return byType;
+    if (ToLowerAscii(weatherType)=="rain_storm") {
+        if (auto* naturalStorm=matchByType("Rain_LightningStorm")) return naturalStorm;
+    }
     if (auto* byFallback = matchByTag(fallbackWeatherTag)) return byFallback;
+    if (!weatherTag.empty() || !weatherType.empty() || (!weatherProfile.empty() && weatherProfile!="dynamic") ||
+        !fallbackWeatherTag.empty()) return nullptr;
     return weatherEntries.front();
 }
 
@@ -1269,6 +1296,7 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     StopMaintenanceTick();
     m_spawnedRegions.clear();
     m_farPlayerNavs.clear();
+    ResetMainland();
     m_syncedWorld.Reset();
     m_syncedSubsystem.Reset();
     m_navDonorVolume.Reset();
@@ -1807,6 +1835,158 @@ void RegionBridgeRuntime::CheckInitialOverlaps(UWorld* world) {
     }
 }
 
+void RegionBridgeRuntime::ResetMainland() noexcept {
+    m_mainlandWorld.Reset();
+    m_mainlandRequests.clear();
+    m_mainlandQueued.clear();
+    m_mainlandAtlasAttempted=false;
+    const std::lock_guard lock(m_atlasMutex);
+    m_originalAtlasWorld.clear();
+    m_originalAtlas={};
+}
+
+PS::MapProjection::Json RegionBridgeRuntime::OriginalAtlasProjection(std::string_view world) const {
+    const std::lock_guard lock(m_atlasMutex);
+    if (world==m_originalAtlasWorld && m_originalAtlas.Valid()) return m_originalAtlas.ToJson();
+    return PS::MapProjection::Json::object();
+}
+
+void RegionBridgeRuntime::SyncMainlandLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
+    const auto worldPath=RC::to_string(world->GetPathName());
+    if (!PS::MapAreas::SameWorld(PS::MapAreas::DefaultWorld,worldPath)) return;
+    if (ResolveWeak(m_mainlandWorld)!=world) {
+        ResetMainland();
+        m_mainlandWorld=MakeWeak(world);
+    }
+    for (const auto& area : areas) {
+        if (!area.Mainland) continue;
+        const auto& attachment=*area.Mainland;
+        if (!m_mainlandRequests.insert(ToLowerAscii(attachment.Level)).second) continue;
+        try {
+            auto* library=HostFindObject(m_host,TEXT("/Script/Engine.Default__LevelStreamingDynamic"));
+            FnCall load(m_host,library,TEXT("/Script/Engine.LevelStreamingDynamic:LoadLevelInstance"));
+            const auto package=RC::to_generic_string(attachment.Level);
+            const auto instance=RC::to_generic_string("RSMainland_"+attachment.Level.substr(attachment.Level.rfind('/')+1));
+            const auto& p=attachment.Origin;
+            load.Obj(TEXT("WorldContextObject"),world).Str(TEXT("LevelName"),package.c_str())
+                .Vector(TEXT("Location"),FVector(p[0],p[1],p[2])).Rotator(TEXT("Rotation"),FRotator{})
+                .Str(TEXT("OptionalLevelNameOverride"),instance.c_str());
+            load.Invoke();
+            if (!load.OutBool(TEXT("bOutSuccess")) || !IsLiveObject(load.RetObj()))
+                throw std::runtime_error("Unreal rejected the cooked map package");
+            m_mainlandQueued.insert(ToLowerAscii(attachment.Level));
+            LogInfo(std::format("Mainland level '{}' queued at ({}, {}, {}) in '{}'.",attachment.Level,p[0],p[1],p[2],worldPath));
+        } catch(const std::exception& error) {
+            LogWarn(std::format("Mainland level '{}' could not be queued: {}. Re-enter the world after checking the installed package.",
+                attachment.Level,error.what()));
+        }
+    }
+}
+
+void RegionBridgeRuntime::SyncMainlandAtlas(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
+    if (m_mainlandAtlasAttempted || ResolveWeak(m_mainlandWorld)!=world) return;
+    const PS::MapAreas::MainlandAtlas* atlas=nullptr;
+    for (const auto& area : areas) {
+        if (!area.Mainland || !area.Mainland->Atlas || !m_mainlandQueued.contains(ToLowerAscii(area.Mainland->Level))) continue;
+        if (atlas) {
+            m_mainlandAtlasAttempted=true;
+            LogWarn("Multiple mainland atlases are enabled. Keep one combined mainland atlas active per world.");
+            return;
+        }
+        atlas=&*area.Mainland->Atlas;
+    }
+    if (!atlas) return;
+    m_mainlandAtlasAttempted=true;
+    try {
+        auto* type=ResolveClassByPathOrName(m_host,TEXT("/Script/MinimapPlugin.MapBackground"),TEXT("MapBackground"));
+        if (!type) throw std::runtime_error("The native map background class is unavailable");
+        constexpr const TCHAR* original=TEXT("/Game/Art/UI/Map/T_WorldMap_Landmass.T_WorldMap_Landmass");
+        for (auto* background : HostGetObjectsOfClass(m_host,type)) {
+            if (!IsLiveObject(background) || !InWorld(background,world)) continue;
+            auto* list=CastField<FArrayProperty>(FindProp(background->GetClassPrivate(),TEXT("BackgroundLevels")));
+            auto* inner=list?CastField<FStructProperty>(list->GetInner()):nullptr;
+            auto* prop=inner&&inner->GetStruct()?CastField<FObjectPropertyBase>(
+                FindProp(inner->GetStruct().Get(),TEXT("BackgroundTexture"))):nullptr;
+            if (!prop || prop->GetElementSize()!=sizeof(UObject*) || prop->GetOffset_Internal()<0 ||
+                prop->GetOffset_Internal()+prop->GetSize()>inner->GetElementSize()) continue;
+            auto* data=list->ContainerPtrToValuePtr<FScriptArray>(background);
+            if (!data || data->Num()<1 || data->Num()>16 || !data->GetData()) continue;
+            for (int i=0;i<data->Num();++i) {
+                auto* row=static_cast<uint8_t*>(data->GetData())+i*inner->GetElementSize();
+                auto* image=ReadObjPtr(prop,row);
+                if (!IsLiveObject(image) || image->GetPathName()!=original) continue;
+                auto* box=GetObjectProp(background,TEXT("AreaBounds"));
+                auto* capture=GetObjectProp(background,TEXT("CaptureComponent2D"));
+                const auto vector=[&](UObject* object,const TCHAR* function) {
+                    FnCall call(m_host,object,function); call.Invoke(); return call.RetVector();
+                };
+                const auto center=vector(box,TEXT("/Script/Engine.SceneComponent:K2_GetComponentLocation"));
+                const auto old=vector(box,TEXT("/Script/Engine.BoxComponent:GetScaledBoxExtent"));
+                const auto raw=vector(box,TEXT("/Script/Engine.BoxComponent:GetUnscaledBoxExtent"));
+                const auto x=vector(box,TEXT("/Script/Engine.SceneComponent:GetForwardVector"));
+                const auto y=vector(box,TEXT("/Script/Engine.SceneComponent:GetRightVector"));
+                const auto right=vector(capture,TEXT("/Script/Engine.SceneComponent:GetRightVector"));
+                const auto up=vector(capture,TEXT("/Script/Engine.SceneComponent:GetUpVector"));
+                if (x.X()<.999 || y.Y()<.999 || right.X()<.999 || up.Y()>-.999 ||
+                    std::abs(right.Y())>.001 || std::abs(up.X())>.001 || raw.X()<=0 || raw.Y()<=0 || old.X()<=0 || old.Y()<=0)
+                    throw std::runtime_error("The native atlas axes or map bounds changed");
+                const PS::MapProjection::Projection base{{center.X(),center.Y()},{right.X(),right.Y()},{up.X(),up.Y()},
+                    old.X(),old.Y(),center.Z()-old.Z(),center.Z()+old.Z()};
+                if (!base.Valid() || atlas->Min.X>center.X()-old.X()+1 || atlas->Min.Y>center.Y()-old.Y()+1 ||
+                    atlas->Max.X<center.X()+old.X()-1 || atlas->Max.Y<center.Y()+old.Y()-1)
+                    throw std::runtime_error("The replacement atlas must cover all original Ashenfall bounds");
+
+                const auto asset=RC::to_generic_string(atlas->Texture);
+                auto* library=HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary"));
+                FnCall load(m_host,library,TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset_Blocking"));
+                load.SoftObject(TEXT("Asset"),asset.c_str()).Invoke();
+                auto* replacement=load.RetObj();
+                auto* textureClass=ResolveClassByPathOrName(m_host,TEXT("/Script/Engine.Texture2D"),TEXT("Texture2D"));
+                if (!textureClass || !IsLiveObject(replacement) || !replacement->IsA(textureClass))
+                    throw std::runtime_error("The replacement is missing or is not a cooked Texture2D");
+                const auto dimension=[&](const TCHAR* fn) { FnCall get(m_host,replacement,fn);get.Invoke();return get.RetInt32(); };
+                const auto width=dimension(TEXT("/Script/Engine.Texture2D:Blueprint_GetSizeX"));
+                const auto height=dimension(TEXT("/Script/Engine.Texture2D:Blueprint_GetSizeY"));
+                const auto hw=(atlas->Max.X-atlas->Min.X)/2, hh=(atlas->Max.Y-atlas->Min.Y)/2;
+                if (width<1 || height<1 || width>4096 || height>4096 ||
+                    std::abs(double(width)/height/(hw/hh)-1)>std::max(.003,1.0/std::min(width,height)))
+                    throw std::runtime_error("The cooked atlas dimensions disagree with its world aspect ratio");
+
+                FnCall move(m_host,box,TEXT("/Script/Engine.SceneComponent:K2_SetWorldLocation"));
+                FnCall size(m_host,box,TEXT("/Script/Engine.BoxComponent:SetBoxExtent"));
+                const auto update=[&](const FVector& location,const FVector& extent) {
+                    move.Vector(TEXT("NewLocation"),location).Bool(TEXT("bSweep"),false).Bool(TEXT("bTeleport"),true).Invoke();
+                    size.Vector(TEXT("InBoxExtent"),extent).Bool(TEXT("bUpdateOverlaps"),true).Invoke();
+                };
+                const FVector target(atlas->Min.X+hw,atlas->Min.Y+hh,center.Z());
+                try {
+                    update(target,FVector(hw*raw.X()/old.X(),hh*raw.Y()/old.Y(),raw.Z()));
+                    const auto actual=vector(box,TEXT("/Script/Engine.SceneComponent:K2_GetComponentLocation"));
+                    const auto half=vector(box,TEXT("/Script/Engine.BoxComponent:GetScaledBoxExtent"));
+                    if (std::abs(actual.X()-target.X())>1 || std::abs(actual.Y()-target.Y())>1 ||
+                        std::abs(half.X()-hw)>1 || std::abs(half.Y()-hh)>1 || !WriteObjPtr(prop,row,replacement) ||
+                        ReadObjPtr(prop,row)!=replacement)
+                        throw std::runtime_error("The native atlas or bounds failed readback");
+                } catch (...) {
+                    WriteObjPtr(prop,row,image);
+                    update(center,raw);
+                    throw;
+                }
+                {
+                    const std::lock_guard lock(m_atlasMutex);
+                    m_originalAtlasWorld=RC::to_string(world->GetPathName());
+                    m_originalAtlas=base;
+                }
+                LogInfo(std::format("Mainland atlas '{}' applied with {} × {} cooked pixels.",atlas->Texture,width,height));
+                return;
+            }
+        }
+        throw std::runtime_error("The stock Ashenfall background is unavailable");
+    } catch(const std::exception& error) {
+        LogWarn(std::format("Mainland atlas was skipped: {}",error.what()));
+    }
+}
+
 void RegionBridgeRuntime::SyncNativeRegions() {
     uint64_t currentRevision = 0;
     std::vector<PS::MapAreas::Area> areas;
@@ -1828,9 +2008,12 @@ void RegionBridgeRuntime::SyncNativeRegions() {
         return;
     }
 
+    // Dedicated servers need the same level instances even without a local player.
+    SyncMainlandLevels(world, areas);
     if (!FindLocalPlayerLocation(m_host, world).has_value()) {
         return;
     }
+    SyncMainlandAtlas(world,areas);
 
     auto* subsystemClass = ResolveClassByPathOrName(m_host, WorldMapSubsystemClassPath, TEXT("WorldMapSubsystem"));
     auto* mapRegionClass = ResolveClassByPathOrName(m_host, MapRegionClassPath, TEXT("MapRegion"));
@@ -1911,10 +2094,6 @@ void RegionBridgeRuntime::SyncNativeRegions() {
         if (IsGameplayTagRegisteredUnder(m_host, customTag, "Location.Region")) return customTag;
         if (!area.WeatherTag.empty() && IsGameplayTagRegisteredUnder(m_host, area.WeatherTag, "Location.Region")) {
             return area.WeatherTag;
-        }
-        if (!area.RegionBridge.WeatherFallbackTag.empty()
-            && IsGameplayTagRegisteredUnder(m_host, area.RegionBridge.WeatherFallbackTag, "Location.Region")) {
-            return area.RegionBridge.WeatherFallbackTag;
         }
         if (auto* chosenWeather = FindMatchingWeatherEntry(
                 worldWeatherEntries, area.WeatherTag, area.RegionBridge.WeatherProfile,
@@ -2145,18 +2324,25 @@ size_t RegionBridgeRuntime::EnrollRegionsInWeather(UWorld* world) {
             UObject* chosenWeather = FindMatchingWeatherEntry(
                 weatherEntries, region.WeatherTag, region.Bridge.WeatherProfile,
                 region.WeatherType, region.Bridge.WeatherFallbackTag);
-            if (!chosenWeather) continue;
-
+            if (!chosenWeather) {
+                if (!region.WeatherType.empty() || !region.WeatherTag.empty() || !region.Bridge.WeatherProfile.empty())
+                    LogVerbose(std::format("No loaded weather entry matched region '{}'.",region.Key));
+                continue;
+            }
             if (auto* tagsProp = CastField<FStructProperty>(FindProp(chosenWeather->GetClassPrivate(), TEXT("RegionTags")))) {
-                bool added = false;
-                if (!region.NativeMapRegionTag.empty()
-                    && AppendTagToGameplayTagContainer(chosenWeather, tagsProp, region.NativeMapRegionTag)) {
-                    added = true;
+                // Borrowed vanilla tags already occur on their source profile. Adding them to a different
+                // entry changes native weather outside the authored region.
+                if (region.NativeMapRegionTag!=region.RegionTag) {
+                    if (GameplayTagContainerHasTag(chosenWeather,tagsProp,region.NativeMapRegionTag)) ++enrolled;
+                    continue;
                 }
-                if (AppendTagToGameplayTagContainer(chosenWeather, tagsProp, region.RegionTag)) {
-                    added = true;
-                }
-                if (added) ++enrolled;
+                const bool alreadyBound=std::any_of(weatherEntries.begin(),weatherEntries.end(),[&](UObject* other) {
+                    if (other==chosenWeather) return false;
+                    auto* tags=CastField<FStructProperty>(FindProp(other->GetClassPrivate(),TEXT("RegionTags")));
+                    return tags && GameplayTagContainerHasTag(other,tags,region.RegionTag);
+                });
+                if (!alreadyBound && (GameplayTagContainerHasTag(chosenWeather,tagsProp,region.RegionTag) ||
+                    AppendTagToGameplayTagContainer(chosenWeather,tagsProp,region.RegionTag))) ++enrolled;
             }
         }
     }

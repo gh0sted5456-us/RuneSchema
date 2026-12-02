@@ -76,8 +76,9 @@ Place one or more `.json` or `.jsonc` files inside your mod's `regions/` folder.
 | `BannerCooldownSeconds` | no | Optional delay in seconds (`0..86400`, default `0`) after leaving a `BannerOnEveryEntry` region before re-arming its banner. |
 | `EnableFarSystems` | no | `true` (default) automatically enrolls custom regions into universal far-region native systems (dynamic AI NavMesh, Weather table enrollment, Utility Magic placement, global building cell / follower support, and sublevel load ground-safety). |
 | `WeatherTag` | no | Optional vanilla `GameplayTag` (such as `Location.Region.Brynmoor.Swamp`) selecting which `RegionSpecificGlobalWeatherActor` entry to enroll this region's `RegionTag` into. Defaults to `Weathers[0]`. |
-| `WeatherType` | no | Optional `EWeatherType` preset name (such as `Rain_Heavy`, `Rain_Storm`, `Sunny`, `Fog`, `Cloudy`, `Sandstorm`) used to match a `RegionalWeather` entry when `WeatherTag` is omitted. |
+| `WeatherType` | no | Optional `EWeatherType` name matched against a loaded regional weather entry. Ashenfall ships a static `Rain_LightningStorm` entry for Ghornfell Highlands and a static `Sunny` entry for Fellhollow. |
 | `RegionBridge` | no | Optional per-region `RuneSchema.RegionBridge` override object (`NavMesh`: `Enabled`, `BoundsMode` `playerFollowing`/`regionBounds`, `GenRadiusCm`, `RemRadiusCm`, `HysteresisM`; `Weather`: `Enabled`, `Profile`, `FallbackWeatherTag`; `UtilityMagic`: `Enabled`; `GroundSafety`: `Enabled`, `TraceUpCm`, `TraceDownCm`; `EventOverlap`: `Enabled`; `AllowBuilding`). |
+| `$MainlandAttachment` | no | Opt in to an owned cooked Ashenfall level with an exact world-space origin and optional atlas texture. See below. |
 | `Polygon` | no | Optional array of 3–256 `[X, Y]` points defining the closed `BoundarySpline` shape (automatically normalized to vanilla's negative 2D signed-area winding). If omitted, the 4 corners of `Min`/`Max` are used. |
 | `Markers` | no | Optional array of map markers (`Id`, `Location` `[X, Y]` or `[X, Y, Z]`, optional `Label`, `Kind`, `World`). Markers inherit the region's `World` when omitted. |
 
@@ -92,10 +93,28 @@ When `SpawnNativeRegion` is `true` (the default), RuneSchema spawns a transient,
 - **Event-driven entry/exit (`RuneSchema.RegionBridge`)**: When the bundled `RuneSchema.RegionBridge` plugin is enabled, RuneSchema spawns a cooked `BP_RegionBridgeVolume` overlap trigger per region and reacts directly to `RS_OnRegionEntered` / `RS_OnRegionExited` with zero polling on the mainland. On save-load already inside a custom region, the initial banner is deferred past the opening loading fade so HUD fade-out animations never stall.
 - **Universal far-region native systems (`EnableFarSystems: true`)**:
   - **AI Navigation / Dynamic NavMesh & Followers**: On server authority, locks `ARecastNavMesh.bFixedTilePoolSize = true` before enabling `UNavigationSystemV1.bGenerateNavigationOnlyAroundNavigationInvokers = true` (64 tile jobs), registers all players as invokers (`200 m / 300 m` mainland, `95 m / 125 m` far), maintains a transient `ANavMeshBoundsVolume` per far player (`45 m` hysteresis), and ensures a global `CellBuildingManager` + far-region building allowance so AI pathfinding, spawners, and followers (`UFollowerComponent::ToggleFollower`) work natively at any distance.
-  - **Weather**: Enrolls each custom region's `RegionTag` into `RegionSpecificGlobalWeatherActor.Weathers` (`WeatherTag` → `WeatherType` → `Weathers[0]`) without overwriting `AMapRegion.MapRegionTag`.
+  - **Weather** uses the selected loaded entry. `WeatherTag` takes precedence, followed by an explicit profile/type and any `FallbackWeatherTag`. With no override, the stock default is used. An unavailable explicit override leaves weather unenrolled. A region using a native fallback tag borrows its existing profile without adding that vanilla tag to another profile.
   - **Utility Magic**: Enrolls each custom region's `RegionTag` into `SpellPlacementVisualizer_BuildStructure.PermittedLocationTagsForPlacement` (both loaded CDOs and lazily-spawned visualizers) so spells like *Summon Shelter*, *Divine Rock*, and *Pile 'Em Up* validate natively.
   - **Sublevel Load Ground-Safety**: Monitors local players spawning into streamed far regions and snaps floor-penetrating `MOVE_Falling` pawns safely onto the surface below via downward `LineTraceSingle`.
 - Live edits in `/regions` cleanly unregister from `WorldMapSubsystem.MapRegions`, destroy, and re-spawn the transient `MapRegion` and bridge volume actors without touching save files.
+
+## Ashenfall extensions
+
+A region on `/Game/Maps/World/L_World.L_World` can opt into streaming a non-World-Partition cooked level of its own. The `Level` package must be inside `/Game/Mods/<region owner>/`. `Origin` is the XYZ translation in Unreal centimetres. Keep the same cooked mod on the host and clients. The attached level is requested once per Ashenfall session. Package, placement and atlas changes take effect on re-entry.
+
+```json
+"$MainlandAttachment": {
+  "Level": "/Game/Mods/MyExtension/Map/L_Extension",
+  "Origin": [397071, 94768, 0],
+  "Atlas": {
+    "Texture": "/Game/Mods/MyExtension/Map/T_Atlas.T_Atlas",
+    "Min": [-12000, -118550],
+    "Max": [423570, 301450]
+  }
+}
+```
+
+Omit `Atlas` to keep the game’s original map image. When supplied, the cooked `Texture2D` must match the north-up world rectangle and cover the original mainland. Use one combined atlas per world. Region `Image` remains the loose overlay tile for Helpy. RuneSchema keeps the original calibration for Helpy while applying the combined bounds in the game. Verify streaming, collision at the terrain seam, UI map zoom and player-pin alignment in a disposable game session before distributing a new extension.
 
 ## Cross-loader integration
 

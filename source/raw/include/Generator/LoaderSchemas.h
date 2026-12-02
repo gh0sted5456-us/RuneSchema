@@ -1635,6 +1635,14 @@ inline nlohmann::json LoaderSchemas() {
                 {"BannerCooldownSeconds",{{"type","number"},{"minimum",0},{"maximum",86400},{"default",0},{"description","Minimum seconds after leaving a BannerOnEveryEntry region before re-arming its native region-name banner."}}},
                 {"EnableFarSystems",{{"type","boolean"},{"default",true},{"description","When true (default), enrolls custom regions into universal far-region native systems (dynamic AI NavMesh, Weather tables, Utility Magic placement, global building cell, and sublevel load ground-safety)."}}},
                 {"RegionBridge",regionBridgeConfig},
+                {"$MainlandAttachment",{{"type","object"},{"required",{"Level","Origin"}},{"additionalProperties",false},
+                    {"description","Stream an owned cooked level into Ashenfall at a world-space origin in Unreal centimetres."},
+                    {"properties",{
+                        {"Level",{{"type","string"},{"maxLength",256},{"pattern","^/Game/Mods/[A-Za-z0-9_/]+$"}}},
+                        {"Origin",xyz},
+                        {"Atlas",{{"type","object"},{"required",{"Texture","Min","Max"}},{"additionalProperties",false},
+                            {"properties",{{"Texture",objPath},{"Min",xy},{"Max",xy}}}}}
+                    }}}},
                 {"Polygon",{{"type","array"},{"minItems",3},{"maxItems",256},{"items",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",coord}}},{"description","Optional closed boundary spline vertices [X, Y] for the native MapRegion actor. Defaults to the 4 corners of Min/Max."}}},
                 {"Markers",{{"type","array"},{"maxItems",1024},{"items",regionMarker}}}
             }}};

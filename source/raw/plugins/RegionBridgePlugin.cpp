@@ -237,6 +237,10 @@ int32_t RS_PLUGIN_CALL RegionBridgeService(void* context, const char* requestJso
         auto* state = static_cast<RegionBridgeInstance*>(context);
         if (requestJson && requestJson[0] != '\0') {
             const auto req = Json::parse(requestJson);
+            if (req.is_object() && req.value("Op", std::string{}) == "OriginalAtlasProjection") {
+                return Reply(state && state->Runtime ? state->Runtime->OriginalAtlasProjection(req.value("World", std::string{}))
+                                                     : Json::object(), response, capacity, size);
+            }
             if (req.is_object() && req.value("Op", std::string{}) == "Resync") {
                 if (state && state->Runtime) {
                     state->Runtime->RequestResync();

@@ -6,6 +6,8 @@
 #include "Unreal/Transform.hpp"
 #include <chrono>
 #include <cstdint>
+#include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,6 +46,7 @@ public:
 
     bool IsEventDrivenActive() const noexcept { return m_eventDrivenActive; }
     size_t SpawnedRegionCount() const noexcept { return m_spawnedRegions.size(); }
+    PS::MapProjection::Json OriginalAtlasProjection(std::string_view world) const;
 
 private:
     struct SpawnedRegion {
@@ -94,6 +97,14 @@ private:
 
     WeakRef m_syncedWorld;
     WeakRef m_syncedSubsystem;
+    // Level instance names must remain stable for all peers until the host world unloads.
+    WeakRef m_mainlandWorld;
+    std::set<std::string> m_mainlandRequests;
+    std::set<std::string> m_mainlandQueued;
+    bool m_mainlandAtlasAttempted = false;
+    mutable std::mutex m_atlasMutex;
+    std::string m_originalAtlasWorld;
+    PS::MapProjection::Projection m_originalAtlas;
     WeakRef m_navDonorVolume;
     uint64_t m_syncedRevision = 0;
 
@@ -142,6 +153,9 @@ private:
     void ResetWorldState() noexcept;
 
     void SyncNativeRegions();
+    void SyncMainlandLevels(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas);
+    void SyncMainlandAtlas(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas);
+    void ResetMainland() noexcept;
     void SyncPlayerRegionMembership(RC::Unreal::UWorld* world, RC::Unreal::AActor* playerActor, bool isLocalPlayer, bool deferBanner);
     void HandleRegionEntered(RC::Unreal::UWorld* world, SpawnedRegion& entry, const RC::Unreal::FVector& playerLoc, bool deferBanner);
     void HandleRegionExited(RC::Unreal::UWorld* world, SpawnedRegion& entry);

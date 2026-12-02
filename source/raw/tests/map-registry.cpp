@@ -123,6 +123,28 @@ int main(){
         bool badLandingRejected=false;
         try{(void)PS::RegionDefinitions::ParseDocument({{"Bad",{{"Min",{0,0}},{"Max",{5000,5000}},{"LandingLocation",{99999,0,0}}}}},"SkyIsles");}catch(const std::exception&){badLandingRejected=true;}
         assert(badLandingRejected);
+        auto mainland=isle;
+        mainland["$MainlandAttachment"]={{"Level","/Game/Mods/SkyIsles/Environment/L_Extension"},{"Origin",{397071,94768,-250}}};
+        auto mainlandArea=PS::RegionDefinitions::ParseDocument({{"Isle",mainland}},"SkyIsles").Areas.at(0);
+        const auto restored=A::AreaFrom(A::ToJson(mainlandArea));
+        assert(restored.Mainland && restored.Mainland->Level=="/Game/Mods/SkyIsles/Environment/L_Extension");
+        assert(restored.Mainland->Origin[0]==397071 && restored.Mainland->Origin[2]==-250);
+        assert(Rejects(mainland,"OtherMod"));
+        auto invalidAttachment=mainland;
+        invalidAttachment["World"]="/Game/Maps/Other.L_Other";
+        assert(Rejects(invalidAttachment));
+        invalidAttachment=mainland;
+        invalidAttachment["$MainlandAttachment"]["Origin"]={397071,94768,10000001};
+        assert(Rejects(invalidAttachment));
+        invalidAttachment=mainland;
+        invalidAttachment["$MainlandAttachment"]["Level"]="/Game/Mods/SkyIsles/../L_World";
+        assert(Rejects(invalidAttachment));
+        auto withAtlas=mainland;
+        withAtlas["$MainlandAttachment"]["Atlas"]={{"Texture","/Game/Mods/SkyIsles/Map/T_Atlas.T_Atlas"},
+            {"Min",{-12000,-118550}},{"Max",{500000,301450}}};
+        assert(A::AreaFrom(A::ToJson(A::ParseArea(withAtlas,"SkyIsles"))).Mainland->Atlas->Max.X==500000);
+        withAtlas["$MainlandAttachment"]["Atlas"]["Texture"]="/Game/Art/UI/Map/T_WorldMap_Landmass.T_WorldMap_Landmass";
+        assert(Rejects(withAtlas));
         // Ambiguity detection when two mods share a bare Id.
         R::RegisterArea({{"Id","SkyIsle"},{"Title","Other Isle"},{"Min",{620000,-140000}},{"Max",{700000,-60000}}},"OtherMod");
         const auto ambig=R::Exchange({{"Op","FindRegion"},{"Body","SkyIsle"}});
