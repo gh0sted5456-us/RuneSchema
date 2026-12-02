@@ -113,7 +113,6 @@ file(GLOB_RECURSE SRC_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
 list(FILTER SRC_FILES EXCLUDE REGEX "/src/Core/")
-list(FILTER SRC_FILES EXCLUDE REGEX "/src/Generator/HelpyStandaloneWindow\\.cpp$")
 
 add_library(${TARGET} SHARED
     ${SRC_FILES}
@@ -129,20 +128,20 @@ if(MSVC)
 endif()
 
 add_library(RuneSchemaUE4SSBridgePlugin SHARED plugins/SisterContentPlugin.cpp)
-target_include_directories(RuneSchemaUE4SSBridgePlugin PRIVATE include)
+target_include_directories(RuneSchemaUE4SSBridgePlugin PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 set_target_properties(RuneSchemaUE4SSBridgePlugin PROPERTIES OUTPUT_NAME "RuneSchema.UE4SS.Bridge")
 add_dependencies(${TARGET} RuneSchemaUE4SSBridgePlugin)
 
 add_library(RuneSchemaPakLoader SHARED
     ../ue4ss/pak-loader/PakLoader.cpp ../ue4ss/pak-loader/StartupMount.cpp)
 set_target_properties(RuneSchemaPakLoader PROPERTIES OUTPUT_NAME "runeschema-pakloader")
-target_include_directories(RuneSchemaPakLoader PRIVATE include)
+target_include_directories(RuneSchemaPakLoader PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 target_compile_definitions(RuneSchemaPakLoader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(RuneSchemaPakLoader PRIVATE UE4SS safetyhook Zydis)
 add_library(pak-loader-fixture SHARED EXCLUDE_FROM_ALL ../ue4ss/pak-loader/FixtureMod.cpp)
 target_link_libraries(pak-loader-fixture PRIVATE UE4SS)
 add_executable(pak-loader-test EXCLUDE_FROM_ALL tests/pak-loader.cpp)
-target_include_directories(pak-loader-test PRIVATE include)
+target_include_directories(pak-loader-test PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 add_dependencies(pak-loader-test RuneSchemaPakLoader)
 if(WIN32)
     set_target_properties(pak-loader-test PROPERTIES
@@ -160,13 +159,13 @@ endif()
 add_library(RuneSchemaMultiplayerPlugin SHARED plugins/MultiplayerPlugin.cpp src/Core/ConfigFiles.cpp)
 set_target_properties(RuneSchemaMultiplayerPlugin PROPERTIES OUTPUT_NAME "RuneSchema.Multiplayer"
     MSVC_RUNTIME_LIBRARY MultiThreaded)
-target_include_directories(RuneSchemaMultiplayerPlugin PRIVATE include)
+target_include_directories(RuneSchemaMultiplayerPlugin PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 target_link_libraries(RuneSchemaMultiplayerPlugin PRIVATE nlohmann_json::nlohmann_json)
 target_compile_definitions(RuneSchemaMultiplayerPlugin PRIVATE
     RS_MULTIPLAYER_VERSION="${PROJECT_VERSION}" NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(RuneSchemaMultiplayerPlugin PRIVATE /utf-8 /Zc:preprocessor)
 add_executable(multiplayer-policy-plugin-test EXCLUDE_FROM_ALL tests/multiplayer-policy-plugin.cpp)
-target_include_directories(multiplayer-policy-plugin-test PRIVATE include)
+target_include_directories(multiplayer-policy-plugin-test PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 target_link_libraries(multiplayer-policy-plugin-test PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(multiplayer-policy-plugin-test PRIVATE /utf-8 /Zc:preprocessor)
 add_dependencies(multiplayer-policy-plugin-test RuneSchemaMultiplayerPlugin)
@@ -211,6 +210,7 @@ add_dependencies(${TARGET} RSSavesPlugin)
 
 target_include_directories(${TARGET} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../shared"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
@@ -229,7 +229,6 @@ target_link_libraries(${TARGET} PRIVATE
     glaze::glaze
     efsw
     Zydis
-    Zycore
     version
     cabinet
     advapi32

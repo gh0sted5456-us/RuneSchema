@@ -49,7 +49,6 @@ namespace DragonWilds {
         nlohmann::json InspectToolClone(const std::string& sourcePath,bool requireCloneEligibility=true);
         nlohmann::json ExportToolRecipe(const nlohmann::json& request);
         nlohmann::json RecipeWorkspaceSnapshot(const nlohmann::json& request);
-        nlohmann::json ExportToolOverrides(const nlohmann::json& request);
         nlohmann::json CreateToolClone(const nlohmann::json& request, RC::Unreal::UWorld* world);
         DragonWildsAssetModLoader();
         void SetRecipeService(DragonWildsRecipeModLoader* service) { m_recipeService=service; }

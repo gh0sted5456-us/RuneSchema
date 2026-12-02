@@ -197,21 +197,6 @@ namespace {
         if(cursor.size()<5||cursor[0]!='R'||cursor[1]!=':')return false;const auto split=cursor.find(':',2);if(split==std::string::npos)return false;
         try{start=std::stoull(cursor.substr(2,split-2));offset=static_cast<std::size_t>(std::stoull(cursor.substr(split+1)));return true;}catch(...){return false;}
     }
-    void ExportCloneDraft(const nlohmann::json& draft) {
-        if(!draft.is_object() || draft.size()!=1)throw std::runtime_error("Clone draft must contain exactly one asset entry");
-        const auto& [path,fields]=*draft.items().begin();
-        if(path.empty() || path.front()!='/' || !fields.is_object() || !fields.contains("$Clone") || !fields["$Clone"].is_string()
-            || !fields.contains("PersistenceID") || !fields["PersistenceID"].is_string()
-            || !fields.contains("InternalName") || !fields["InternalName"].is_string())
-            throw std::runtime_error("Clone draft requires an output path, $Clone, PersistenceID and InternalName");
-        const auto id=fields["PersistenceID"].get<std::string>();
-        if(!DragonWilds::IsCanonicalPersistenceId(id))throw std::runtime_error("Clone PersistenceID is invalid");
-        const auto directory=PS::HostServices::ExportsDirectory()/"assets";std::filesystem::create_directories(directory);
-        const auto stamp=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        const auto file=directory/("clone_"+std::to_string(stamp)+".json");
-        PS::ConfigFiles::Write(file,draft.dump(2));
-        if(nlohmann::json::parse(PS::ConfigFiles::Read(file,1024*1024))!=draft)throw std::runtime_error("Clone export verification failed");
-    }
     void GiveToolItem(UObject* controller,const std::string& path,int32_t count,bool equip=false,nlohmann::json* equipResult=nullptr,
         const std::function<void()>& beforeGrant={}) {
         if(!controller || count<1 || count>10000)throw std::runtime_error("Item grant requires an authoritative player and quantity 1..10000");
@@ -813,11 +798,6 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             auto result=PS::SpawnToolRequests::Read();result["SpawnDefinition"]=std::move(row);result["Status"]="Native definition inspected; no actor spawned.";PS::SpawnToolRequests::Publish(std::move(result));return;
         }
         if(f2Spawn)PS::Log<LogLevel::Verbose>(STR("RuneSchema Helpy spawn #{} received by SpawnTools.\n"),requestId);
-        if(action=="ExportClone") {
-            ExportCloneDraft(request->at("Draft"));
-            auto result=PS::SpawnToolRequests::Read();result["Status"]="Verified /assets clone exported. Install it in a mod and restart before use.";
-            PS::SpawnToolRequests::Publish(std::move(result));return;
-        }
         if(action=="ClearPlacements") {
             m_toolPlacements=nlohmann::json::array();
             auto result=PS::SpawnToolRequests::Read();
@@ -926,17 +906,12 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             result["Status"]="Recipe authoring data read from native assets; no recipe changed.";
             PS::SpawnToolRequests::Publish(std::move(result));return;
         }
-        if(action=="ExportRecipe"||action=="ExportItemOverrides") {
+        if(action=="ExportRecipe") {
             auto* loader=DragonWildsAssetModLoader::AuthoringInstance;
             if(!loader)throw std::runtime_error("The assets loader must be enabled before exporting item authoring files");
             auto result=PS::SpawnToolRequests::Read();
-            if(action=="ExportRecipe") {
-                result["RecipeExportResult"]=loader->ExportToolRecipe(*request);
-                result["Status"]="Recipe JSON installed. Reload its loader or restart before testing it.";
-            }else {
-                result["ItemOverrideExportResult"]=loader->ExportToolOverrides(*request);
-                result["Status"]="Item override JSON installed with direct fields in /assets and linked rows in /raw. Restart before testing it.";
-            }
+            result["RecipeExportResult"]=loader->ExportToolRecipe(*request);
+            result["Status"]="Recipe JSON installed. Reload its loader or restart before testing it.";
             PS::SpawnToolRequests::Publish(std::move(result));return;
         }
         if(action=="CatalogWindow") {auto result=runCatalogWindow(*request);PS::SpawnToolRequests::Publish(std::move(result));return;}
@@ -1051,13 +1026,13 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             const auto roster=npcs->HelpyDefinitions();definitions.insert(definitions.end(),roster.begin(),roster.end());
         }
         const auto catalogDirectory=PS::HostServices::RuntimeDirectory()/"Helpy";
-        if(action=="QuickCatalog"||action=="IndexQuickCatalog"||action=="UpdateHelpyReference") {
+        if(action=="QuickCatalog"||action=="IndexQuickCatalog") {
             if(g_quickCatalogIndex.active) {
                 auto result=g_quickCatalogIndex.Snapshot("Index already running; duplicate refresh coalesced",true);
                 result["Players"]=players;result["Status"]="Index already running.";
                 PS::SpawnToolRequests::CatalogProgress(result);PS::SpawnToolRequests::Publish(std::move(result));return;
             }
-            try {g_quickCatalogIndex.Start(catalogWorld,definitions,players,action=="IndexQuickCatalog",action=="UpdateHelpyReference");}
+            try {g_quickCatalogIndex.Start(catalogWorld,definitions,players,action=="IndexQuickCatalog");}
             catch(...) {g_quickCatalogIndex.Stop("Refresh could not start; inspect the action status and Coverage.");throw;}
             return;
         }

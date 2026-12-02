@@ -239,12 +239,6 @@ private:
 // ---- Bluetooth (RFCOMM) ----
 // Same Link over a Bluetooth socket. Devices must already be paired in Windows Bluetooth settings;
 // Save Sync's own pairing (the six-digit code) still runs on top.
-inline std::shared_ptr<Link> ConnectBluetooth(BTH_ADDR address) {
-    const SOCKET s = socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM); if (s == INVALID_SOCKET) throw std::runtime_error("Bluetooth is unavailable on this PC");
-    SOCKADDR_BTH to{}; to.addressFamily = AF_BTH; to.btAddr = address; to.serviceClassId = SaveSyncBluetoothService;
-    if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to))) { closesocket(s); throw std::runtime_error("Could not reach that device over Bluetooth"); }
-    return std::make_shared<SocketLink>(s, "bluetooth");
-}
 class BluetoothListener {
 public:
     explicit BluetoothListener(const std::wstring& name = L"Helpy Save Sync") {

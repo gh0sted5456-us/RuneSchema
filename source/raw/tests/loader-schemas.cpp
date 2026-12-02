@@ -88,6 +88,9 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(!game.at("additionalProperties").at("properties").contains("MaxLevel"));
         assert(game.at("additionalProperties").at("properties").at("XPSources").at("minItems")==1);
         assert(game.at("additionalProperties").at("properties").at("XPSources").at("items")==source);
+        assert(properties.at("Perks").at("additionalProperties").at("properties").contains("Video"));
+        assert(perkItems.at("properties").contains("Video"));
+        assert(!perkItems.at("properties").at("Video").at("anyOf").at(1).at("properties").contains("On"));
         const auto& trigger=properties.at("Perks").at("additionalProperties").at("properties").at("Triggers").at("items");
         assert(trigger.at("anyOf").size()==2 && !trigger.at("properties").contains("XP"));
         assert(trigger.at("properties").at("Action").at("oneOf")[0].at("properties").at("Effect").at("pattern").get<std::string>().ends_with("_C$"));
@@ -159,14 +162,17 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(objective["then"]["required"]==nlohmann::json::array({"Optional"}));
         const auto& stage=questSchema["properties"]["Stages"]["items"];
         assert(stage["properties"]["Id"]["not"]["const"]=="__ready" && stage["properties"]["Objectives"].contains("contains"));
-        assert(questSchema["allOf"].size()==1 && questSchema["allOf"][0]["then"]["properties"].contains("ResultTiers"));
+        assert(questSchema["allOf"].size()==2 && questSchema["allOf"][0]["then"]["properties"].contains("ResultTiers"));
+        assert(questSchema["properties"].contains("Video") && questSchema["properties"].contains("Videos"));
+        assert(objective["properties"].contains("Video") && kill["properties"].contains("Video"));
         assert(questSchema["properties"]["Region"]["pattern"].get<std::string>().find("None|MAX")!=std::string::npos);
         assert(questSchema["properties"]["Repeat"]["then"]["required"]==nlohmann::json::array({"MaximumRewardMultiplier"}));
         // Events: the TimeOfDay exclusion sits on both forms (not a stray root "items"), "$" only for Z, reference ids.
         const auto& events=schemas.at("events");
         assert(!events.contains("items"));
         for(const auto& form:{events.at("anyOf").at(0),events.at("anyOf").at(1).at("items")}) {
-            assert(form.at("allOf").size()==2 && form.at("properties").at("Id").at("maxLength")==257);
+            assert(form.at("allOf").size()==3 && form.at("properties").at("Id").at("maxLength")==257);
+            assert(form.at("properties").contains("Video") && form.at("properties").contains("Videos"));
         }
         const auto& member=events.at("anyOf").at(0).at("properties").at("Waves").at("items").at("items");
         assert(member.at("properties").at("Location").at("items").size()==3 && member.at("properties").at("Location").at("additionalItems")==false);

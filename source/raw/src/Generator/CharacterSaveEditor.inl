@@ -80,12 +80,12 @@ json EditorSections(const std::string& op,const json& args){
     if(!characterEditor.Session.Ready())throw std::runtime_error("Open a character copy first");
     const auto guid=characterEditor.Session.CharacterGuid();if(guid.empty())throw std::runtime_error("Character identity is unavailable");
     const auto& draft=characterEditor.Session.Draft();
-    const auto api=J4SSavesBridge::Find(HostServices::WorkingDirectory()/"Mods");
+    const auto api=J4SSavesBridge::Find();
     std::vector<J4SSavesBridge::Stored> stored;int storeStatus=J4SSavesBridge::Unavailable;
     if(api.Complete())try{storeStatus=J4SSavesBridge::List(api,guid,stored);}catch(...){storeStatus=J4SSavesBridge::StorageError;}
     const auto storedRevision=[&](const std::string& owner){for(const auto& row:stored)if(row.Owner==owner)return row.Revision;return int64_t{};};
     const bool useStore=args.value("Store",false);
-    if(useStore&&storeStatus!=J4SSavesBridge::Ok)throw std::runtime_error(std::string("The J4SSaves store is ")+J4SSavesBridge::Name(storeStatus)+"; only the save copy can change");
+    if(useStore&&storeStatus!=J4SSavesBridge::Ok)throw std::runtime_error(std::string("The RSSaves store is ")+J4SSavesBridge::Name(storeStatus)+"; only the save copy can change");
     json done=json::array();std::string status;
     if(op=="SaveEditorSectionBackup"){
         const auto owners=SectionOwners(args);auto source=draft;
@@ -112,22 +112,22 @@ json EditorSections(const std::string& op,const json& args){
             int64_t floor=entry[1];if(const auto current=J4SSections::Entry(draft,owner))floor=(std::max)(floor,(*current)[1].get<int64_t>());floor=(std::max)(floor,storedRevision(owner));
             entry[1]=floor+1;
             if(useStore){int64_t revision=0;const auto result=J4SSavesBridge::Write(api,guid,owner,storedRevision(owner),entry,revision);
-                if(result!=J4SSavesBridge::Ok)throw std::runtime_error("J4SSaves did not accept "+owner+": "+J4SSavesBridge::Name(result));entry[1]=revision;}
+                if(result!=J4SSavesBridge::Ok)throw std::runtime_error("RSSaves did not accept "+owner+": "+J4SSavesBridge::Name(result));entry[1]=revision;}
             changes[owner]=entry;done.push_back(owner);
         }
         characterEditor.Session.SetSections(changes,args.at("Revision").get<uint64_t>());
-        status="Restored "+std::to_string(owners.size())+" section(s) into the save copy"+(useStore?" and the J4SSaves store.":". Export the copy to keep it.");
+        status="Restored "+std::to_string(owners.size())+" section(s) into the save copy"+(useStore?" and the RSSaves store.":". Export the copy to keep it.");
     }
     if(op=="SaveEditorSectionClean"){
         const auto owners=SectionOwners(args);json changes=json::object();
         for(const auto& owner:owners){
             int64_t newest=storedRevision(owner);if(const auto current=J4SSections::Entry(draft,owner))newest=(std::max)(newest,(*current)[1].get<int64_t>());
             if(useStore&&newest>0){const auto result=api.Delete(guid.c_str(),owner.c_str(),newest);
-                if(result!=J4SSavesBridge::Ok&&result!=J4SSavesBridge::Missing)throw std::runtime_error("J4SSaves did not remove "+owner+": "+J4SSavesBridge::Name(result));}
+                if(result!=J4SSavesBridge::Ok&&result!=J4SSavesBridge::Missing)throw std::runtime_error("RSSaves did not remove "+owner+": "+J4SSavesBridge::Name(result));}
             changes[owner]=nullptr;done.push_back(owner);
         }
         characterEditor.Session.SetSections(changes,args.at("Revision").get<uint64_t>());
-        status="Removed "+std::to_string(owners.size())+" section(s) from the save copy"+(useStore?" and the J4SSaves store.":". The J4SSaves store still has its copy until you clean it there too.");
+        status="Removed "+std::to_string(owners.size())+" section(s) from the save copy"+(useStore?" and the RSSaves store.":". The RSSaves store still has its copy until you clean it there too.");
     }
     const auto& current=characterEditor.Session.Draft();json rows=json::array();
     for(const auto& row:J4SSections::List(current))rows.push_back({{"Owner",row.Owner},{"Schema",row.Schema},{"Revision",row.Revision},{"Bytes",row.Bytes},{"Valid",row.Valid},{"InSave",true},{"StoredRevision",storedRevision(row.Owner)}});

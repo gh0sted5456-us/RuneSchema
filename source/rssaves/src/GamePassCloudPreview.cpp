@@ -187,12 +187,31 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                             auto merge = RestoreAfterBypass(input, *before);
                             std::string what;
                             for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
+                            std::string unplacedBackup;
+                            bool backupOk = true;
+                            if (!merge.unplacedLoadout.empty()) {
+                                try {
+                                    unplacedBackup = SaveUnplacedLoadoutBackup(modDatabase, character.guid, merge.unplacedLoadout, *before);
+                                } catch (const std::exception& e) {
+                                    backupOk = false;
+                                    Log(std::string("Save Bypass restore: could not write manual-splice backup for ") +
+                                        std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) (" + e.what() +
+                                        "); keeping the full bypass record on disk.");
+                                }
+                            }
                             if (!merge.restored.empty()) {
                                 restored = std::move(merge.document);
-                                bypassRestored = character.guid;
-                                Log("Save Bypass restore: brought back " + what + " from before the bypassed load; the loadout stays as saved");
+                                if (backupOk) bypassRestored = character.guid;
+                                std::string msg = "Save Bypass restore: brought back " + what + " from before the bypassed load";
+                                if (!unplacedBackup.empty())
+                                    msg += "; kept " + std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) for manual splicing at " + unplacedBackup;
+                                Log(msg);
+                            } else if (!unplacedBackup.empty()) {
+                                if (backupOk) bypassRestored = character.guid;
+                                Log("Save Bypass restore: kept " + std::to_string(merge.unplacedLoadout.size()) +
+                                    " unplaced equipped item(s) for manual splicing at " + unplacedBackup);
                             } else {
-                                bypassRestored = character.guid;
+                                if (backupOk) bypassRestored = character.guid;
                                 Log("Save Bypass restore: nothing was missing from this save");
                             }
                         }

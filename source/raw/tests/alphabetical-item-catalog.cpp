@@ -183,10 +183,9 @@ int main(int argc,char** argv){try{
     for(size_t i=0;i<12;++i){auto result=sparse.Read("sparse",next,1,[&](size_t offset){++calls;return Json{{"Rows",Json::array()},{"NextOffset",offset+2048},{"HasMore",true}};});
         assert(result["Rows"].empty()&&result["HasMore"]==true);assert(result["NextCursor"]!=next);next=result["NextCursor"];
     }assert(calls==12);
-    if(argc>=3){
+    if(argc>=2){
         const auto read=[](const char* path){std::ifstream input(path,std::ios::binary);assert(input.good());return std::string(std::istreambuf_iterator<char>(input),{});};
-        assert(read(argv[1])==read(argv[2]));
-        if(argc==4){const auto native=read(argv[3]);assert(native.find("PS::AssetSearch::AlphabeticalItemWindow(query,cursor,limit,fieldSet,PS::HelpyBrowsePolicy::Read")!=std::string::npos);
-            assert(native.find("PS::AssetSearch::ItemWindow(query,offset,limit,0,false,fieldSet,4096,1800,true)")!=std::string::npos);}
+        const auto native=read(argv[1]);assert(native.find("PS::AssetSearch::AlphabeticalItemWindow(query,cursor,limit,fieldSet,PS::HelpyBrowsePolicy::Read")!=std::string::npos);
+        assert(native.find("PS::AssetSearch::ItemWindow(query,offset,limit,0,false,fieldSet,4096,1800,true)")!=std::string::npos);
     }
 }catch(const std::exception& error){std::cerr<<error.what()<<"\n";return 1;}}

@@ -47,7 +47,7 @@ def arguments(text, start):
 
 def source_files(root):
     scopes = ("source/raw/src", "source/raw/include", "source/raw/plugins", "source/raw/tools",
-              "source/helpy/source", "source/plugins", "source/tools", "source/settings", "plugins", "build")
+              "source/shared", "source/helpy/source", "source/plugins", "source/tools", "source/settings", "plugins", "build")
     suffixes = {".cpp", ".h", ".hpp", ".inl", ".c", ".lua", ".py", ".ps1", ".json", ".jsonc"}
     for scope in scopes:
         folder = root / scope

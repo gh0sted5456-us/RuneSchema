@@ -207,7 +207,7 @@ extern "C" int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrealInit(void*) noexcept;
 extern "C" void RS_PLUGIN_CALL RuneSchemaPlugin_Shutdown(void*) noexcept;
 extern "C" const RuneSchemaPluginDescriptor* RS_PLUGIN_CALL RuneSchemaPlugin_Query() noexcept;
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
-    HMODULE module{};HANDLE singleton{},activate{};void* instance{};RuneSchemaPluginShutdownFn shutdown{};std::jthread worker;bool smoke=false;
+    HANDLE singleton{},activate{};void* instance{};RuneSchemaPluginShutdownFn shutdown{};std::jthread worker;bool smoke=false;
     try{
         wchar_t file[32768]{};if(!GetModuleFileNameW(nullptr,file,32768))throw std::runtime_error("Cannot locate Helpy.exe");
         const auto executable=std::filesystem::path(file);auto root=PS::RuntimePaths::ModFromBinary(executable);
@@ -304,10 +304,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             // A request made before the window existed (or while it was being created) is retried every pass.
             DeliverQueuedOpen();
         }
-        worker.request_stop();worker.join();shutdown(instance);instance=nullptr;FrontendPlugins.Shutdown();Bridge.Disconnect();module=nullptr;ActivateEvent.store(nullptr);CloseHandle(activate);CloseHandle(singleton);return 0;
+        worker.request_stop();worker.join();shutdown(instance);instance=nullptr;FrontendPlugins.Shutdown();Bridge.Disconnect();ActivateEvent.store(nullptr);CloseHandle(activate);CloseHandle(singleton);return 0;
     }catch(const std::exception& error){
         worker.request_stop();if(worker.joinable())worker.join();
-        if(instance&&shutdown)shutdown(instance);FrontendPlugins.Shutdown();Bridge.Disconnect();if(module)FreeLibrary(module);if(activate){ActivateEvent.store(nullptr);CloseHandle(activate);};if(singleton)CloseHandle(singleton);
+        if(instance&&shutdown)shutdown(instance);FrontendPlugins.Shutdown();Bridge.Disconnect();if(activate){ActivateEvent.store(nullptr);CloseHandle(activate);};if(singleton)CloseHandle(singleton);
         Log(RS_LOG_ERROR,"RuneSchema.Helpy",("[RS-UI-002] "+std::string(error.what())).c_str());
         if(!smoke)MessageBoxA(nullptr,error.what(),"Helpy desktop",MB_OK|MB_ICONERROR);return 1;
     }

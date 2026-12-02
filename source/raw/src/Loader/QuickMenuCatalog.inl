@@ -210,18 +210,11 @@ template<class Asset> std::string ToolAssetClass(Asset& asset) {
     }
     return value;
 }
-// Public reference requests contain paths only and run off the game thread.
-// This job is joined explicitly by the spawn-loader destructor before DLL unload.
-PS::F2ReferenceIndex::Job g_f2ReferenceJob;
-// Session-wide, intentionally not cleared on world change or ordinary refresh.
-// A failed first fetch/save cannot trigger an endless implicit download loop.
-bool g_helpyInitialReferenceAttempted=false;
-std::optional<nlohmann::json> g_helpyReferenceMemory;
 struct ToolCatalogIndex {
     using Kind=PS::F2Catalog::Kind;
     using Candidate=PS::F2Catalog::Candidate;
-    bool active=false,finished=false,registryReady=false,fullScan=false,waitingReference=false;
-    bool cacheWritable=true,referenceCacheWritable=true,partial=false,stopped=false;
+    bool active=false,finished=false,registryReady=false,fullScan=false;
+    bool cacheWritable=true,partial=false,stopped=false;
     std::size_t failed=0,unknown=0,unclassified=0,registryRecords=0;
     uint64_t generation=0;
     PS::WeakObjectHandle world;
@@ -236,7 +229,6 @@ struct ToolCatalogIndex {
         if(issues.size()<2048)issues.push_back({{"Path",path.substr(0,2048)},{"Reason",message.substr(0,512)}});
     }
     void Reset() {
-        if(waitingReference)g_f2ReferenceJob.Cancel();
         *this=ToolCatalogIndex{};PS::CookedAssets::Invalidate();
     }
     void Remember(const nlohmann::json& rows) {
@@ -370,7 +362,7 @@ struct ToolCatalogIndex {
         nlohmann::json result={{"CatalogReady",true},{"_CatalogIndexing",active},{"CatalogStatus",message},
             {"RegistryRecords",registryRecords},{"UnresolvedAssets",failed},{"MetadataUnavailable",unknown},{"UnclassifiedRecords",unclassified},
             {"CatalogAI",ai},{"CatalogNPCs",npcs},{"CatalogResources",resources},{"IndexStage",stage},{"IndexDone",plan.Done()},{"IndexTotal",plan.Total()},
-            {"IndexHasTotal",!waitingReference},{"IndexFinished",finished},{"IndexDetail",referenceStatus},
+            {"IndexHasTotal",true},{"IndexFinished",finished},{"IndexDetail",referenceStatus},
             {"CatalogCoverage",registryReady?fullScan?"Mounted registry candidates; classification/load failures listed below":"Targeted mounted registry plus known/cached paths":"Exact-path reference/cache fallback; not a complete census of installed content"}};
         if(includeLists) {
             result["Definitions"]=Definitions(nlohmann::json::array());result["Items"]=Items();
@@ -398,7 +390,7 @@ struct ToolCatalogIndex {
         }
         referenceStatus="Using mounted game registry; no online path request required.";
     }
-    void Start(UWorld* current,nlohmann::json definitions,nlohmann::json recipients,bool full=false,bool updateReference=false) {
+    void Start(UWorld* current,nlohmann::json definitions,nlohmann::json recipients,bool full=false) {
         if(!current)throw std::runtime_error("Load a world before indexing game assets");
         Reset();fullScan=full;world.Assign(current);generation=PS::SpawnToolRequests::Generation.load();authored=std::move(definitions);
         active=true;stage="Preparing index";PS::SpawnToolRequests::CancelRequested.store(false);
@@ -417,65 +409,35 @@ struct ToolCatalogIndex {
         // A normal Helpy refresh must stay responsive. Enumerating every
         // mounted FAssetData record is an explicit Full Scan operation only;
         // ordinary refresh validates bundled, cached, and already-loaded paths.
-        if(fullScan || updateReference)
+        if(fullScan)
             try {ScanRegistry();}catch(const std::exception& e){partial=true;Issue("Mounted registry",e.what());}
         bool fresh=false,referencePresent=false;
         const auto referenceFile=PS::HostServices::ReferencesDirectory()/"Helpy-reference-index.json";
-        if(!registryReady||updateReference) {
+        if(!registryReady) {
             try {
                 auto cached=ReadSavedCache(referenceFile,PS::HostServices::SettingsDirectory()/"F2-reference-index.json");
-                if(!cached&&g_helpyReferenceMemory)cached=g_helpyReferenceMemory;
                 if(cached) {
                     referencePresent=true;fresh=PS::F2CatalogStore::ReferenceFresh(*cached,sources);
                     if(cached->value("Dataset",std::string{})==sources.dataset)LoadEntries(*cached);
-                    if(!fresh)Issue(referenceFile.string(),"Discovery settings changed. Existing cache retained; use Helpy Settings > Update RSDW to replace it.");
+                    if(!fresh)Issue(referenceFile.string(),"Discovery settings changed; existing saved reference cache retained.");
                 }
-            }catch(const std::exception& e){referencePresent=true;referenceCacheWritable=false;partial=true;Issue(referenceFile.string(),e.what());}
-            if(g_f2ReferenceJob.Poll()){} // discard any cancelled earlier result
-            // Network discovery is opt-in. Opening Helpy or pressing Refresh
-            // must never trigger a large remote reference download; only the
-            // dedicated Update RSDW command may replace/fetch that index.
-            const bool fetch=updateReference&&PS::HelpyReferencePolicy::ShouldFetch(sources.onlineReference,referencePresent,
-                referenceCacheWritable,g_helpyInitialReferenceAttempted,true);
-            if(fetch) {
-                waitingReference=g_f2ReferenceJob.Begin(sources);
-                if(waitingReference)g_helpyInitialReferenceAttempted=true;
-                referenceStatus=waitingReference?"Downloading RSDW reference paths once; future refreshes use the saved index.":"Previous reference request is stopping; refresh later.";
-            }else referenceStatus=fresh?"Using saved RSDW reference index (no download); validating local candidates.":
-                referencePresent?"Using retained reference cache; Update RSDW is manual.":
-                sources.onlineReference?"No reference index saved; automatic attempt already used. Update RSDW retries explicitly.":
-                "Online reference requests disabled; using local paths and loaded assets.";
+            }catch(const std::exception& e){referencePresent=true;partial=true;Issue(referenceFile.string(),e.what());}
+            referenceStatus=fresh?"Using saved RSDW reference index (no download); validating local candidates.":
+                referencePresent?"Using retained reference cache; validating local candidates.":
+                "Using local paths and loaded assets.";
         }
-        stage=waitingReference?"Discovering paths":"Caching known paths";
+        stage="Caching known paths";
         auto result=Snapshot(referenceStatus,true);result["Players"]=std::move(recipients);
         result["Status"]="Refresh started: indexing items, NPCs, AI and resources. No spawn or grant is performed.";
         PS::SpawnToolRequests::CatalogProgress(result);PS::SpawnToolRequests::Publish(std::move(result));
     }
     void Stop(const std::string& reason) noexcept {
-        stopped=true;active=false;finished=false;if(waitingReference)g_f2ReferenceJob.Cancel();waitingReference=false;stage="Index stopped";
+        stopped=true;active=false;finished=false;stage="Index stopped";
         try{SaveCache();PS::SpawnToolRequests::CatalogProgress(Snapshot(reason,true));}catch(...){}
     }
     bool Tick(PS::WorkSlice& work) {
         if(generation&&generation!=PS::SpawnToolRequests::Generation.load()){Reset();return false;}
         try {
-            if(auto reference=g_f2ReferenceJob.Poll()) {
-                if(active&&waitingReference) {
-                    waitingReference=false;
-                    if(reference->error.empty()) {
-                        for(const auto& entry:reference->entries)Add(entry);
-                        plan.Prioritize(searchQuery);
-                        referenceStatus="RSDW path index received; candidates still require native type validation.";
-                        g_helpyReferenceMemory=nlohmann::json{{"Version",1},{"Dataset",sources.dataset},{"Reference",sources.reference},
-                            {"ReferenceTree",reference->revision},{"SourceSettings",PS::F2CatalogStore::EncodeSources(sources)},
-                            {"FetchedAt",PS::F2CatalogStore::Now()},{"Entries",PS::F2CatalogStore::EncodeEntries(reference->entries)}};
-                        try {
-                            if(!referenceCacheWritable)
-                                throw std::runtime_error("Reference cache is protected after a read/migration error; repair with the game closed");
-                            PS::F2CatalogStore::Write(PS::HostServices::ReferencesDirectory()/"Helpy-reference-index.json",*g_helpyReferenceMemory);
-                        }catch(const std::exception& e){partial=true;Issue("Reference cache",e.what());}
-                    }else {partial=true;referenceStatus=reference->error;Issue("RSDW reference index",reference->error);}
-                }
-            }
             if(!active)return false;
             auto* current=world.Get();
             if(!current||current->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))) {Stop("World expired; refresh in the current world");return false;}
@@ -511,7 +473,7 @@ struct ToolCatalogIndex {
                 // A single native blocking load can exceed this budget; never load off the game thread.
                 if(std::chrono::steady_clock::now()-start>std::chrono::milliseconds(2))break;
             }
-            if(plan.Empty()&&!waitingReference) {
+            if(plan.Empty()) {
                 RememberItems(PS::AssetSearch::ItemRoster());Remember(ToolLiveDefinitions(authored));
                 active=false;finished=true;stage=partial||failed?"Known paths checked (partial)":"Known paths checked";
                 SaveCache();if(!cacheWritable)stage="Indexed; cache not saved";
@@ -520,7 +482,6 @@ struct ToolCatalogIndex {
                 PS::SpawnToolRequests::CatalogProgress(result);
                 PS::Log<LogLevel::Normal>(STR("RuneSchema F2 index: {}\n"),RC::to_generic_string(result["CatalogStatus"].get<std::string>()));return false;
             }
-            if(plan.Empty())stage="Discovering RSDW paths";
             const auto now=std::chrono::steady_clock::now();
             if(now-published>=std::chrono::milliseconds(125)) {
                 const bool lists=plan.Done()-publishedDone>=32;

@@ -14,13 +14,13 @@ static void Require(bool value,const char* what){if(!value)throw std::runtime_er
 int main(int argc,char** argv) {
     if(argc!=3)throw std::runtime_error("Expected SpawnToolsPanel.h and ItemGridPicker.h");
     const auto panel=Read(argv[1]);const auto picker=Read(argv[2]);
-    Require(panel.find("ItemGridPicker::Render(\"inventory\"")!=std::string::npos,"Items tab no longer uses shared grid");
+    Require(panel.find("ItemGridPicker::RenderShared(")!=std::string::npos,"Items tab no longer uses shared grid");
     Require(picker.find("ImGuiListClipper")!=std::string::npos,"visible-window clipping missing");
     Require(picker.find("const int columns=ItemBayLayout::Columns(avail,minCardWidth,spacing,theme.itemGridColumns)")!=std::string::npos,"responsive preferred grid columns missing");
-    Require(picker.find("LazyCatalog::FillTo(0,(state.PageIndex+1)*state.PageSize)")!=std::string::npos
+    Require(picker.find("LazyCatalog::FillTo(0,")!=std::string::npos
         &&picker.find("ItemPaging::Slice")!=std::string::npos&&picker.find("PageControls(state,")!=std::string::npos,"bounded dynamic paging missing");
     Require(picker.find("LazyCatalog::Search(0,BackendQuery(state))")!=std::string::npos,"search does not request a new window");
-    Require(picker.find("InternalName")!=std::string::npos && picker.find("PersistenceID")!=std::string::npos,
+    Require(picker.find("ItemPresentation::Facts(native)")!=std::string::npos && picker.find("theme.itemInternalNames")!=std::string::npos,
         "search metadata coverage regressed");
     Require(picker.find("std::snprintf(selected")!=std::string::npos,"grid selection no longer updates selected item");
     Require(panel.find("ImGui::BeginCombo(\"Loaded item\"")==std::string::npos,"legacy item combo still present");

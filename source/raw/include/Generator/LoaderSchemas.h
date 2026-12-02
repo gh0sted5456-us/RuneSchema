@@ -23,6 +23,25 @@ inline nlohmann::json LoaderSchemas() {
     // Dialogue::Reference ([Mod:]Id, 257 at most) and Dialogue::Id (local id), shared by dialogue, quests, events, spawns and NPCs.
     const json reference={{"type","string"},{"minLength",1},{"maxLength",257},{"pattern",R"(^(?:[^:\r\n\t]{1,128}:)?[^:\r\n\t ]{1,128}$)"}};
     const json localId={{"type","string"},{"minLength",1},{"maxLength",128},{"pattern",R"(^[^:\r\n\t ]{1,128}$)"}};
+    const json cookedVideoPath={{"type","string"},{"minLength",4},{"maxLength",1024},
+        {"pattern",R"(^/(?!.*\.\.)(?!.*//)[^.\x00-\x20\x7f\\:]+/[^/.\x00-\x20\x7f\\:]+\.[^/.\x00-\x20\x7f\\:]+$)"},
+        {"description","Cooked UBinkMediaPlayer object path (e.g. /MyMod/Videos/BM_Spell.BM_Spell or a vanilla /Game/... asset)."}};
+    const json modBk2Path={{"type","string"},{"minLength",5},{"maxLength",260},
+        {"pattern",R"(^(?![/\\])(?!.*(?:^|[/\\])\.\.(?:$|[/\\]))[^:\x00-\x1f\x7f<>\"|?*]+\.[Bb][Kk]2$)"},
+        {"description","Mod-relative .bk2 video path (e.g. videos/clip.bk2) resolved inside the mod folder without UE cooking. Optional _<lang>.srt subtitles beside the .bk2 are loaded automatically by Bink."}};
+    const json videoPath={{"anyOf",{cookedVideoPath,modBk2Path}},
+        {"description","Cooked UBinkMediaPlayer asset path (/Mount/Path/Asset.Asset) or mod-relative .bk2 file path (e.g. videos/clip.bk2)."}};
+    const auto videoSpec=[&](const std::vector<std::string>& triggers,const std::string& defaultTrigger,bool defaultLooping,const char* defaultSound,const char* description) {
+        json obj={{"type","object"},{"additionalProperties",false},{"required",{"Path"}},
+            {"properties",{
+                {"Path",videoPath},
+                {"Text",{{"type","string"},{"maxLength",512},{"description","Optional caption/tutorial text shown with the native video notification."}}},
+                {"Looping",{{"type","boolean"},{"default",defaultLooping},{"description","Loop playback continuously (for runtime mod-local .bk2 files)."}}},
+                {"Sound",{{"enum",{"None","Simple"}},{"default",defaultSound},{"description","Audio track mode for runtime mod-local .bk2 files: None for silent clips/GIF conversions, Simple for standard audio."}}},
+                {"$Comment",text}}}};
+        if(!triggers.empty()) obj["properties"]["On"]={{"enum",triggers},{"default",defaultTrigger},{"description","Trigger event that presents this video."}};
+        return json{{"anyOf",{videoPath,obj}},{"description",description}};
+    };
     json result=json::object();
     for(const auto* name:{"assets","journal","lore"}) result[name]=map(record);
     for (const auto* name : {"journal", "lore"}) {
@@ -791,17 +810,22 @@ inline nlohmann::json LoaderSchemas() {
             {"SpawnTimeOfDay",{{"enum",{"Any","Day","Night"}},{"description","Native time state required when event actors appear. Replaces legacy TimeOfDay."}}},
             {"DespawnTimeOfDay",{{"enum",{"Day","Night"}},{"description","Retire event actors and restore event weather when this native time state begins."}}},
             {"Weather",{{"enum",{"Sunny","Cloudy","Fog","Rain_Light","Rain_Heavy","Rain_Storm","Rain_LightningStorm","Sandstorm","Velgar_BossFight"}}}},
-            {"Area",eventArea},{"Contract",eventContract},{"Messages",eventMessages},{"HealthStages",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",healthStage},{"description","Health-threshold taunts sent through the native text-notification route. Optional SpawnID limits a threshold to one event spawn template."}}},
+            {"Area",eventArea},{"Contract",eventContract},{"Messages",eventMessages},
+            {"Video",videoSpec({"Started","WaveStarted","BossStarted","Completed","Failed"},"Started",false,"Simple","Optional Bink video/movie (cooked UBinkMediaPlayer path or mod-relative .bk2) played on an event trigger. Exclusive with Videos.")},
+            {"Videos",{{"type","array"},{"minItems",1},{"maxItems",8},{"items",videoSpec({"Started","WaveStarted","BossStarted","Completed","Failed"},"Started",false,"Simple","Bink video/movie played on an event trigger.")},{"description","Optional list of 1..8 Bink videos/movies played on event triggers. Exclusive with Video."}}},
+            {"HealthStages",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",healthStage},{"description","Health-threshold taunts sent through the native text-notification route. Optional SpawnID limits a threshold to one event spawn template."}}},
             {"Actions",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",eventAction},{"description","Delayed pose or emote actions applied to live event actors matching SpawnID."}}},
             {"Waves",{{"type","array"},{"minItems",1},{"maxItems",8},{"items",{{"type","array"},{"minItems",1},{"maxItems",16},{"items",eventMember}}}}}}}});
     const json contractCondition={{"if",{{"required",{"Contract"}}}},{"then",{{"required",{"Area"}},
         {"properties",{{"Scope",{{"const","Participant"}}}}},{"not",{{"required",{"DespawnTimeOfDay"}}}}}}};
     // Legacy TimeOfDay and SpawnTimeOfDay are exclusive in both the single-event and array forms.
     const json oneSpawnTime={{"not",{{"required",{"TimeOfDay","SpawnTimeOfDay"}}}}};
+    const json oneEventVideo={{"not",{{"required",{"Video","Videos"}}}}};
     for(auto* event:{&result["events"]["anyOf"][0],&result["events"]["anyOf"][1]["items"]}) {
         (*event)["properties"]["Id"]=reference;
         (*event)["allOf"].push_back(oneSpawnTime);
         (*event)["allOf"].push_back(contractCondition);
+        (*event)["allOf"].push_back(oneEventVideo);
     }
     json eventSpawn={{"type","object"},{"additionalProperties",false},{"required",{"Id","Type","EventOnly","AIClass"}},
         {"properties",{{"Id",reference},{"Type",{{"const","AISpawnPoint"}}},{"EventOnly",{{"const",true}}},
@@ -883,6 +907,7 @@ inline nlohmann::json LoaderSchemas() {
         (*objective)["properties"]["ProgressText"]={{"type","string"},{"minLength",1},{"maxLength",1024},{"description","Live objective template. Supports {current}, {required}, {remaining}, and repeat-safe {run}; for example: Run {run}: kill {remaining} more goblins."}};
         (*objective)["properties"]["CompleteText"]={{"type","string"},{"minLength",1},{"maxLength",1024},{"description","Optional text shown when this objective reaches its required count."}};
         (*objective)["properties"]["AnnounceProgress"]={{"type","boolean"},{"default",false},{"description","Push the expanded progress text through the native player text-notification route whenever credited progress changes."}};
+        (*objective)["properties"]["Video"]=videoSpec({"Active","Complete","Both"},"Active",false,"Simple","Optional Bink video (cooked UBinkMediaPlayer path or mod-relative .bk2) played when this objective becomes active or completes.");
         // A hidden objective must also be optional.
         (*objective)["if"]={{"required",{"Hidden"}},{"properties",{{"Hidden",{{"const",true}}}}}};
         (*objective)["then"]={{"required",{"Optional"}},{"properties",{{"Optional",{{"const",true}}}}}};
@@ -925,6 +950,11 @@ inline nlohmann::json LoaderSchemas() {
         (*questSchema)["properties"]["Icon"]={{"type","string"},{"maxLength",2048},
             {"pattern",R"(^(?:$|/(?!.*//)(?!.*[\\:\u0000-\u001f\u007f])[^.]+/[^/.]+\.[^/.]+)$)"},
             {"description","Optional quest-board texture object path. Empty uses fallback artwork; URLs and filesystem paths are unsupported."}};
+        (*questSchema)["properties"]["Video"]=videoSpec({"Accept","Complete","Both"},"Accept",false,"Simple","Optional Bink video/movie (cooked UBinkMediaPlayer path or mod-relative .bk2) played on quest accept or completion. Exclusive with Videos.");
+        (*questSchema)["properties"]["Videos"]={{"type","array"},{"minItems",1},{"maxItems",8},
+            {"items",videoSpec({"Accept","Complete","Both"},"Accept",false,"Simple","Bink video/movie played on quest accept or completion.")},
+            {"description","Optional list of 1..8 Bink videos/movies played on quest accept or completion. Exclusive with Video."}};
+        (*questSchema)["allOf"].push_back({{"not",{{"required",{"Video","Videos"}}}}});
         (*questSchema)["properties"]["CompletedDescription"]={{"type","string"},{"minLength",1},{"maxLength",2048},{"description","Native completed quest description; omitted values inherit Description."}};
         (*questSchema)["properties"]["Region"]={{"type","string"},{"minLength",1},{"maxLength",80},{"pattern","^(EQuestRegion::)?(?!(?:None|MAX)$)[A-Za-z0-9_]{1,64}$"},{"description","Native EQuestRegion name, resolved by reflected enum rather than a numeric ID. Current names: Brynmoor, Ghornfell, Fellhollow, Dowdun_Reach, Umbral_Sands, Scorned_Wilderness. None/MAX are not regions. Omit for legacy behavior; no location is guessed."}};
         (*questSchema)["properties"]["HideInQuestList"]={{"type","boolean"},{"default",false}};
@@ -1510,8 +1540,9 @@ inline nlohmann::json LoaderSchemas() {
         // Nearby and Others need a Radius; Self (the default) takes none.
         trigger["anyOf"]=json::array({json{{"required",{"Targets","Radius"}},{"properties",{{"Targets",{{"enum",{"Nearby","Others"}}}}}}},
             json{{"properties",{{"Targets",{{"const","Self"}}}}},{"not",{{"required",{"Radius"}}}}}});
+        const json perkVideo=videoSpec({},"",true,"None","Optional Bink usage video (cooked UBinkMediaPlayer path or mod-relative .bk2) assigned to USkillPerkData::PerkUsageVideo.");
         const json perk={{"type","object"},{"additionalProperties",false},{"properties",{
-            {"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"$Comment",text}}}};
+            {"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"Video",perkVideo},{"$Comment",text}}}};
         const json spellXP={{"type","object"},{"additionalProperties",false},{"required",{"Id","WhileEquipped","XPEvent"}},{"properties",{
             {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_-]{1,96}$"}}},
             {"WhileEquipped",{{"type","array"},{"minItems",1},{"maxItems",64},{"uniqueItems",true},{"items",ownedObjectPath},
@@ -1520,7 +1551,7 @@ inline nlohmann::json LoaderSchemas() {
                 {"DataTable",ownedObjectPath},{"RowName",{{"type","string"},{"pattern","^[!-~]{1,128}$"}}},{"$Comment",text}}},
                 {"description","A row in this mod's cooked XP-event table, with the same row type as the game's spell XP table. The row decides which skill earns the XP."}}},
             {"$Comment",text}}}};
-        const json newPerk={{"type","object"},{"additionalProperties",false},{"required",{"Id","Level","Name"}},{"properties",{{"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},{"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},{"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},{"Icon",objectPath},{"Effects",{{"type","array"},{"minItems",1},{"maxItems",8},{"uniqueItems",true},{"items",objectPath}}},{"Spell",objectPath},{"Recipes",{{"type","array"},{"minItems",1},{"maxItems",16},{"uniqueItems",true},{"items",objectPath}}},{"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"PersistenceID",identity},{"InternalName",identity},{"$Comment",text}}}};
+        const json newPerk={{"type","object"},{"additionalProperties",false},{"required",{"Id","Level","Name"}},{"properties",{{"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},{"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},{"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},{"Icon",objectPath},{"Video",perkVideo},{"Effects",{{"type","array"},{"minItems",1},{"maxItems",8},{"uniqueItems",true},{"items",objectPath}}},{"Spell",objectPath},{"Recipes",{{"type","array"},{"minItems",1},{"maxItems",16},{"uniqueItems",true},{"items",objectPath}}},{"Triggers",{{"type","array"},{"maxItems",16},{"items",trigger}}},{"PersistenceID",identity},{"InternalName",identity},{"$Comment",text}}}};
         const json newShare={{"type","object"},{"additionalProperties",false},{"required",{"Skill","Share"}},{"properties",{{"Skill",cookedSkillPath},{"Share",{{"type","number"},{"exclusiveMinimum",0},{"maximum",100}}},{"$Comment",text}}}};
         const json newIcons={{"type","object"},{"additionalProperties",false},{"properties",{{"Icon",objectPath},{"Background",objectPath},{"Tag",objectPath},{"Symbol",objectPath},{"$Comment",text}}},{"description","Cooked texture object paths; one that does not load keeps the template's icon."}};
         const json newMinor={{"type","object"},{"additionalProperties",false},{"required",{"Effect","Bands"}},{"properties",{{"Effect",effectClass},{"Image",objectPath},{"Bands",{{"type","array"},{"minItems",1},{"maxItems",20},{"items",{{"type","object"},{"additionalProperties",false},{"required",{"To","Amount","Text"}},{"properties",{{"To",{{"type","integer"},{"minimum",1},{"maximum",200}}},{"Amount",{{"type","number"}}},{"Text",{{"type","string"},{"minLength",1},{"maxLength",256}}},{"$Comment",text}}}}}}},{"$Comment",text}}},{"description","Per-level stat rows: each band is an instance of Effect with Data.AmountToModify set to Amount, active up to level To."}};
@@ -1631,7 +1662,7 @@ inline nlohmann::json LoaderSchemas() {
                 {"PowerLevel",{{"type","integer"},{"minimum",0},{"maximum",999},{"default",1},{"description","Optional native MapRegion.PowerLevel value."}}},
                 {"SpawnNativeRegion",{{"type","boolean"},{"default",true},{"description","When true (default), spawns a transient /Script/Dominion.MapRegion spline actor in the matching world so entering it triggers the native region-name banner and MapRegionTag."}}},
                 {"ShowBanner",{{"type","boolean"},{"default",true},{"description","When true (default), entering this region displays the native region-name banner."}}},
-                {"BannerOnEveryEntry",{{"type","boolean"},{"default",false},{"description","When true, clears this custom region's reveal bit and banner cooldown after the player leaves so the native region-name banner reappears on every visit."}}},
+                {"BannerOnEveryEntry",{{"type","boolean"},{"default",false},{"description","When true, resets the banner cooldown after the player leaves so re-entering shows the vanilla region-name revisit toast without re-triggering 'New Region Discovered' once unlocked."}}},
                 {"BannerCooldownSeconds",{{"type","number"},{"minimum",0},{"maximum",86400},{"default",0},{"description","Minimum seconds after leaving a BannerOnEveryEntry region before re-arming its native region-name banner."}}},
                 {"EnableFarSystems",{{"type","boolean"},{"default",true},{"description","When true (default), enrolls custom regions into universal far-region native systems (dynamic AI NavMesh, Weather tables, Utility Magic placement, global building cell, and sublevel load ground-safety)."}}},
                 {"RegionBridge",regionBridgeConfig},

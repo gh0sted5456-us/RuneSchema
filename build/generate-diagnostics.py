@@ -17,7 +17,7 @@ STRUCTURED_AREAS = {
 
 def structured_catalogue():
     """Read the installed producer catalogue, without assigning legacy meanings."""
-    source = (ROOT / "source/raw/include/Core/StructuredDiagnosticRegistry.h").read_text(encoding="utf-8")
+    source = (ROOT / "source/shared/Core/StructuredDiagnosticRegistry.h").read_text(encoding="utf-8")
     pattern = r'\{"(RS-[A-Z0-9]+-\d{3})","(Error|Warning|Info)","([^"\n]+)","([^"\n]+)",(true|false)\}'
     rows = [dict(code=code, severity=level.lower(), title=title, producer=producer, legacyCollision=collision=="true", namespace="structured")
             for code, level, title, producer, collision in re.findall(pattern, source)]
@@ -152,13 +152,11 @@ def outputs():
              "`RS-GAME-*` entries are RuneSchema troubleshooting references for native game messages, not codes emitted by the game. Helpy marks symptom matches as suggested, preserves the original message and severity, and uses `RS-GAME-000` when no specific native diagnosis matches.", "",
              "## For mod authors", "",
              "Emit a registered code at the actual decision site. Never reuse it for another condition, classify absent readings as zero, or turn performance attribution into network failure. Keep dynamic paths, counts and native details in the original message.", "",
-             "The legacy catalogue lives at `resources/diagnostics/codes.json`, its checks at `resources/diagnostics/guidance.json`, and bridge reasons at `resources/diagnostics/bridge-reasons.json`. The structured catalogue is read from `source/raw/include/Core/StructuredDiagnosticRegistry.h`, with available condition-specific checks from Helpy's `StructuredDiagnosticAdvice.h`; it is not merged into the legacy typed-ID enum. Run `python build/generate-diagnostics.py --check` and `python build/audit-diagnostics.py`; runtime and Helpy headers, public JSON and this page must agree. Existing RS anchors are retained; shared-label structured meanings have separate namespace anchors. Never derive diagnoses from arbitrary text.", "",
+             "The legacy catalogue lives at `resources/diagnostics/codes.json`, its checks at `resources/diagnostics/guidance.json`, and bridge reasons at `resources/diagnostics/bridge-reasons.json`. The structured catalogue is read from `source/shared/Core/StructuredDiagnosticRegistry.h`, with available condition-specific checks from Helpy's `StructuredDiagnosticAdvice.h`; it is not merged into the legacy typed-ID enum. Run `python build/generate-diagnostics.py --check` and `python build/audit-diagnostics.py`; shared headers, public JSON and this page must agree. Existing RS anchors are retained; shared-label structured meanings have separate namespace anchors. Never derive diagnoses from arbitrary text.", "",
              "See [troubleshooting](TROUBLESHOOTING.md).", ""]
     return {
-        ROOT / "source/raw/include/Core/DiagnosticCodes.h": text,
-        ROOT / "source/helpy/source/include/Core/DiagnosticCodes.h": text,
-        ROOT / "source/raw/include/Core/BridgeReasonCodes.h": "\n".join(reason_header),
-        ROOT / "source/helpy/source/include/Core/BridgeReasonCodes.h": "\n".join(reason_header),
+        ROOT / "source/shared/Core/DiagnosticCodes.h": text,
+        ROOT / "source/shared/Core/BridgeReasonCodes.h": "\n".join(reason_header),
         ROOT / "docs/ERROR-CODES.md": "\n".join(page),
         ROOT / "docs/assets/data/diagnostic-codes.json": json.dumps(document, indent=2) + "\n",
     }

@@ -1,3 +1,5 @@
+#include "Loader/BinkVideoResolver.h"
+#include "Loader/CharacterSelectUiFix.h"
 #include "Loader/DragonWildsSkillLoader.h"
 #include "Generator/CharacterNativeData.h"
 #include "Loader/PlayerActivityEvents.h"
@@ -165,6 +167,7 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_route);
     PS::ProcessEventDispatch::Remove(m_watchRoute);
     PS::ProcessEventDispatch::Remove(m_indexRoute);
+    PS::ProcessEventDispatch::Remove(m_charSelectLayoutRoute);
     PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
     // Undo what perks applied, through the same path as RemoveEffect.
@@ -250,6 +253,16 @@ void DragonWildsSkillLoader::InstallXPSources() {
     // Once only: a second finalize pass must not add routes or bindings again (duplicate awards).
     if (m_installed) return;
     m_installed = true;
+    m_charSelectLayoutRoute = PS::ProcessEventDispatch::Add(
+        PS::ProcessEventDispatch::Phase::Post,
+        std::vector<FName>{FName(STR("Construct"), FNAME_Add), FName(STR("BP_OnActivated"), FNAME_Add)},
+        "RuneSchemaCharacterSelectLayout",
+        [](Hook::TCallbackIterationData<void>&, UObject* source, UFunction*, void*) {
+            if (DragonWilds::CharacterSelectUiFix::IsCharacterSelectScreen(source)) {
+                DragonWilds::CharacterSelectUiFix::RelocateAchievementWarning(source);
+            }
+        });
+    DragonWilds::CharacterSelectUiFix::RelocateExistingScreens();
     m_bindings.clear();
     m_perkBindings.clear();
     m_spellRules = PS::SkillDefinitions::SpellXPRegistry::Get().Snapshot();
@@ -274,6 +287,11 @@ void DragonWildsSkillLoader::InstallXPSources() {
                 const auto index = PS::SkillPerkIndex::Refresh();
                 if (!index.Applied) Report("perk index", true, "problem:" + index.Problem, "mod perks are missing from the Skills panel: " + index.Problem);
                 else if (index.Added) Report("perk index", false, "added", "added " + std::to_string(index.Added) + " perks (" + std::to_string(index.NewSkills) + " new skills) to the game's per-skill perk list");
+                for (const auto& perk : PS::SkillDefinitions::PerkRegistry::Get().Snapshot()) {
+                    if (!perk.Video) continue;
+                    if (auto* perkObj = Resolve(perk.Path))
+                        DragonWilds::BinkVideoResolver::ApplyToSkillPerk(perkObj, *perk.Video, perk.Owner);
+                }
             });
     std::vector<FName> names;
     std::set<std::string> unique;

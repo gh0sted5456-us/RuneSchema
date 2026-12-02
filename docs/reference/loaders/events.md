@@ -137,6 +137,21 @@ Map-derived coordinates are candidate placements. Verify terrain, navigation,
 existing player buildings, native enemies, death on the final kill, cancellation,
 reconnect/reload and remote-client rewards in game before release.
 
+## Event videos & boss movies (`UBinkMediaPlayer`)
+
+Events support optional `Video` or `Videos` (1–8 entries, exclusive) to trigger native Bink video notifications at encounter milestones. Entries accept either a cooked `UBinkMediaPlayer` asset path or a mod-relative `.bk2` file.
+
+```jsonc
+"Videos": [
+  { "Path": "videos/raid_start.bk2", "On": "Started", "Text": "Defend the camp!" },
+  { "Path": "videos/boss_entry.bk2", "On": "BossStarted", "Text": "The Warlord arrives!" },
+  { "Path": "videos/raid_won.bk2", "On": "Completed" }
+]
+```
+
+- Supported `On` triggers: `Started` (default), `WaveStarted`, `BossStarted`, `Completed`, `Failed`.
+- See the [Bink videos & conversion guide](../../modders/bink-videos.md) for `.mp4`/`.gif` → `.bk2` conversion and cooked asset notes.
+
 ## Simple rules
 
 - Events run server-owned waves from `/spawns` definitions marked `EventOnly:true`.

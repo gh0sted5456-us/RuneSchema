@@ -92,6 +92,23 @@ Changing `Icon` is presentation-only and does not reset progress or reward
 receipts. Older receipts can prove the addition of this previously absent field;
 other unprovable legacy edits still use the normal migration checks.
 
+## Quest and objective videos (`UBinkMediaPlayer`)
+
+Quests support optional Bink videos/movies at the quest root (`Video` or `Videos`, 1–8 entries, exclusive) and on individual objectives (`Video`). Each entry accepts either a cooked `UBinkMediaPlayer` asset path (`/Mount/Path/Asset.Asset`) or a zero-cooking mod-relative `.bk2` file (`videos/intro.bk2`) inside the mod folder.
+
+```jsonc
+"Videos": [
+  { "Path": "videos/quest_intro.bk2", "On": "Accept", "Text": "Find the lost forge." },
+  { "Path": "/MyMod/Videos/BM_Victory.BM_Victory", "On": "Complete", "Text": "The forge burns again!" }
+]
+```
+
+- Quest `On` triggers: `Accept` (default), `Complete`, or `Both`.
+- Objective `On` triggers: `Active` (default), `Complete`, or `Both`.
+- Playback routes through the native video tutorial notification (`UNotificationsSubsystem::DispatchVideoTutorialNotification`) on local gameplay controllers and is exposed to quest-board/inspector consumers.
+- Changing `Video`/`Videos` is presentation-only and does not reset saved player quest progress.
+- See the [Bink videos & conversion guide](../../modders/bink-videos.md) for `.mp4`/`.gif` → `.bk2` conversion, `.srt` subtitles, and the Windows loose-file rule.
+
 ## Quest lists and completion
 
 RuneSchema 0.8.0.0 stages also support `Completion: "Any"` for alternative objectives

@@ -318,7 +318,8 @@ inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,con
         std::optional<std::string> slot;std::string target=section;
         if(section=="Loadout"){
             if(slotNumber(preferred)&&game.contains("Loadout")&&game["Loadout"].is_object()&&!game["Loadout"].contains(preferred))slot=preferred;
-            else {target="Inventory";slot=place("Inventory",{},true);}
+            else if(auto bag=place("Inventory",{},true)){target="Inventory";slot=bag;}
+            else {target="PersonalInventory";slot=place("PersonalInventory",{},true);}
         } else slot=place(section.c_str(),preferred,false);
         if(!slot){result.Remaining.push_back(entry);continue;}
         auto& entries=game[target];

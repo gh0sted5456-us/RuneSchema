@@ -105,6 +105,16 @@ int main() try {
     Need(session.Remaining.size() == 1 && session.Remaining[0]["Record"]["GUID"] == "g8", "no room for the helm: it waits");
     Need(RSSavesKept::Commit(call, session, {}).empty() && rssaves.items.size() == 1, "the waiting record stays kept");
 
+    // 5b. Full bag, open PersonalInventory slot: kept Loadout item falls back to PersonalInventory.
+    auto withPersonal = full;
+    withPersonal["GameProgress"]["PersonalInventory"] = {{"MaxSlotIndex", 1}};
+    session = RSSavesKept::Begin(call, "c0ffee", withPersonal, back);
+    Need(session.ChangedDocument() && session.Remaining.empty(), "helm falls back to PersonalInventory");
+    Need(withPersonal["GameProgress"]["PersonalInventory"]["0"]["GUID"] == "g8", "helm placed in free personal storage slot");
+    // Reset rssaves state for test 6.
+    rssaves.items = Json::array({{{"Section", "Loadout"}, {"Slot", "0"}, {"Record", {{"GUID", "g8"}, {"ItemData", "helm-from-mod"}}}}});
+    rssaves.revision = 8;
+
     // 6. A GUID the save already has retires the record without touching the save.
     auto again = full;
     session = RSSavesKept::Begin(call, "c0ffee", again, back);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/VideoReference.h"
 #include "Loader/DialogueDefinition.h"
 #include "Loader/ItemIdentity.h"
 #include "Loader/QuestRepeatPolicy.h"
@@ -47,6 +48,8 @@ struct Definition {
     std::string Region;
     std::set<std::string> AnyStages;
     std::string Icon; // Optional presentation metadata; not a persistence identity.
+    std::vector<PS::VideoReference::Spec> Videos; // Optional quest-level Bink videos/movies (Accept/Complete/Both).
+    std::optional<PS::VideoReference::Spec> ObjectiveVideo; // Optional objective-level Bink video (Active/Complete/Both).
     bool AnyStage(size_t index) const {return AnyStages.contains(Stages.at(index).first);}
 };
 inline ItemAmount ParseItem(const Json& data) {
@@ -60,7 +63,7 @@ inline ItemAmount ParseItem(const Json& data) {
     return {item,count.get<int>(),time};
 }
 inline Definition ParseDefinition(const std::string& mod,const Json& data,bool stageObjective) {
-    Dialogue::Fields(data,{"Id","PersistenceID","Title","Description","Icon","CompletedDescription","Region","HideInQuestList","ShowInCompletedQuestList","Objective","Stages","Category","Prerequisites","Reward","RepeatReward","Repeatable","Repeat","StartCost","EntryOptions","ResultTiers","Completion","TimeOfDay"});
+    Dialogue::Fields(data,{"Id","PersistenceID","Title","Description","Icon","Video","Videos","CompletedDescription","Region","HideInQuestList","ShowInCompletedQuestList","Objective","Stages","Category","Prerequisites","Reward","RepeatReward","Repeatable","Repeat","StartCost","EntryOptions","ResultTiers","Completion","TimeOfDay"});
     if(data.contains("Stages")) {
         if(data.contains("Objective"))throw std::runtime_error("Quest cannot combine Objective and Stages");
         const auto& stages=data.at("Stages");
@@ -104,14 +107,14 @@ inline Definition ParseDefinition(const std::string& mod,const Json& data,bool s
             if(!found)throw std::runtime_error("Reward tier references an unknown stage objective");
         }
         result.Kill.reset();result.Marker.reset();result.Required={"",1};
-        result.Hidden=false;result.Optional=false;result.Acquire=false;
+        result.Hidden=false;result.Optional=false;result.Acquire=false;result.ObjectiveVideo.reset();
         return result;
     }
     const auto persistence=Dialogue::Text(data.at("PersistenceID"),22);
     if(!IsCanonicalPersistenceId(persistence))
         throw std::runtime_error("Quest PersistenceID must be a canonical 22-character identity");
     const auto& objective=data.at("Objective");
-    Dialogue::Fields(objective,{"Id","Text","SubobjectiveDescription","Hint","QuestDescriptionOverride","Item","Count","Location","RadiusMeters","Type","AIClasses","IncludeDerived","EventID","SpawnID","Hidden","Optional","ProgressText","CompleteText","AnnounceProgress"});
+    Dialogue::Fields(objective,{"Id","Text","SubobjectiveDescription","Hint","QuestDescriptionOverride","Item","Count","Location","RadiusMeters","Type","AIClasses","IncludeDerived","EventID","SpawnID","Hidden","Optional","ProgressText","CompleteText","AnnounceProgress","Video"});
     Dialogue::Fields(data.at("Reward"),{"Item","Count","TimeOfDay"});
     const auto kind=objective.value("Type",std::string("Collect"));
     if(kind!="Collect" && kind!="Kill" && kind!="Acquire")throw std::runtime_error("Quest objective Type must be Collect, Acquire or Kill");
@@ -158,6 +161,19 @@ inline Definition ParseDefinition(const std::string& mod,const Json& data,bool s
             ||icon.find_first_of("\\:\r\n\t")!=icon.npos||std::any_of(icon.begin(),icon.end(),[](unsigned char c){return c<32||c==127;}))))
             throw std::runtime_error("Quest Icon requires an Unreal texture object path such as /Game/UI/T_Icon.T_Icon; URLs and filesystem paths are unsupported");
     }
+    if(data.contains("Video") && data.contains("Videos"))
+        throw std::runtime_error("Use either Quest Video or Videos, not both");
+    if(data.contains("Video"))
+        result.Videos.push_back(PS::VideoReference::Parse(data.at("Video"),false,PS::VideoReference::SoundMode::Simple,{"Accept","Complete","Both"},"Accept","Quest '"+result.Key+"'"));
+    if(data.contains("Videos")) {
+        const auto& videos=data.at("Videos");
+        if(!videos.is_array() || videos.empty() || videos.size()>8)
+            throw std::runtime_error("Quest Videos must be an array of 1..8 entries");
+        for(size_t i=0;i<videos.size();++i)
+            result.Videos.push_back(PS::VideoReference::Parse(videos[i],false,PS::VideoReference::SoundMode::Simple,{"Accept","Complete","Both"},"Accept","Quest '"+result.Key+"' Videos["+std::to_string(i)+"]"));
+    }
+    if(objective.contains("Video"))
+        result.ObjectiveVideo=PS::VideoReference::Parse(objective.at("Video"),false,PS::VideoReference::SoundMode::Simple,{"Active","Complete","Both"},"Active","Quest '"+result.Key+"' objective '"+result.ObjectiveId+"'");
     result.Acquire=kind=="Acquire";
     const auto completion=data.value("Completion",std::string("ReturnToNPC"));
     if(completion!="ReturnToNPC" && completion!="Automatic")throw std::runtime_error("Quest Completion must be ReturnToNPC or Automatic");

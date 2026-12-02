@@ -158,44 +158,99 @@ void CollectGuids(const Json& container, std::set<std::string>& guids) {
     for (const auto& [key, value] : container.items())
         if (const auto* guid = Child(value, "GUID"); guid && guid->is_string()) guids.insert(guid->get<std::string>());
 }
-// Items from before whose GUID is nowhere in the save go back, at their old slot when free.
-std::size_t MergeInventory(Json& progress, const Json& oldProgress) {
-    auto* inventory = Child(progress, "Inventory");
-    const auto* oldInventory = Child(oldProgress, "Inventory");
-    if (!inventory || !oldInventory || !inventory->is_object() || !oldInventory->is_object()) return 0;
-    std::set<std::string> present;
-    CollectGuids(*inventory, present);
-    if (const auto* personal = Child(progress, "PersonalInventory")) CollectGuids(*personal, present);
-    if (const auto* loadout = Child(progress, "Loadout")) CollectGuids(*loadout, present);
+void OrderContainerSlots(Json& container, std::int64_t highest) {
+    // Keep MaxSlotIndex last, as the game writes it.
+    Json ordered = Json::object();
+    std::vector<std::pair<std::int64_t, std::string>> keys;
+    for (const auto& [key, value] : container.items())
+        if (key != "MaxSlotIndex") try { keys.emplace_back(std::stoll(key), key); } catch (...) { keys.emplace_back(INT64_MAX, key); }
+    std::sort(keys.begin(), keys.end());
+    for (const auto& [number, key] : keys) ordered[key] = container[key];
+    ordered["MaxSlotIndex"] = highest;
+    container = std::move(ordered);
+}
+std::int64_t ContainerMaxSlot(const Json& container) {
     std::int64_t highest = -1;
-    for (const auto& [key, value] : inventory->items())
+    if (const auto* max = Child(container, "MaxSlotIndex"); max && max->is_number_integer())
+        highest = max->get<std::int64_t>();
+    for (const auto& [key, value] : container.items())
         if (key != "MaxSlotIndex") try { highest = std::max<std::int64_t>(highest, std::stoll(key)); } catch (...) {}
-    if (const auto* max = Child(*inventory, "MaxSlotIndex"); max && max->is_number_integer())
-        highest = std::max(highest, max->get<std::int64_t>());
+    return highest;
+}
+// Places an item strictly inside an existing free slot [0..MaxSlotIndex] so container capacity is never exceeded.
+bool PlaceIntoFreeSlot(Json& container, const Json& item) {
+    if (!container.is_object()) return false;
+    const auto* max = Child(container, "MaxSlotIndex");
+    if (!max || !max->is_number_integer()) return false;
+    const auto limit = max->get<std::int64_t>();
+    if (limit < 0 || limit > 4096) return false;
+    for (std::int64_t slot = 0; slot <= limit; ++slot) {
+        const auto key = std::to_string(slot);
+        if (!Child(container, key.c_str())) {
+            container[key] = item;
+            OrderContainerSlots(container, ContainerMaxSlot(container));
+            return true;
+        }
+    }
+    return false;
+}
+bool IsInventoryReferenceOnly(const Json& item) {
+    return item.is_object() && item.size() == 1 && Child(item, "PlayerInventoryItemIndex") != nullptr;
+}
+// Items from before whose GUID is nowhere in the save go back, at their old slot when free.
+std::size_t MergeContainer(Json& progress, const Json& oldProgress, const char* section, std::set<std::string>& present) {
+    auto* container = Child(progress, section);
+    const auto* oldContainer = Child(oldProgress, section);
+    if (!container || !oldContainer || !container->is_object() || !oldContainer->is_object()) return 0;
+    std::int64_t highest = ContainerMaxSlot(*container);
     std::size_t restored = 0;
-    for (const auto& [key, value] : oldInventory->items()) {
+    for (const auto& [key, value] : oldContainer->items()) {
         if (key == "MaxSlotIndex") continue;
         const auto* guid = Child(value, "GUID");
         if (!guid || !guid->is_string() || present.count(guid->get<std::string>())) continue;
         std::string slot = key;
-        if (Child(*inventory, slot.c_str())) slot = std::to_string(++highest);
+        if (Child(*container, slot.c_str())) slot = std::to_string(++highest);
         else try { highest = std::max<std::int64_t>(highest, std::stoll(slot)); } catch (...) { continue; }
-        (*inventory)[slot] = value;
+        (*container)[slot] = value;
         present.insert(guid->get<std::string>());
         ++restored;
     }
-    if (restored) {
-        // Keep MaxSlotIndex last, as the game writes it.
-        Json ordered = Json::object();
-        std::vector<std::pair<std::int64_t, std::string>> keys;
-        for (const auto& [key, value] : inventory->items())
-            if (key != "MaxSlotIndex") try { keys.emplace_back(std::stoll(key), key); } catch (...) { keys.emplace_back(INT64_MAX, key); }
-        std::sort(keys.begin(), keys.end());
-        for (const auto& [number, key] : keys) ordered[key] = (*inventory)[key];
-        ordered["MaxSlotIndex"] = highest;
-        *inventory = std::move(ordered);
-    }
+    if (restored) OrderContainerSlots(*container, highest);
     return restored;
+}
+// Moves missing worn Loadout items into a free Inventory slot first, then PersonalInventory.
+// Items that cannot fit in either are collected in unplaced so a durable manual-splice backup is written.
+void RescueLoadoutEquipment(Json& progress, const Json& oldProgress, std::set<std::string>& present,
+                            std::size_t& movedToInventory, std::size_t& movedToPersonal,
+                            std::vector<UnplacedLoadoutItem>& unplaced) {
+    const auto* oldLoadout = Child(oldProgress, "Loadout");
+    if (!oldLoadout || !oldLoadout->is_object()) return;
+    auto* inventory = Child(progress, "Inventory");
+    auto* personal = Child(progress, "PersonalInventory");
+    std::vector<std::pair<std::int64_t, std::string>> slots;
+    for (const auto& [key, value] : oldLoadout->items()) {
+        if (key == "MaxSlotIndex") continue;
+        try { slots.emplace_back(std::stoll(key), key); } catch (...) { slots.emplace_back(INT64_MAX, key); }
+    }
+    std::sort(slots.begin(), slots.end());
+    for (const auto& [number, key] : slots) {
+        const auto& value = (*oldLoadout)[key];
+        if (!value.is_object() || IsInventoryReferenceOnly(value)) continue;
+        const auto* itemData = Child(value, "ItemData");
+        if (!itemData || !itemData->is_string() || itemData->get<std::string>().empty()) continue;
+        const auto* guid = Child(value, "GUID");
+        const std::string itemGuid = guid && guid->is_string() ? guid->get<std::string>() : std::string{};
+        if (!itemGuid.empty() && present.count(itemGuid)) continue;
+        if (inventory && PlaceIntoFreeSlot(*inventory, value)) {
+            if (!itemGuid.empty()) present.insert(itemGuid);
+            ++movedToInventory;
+        } else if (personal && PlaceIntoFreeSlot(*personal, value)) {
+            if (!itemGuid.empty()) present.insert(itemGuid);
+            ++movedToPersonal;
+        } else {
+            unplaced.push_back({key, value.dump()});
+        }
+    }
 }
 
 std::mutex gate;
@@ -204,10 +259,32 @@ std::string lastCharacter, lastDocument;
 std::filesystem::path RecordPath(const std::string& sections, std::string_view character) {
     return std::filesystem::u8path(sections).parent_path() / ("bypassed-" + Fold(character) + ".json");
 }
+std::filesystem::path UnplacedPath(const std::string& sections, std::string_view character) {
+    return std::filesystem::u8path(sections).parent_path() / ("unplaced-loadout-" + Fold(character) + ".json");
+}
+std::filesystem::path SpliceSavePath(const std::string& sections, std::string_view character) {
+    return std::filesystem::u8path(sections).parent_path() / ("bypassed-" + Fold(character) + ".splice-backup.json");
+}
+void WriteAtomic(const std::filesystem::path& path, std::string_view contents, const char* label) {
+    const auto temporary = path.string() + ".incoming";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        Require(static_cast<bool>(out), label);
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::filesystem::remove(path, error);
+        error.clear();
+        std::filesystem::rename(temporary, path, error);
+    }
+    Require(!error, label);
+}
 }
 
 BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before) {
-    BypassMerge merge{std::string(current), {}};
+    BypassMerge merge{std::string(current), {}, {}};
     auto now = Json::parse(current.begin(), current.end(), nullptr, false);
     const auto old = Json::parse(before.begin(), before.end(), nullptr, false);
     if (now.is_discarded() || old.is_discarded() || Guid(now).empty() || Guid(now) != Guid(old)) return merge;
@@ -217,7 +294,16 @@ BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before
     const auto note = [&](const char* what, std::size_t count) {
         if (count) merge.restored.push_back(std::string(what) + " " + std::to_string(count));
     };
-    note("inventory items", MergeInventory(*progress, *oldProgress));
+    std::set<std::string> present;
+    if (const auto* inventory = Child(*progress, "Inventory")) CollectGuids(*inventory, present);
+    if (const auto* personal = Child(*progress, "PersonalInventory")) CollectGuids(*personal, present);
+    if (const auto* loadout = Child(*progress, "Loadout")) CollectGuids(*loadout, present);
+    note("inventory items", MergeContainer(*progress, *oldProgress, "Inventory", present));
+    note("personal storage items", MergeContainer(*progress, *oldProgress, "PersonalInventory", present));
+    std::size_t movedToInventory = 0, movedToPersonal = 0;
+    RescueLoadoutEquipment(*progress, *oldProgress, present, movedToInventory, movedToPersonal, merge.unplacedLoadout);
+    note("equipped items moved to inventory", movedToInventory);
+    note("equipped items moved to personal storage", movedToPersonal);
     for (const char* section : {"Progress", "RevealedLandmarks", "MapCustomization"})
         if (auto* mine = Child(*progress, section)) {
             if (const auto* theirs = Child(*oldProgress, section)) note(section, MergeObject(*mine, *theirs));
@@ -297,5 +383,66 @@ void ClearBypass(const std::string& sections, std::string_view character) {
     std::lock_guard lock(gate);
     std::error_code error;
     std::filesystem::remove(RecordPath(sections, character), error);
+}
+
+std::string SaveUnplacedLoadoutBackup(const std::string& sections, std::string_view character,
+                                      const std::vector<UnplacedLoadoutItem>& items,
+                                      std::string_view beforeDocument) {
+    Require(ValidCharacter(character), "unplaced loadout backup requires a valid character GUID");
+    if (items.empty()) return {};
+    std::lock_guard lock(gate);
+    const auto path = UnplacedPath(sections, character);
+    std::filesystem::create_directories(path.parent_path());
+
+    Json document = Json::object();
+    document["format"] = 1;
+    document["character"] = Fold(character);
+    document["note"] = "Equipped items removed during safe load / Save Bypass that did not fit in Inventory or PersonalInventory. Splice each Record into a free slot when room is available.";
+    document["items"] = Json::array();
+
+    std::set<std::string> seenGuids, seenRecords;
+    const auto appendUnique = [&](const std::string& slot, const Json& record) {
+        if (!record.is_object()) return;
+        const auto* guid = Child(record, "GUID");
+        if (guid && guid->is_string() && !guid->get<std::string>().empty()) {
+            if (!seenGuids.insert(guid->get<std::string>()).second) return;
+        } else {
+            if (!seenRecords.insert(record.dump()).second) return;
+        }
+        Json entry = Json::object();
+        entry["OriginalLoadoutSlot"] = slot;
+        entry["Record"] = record;
+        document["items"].push_back(std::move(entry));
+    };
+
+    // Preserve any earlier unplaced items for this character so repeated retries never lose older backups.
+    if (std::ifstream existingIn(path, std::ios::binary); existingIn) {
+        std::ostringstream text;
+        text << existingIn.rdbuf();
+        const auto existing = Json::parse(text.str(), nullptr, false);
+        if (const auto* existingItems = Child(existing, "items"); existingItems && existingItems->is_array()) {
+            for (const auto& entry : *existingItems) {
+                const auto* slot = Child(entry, "OriginalLoadoutSlot");
+                const auto* record = Child(entry, "Record");
+                if (record && record->is_object())
+                    appendUnique(slot && slot->is_string() ? slot->get<std::string>() : std::string{}, *record);
+            }
+        }
+    }
+    for (const auto& item : items) {
+        const auto parsed = Json::parse(item.record, nullptr, false);
+        Require(!parsed.is_discarded() && parsed.is_object(), "unplaced loadout record is not valid JSON");
+        appendUnique(item.slot, parsed);
+    }
+
+    WriteAtomic(path, document.dump(2), "unplaced loadout backup could not be written");
+    if (!beforeDocument.empty() && beforeDocument.size() <= maxDocument) {
+        const auto splicePath = SpliceSavePath(sections, character);
+        std::error_code error;
+        if (!std::filesystem::exists(splicePath, error))
+            WriteAtomic(splicePath, beforeDocument, "pre-bypass splice backup could not be written");
+    }
+    const auto u8 = path.u8string();
+    return std::string(u8.begin(), u8.end());
 }
 }

@@ -74,6 +74,8 @@ void DragonWildsNpcLoader::ObserveQuestInventory(UObject* controller,bool credit
                 const auto active=staged.ActiveStage();
                 if(active==quest.Stages.size())return;
                 bool changed=false;
+                std::vector<PendingQuestVideo> stageVideos;
+                const auto modOwner=key.substr(0,key.find(':'));
                 // All deltas in this notification belong to the original stage.
                 for(const auto& objective:quest.Stages[active].second) {
                     if(!objective.Acquire || !additions.contains(objective.Required.Item))continue;
@@ -90,14 +92,25 @@ void DragonWildsNpcLoader::ObserveQuestInventory(UObject* controller,bool credit
                         m_events.Notify(controller,Quests::ObjectiveProgressText(objective,next,receipt.Run()),Events::Scope::Participant);
                     }catch(const std::exception& error){ErrorOnceDiagnostic("quest-progress-message:"+key+":"+objective.ObjectiveId,PS::ToWideSafe(error.what()),
                         "RS-NPC-015","Quest progress notification failed","Warning","Skipped",{},key+":"+objective.ObjectiveId,"Application");}
+                    if(next==objective.Required.Count && objective.ObjectiveVideo
+                        && (objective.ObjectiveVideo->On=="Complete" || objective.ObjectiveVideo->On=="Both"))
+                        stageVideos.push_back({*objective.ObjectiveVideo,modOwner,objective.CompleteText.empty()?objective.ObjectiveText:objective.CompleteText});
                     changed=true;
                     if(quest.AnyStage(active) && next==objective.Required.Count)break;
                 }
                 if(changed) {
-                    Quests::SetStageText(native,quest,staged.ActiveStage());
-                    if(staged.ActiveStage()>active)LogQuestStage(controller,key,active+1);
+                    const auto nextStage=staged.ActiveStage();
+                    Quests::SetStageText(native,quest,nextStage);
+                    if(nextStage>active) {
+                        LogQuestStage(controller,key,active+1);
+                        if(nextStage<quest.Stages.size()) {
+                            for(const auto& nextObj:quest.Stages[nextStage].second)
+                                if(nextObj.ObjectiveVideo && (nextObj.ObjectiveVideo->On=="Active" || nextObj.ObjectiveVideo->On=="Both"))
+                                    stageVideos.push_back({*nextObj.ObjectiveVideo,modOwner,nextObj.ObjectiveText});
+                        }
+                    }
                     if(staged.Complete())receipt.MarkObjectiveSatisfied();
-                    QueueQuestRefresh(controller,key);
+                    QueueQuestRefresh(controller,key,0,{},std::move(stageVideos));
                 }
             } else if(additions.contains(quest.Required.Item)) {
                 if(quest.Marker && quest.Marker->RadiusMeters
@@ -113,11 +126,14 @@ void DragonWildsNpcLoader::ObserveQuestInventory(UObject* controller,bool credit
                     m_events.Notify(controller,Quests::ObjectiveProgressText(quest,next,receipt.Run()),Events::Scope::Participant);
                 }catch(const std::exception& error){ErrorOnceDiagnostic("quest-progress-message:"+key,PS::ToWideSafe(error.what()),
                     "RS-NPC-015","Quest progress notification failed","Warning","Skipped",{},key,"Application");}
+                std::vector<PendingQuestVideo> acquireVideos;
                 if(next==quest.Required.Count) {
                     receipt.MarkObjectiveSatisfied();native.SetObjective(FName(TEXT("__ready"),FNAME_Add));
                     LogQuestStage(controller,key,1);
+                    if(quest.ObjectiveVideo && (quest.ObjectiveVideo->On=="Complete" || quest.ObjectiveVideo->On=="Both"))
+                        acquireVideos.push_back({*quest.ObjectiveVideo,key.substr(0,key.find(':')),quest.CompleteText.empty()?quest.ObjectiveText:quest.CompleteText});
                 }
-                QueueQuestRefresh(controller,key);
+                QueueQuestRefresh(controller,key,0,{},std::move(acquireVideos));
             }
         }catch(const std::exception& error){ErrorOnceDiagnostic("quest-acquisition:"+key,PS::ToWideSafe(error.what()),
             "RS-NPC-016","Quest acquisition credit could not be completed","Error","Partial",{},key,"Application",true);}

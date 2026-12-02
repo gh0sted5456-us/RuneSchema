@@ -42,7 +42,7 @@ int main(int argc,char** argv) {
     require(loader.find("!CastField<FObjectProperty>(property) && !CastField<FSoftObjectProperty>(property)")!=std::string::npos,
         "RegisterBuildingProp still accepts unsupported object-reference types");
     require(panel.find("ImGui::BeginDisabled(!safe)")!=std::string::npos,"unsafe catalog rows are selectable");
-    require(panel.find("Safety mode: one building preview per spawn")!=std::string::npos,"single-preview safety UI missing");
+    require(panel.find("Temporary previews require native save exclusion.")!=std::string::npos,"single-preview safety UI missing");
     require(panel.find("{\"Count\",1}")!=std::string::npos,"UI no longer submits Count=1");
 
     std::cout << "PASS: building preview catalog and spawn path remain fail-closed, single-shot, transient and post-verified.\n";

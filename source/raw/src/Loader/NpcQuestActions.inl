@@ -248,8 +248,27 @@ std::string DragonWildsNpcLoader::RunQuestAction(const DialogueCompletionBinding
         // Present the supplemental toast after the same deferred native refresh
         // that makes the first objective and AOI visible. During dialogue the
         // HUD can legitimately suppress a text notification sent synchronously.
-        QueueQuestRefresh(controller,quest.Key,0.75,result==QuestProgress::Result::Accepted?"Quest accepted: "+quest.Title:std::string{});
+        std::vector<PendingQuestVideo> acceptVideos;
+        if(result==QuestProgress::Result::Accepted) {
+            for(const auto& v:quest.Videos)
+                if(v.On=="Accept" || v.On=="Both")acceptVideos.push_back({v,mod,quest.Title});
+            if(quest.Stages.empty()) {
+                if(quest.ObjectiveVideo && (quest.ObjectiveVideo->On=="Active" || quest.ObjectiveVideo->On=="Both"))
+                    acceptVideos.push_back({*quest.ObjectiveVideo,mod,quest.ObjectiveText});
+            } else {
+                for(const auto& obj:quest.Stages[0].second)
+                    if(obj.ObjectiveVideo && (obj.ObjectiveVideo->On=="Active" || obj.ObjectiveVideo->On=="Both"))
+                        acceptVideos.push_back({*obj.ObjectiveVideo,mod,obj.ObjectiveText});
+            }
+        }
+        QueueQuestRefresh(controller,quest.Key,0.75,result==QuestProgress::Result::Accepted?"Quest accepted: "+quest.Title:std::string{},std::move(acceptVideos));
         QueueQuestLocationRefresh(controller);
+    }
+    if(result==QuestProgress::Result::Completed) {
+        std::vector<PendingQuestVideo> completeVideos;
+        for(const auto& v:quest.Videos)
+            if(v.On=="Complete" || v.On=="Both")completeVideos.push_back({v,mod,quest.Title});
+        if(!completeVideos.empty())QueueQuestRefresh(controller,quest.Key,0.75,{},std::move(completeVideos));
     }
     ReconcileQuestLocations(controller);
     if(!quest.Stages.empty() && receipt.Phase()==1) {

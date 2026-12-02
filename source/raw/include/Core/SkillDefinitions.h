@@ -15,6 +15,7 @@
 //   "GameSkills": { "/Game/.../SKILL_Y.SKILL_Y": { "XPSources": [ ... ] } }  // XP sources for the game's own skills
 // }
 #include "Core/CookedPakRegistryManifest.h"
+#include "Core/VideoReference.h"
 #include "Loader/DialogueSaveIdentity.h"
 #include <algorithm>
 #include <cctype>
@@ -245,6 +246,7 @@ struct PerkTrigger {
 struct Perk {
     std::string Owner, Source, Path;
     std::vector<PerkTrigger> Triggers;
+    std::optional<PS::VideoReference::Spec> Video;
 };
 
 inline PerkAction ParseAction(const nlohmann::json& body, const std::string& label) {
@@ -337,8 +339,10 @@ inline std::vector<Perk> ParsePerks(const nlohmann::json& document, const std::s
             throw std::runtime_error("Perk '" + path + "' must be a full cooked object path owned by this mod (/" + owner + "/.../Asset.Asset)");
         if (!seen.insert(CookedPakRegistryManifest::Detail::Fold(path)).second) throw std::runtime_error("Duplicate perk path: " + path);
         if (!body.is_object()) throw std::runtime_error("Perk '" + path + "' must map to an object");
-        Detail::Keys(body, {"Triggers"}, "Perk '" + path + "'");
-        Perk perk{owner, source, path, {}};
+        Detail::Keys(body, {"Triggers", "Video"}, "Perk '" + path + "'");
+        Perk perk{owner, source, path, {}, std::nullopt};
+        if (body.contains("Video"))
+            perk.Video = PS::VideoReference::Parse(body["Video"], true, PS::VideoReference::SoundMode::None, {}, {}, "Perk '" + path + "'");
         if (body.contains("Triggers")) {
             const auto& triggers = body["Triggers"];
             if (!triggers.is_array() || triggers.size() > MaxTriggersPerPerk) throw std::runtime_error("Perk '" + path + "': Triggers must be an array of at most 16 entries");
@@ -388,6 +392,7 @@ struct NewPerk {
     std::string Id, Path, Name, Description, Icon, PersistenceID, InternalName, Spell;
     int Level = 1;
     std::vector<std::string> Effects, Recipes;
+    std::optional<PS::VideoReference::Spec> Video;
     Perk Triggers;                      // Owner, Source, Path and trigger rules for PerkRegistry (may have none)
 };
 
@@ -516,7 +521,7 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
                 const auto& entry = perks[i];
                 auto where = label + " Perks[" + std::to_string(i) + "]";
                 if (!entry.is_object()) throw std::runtime_error(where + " must be an object");
-                Detail::Keys(entry, {"Id", "Level", "Name", "Description", "Icon", "Effects", "Spell", "Recipes", "Triggers", "PersistenceID", "InternalName"}, where);
+                Detail::Keys(entry, {"Id", "Level", "Name", "Description", "Icon", "Video", "Effects", "Spell", "Recipes", "Triggers", "PersistenceID", "InternalName"}, where);
                 NewPerk perk;
                 if (!entry.contains("Id") || !entry["Id"].is_string() || !Detail::Token(perk.Id = entry["Id"].get<std::string>(), 48) || perk.Id.find('-') != std::string::npos)
                     throw std::runtime_error(where + ": Id must be 1-48 letters, digits or '_'");
@@ -535,6 +540,8 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
                 perk.Level = Detail::Integer(entry["Level"], 1, *skill.Declared.MaxLevel, where + ": Level");
                 perk.Icon = entry.contains("Icon") ? ptext("Icon", 1024, false) : DefaultPerkIcon;
                 if (!Detail::ObjectPath(perk.Icon)) throw std::runtime_error(where + ": Icon must be a cooked texture object path");
+                if (entry.contains("Video"))
+                    perk.Video = PS::VideoReference::Parse(entry["Video"], true, PS::VideoReference::SoundMode::None, {}, {}, where);
                 const auto paths = [&](const char* field, std::size_t limit) {
                     std::vector<std::string> list;
                     if (!entry.contains(field)) return list;

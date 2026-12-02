@@ -555,7 +555,6 @@ inline bool SelectionCheck(const ImVec2& at,bool selected){
 inline void LoadViewPreference(State& state) {
     state.ViewInitialized=true;state.GridView=HelpyImGuiTheme::Current.itemGridView;
 }
-inline void SaveViewPreference(bool grid){HelpyImGuiTheme::Current.itemGridView=grid;HelpyImGuiTheme::SaveCurrent();}
 inline void ResetViewPreference(){auto& theme=HelpyImGuiTheme::Current;theme.itemGridView=true;theme.itemInternalNames=false;theme.itemPageSize=ItemPaging::DefaultSize;theme.itemGridColumns=ItemBayLayout::DefaultColumns;theme.itemGridRows=ItemBayLayout::DefaultRows;theme.itemGridFitRows=true;theme.itemResultHeight=HelpyImGuiTheme::Theme{}.itemResultHeight;theme.itemCategory="All";HelpyImGuiTheme::SaveCurrent();}
 inline void LayoutControls() {
     auto& theme=HelpyImGuiTheme::Current;

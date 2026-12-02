@@ -1,5 +1,6 @@
 #include "RegionBridgeRuntime.h"
 
+#include "Core/RegionDiscoveryStore.h"
 #include "Helpers/String.hpp"
 #include "SDK/Structs/Custom/FManagedValue.h"
 #include "SDK/Structs/Custom/FScriptArrayHelper.h"
@@ -1296,6 +1297,8 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     StopMaintenanceTick();
     m_spawnedRegions.clear();
     m_farPlayerNavs.clear();
+    m_discoveredCharacterGuid.clear();
+    m_discoveredRegions.clear();
     ResetMainland();
     m_syncedWorld.Reset();
     m_syncedSubsystem.Reset();
@@ -1631,6 +1634,104 @@ void RegionBridgeRuntime::TickBannerDismissWatchdog(UWorld* world) {
     }
 }
 
+std::string ReadCharacterGuidFromController(const RuneSchemaHostApi* host, UObject* controller) {
+    if (!IsLiveObject(controller)) return {};
+    try {
+        FnCall guidCall(host, controller, TEXT("/Script/Dominion.DominionPlayerControllerBase:GetCharacterGuid"));
+        guidCall.Invoke();
+        FProperty* retProp = nullptr;
+        void* retPtr = guidCall.RawReturn(retProp);
+        if (!retPtr || !retProp || retProp->GetElementSize() != 16) return {};
+        uint32_t lanes[4]{};
+        std::memcpy(lanes, retPtr, sizeof(lanes));
+        if (!(lanes[0] | lanes[1] | lanes[2] | lanes[3])) return {};
+        return std::format("{:08X}{:08X}{:08X}{:08X}", lanes[0], lanes[1], lanes[2], lanes[3]);
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string FindLocalCharacterGuid(const RuneSchemaHostApi* host, UWorld* world, UObject* primaryFog) {
+    if (IsLiveObject(primaryFog)) {
+        try {
+            FnCall ownerCall(host, primaryFog, TEXT("/Script/Engine.ActorComponent:GetOwner"));
+            ownerCall.Invoke();
+            if (auto guid = ReadCharacterGuidFromController(host, ownerCall.RetObj()); !guid.empty()) return guid;
+        } catch (...) {}
+    }
+    if (auto* player = FindLocalPlayerActor(host, world)) {
+        try {
+            FnCall ctrlCall(host, player, TEXT("/Script/Engine.Pawn:GetController"));
+            ctrlCall.Invoke();
+            if (auto guid = ReadCharacterGuidFromController(host, ctrlCall.RetObj()); !guid.empty()) return guid;
+        } catch (...) {}
+    }
+    return {};
+}
+
+bool ReadRegionBitmapBit(UObject* primaryFog, uint8_t regionId) {
+    if (!IsLiveObject(primaryFog) || regionId >= 32) return false;
+    auto* bitmapProp = CastField<FUInt32Property>(FindProp(primaryFog->GetClassPrivate(), TEXT("RevealedMapRegionsBitmap")));
+    if (!bitmapProp) return false;
+    const auto* bitmapPtr = bitmapProp->ContainerPtrToValuePtr<uint32_t>(primaryFog);
+    return bitmapPtr && ((*bitmapPtr & (1u << regionId)) != 0);
+}
+
+void SetRegionBitmapBit(UObject* primaryFog, uint8_t regionId) {
+    if (!IsLiveObject(primaryFog) || regionId >= 32) return;
+    auto* bitmapProp = CastField<FUInt32Property>(FindProp(primaryFog->GetClassPrivate(), TEXT("RevealedMapRegionsBitmap")));
+    if (!bitmapProp) return;
+    if (auto* bitmapPtr = bitmapProp->ContainerPtrToValuePtr<uint32_t>(primaryFog)) {
+        *bitmapPtr |= (1u << regionId);
+    }
+}
+
+void RegionBridgeRuntime::EnsureDiscoveredRegionsLoaded(UWorld* world, UObject* primaryFog) {
+    const auto guid = FindLocalCharacterGuid(m_host, world, primaryFog);
+    if (guid.empty() || guid == m_discoveredCharacterGuid) return;
+    m_discoveredCharacterGuid = guid;
+    m_discoveredRegions = PS::RegionDiscoveryStore::LoadLive(guid);
+    for (auto& region : m_spawnedRegions) {
+        const auto normKey = PS::RegionDiscoveryStore::NormalizeKey(region.Key);
+        if (m_discoveredRegions.contains(normKey) || ReadRegionBitmapBit(primaryFog, region.RegionId)) {
+            region.Discovered = true;
+            m_discoveredRegions.insert(normKey);
+        }
+    }
+    LogVerbose(std::format("Loaded {} discovered custom region(s) for character {}.", m_discoveredRegions.size(), guid));
+}
+
+bool RegionBridgeRuntime::IsRegionDiscovered(UWorld* world, UObject* primaryFog, SpawnedRegion& entry) {
+    EnsureDiscoveredRegionsLoaded(world, primaryFog);
+    if (entry.Discovered) return true;
+    const auto normKey = PS::RegionDiscoveryStore::NormalizeKey(entry.Key);
+    if (m_discoveredRegions.contains(normKey)) {
+        entry.Discovered = true;
+        return true;
+    }
+    if (ReadRegionBitmapBit(primaryFog, entry.RegionId)) {
+        entry.Discovered = true;
+        if (m_discoveredRegions.insert(normKey).second && !m_discoveredCharacterGuid.empty()) {
+            PS::RegionDiscoveryStore::SaveLive(m_discoveredCharacterGuid, m_discoveredRegions);
+        }
+        return true;
+    }
+    return false;
+}
+
+void RegionBridgeRuntime::MarkRegionDiscovered(UWorld* world, UObject* primaryFog, SpawnedRegion& entry) {
+    EnsureDiscoveredRegionsLoaded(world, primaryFog);
+    entry.Discovered = true;
+    SetRegionBitmapBit(primaryFog, entry.RegionId);
+    const auto normKey = PS::RegionDiscoveryStore::NormalizeKey(entry.Key);
+    if (!normKey.empty()) {
+        const bool inserted = m_discoveredRegions.insert(normKey).second;
+        if (inserted && !m_discoveredCharacterGuid.empty()) {
+            PS::RegionDiscoveryStore::SaveLive(m_discoveredCharacterGuid, m_discoveredRegions);
+        }
+    }
+}
+
 void RegionBridgeRuntime::DispatchRegionBanner(UWorld* world, SpawnedRegion& entry) {
     if (!world || !entry.ShowBanner) return;
     auto* regionActor = ResolveWeak(entry.Actor);
@@ -1648,12 +1749,16 @@ void RegionBridgeRuntime::DispatchRegionBanner(UWorld* world, SpawnedRegion& ent
             && std::chrono::duration<double>(now - entry.ExitedAt).count() >= entry.BannerCooldownSeconds);
     if (!cooldownReady) return;
 
-    const bool isReReveal = entry.HasShownBanner;
+    const bool alreadyDiscovered = IsRegionDiscovered(world, primaryFog, entry);
+    const bool isReReveal = alreadyDiscovered;
     if (lastRevealProp) {
         if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(primaryFog)) *tsPtr = 0.0;
     }
     if (InvokeRegionRevealed(primaryFog, regionActor, isReReveal)) {
         entry.HasShownBanner = true;
+        if (!alreadyDiscovered) {
+            MarkRegionDiscovered(world, primaryFog, entry);
+        }
         ArmBannerDismissWatchdog();
         LogVerbose(std::format("Banner displayed for '{}' ('{}') ({}).",
             entry.Key, entry.Title, isReReveal ? "re-entry" : "discover"));
@@ -1713,7 +1818,8 @@ void RegionBridgeRuntime::HandleRegionEntered(UWorld* world, SpawnedRegion& entr
     bool uiNotifiedOk = false;
     bool bannerTriggered = false;
     bool bannerDeferred = false;
-    const bool isReReveal = entry.HasShownBanner;
+    const bool alreadyDiscovered = primaryFog ? IsRegionDiscovered(world, primaryFog, entry) : entry.Discovered;
+    const bool isReReveal = alreadyDiscovered;
 
     if (!nativeAlreadyMatched && primaryFog) {
         changedOk = InvokeObjectParamFunction(primaryFog, TEXT("Client_OnRegionChanged"), TEXT("NewRegion"), regionActor);
@@ -1741,6 +1847,9 @@ void RegionBridgeRuntime::HandleRegionEntered(UWorld* world, SpawnedRegion& entr
                     bannerTriggered = InvokeRegionRevealed(primaryFog, regionActor, isReReveal);
                     if (bannerTriggered) {
                         entry.HasShownBanner = true;
+                        if (!alreadyDiscovered) {
+                            MarkRegionDiscovered(world, primaryFog, entry);
+                        }
                         ArmBannerDismissWatchdog();
                     }
                 }
@@ -1771,17 +1880,14 @@ void RegionBridgeRuntime::HandleRegionExited(UWorld* world, SpawnedRegion& entry
     entry.PlayerWasInsideBounds = false;
     entry.ExitedAt = std::chrono::steady_clock::now();
 
-    if (world && entry.BannerOnEveryEntry && entry.RegionId < 32) {
+    // Never clear RevealedMapRegionsBitmap on exit — keep the character's unlocked region state intact
+    // so re-entering shows the normal vanilla region-name banner (bIsReReveal=true) rather than "New Region".
+    if (world && entry.BannerOnEveryEntry) {
         if (auto* fogClass = ResolveClassByPathOrName(m_host, RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"))) {
-            auto* bitmapProp = CastField<FUInt32Property>(FindProp(fogClass, TEXT("RevealedMapRegionsBitmap")));
             auto* lastRevealProp = CastField<FDoubleProperty>(FindProp(fogClass, TEXT("LastRevealTimestamp")));
-            const uint32_t bit = 1u << entry.RegionId;
-            for (auto* fog : HostGetObjectsOfClass(m_host, fogClass)) {
-                if (!IsLiveObject(fog) || !InWorld(fog, world)) continue;
-                if (bitmapProp) {
-                    if (auto* bitmapPtr = bitmapProp->ContainerPtrToValuePtr<uint32_t>(fog)) *bitmapPtr &= ~bit;
-                }
-                if (lastRevealProp) {
+            if (lastRevealProp) {
+                for (auto* fog : HostGetObjectsOfClass(m_host, fogClass)) {
+                    if (!IsLiveObject(fog) || !InWorld(fog, world)) continue;
                     if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(fog)) *tsPtr = 0.0;
                 }
             }

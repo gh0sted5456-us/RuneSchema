@@ -89,7 +89,6 @@ void CacheLicenses(){
 namespace PS::HostServices {
 std::filesystem::path ModDirectory(){return RuntimePaths::ModFromHelpy(HelpyPaths::PluginRoot());}
 std::filesystem::path WorkingDirectory(){return ModDirectory().parent_path().parent_path();}
-std::filesystem::path SettingsDirectory(){return ModDirectory()/"settings";}
 // Helpy-owned mutable data stays writable even in a protected game install.
 std::filesystem::path StateDirectory(){return RuneSchemaData::SharedDirectory("HELPY");}
 std::filesystem::path ProfileDirectory(){return RuneSchemaData::SharedDirectory("runeschema.profile");}
@@ -101,11 +100,6 @@ std::filesystem::path CacheDirectory(){
     const char* platform=kind==GamePass?"gamepass":kind==Dedicated?"server":kind==Epic?"epic":kind==Steam||kind==SteamEpic?"steam":"unknown";
     return RuneSchemaData::PlatformDirectory(platform)/"cache";
 }
-std::filesystem::path ProgressDirectory(){return SavedDirectory()/"progress";}
-std::filesystem::path ReferencesDirectory(){return SavedDirectory()/"references";}
 std::filesystem::path JobsDirectory(){return RuntimeDirectory()/"jobs";}
 std::filesystem::path ExportsDirectory(){return JobsDirectory()/"exports";}
-std::filesystem::path SearchesDirectory(){return JobsDirectory()/"searches";}
-std::filesystem::path PresetsDirectory(){return SearchesDirectory()/"presets";}
-std::filesystem::path TraceProfilesDirectory(){return SearchesDirectory()/"trace-profiles";}
 }

@@ -117,6 +117,20 @@ class Runtime {
         try {Notify(participantController.Get(),ExpandMessage(text,run.Wave(),definition.Waves.size()),definition.Audience);}
         catch(const std::exception& e){try{Report("announcement skipped: "+std::string(e.what()));}catch(...) {}}
     }
+    void PresentVideo(const char* trigger,const std::string& fallbackText={}) noexcept {
+        if(!PlayVideo || definition.Videos.empty())return;
+        const auto colon=definition.Key.find(':');
+        const std::string modOwner=colon==std::string::npos?std::string{}:definition.Key.substr(0,colon);
+        for(const auto& video:definition.Videos) {
+            if(video.On!=trigger)continue;
+            try {
+                auto copy=video;
+                if(copy.Text.empty() && !fallbackText.empty())copy.Text=ExpandMessage(fallbackText,run.Wave(),definition.Waves.size());
+                else if(!copy.Text.empty())copy.Text=ExpandMessage(copy.Text,run.Wave(),definition.Waves.size());
+                PlayVideo(participantController.Get(),modOwner,copy,definition.Audience);
+            } catch(const std::exception& e){try{Report("video skipped: "+std::string(e.what()));}catch(...) {}}
+        }
+    }
     void HideOwnedArea() noexcept {
         if(!areaShown)return;
         try {if(SetArea)SetArea(participantController.Get(),definition,false);}
@@ -271,8 +285,12 @@ class Runtime {
             if(definition.EventArea&&definition.EventArea->Visibility!=AreaVisibility::Never&&SetArea)
                 areaShown=SetArea(participantController.Get(),definition,true);
             Present(definition.Text.Started);
+            PresentVideo("Started",definition.Text.Started);
         }
-        Present(BossWave()&&!definition.Text.BossStarted.empty()?definition.Text.BossStarted:definition.Text.WaveStarted);
+        const bool boss=BossWave();
+        const auto& waveMsg=boss&&!definition.Text.BossStarted.empty()?definition.Text.BossStarted:definition.Text.WaveStarted;
+        Present(waveMsg);
+        PresentVideo(boss?"BossStarted":"WaveStarted",waveMsg);
         return true;
     }
 public:
@@ -312,6 +330,7 @@ public:
     std::function<RC::Unreal::FVector(const std::string&,UWorld*,const RC::Unreal::FVector&,AActor*,std::vector<PS::SpawnFootprint::Reservation>&,double)> PrepareGrounded;
     std::function<void(UObject*)> DisarmDrops;
     std::function<void(UObject*,const std::string&,Scope)> Notify;
+    std::function<void(UObject*,const std::string&,const PS::VideoReference::Spec&,Scope)> PlayVideo;
     std::function<void(AActor*,const Json&)> ApplyActorCue;
     std::function<bool(UObject*,const Definition&,bool)> SetArea;
     std::function<std::string(UObject*,const std::string&)> BeginWeather;
@@ -466,7 +485,7 @@ public:
                 }
             }
         }
-        if(pendingStop){pendingStop=false;Present(definition.Text.Failed);HideOwnedArea();RestoreEventWeather();Cleanup();Failure(definition.Key+": despawn is not a kill; encounter stopped");return;}
+        if(pendingStop){pendingStop=false;Present(definition.Text.Failed);PresentVideo("Failed",definition.Text.Failed);HideOwnedArea();RestoreEventWeather();Cleanup();Failure(definition.Key+": despawn is not a kill; encounter stopped");return;}
         if(!run.Active()) {
             if(owned.empty())return;
             if(!std::isfinite(delta) || delta<0)return;
@@ -519,7 +538,7 @@ public:
         else if(ActorHelper::GetObjectRef(controller,TEXT("Pawn"))!=player || ActorHelper::GetObjectRef(player,TEXT("Controller"))!=controller){run.Cancel();stopReason="participant possession changed";}
         if(run.Active())for(size_t i=0;i<owned.size();++i)if(!owned[i].Actor.Get() && !run.IsDead(i)){run.Missing(i);stopReason="enemy "+std::to_string(i+1)+" handle invalid before confirmed death";break;}
         try {
-            if(!run.Active()){Present(definition.Text.Failed);HideOwnedArea();RestoreEventWeather();Cleanup();Failure(definition.Key+": stopped: "+stopReason+"; no completion credited");return;}
+            if(!run.Active()){Present(definition.Text.Failed);PresentVideo("Failed",definition.Text.Failed);HideOwnedArea();RestoreEventWeather();Cleanup();Failure(definition.Key+": stopped: "+stopReason+"; no completion credited");return;}
             if(wavePending){
                 if(initialWavePending&&warmElapsed<2.0){
                     const bool loading=std::any_of(warmPaths.begin(),warmPaths.end(),[](const auto& path){auto* object=UECustom::UObjectGlobals::StaticFindObject(nullptr,nullptr,path.c_str(),false);return !object||object->HasAnyFlags(static_cast<RC::Unreal::EObjectFlags>(RC::Unreal::RF_NeedLoad|RC::Unreal::RF_NeedPostLoad|RC::Unreal::RF_NeedInitialization));});
@@ -542,10 +561,10 @@ public:
                             || !ContractCurrent(contractController,definition,contractRun))throw std::runtime_error("Contract invalidated before victory could be credited");
                         CompleteContract(contractController,definition,contractRun);
                     }
-                    Present(definition.Text.Completed);HideOwnedArea();RestoreEventWeather();Report(definition.Key+": complete");
+                    Present(definition.Text.Completed);PresentVideo("Completed",definition.Text.Completed);HideOwnedArea();RestoreEventWeather();Report(definition.Key+": complete");
                 }
             }
-        }catch(const std::exception& error){run.Fail();Present(definition.Text.Failed);HideOwnedArea();RestoreEventWeather();try{Cleanup();}catch(const std::exception& cleanup){Failure(cleanup.what());}Failure(definition.Key+": failed: "+error.what());}
+        }catch(const std::exception& error){run.Fail();Present(definition.Text.Failed);PresentVideo("Failed",definition.Text.Failed);HideOwnedArea();RestoreEventWeather();try{Cleanup();}catch(const std::exception& cleanup){Failure(cleanup.what());}Failure(definition.Key+": failed: "+error.what());}
     }
 };
 }

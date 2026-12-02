@@ -564,6 +564,79 @@
                   },
                   "maxItems": 16,
                   "type": "array"
+                },
+                "Video": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "description": "Cooked UBinkMediaPlayer object path (e.g. /MyMod/Videos/BM_Spell.BM_Spell or a vanilla /Game/... asset).",
+                          "maxLength": 1024,
+                          "minLength": 4,
+                          "pattern": "^/(?!.*\\.\\.)(?!.*//)[^.\\x00-\\x20\\x7f\\\\:]+/[^/.\\x00-\\x20\\x7f\\\\:]+\\.[^/.\\x00-\\x20\\x7f\\\\:]+$",
+                          "type": "string"
+                        },
+                        {
+                          "description": "Mod-relative .bk2 video path (e.g. videos/clip.bk2) resolved inside the mod folder without UE cooking. Optional _<lang>.srt subtitles beside the .bk2 are loaded automatically by Bink.",
+                          "maxLength": 260,
+                          "minLength": 5,
+                          "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:$|[/\\\\]))[^:\\x00-\\x1f\\x7f<>\\\"|?*]+\\.[Bb][Kk]2$",
+                          "type": "string"
+                        }
+                      ],
+                      "description": "Cooked UBinkMediaPlayer asset path (/Mount/Path/Asset.Asset) or mod-relative .bk2 file path (e.g. videos/clip.bk2)."
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$Comment": {
+                          "type": "string"
+                        },
+                        "Looping": {
+                          "default": true,
+                          "description": "Loop playback continuously (for runtime mod-local .bk2 files).",
+                          "type": "boolean"
+                        },
+                        "Path": {
+                          "anyOf": [
+                            {
+                              "description": "Cooked UBinkMediaPlayer object path (e.g. /MyMod/Videos/BM_Spell.BM_Spell or a vanilla /Game/... asset).",
+                              "maxLength": 1024,
+                              "minLength": 4,
+                              "pattern": "^/(?!.*\\.\\.)(?!.*//)[^.\\x00-\\x20\\x7f\\\\:]+/[^/.\\x00-\\x20\\x7f\\\\:]+\\.[^/.\\x00-\\x20\\x7f\\\\:]+$",
+                              "type": "string"
+                            },
+                            {
+                              "description": "Mod-relative .bk2 video path (e.g. videos/clip.bk2) resolved inside the mod folder without UE cooking. Optional _<lang>.srt subtitles beside the .bk2 are loaded automatically by Bink.",
+                              "maxLength": 260,
+                              "minLength": 5,
+                              "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:$|[/\\\\]))[^:\\x00-\\x1f\\x7f<>\\\"|?*]+\\.[Bb][Kk]2$",
+                              "type": "string"
+                            }
+                          ],
+                          "description": "Cooked UBinkMediaPlayer asset path (/Mount/Path/Asset.Asset) or mod-relative .bk2 file path (e.g. videos/clip.bk2)."
+                        },
+                        "Sound": {
+                          "default": "None",
+                          "description": "Audio track mode for runtime mod-local .bk2 files: None for silent clips/GIF conversions, Simple for standard audio.",
+                          "enum": [
+                            "None",
+                            "Simple"
+                          ]
+                        },
+                        "Text": {
+                          "description": "Optional caption/tutorial text shown with the native video notification.",
+                          "maxLength": 512,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "Path"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Optional Bink usage video (cooked UBinkMediaPlayer path or mod-relative .bk2) assigned to USkillPerkData::PerkUsageVideo."
                 }
               },
               "required": [
@@ -965,6 +1038,79 @@
             },
             "maxItems": 16,
             "type": "array"
+          },
+          "Video": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "description": "Cooked UBinkMediaPlayer object path (e.g. /MyMod/Videos/BM_Spell.BM_Spell or a vanilla /Game/... asset).",
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^/(?!.*\\.\\.)(?!.*//)[^.\\x00-\\x20\\x7f\\\\:]+/[^/.\\x00-\\x20\\x7f\\\\:]+\\.[^/.\\x00-\\x20\\x7f\\\\:]+$",
+                    "type": "string"
+                  },
+                  {
+                    "description": "Mod-relative .bk2 video path (e.g. videos/clip.bk2) resolved inside the mod folder without UE cooking. Optional _<lang>.srt subtitles beside the .bk2 are loaded automatically by Bink.",
+                    "maxLength": 260,
+                    "minLength": 5,
+                    "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:$|[/\\\\]))[^:\\x00-\\x1f\\x7f<>\\\"|?*]+\\.[Bb][Kk]2$",
+                    "type": "string"
+                  }
+                ],
+                "description": "Cooked UBinkMediaPlayer asset path (/Mount/Path/Asset.Asset) or mod-relative .bk2 file path (e.g. videos/clip.bk2)."
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "Looping": {
+                    "default": true,
+                    "description": "Loop playback continuously (for runtime mod-local .bk2 files).",
+                    "type": "boolean"
+                  },
+                  "Path": {
+                    "anyOf": [
+                      {
+                        "description": "Cooked UBinkMediaPlayer object path (e.g. /MyMod/Videos/BM_Spell.BM_Spell or a vanilla /Game/... asset).",
+                        "maxLength": 1024,
+                        "minLength": 4,
+                        "pattern": "^/(?!.*\\.\\.)(?!.*//)[^.\\x00-\\x20\\x7f\\\\:]+/[^/.\\x00-\\x20\\x7f\\\\:]+\\.[^/.\\x00-\\x20\\x7f\\\\:]+$",
+                        "type": "string"
+                      },
+                      {
+                        "description": "Mod-relative .bk2 video path (e.g. videos/clip.bk2) resolved inside the mod folder without UE cooking. Optional _<lang>.srt subtitles beside the .bk2 are loaded automatically by Bink.",
+                        "maxLength": 260,
+                        "minLength": 5,
+                        "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:$|[/\\\\]))[^:\\x00-\\x1f\\x7f<>\\\"|?*]+\\.[Bb][Kk]2$",
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Cooked UBinkMediaPlayer asset path (/Mount/Path/Asset.Asset) or mod-relative .bk2 file path (e.g. videos/clip.bk2)."
+                  },
+                  "Sound": {
+                    "default": "None",
+                    "description": "Audio track mode for runtime mod-local .bk2 files: None for silent clips/GIF conversions, Simple for standard audio.",
+                    "enum": [
+                      "None",
+                      "Simple"
+                    ]
+                  },
+                  "Text": {
+                    "description": "Optional caption/tutorial text shown with the native video notification.",
+                    "maxLength": 512,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Path"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "Optional Bink usage video (cooked UBinkMediaPlayer path or mod-relative .bk2) assigned to USkillPerkData::PerkUsageVideo."
           }
         },
         "type": "object"

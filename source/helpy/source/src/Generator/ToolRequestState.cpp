@@ -31,40 +31,9 @@ bool ToolRequest<ItemIconTag>::TrySubmit(nlohmann::json request) {
     s.Result["Status"]="Queued for the game thread.";
     return true;
 }
-void ToolRequest<ItemIconTag>::Submit(nlohmann::json request) {
-    (void)TrySubmit(std::move(request));
-}
-bool ToolRequest<ItemIconTag>::HasPending() {
-    return IconMailbox().Waiting.load();
-}
-void ToolRequest<ItemIconTag>::SetAvailable(bool available) {
-    IconMailbox().Available.store(available);
-}
-std::optional<nlohmann::json> ToolRequest<ItemIconTag>::Take() {
-    auto& s=IconMailbox();
-    if(!s.Waiting.load())return {};
-    std::lock_guard lock(s.Mutex);
-    if(s.Pending.empty()) { s.Waiting.store(false);return {}; }
-    auto value=std::move(s.Pending.front());
-    s.Pending.pop_front();
-    s.Waiting.store(!s.Pending.empty());
-    return value;
-}
-void ToolRequest<ItemIconTag>::Publish(nlohmann::json result) {
-    auto& s=IconMailbox();
-    std::lock_guard lock(s.Mutex);
-    s.Result=std::move(result);
-}
 nlohmann::json ToolRequest<ItemIconTag>::Read() {
     auto& s=IconMailbox();
     std::lock_guard lock(s.Mutex);
     return s.Result;
-}
-void ToolRequest<ItemIconTag>::Clear() {
-    auto& s=IconMailbox();
-    std::lock_guard lock(s.Mutex);
-    s.Pending.clear();
-    s.Waiting.store(false);
-    s.Result={{"Status","World changed; refresh tools."}};
 }
 }

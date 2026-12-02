@@ -25,8 +25,9 @@ int main(int argc,char** argv){
         Require(plugin.find(forbidden)==plugin.npos,"plugin must not install legacy viewport/input hooks");
         Require(window.find(forbidden)==window.npos,"desktop window must not install legacy viewport/input hooks");
     }
-    for(const auto& file:{raw/"include/Runtime/HelpySettings.h",helpy/"source/include/Runtime/HelpySettings.h"}){
-        const auto settings=Read(file);
+    Require(!std::filesystem::exists(raw/"include/Runtime/HelpySettings.h"),"stale pre-migration HelpySettings copy must remain removed from raw");
+    {
+        const auto settings=Read(helpy/"source/include/Runtime/HelpySettings.h");
         Require(settings.find("inline bool SetKey(")==settings.npos,"legacy key writer removed");
         Require(settings.find("HelpyHotkeys")==settings.npos,"settings cannot re-enable legacy hotkeys");
         Require(settings.find("Document.value(\"enabled\",true)")!=settings.npos,"existing plugin enable setting preserved");

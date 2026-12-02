@@ -160,8 +160,6 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(alphabetical-item-catalog ../tests/alphabetical-item-catalog.cpp)
     target_link_libraries(alphabetical-item-catalog PRIVATE RuneSchemaJsonCore)
     add_test(NAME alphabetical-item-catalog COMMAND alphabetical-item-catalog
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Core/ItemNameOrder.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Core/ItemNameOrder.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/SpawnTools.inl")
     add_executable(slow-work ../tests/slow-work.cpp)
     target_link_libraries(slow-work PRIVATE RuneSchemaJsonCore)
@@ -219,11 +217,19 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME icon-disk-maintenance COMMAND icon-disk-maintenance "${CMAKE_CURRENT_BINARY_DIR}/icon-disk-fixtures")
     target_link_libraries(mod-order-state PRIVATE RuneSchemaJsonCore)
     add_test(NAME mod-order-state COMMAND mod-order-state "${CMAKE_CURRENT_BINARY_DIR}/mod-order-state-fixtures")
-    foreach(test recipe-batch-work player-carry-weight item-paging quest-region quest-definition-identity item-bay-layout ground-surface nearby-placement authored-file item-transfer grounding-retry item-cart recipe-workspace mounted-catalog character-entry-bypass-plan asset-preload-plan icon-capture-schedule helpy-kit-files consume-queue ordered-callbacks authoring-policy unreal-readiness ghost-tools-options surge-evade-rules)
+    foreach(test recipe-batch-work player-carry-weight item-paging quest-region quest-definition-identity ground-surface nearby-placement authored-file item-transfer grounding-retry item-cart mounted-catalog character-entry-bypass-plan asset-preload-plan icon-capture-schedule helpy-kit-files consume-queue ordered-callbacks unreal-readiness ghost-tools-options surge-evade-rules)
         add_executable(${test} ../tests/${test}.cpp)
         target_link_libraries(${test} PRIVATE RuneSchemaJsonCore)
         add_test(NAME ${test} COMMAND ${test})
     endforeach()
+    foreach(test item-bay-layout recipe-workspace authoring-policy)
+        add_executable(${test} ../../helpy/source/tests/${test}.cpp)
+        target_link_libraries(${test} PRIVATE RuneSchemaJsonCore)
+        add_test(NAME ${test} COMMAND ${test})
+    endforeach()
+    target_include_directories(item-transfer BEFORE PRIVATE ../../helpy/source/include)
+    target_include_directories(helpy-kit-files BEFORE PRIVATE ../../helpy/source/include)
+    target_include_directories(item-catalog-filter BEFORE PRIVATE ../../helpy/source/include)
     add_executable(ModFolderLayoutTests ../tests/ModFolderLayoutTests.cpp)
     add_executable(helpy-item-cart ../../helpy/source/tests/item-cart.cpp)
     target_include_directories(helpy-item-cart BEFORE PRIVATE ../../helpy/source/include)
@@ -237,25 +243,28 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(startup-trace-optin ../tests/startup-trace-optin.cpp)
     target_compile_features(startup-trace-optin PRIVATE cxx_std_23)
     add_test(NAME startup-trace-optin COMMAND startup-trace-optin "${CMAKE_CURRENT_SOURCE_DIR}/../src/Utility/StartupTrace.cpp")
-    add_executable(helpy-popup-input ../tests/helpy-popup-input.cpp)
+    add_executable(helpy-popup-input ../../helpy/source/tests/helpy-popup-input.cpp)
+    target_compile_definitions(helpy-popup-input PRIVATE NOMINMAX)
+    target_include_directories(helpy-popup-input BEFORE PRIVATE ../../helpy/source/include)
     target_link_libraries(helpy-popup-input PRIVATE RuneSchemaJsonCore)
-    add_test(NAME helpy-popup-input COMMAND helpy-popup-input "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/HelpyStandaloneWindow.cpp")
+    add_test(NAME helpy-popup-input COMMAND helpy-popup-input "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/src/Generator/HelpyStandaloneWindow.cpp")
     add_executable(npc-journal-unlocks ../tests/npc-journal-unlocks.cpp)
     target_link_libraries(npc-journal-unlocks PRIVATE RuneSchemaJsonCore)
     add_test(NAME npc-journal-unlocks COMMAND npc-journal-unlocks
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsNpcLoader.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsJournalModLoader.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsMainLoader.cpp")
-    add_executable(helpy-lazy-thread ../tests/helpy-lazy-thread.cpp ../src/Generator/ToolRequestState.cpp)
+    add_executable(helpy-lazy-thread ../../helpy/source/tests/helpy-lazy-thread.cpp ../../helpy/source/src/Generator/ToolRequestState.cpp)
+    target_include_directories(helpy-lazy-thread BEFORE PRIVATE ../../helpy/source/include)
     target_link_libraries(helpy-lazy-thread PRIVATE RuneSchemaJsonCore)
     add_test(NAME helpy-lazy-thread COMMAND helpy-lazy-thread)
     add_executable(alpha-ui-contract ../tests/alpha-ui-contract.cpp)
     target_compile_features(alpha-ui-contract PRIVATE cxx_std_23)
     add_test(NAME alpha-ui-contract COMMAND alpha-ui-contract
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/ItemGridPicker.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/SpawnToolsPanel.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/HelpyStandaloneWindow.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/LazyCatalog.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/ItemGridPicker.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/SpawnToolsPanel.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/src/Generator/HelpyStandaloneWindow.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/LazyCatalog.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/../include/Loader/NativeAssetPrefetch.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsRecipeModLoader.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsMainLoader.cpp")
@@ -506,7 +515,7 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME resource-additional-drops COMMAND resource-additional-drops
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsSpawnLoader.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/SpawnAdditionalDrops.inl"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/SpawnToolsPanel.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/SpawnToolsPanel.h")
     add_executable(resource-scale-idempotence ../tests/resource-scale-idempotence.cpp)
     add_test(NAME resource-scale-idempotence COMMAND resource-scale-idempotence
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsSpawnLoader.cpp"
@@ -516,7 +525,7 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME building-preview-safety COMMAND building-preview-safety
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/SpawnTools.inl"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsSpawnLoader.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/SpawnToolsPanel.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/SpawnToolsPanel.h")
     add_executable(building-clone-contract ../tests/building-clone-contract.cpp)
     add_test(NAME building-clone-contract COMMAND building-clone-contract
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsBuildingModLoader.cpp"
@@ -629,8 +638,8 @@ if(PROJECT_IS_TOP_LEVEL)
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/Spawn/PlayerRules.cpp")
     add_executable(item-grid-pagination ../tests/item-grid-pagination.cpp)
     add_test(NAME item-grid-pagination COMMAND item-grid-pagination
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/SpawnToolsPanel.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/ItemGridPicker.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/SpawnToolsPanel.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/ItemGridPicker.h")
     add_executable(icon-draw-context ../tests/icon-draw-context.cpp)
     add_executable(icon-color-bytes ../tests/icon-color-bytes.cpp)
     add_executable(cooked-enum-contract ../tests/cooked-enum-contract.cpp)
@@ -642,6 +651,12 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(map-registry ../tests/map-registry.cpp)
     target_link_libraries(map-registry PRIVATE RuneSchemaJsonCore)
     add_test(NAME map-registry COMMAND map-registry)
+    add_executable(region-discovery-store ../tests/region-discovery-store.cpp)
+    target_link_libraries(region-discovery-store PRIVATE RuneSchemaJsonCore)
+    add_test(NAME region-discovery-store COMMAND region-discovery-store)
+    add_executable(video-reference ../tests/video-reference.cpp)
+    target_link_libraries(video-reference PRIVATE RuneSchemaJsonCore)
+    add_test(NAME video-reference COMMAND video-reference)
     target_compile_features(icon-color-bytes PRIVATE cxx_std_23)
     target_include_directories(icon-color-bytes PRIVATE ../include)
     add_test(NAME icon-color-bytes COMMAND icon-color-bytes)
@@ -656,9 +671,9 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME native-placement-contract COMMAND native-placement-contract "${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_executable(item-icon-grid ../tests/item-icon-grid.cpp)
     add_test(NAME item-icon-grid COMMAND item-icon-grid
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/SpawnToolsPanel.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/ItemGridPicker.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/ItemIconCache.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/SpawnToolsPanel.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/ItemGridPicker.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/ItemIconCache.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/ItemIconThumbnail.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Generator/AssetSearch.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/SpawnTools.inl"
@@ -666,8 +681,8 @@ if(PROJECT_IS_TOP_LEVEL)
         "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/ToolRequest.h")
     add_executable(item-grid-picker-reuse ../tests/item-grid-picker-reuse.cpp)
     add_test(NAME item-grid-picker-reuse COMMAND item-grid-picker-reuse
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/SpawnToolsPanel.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/ItemGridPicker.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/SpawnToolsPanel.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../helpy/source/include/Generator/ItemGridPicker.h")
     add_executable(helpy-standalone-only ../tests/helpy-standalone-only.cpp)
     target_link_libraries(helpy-standalone-only PRIVATE RuneSchemaJsonCore)
     add_test(NAME helpy-standalone-only COMMAND helpy-standalone-only

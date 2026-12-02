@@ -1,16 +1,21 @@
 #include "LoadoutRetry.h"
 #include "NativeSaveJson.h"
 #include "Store.h"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <utility>
 
 namespace saves::native {
 namespace {
+using Json = nlohmann::ordered_json;
 using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 constexpr auto loadoutPath = "$.GameProgress.Loadout";
@@ -44,36 +49,100 @@ bool ValidCharacter(std::string_view character) {
     return !character.empty() && character.size() <= 64 &&
            std::all_of(character.begin(), character.end(), [](unsigned char c) { return std::isalnum(c) != 0; });
 }
+Json* Child(Json& parent, const char* key) {
+    if (!parent.is_object()) return nullptr;
+    const auto found = parent.find(key);
+    return found == parent.end() ? nullptr : &*found;
+}
+const Json* Child(const Json& parent, const char* key) {
+    if (!parent.is_object()) return nullptr;
+    const auto found = parent.find(key);
+    return found == parent.end() ? nullptr : &*found;
+}
+void CollectGuids(const Json& container, std::set<std::string>& guids) {
+    if (!container.is_object()) return;
+    for (const auto& [key, value] : container.items())
+        if (const auto* guid = Child(value, "GUID"); guid && guid->is_string()) guids.insert(guid->get<std::string>());
+}
+std::int64_t MaxSlot(const Json& container) {
+    std::int64_t highest = -1;
+    if (const auto* max = Child(container, "MaxSlotIndex"); max && max->is_number_integer())
+        highest = max->get<std::int64_t>();
+    for (const auto& [key, value] : container.items())
+        if (key != "MaxSlotIndex") try { highest = std::max<std::int64_t>(highest, std::stoll(key)); } catch (...) {}
+    return highest;
+}
+void OrderSlots(Json& container, std::int64_t highest) {
+    Json ordered = Json::object();
+    std::vector<std::pair<std::int64_t, std::string>> keys;
+    for (const auto& [key, value] : container.items())
+        if (key != "MaxSlotIndex") try { keys.emplace_back(std::stoll(key), key); } catch (...) { keys.emplace_back(INT64_MAX, key); }
+    std::sort(keys.begin(), keys.end());
+    for (const auto& [number, key] : keys) ordered[key] = container[key];
+    ordered["MaxSlotIndex"] = highest;
+    container = std::move(ordered);
+}
+bool PlaceIntoFreeSlot(Json& container, const Json& item) {
+    if (!container.is_object()) return false;
+    const auto* max = Child(container, "MaxSlotIndex");
+    if (!max || !max->is_number_integer()) return false;
+    const auto limit = max->get<std::int64_t>();
+    if (limit < 0 || limit > 4096) return false;
+    for (std::int64_t slot = 0; slot <= limit; ++slot) {
+        const auto key = std::to_string(slot);
+        if (!Child(container, key.c_str())) {
+            container[key] = item;
+            OrderSlots(container, MaxSlot(container));
+            return true;
+        }
+    }
+    return false;
+}
 std::filesystem::path RefusedFile(const std::string& sections) {
     return std::filesystem::u8path(sections).parent_path() / "refused-loads.txt";
 }
-std::vector<std::string> ReadRefused(const std::filesystem::path& file) {
-    std::vector<std::string> out;
+struct RefusedEntry {
+    std::string character;
+    RetryStage stage = RetryStage::References;
+};
+std::vector<RefusedEntry> ReadRefused(const std::filesystem::path& file) {
+    std::vector<RefusedEntry> out;
     std::ifstream in(file);
     for (std::string line; std::getline(in, line) && out.size() < 256;) {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-        if (ValidCharacter(line)) out.push_back(Fold(line));
+        RetryStage stage = RetryStage::References;
+        if (const auto colon = line.find(':'); colon != line.npos) {
+            const auto suffix = line.substr(colon + 1);
+            line.resize(colon);
+            if (suffix == "all") stage = RetryStage::AllLoadout;
+        }
+        if (ValidCharacter(line)) out.push_back({Fold(line), stage});
     }
     return out;
 }
-void WriteRefused(const std::filesystem::path& file, const std::vector<std::string>& characters) {
+void WriteRefused(const std::filesystem::path& file, const std::vector<RefusedEntry>& entries) {
     std::error_code error;
-    if (characters.empty()) { std::filesystem::remove(file, error); return; }
+    if (entries.empty()) { std::filesystem::remove(file, error); return; }
     const auto temporary = file.string() + ".incoming";
     {
         std::ofstream out(temporary, std::ios::trunc);
-        for (const auto& character : characters) out << character << '\n';
+        for (const auto& entry : entries)
+            out << entry.character << (entry.stage == RetryStage::AllLoadout ? ":all" : "") << '\n';
         Require(static_cast<bool>(out), "refused-load record could not be written");
     }
     std::filesystem::rename(temporary, file, error);
+    if (error) {
+        std::filesystem::remove(file, error);
+        error.clear();
+        std::filesystem::rename(temporary, file, error);
+    }
     Require(!error, "refused-load record could not be replaced");
 }
 std::mutex gate;
 std::string lastSupplied;
-bool lastWasRetry = false;
-// Characters already supplied unequipped in this process. The character list reloads a character between
-// attempts, so "the last document was the retry" alone forgets it; one retry per character per session.
-std::set<std::string> retriedThisSession;
+RetryStage lastStage = RetryStage::None;
+// Highest retry stage already supplied per character in this process, so a reload loop can never spin.
+std::map<std::string, RetryStage> retriedThisSession;
 }
 
 LoadoutPass UnequipInventoryLoadout(std::string_view document) {
@@ -107,36 +176,108 @@ LoadoutPass UnequipInventoryLoadout(std::string_view document) {
     return pass;
 }
 
-void NoteSupplied(std::string_view character, bool retried) {
+LoadoutPass UnequipAllLoadout(std::string_view document) {
+    LoadoutPass pass{std::string(document), {}};
+    if (document.find("\"Loadout\"") == document.npos) return pass;
+    auto root = Json::parse(document.begin(), document.end(), nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return pass;
+    auto* progress = Child(root, "GameProgress");
+    if (!progress || !progress->is_object()) return pass;
+    auto* loadout = Child(*progress, "Loadout");
+    if (!loadout || !loadout->is_object()) return pass;
+
+    auto* inventory = Child(*progress, "Inventory");
+    auto* personal = Child(*progress, "PersonalInventory");
+    std::set<std::string> present;
+    if (inventory) CollectGuids(*inventory, present);
+    if (personal) CollectGuids(*personal, present);
+
+    std::vector<std::pair<std::int64_t, std::string>> slots;
+    for (const auto& [key, value] : loadout->items()) {
+        if (key == "MaxSlotIndex") continue;
+        try { slots.emplace_back(std::stoll(key), key); } catch (...) { slots.emplace_back(INT64_MAX, key); }
+    }
+    std::sort(slots.begin(), slots.end());
+
+    std::vector<std::string> toErase;
+    for (const auto& [number, key] : slots) {
+        const auto& value = (*loadout)[key];
+        if (!value.is_object()) continue;
+        const auto* refIndex = Child(value, "PlayerInventoryItemIndex");
+        if (value.size() == 1 && refIndex && refIndex->is_number_integer()) {
+            toErase.push_back(key);
+            pass.slots.push_back(key);
+            continue;
+        }
+        const auto* itemData = Child(value, "ItemData");
+        if (!itemData || !itemData->is_string() || itemData->get<std::string>().empty()) continue;
+        const auto* guid = Child(value, "GUID");
+        const std::string itemGuid = guid && guid->is_string() ? guid->get<std::string>() : std::string{};
+        if (itemGuid.empty() || !present.count(itemGuid)) {
+            if (inventory && PlaceIntoFreeSlot(*inventory, value)) {
+                if (!itemGuid.empty()) present.insert(itemGuid);
+                ++pass.movedToInventory;
+            } else if (personal && PlaceIntoFreeSlot(*personal, value)) {
+                if (!itemGuid.empty()) present.insert(itemGuid);
+                ++pass.movedToPersonal;
+            } else {
+                pass.unplaced.push_back({key, value.dump()});
+            }
+        }
+        toErase.push_back(key);
+        pass.slots.push_back(key);
+    }
+    if (toErase.empty()) return pass;
+    for (const auto& key : toErase) loadout->erase(key);
+    pass.document = root.dump();
+    return pass;
+}
+
+void NoteSupplied(std::string_view character, RetryStage stage) {
     std::lock_guard lock(gate);
     lastSupplied = ValidCharacter(character) ? Fold(character) : std::string{};
-    lastWasRetry = retried && !lastSupplied.empty();
-    if (lastWasRetry) retriedThisSession.insert(lastSupplied);
+    lastStage = lastSupplied.empty() ? RetryStage::None : stage;
+    if (!lastSupplied.empty() && stage != RetryStage::None) {
+        auto& highest = retriedThisSession[lastSupplied];
+        if (static_cast<int>(stage) > static_cast<int>(highest)) highest = stage;
+    }
+}
+
+void NoteSupplied(std::string_view character, bool retried) {
+    NoteSupplied(character, retried ? RetryStage::AllLoadout : RetryStage::None);
 }
 
 Refusal NoteRefused(const std::string& sections) {
     std::lock_guard lock(gate);
     if (lastSupplied.empty()) return Refusal::None;
-    if (lastWasRetry || retriedThisSession.count(lastSupplied)) return Refusal::RetryFailed;
+    const auto prior = retriedThisSession.count(lastSupplied) ? retriedThisSession[lastSupplied] : RetryStage::None;
+    const auto effective = static_cast<int>(lastStage) > static_cast<int>(prior) ? lastStage : prior;
+    if (effective == RetryStage::AllLoadout) return Refusal::RetryFailed;
+    const auto nextStage = effective == RetryStage::None ? RetryStage::References : RetryStage::AllLoadout;
     const auto file = RefusedFile(sections);
-    auto characters = ReadRefused(file);
-    if (std::find(characters.begin(), characters.end(), lastSupplied) == characters.end()) {
-        characters.push_back(lastSupplied);
-        WriteRefused(file, characters);
-    }
+    auto entries = ReadRefused(file);
+    auto found = std::find_if(entries.begin(), entries.end(), [&](const RefusedEntry& e) { return e.character == lastSupplied; });
+    if (found == entries.end()) entries.push_back({lastSupplied, nextStage});
+    else found->stage = nextStage;
+    WriteRefused(file, entries);
     return Refusal::Recorded;
 }
 
-bool TakeRefused(const std::string& sections, std::string_view character) {
-    if (!ValidCharacter(character)) return false;
+RetryStage TakeRefusedStage(const std::string& sections, std::string_view character) {
+    if (!ValidCharacter(character)) return RetryStage::None;
     std::lock_guard lock(gate);
     const auto file = RefusedFile(sections);
-    auto characters = ReadRefused(file);
+    auto entries = ReadRefused(file);
     const auto key = Fold(character);
-    const auto found = std::find(characters.begin(), characters.end(), key);
-    if (found == characters.end()) return false;
-    characters.erase(found);
-    WriteRefused(file, characters);
-    return true;
+    const auto found = std::find_if(entries.begin(), entries.end(), [&](const RefusedEntry& e) { return e.character == key; });
+    if (found == entries.end()) return RetryStage::None;
+    const auto stage = found->stage;
+    entries.erase(found);
+    WriteRefused(file, entries);
+    return stage;
+}
+
+bool TakeRefused(const std::string& sections, std::string_view character) {
+    return TakeRefusedStage(sections, character) != RetryStage::None;
 }
 }

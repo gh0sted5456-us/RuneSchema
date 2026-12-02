@@ -23,12 +23,10 @@
 #include "Generator/CharacterNativeData.h"
 #include "Core/CharacterSkillEdit.h"
 #include "Core/SpawnCatalogSearch.h"
-#include "Generator/HelpyReferencePolicy.h"
 #include "Generator/F2CatalogPlan.h"
 #include "Generator/F2BundledPaths.h"
 #include "Generator/ItemCatalogMetadata.h"
 #include "Runtime/F2CatalogStore.h"
-#include "Runtime/F2ReferenceIndex.h"
 #include "Runtime/AuthoredFile.h"
 #include "SDK/Helper/CookedAssetLookup.h"
 #include "Loader/DragonWildsAssetModLoader.h"
@@ -473,7 +471,6 @@ namespace DragonWilds {
     {
         if(m_buildingOwnershipLock)CloseHandle(reinterpret_cast<HANDLE>(m_buildingOwnershipLock));
         ToolMapTravelReset(false); // no engine calls during DLL shutdown
-        g_f2ReferenceJob.Shutdown(); // join copied-string worker before unloading this DLL
         ClearBonusRows();
         if (m_onLevelShownFunction && m_onLevelShownCallbackId != 0)
         {

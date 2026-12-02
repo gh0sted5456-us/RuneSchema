@@ -24,7 +24,6 @@ public:
     bool Start();
     void Toggle();
     void PollHotkey(bool down);
-    void ReloadTheme();
     void Shutdown();
     bool Ready() const{return m_ready.load();}
     bool TrayReady()const{return m_tray.Ready();}

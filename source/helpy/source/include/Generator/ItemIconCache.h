@@ -77,7 +77,6 @@ namespace detail {
     };
     inline DiskReader& Reader(){static auto* reader=new DiskReader();return *reader;}
     inline bool BackendSupportsTextures(){return ImGui::GetCurrentContext()!=nullptr;}
-    inline std::uint64_t HashPath(const std::string& value){std::uint64_t hash=1469598103934665603ull;for(unsigned char byte:value){hash^=byte;hash*=1099511628211ull;}return hash;}
     inline std::filesystem::path DiskFile(const std::string& iconPath){const bool liveOnly=HelpyRuntimePreferences::IconCacheLimitMB.load()==0;
         const auto folder=HelpySourceCache::IconDirectory(iconPath,liveOnly);return folder.empty()?std::filesystem::path{}:folder/(HelpySourceCache::Key(iconPath)+".rsicon");}
     inline bool DecodeThumbnail(const char* data,std::size_t size,int& width,int& height,std::vector<unsigned char>& pixels) {
@@ -529,6 +528,4 @@ inline bool RemoveDiskFolder(const std::filesystem::path& folder){
 }
 inline bool CleanDiskCache(){auto& state=detail::State();detail::ResetDisk(state);detail::StopReader(state);const bool persistent=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons");const bool live=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons-live");
     InvalidateSource();HelpyRuntimePreferences::IconCacheEpoch.fetch_add(1);if(RemoteResetAccounting)RemoteResetAccounting();return persistent&&live;}
-inline size_t Count(){return detail::State().Textures.size();}
-inline size_t QueuedCount(){auto& state=detail::State();return state.Queued.size()+state.Pending.size();}
 }

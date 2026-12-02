@@ -68,11 +68,10 @@ struct Theme {
     float userScale{1.0f},fontScale{1.15f},density{1.0f};
     float frameRounding{6.0f},childRounding{8.0f},scrollbarSize{11.0f};
     float framePaddingX{8.0f},framePaddingY{4.0f},itemSpacingX{8.0f},itemSpacingY{6.0f};
-    float sectionSpacing{10.0f},scrollFadeHeight{18.0f},navigationWidth{204.0f},navigationMinWidth{126.0f},navigationMaxWidth{320.0f};
+    float scrollFadeHeight{18.0f},navigationWidth{204.0f},navigationMinWidth{126.0f},navigationMaxWidth{320.0f};
     float contentGutter{12.0f},contentPaddingX{10.0f},contentPaddingY{6.0f},splitterWidth{6.0f},minWindowWidth{760.0f},minWindowHeight{560.0f};
-    float resultListHeight{320.0f},listIconSize{28.0f},gridIconSize{60.0f},gridCardHeight{116.0f},gridMinCardWidth{132.0f};
+    float listIconSize{28.0f},gridIconSize{60.0f},gridCardHeight{116.0f},gridMinCardWidth{132.0f};
     float navigationItemHeight{36.0f},navigationIconSize{17.0f},loadingSpinnerRadius{13.0f},loadingSpinnerThickness{2.4f},tooltipDelay{0.35f};
-    int overscanRows{4};
     int itemGridColumns{ItemBayLayout::DefaultColumns},itemGridRows{ItemBayLayout::DefaultRows};
     bool itemGridFitRows{true},itemShowPlaceholders{false},itemShowVariants{false};
     int itemPageSize{ItemPaging::DefaultSize};
@@ -324,7 +323,7 @@ inline nlohmann::json LegacyDefaultDocument() {
         }},
         {"layout",{
             {"frameRounding",3.0},{"childRounding",4.0},{"scrollbarSize",11.0},{"framePadding",{8.0,4.0}},
-            {"itemSpacing",{8.0,6.0}},{"sectionSpacing",10.0},{"scrollFadeHeight",18.0},{"navigationWidth",184.0},{"navigationMinWidth",126.0},{"navigationMaxWidth",320.0},{"contentGutter",12.0},{"contentPaddingX",10.0},{"contentPaddingY",6.0},{"splitterWidth",6.0},{"minWindowWidth",760.0},{"minWindowHeight",560.0},{"resultListHeight",320.0},{"listIconSize",28.0},{"gridIconSize",60.0},{"gridCardHeight",116.0},{"gridMinCardWidth",132.0},{"navigationItemHeight",36.0},{"navigationIconSize",17.0},{"loadingSpinnerRadius",13.0},{"loadingSpinnerThickness",2.4},{"overscanRows",4}
+            {"itemSpacing",{8.0,6.0}},{"scrollFadeHeight",18.0},{"navigationWidth",184.0},{"navigationMinWidth",126.0},{"navigationMaxWidth",320.0},{"contentGutter",12.0},{"contentPaddingX",10.0},{"contentPaddingY",6.0},{"splitterWidth",6.0},{"minWindowWidth",760.0},{"minWindowHeight",560.0},{"listIconSize",28.0},{"gridIconSize",60.0},{"gridCardHeight",116.0},{"gridMinCardWidth",132.0},{"navigationItemHeight",36.0},{"navigationIconSize",17.0},{"loadingSpinnerRadius",13.0},{"loadingSpinnerThickness",2.4}
         }}
     };
 }
@@ -381,11 +380,11 @@ inline nlohmann::json DocumentFrom(const Theme& t,int iconCacheMB) {
         {"layout",{
             {"frameRounding",t.frameRounding},{"childRounding",t.childRounding},{"scrollbarSize",t.scrollbarSize},
             {"framePadding",{t.framePaddingX,t.framePaddingY}},{"itemSpacing",{t.itemSpacingX,t.itemSpacingY}},
-            {"sectionSpacing",t.sectionSpacing},{"scrollFadeHeight",t.scrollFadeHeight},{"navigationWidth",t.navigationWidth},
+            {"scrollFadeHeight",t.scrollFadeHeight},{"navigationWidth",t.navigationWidth},
             {"navigationMinWidth",t.navigationMinWidth},{"navigationMaxWidth",t.navigationMaxWidth},{"contentGutter",t.contentGutter},{"contentPaddingX",t.contentPaddingX},{"contentPaddingY",t.contentPaddingY},
             {"splitterWidth",t.splitterWidth},{"minWindowWidth",t.minWindowWidth},{"minWindowHeight",t.minWindowHeight},
-            {"resultListHeight",t.resultListHeight},{"listIconSize",t.listIconSize},{"gridIconSize",t.gridIconSize},
-            {"gridCardHeight",t.gridCardHeight},{"gridMinCardWidth",t.gridMinCardWidth},{"navigationItemHeight",t.navigationItemHeight},{"navigationIconSize",t.navigationIconSize},{"loadingSpinnerRadius",t.loadingSpinnerRadius},{"loadingSpinnerThickness",t.loadingSpinnerThickness},{"overscanRows",t.overscanRows}
+            {"listIconSize",t.listIconSize},{"gridIconSize",t.gridIconSize},
+            {"gridCardHeight",t.gridCardHeight},{"gridMinCardWidth",t.gridMinCardWidth},{"navigationItemHeight",t.navigationItemHeight},{"navigationIconSize",t.navigationIconSize},{"loadingSpinnerRadius",t.loadingSpinnerRadius},{"loadingSpinnerThickness",t.loadingSpinnerThickness}
         }}
     };
 }
@@ -515,11 +514,11 @@ inline void Reload(bool createIfMissing=true) {
 #undef HCOL
         const auto l=doc.value("layout",nlohmann::json::object());
         next.frameRounding=ReadFloat(l,"frameRounding",next.frameRounding,0.0f,20.0f);next.childRounding=ReadFloat(l,"childRounding",next.childRounding,0.0f,20.0f);
-        next.scrollbarSize=ReadFloat(l,"scrollbarSize",next.scrollbarSize,6.0f,28.0f);next.sectionSpacing=ReadFloat(l,"sectionSpacing",next.sectionSpacing,0.0f,40.0f);
+        next.scrollbarSize=ReadFloat(l,"scrollbarSize",next.scrollbarSize,6.0f,28.0f);
         next.scrollFadeHeight=ReadFloat(l,"scrollFadeHeight",next.scrollFadeHeight,0.0f,64.0f);next.navigationWidth=ReadFloat(l,"navigationWidth",next.navigationWidth,112.0f,360.0f);if(version<4&&std::abs(next.navigationWidth-164.0f)<0.001f)next.navigationWidth=184.0f;
         next.navigationMinWidth=ReadFloat(l,"navigationMinWidth",next.navigationMinWidth,96.0f,280.0f);next.navigationMaxWidth=ReadFloat(l,"navigationMaxWidth",next.navigationMaxWidth,next.navigationMinWidth,480.0f);
         next.contentGutter=ReadFloat(l,"contentGutter",next.contentGutter,0.0f,40.0f);next.contentPaddingX=ReadFloat(l,"contentPaddingX",next.contentPaddingX,0.0f,40.0f);next.contentPaddingY=ReadFloat(l,"contentPaddingY",next.contentPaddingY,0.0f,24.0f);if(version<12&&std::abs(next.contentPaddingX-18.0f)<0.001f)next.contentPaddingX=10.0f;if(version<12&&std::abs(next.contentPaddingY-8.0f)<0.001f)next.contentPaddingY=6.0f;next.splitterWidth=ReadFloat(l,"splitterWidth",next.splitterWidth,3.0f,16.0f);
-        next.minWindowWidth=ReadFloat(l,"minWindowWidth",next.minWindowWidth,560.0f,1600.0f);next.minWindowHeight=ReadFloat(l,"minWindowHeight",next.minWindowHeight,420.0f,1200.0f);next.resultListHeight=ReadFloat(l,"resultListHeight",next.resultListHeight,180.0f,900.0f);next.listIconSize=ReadFloat(l,"listIconSize",next.listIconSize,16.0f,96.0f);next.gridIconSize=ReadFloat(l,"gridIconSize",next.gridIconSize,28.0f,160.0f);next.gridCardHeight=ReadFloat(l,"gridCardHeight",next.gridCardHeight,72.0f,260.0f);next.gridMinCardWidth=ReadFloat(l,"gridMinCardWidth",next.gridMinCardWidth,92.0f,320.0f);next.navigationItemHeight=ReadFloat(l,"navigationItemHeight",next.navigationItemHeight,24.0f,72.0f);next.navigationIconSize=ReadFloat(l,"navigationIconSize",next.navigationIconSize,10.0f,40.0f);next.loadingSpinnerRadius=ReadFloat(l,"loadingSpinnerRadius",next.loadingSpinnerRadius,6.0f,40.0f);next.loadingSpinnerThickness=ReadFloat(l,"loadingSpinnerThickness",next.loadingSpinnerThickness,1.0f,8.0f);next.overscanRows=ReadInt(l,"overscanRows",next.overscanRows,0,16);
+        next.minWindowWidth=ReadFloat(l,"minWindowWidth",next.minWindowWidth,560.0f,1600.0f);next.minWindowHeight=ReadFloat(l,"minWindowHeight",next.minWindowHeight,420.0f,1200.0f);next.listIconSize=ReadFloat(l,"listIconSize",next.listIconSize,16.0f,96.0f);next.gridIconSize=ReadFloat(l,"gridIconSize",next.gridIconSize,28.0f,160.0f);next.gridCardHeight=ReadFloat(l,"gridCardHeight",next.gridCardHeight,72.0f,260.0f);next.gridMinCardWidth=ReadFloat(l,"gridMinCardWidth",next.gridMinCardWidth,92.0f,320.0f);next.navigationItemHeight=ReadFloat(l,"navigationItemHeight",next.navigationItemHeight,24.0f,72.0f);next.navigationIconSize=ReadFloat(l,"navigationIconSize",next.navigationIconSize,10.0f,40.0f);next.loadingSpinnerRadius=ReadFloat(l,"loadingSpinnerRadius",next.loadingSpinnerRadius,6.0f,40.0f);next.loadingSpinnerThickness=ReadFloat(l,"loadingSpinnerThickness",next.loadingSpinnerThickness,1.0f,8.0f);
         ReadPair(l,"framePadding",next.framePaddingX,next.framePaddingY,0.0f,24.0f);ReadPair(l,"itemSpacing",next.itemSpacingX,next.itemSpacingY,0.0f,30.0f);
         HelpyRuntimePreferences::CacheFirst=browse.CacheFirst;HelpyRuntimePreferences::PassiveRefresh=browse.PassiveRefresh;HelpyRuntimePreferences::IconCacheLimitMB=cacheLimit;
         Current=next;Stamp=std::filesystem::last_write_time(file);HaveStamp=true;Loaded=true;Status="Loaded "+file.string();
@@ -727,6 +726,5 @@ inline bool SectionHeader(const char* label,Icon icon,ImGuiTreeNodeFlags flags=0
     const bool open=ImGui::CollapsingHeader(label,flags);const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();const float size=std::min(Current.Y(15.0f),b.y-a.y-Current.Y(4.0f));
     if(size>2.0f)DrawIcon(icon,ImVec2(b.x-Current.X(12.0f),(.5f*(a.y+b.y))),size);return open;
 }
-inline void SectionGap(const Theme& t){ImGui::Dummy(ImVec2(1.0f,t.Y(t.sectionSpacing)));}
 
 }

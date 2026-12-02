@@ -217,13 +217,31 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
                 auto merge = saves::native::RestoreAfterBypass(raw, *before);
                 std::string what;
                 for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
+                std::string unplacedBackup;
+                bool backupOk = true;
+                if (!merge.unplacedLoadout.empty()) {
+                    try {
+                        unplacedBackup = saves::native::SaveUnplacedLoadoutBackup(databasePath, who, merge.unplacedLoadout, *before);
+                    } catch (const std::exception& e) {
+                        backupOk = false;
+                        LoadLog(std::string("Save Bypass restore: could not write manual-splice backup for ") +
+                                std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) (" + e.what() +
+                                "); keeping the full bypass record on disk.");
+                    }
+                }
                 if (!merge.restored.empty()) {
                     source = std::move(merge.document);
-                    LoadLog("Save Bypass restore: brought back " + what + " from before the bypassed load; the loadout stays as saved");
+                    std::string msg = "Save Bypass restore: brought back " + what + " from before the bypassed load";
+                    if (!unplacedBackup.empty())
+                        msg += "; kept " + std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) for manual splicing at " + unplacedBackup;
+                    LoadLog(msg);
+                } else if (!unplacedBackup.empty()) {
+                    LoadLog("Save Bypass restore: kept " + std::to_string(merge.unplacedLoadout.size()) +
+                            " unplaced equipped item(s) for manual splicing at " + unplacedBackup);
                 } else {
                     LoadLog("Save Bypass restore: nothing was missing from this save");
                 }
-                bypassGuid = who;
+                if (backupOk) bypassGuid = who;
             }
         } catch (const std::exception& e) {
             source = raw;

@@ -72,6 +72,8 @@ private:
     PS::ProcessEventDispatch::Route m_route{};
     // Re-adds mod perks to the game's per-skill perk list before a character is possessed (see SkillPerkIndex.h).
     PS::ProcessEventDispatch::Route m_indexRoute{};
+    // Moves CharacterSelect AchievementWarning to top-left so modded skill rows never collide with it.
+    PS::ProcessEventDispatch::Route m_charSelectLayoutRoute{};
     // SpellXP rules: before each spell cast, point the caster's spell-damage XP event at the mod's row while a listed
     // item is worn, and back at the game's own row otherwise.
     void ApplySpellXP(RC::Unreal::UObject* magic);

@@ -72,6 +72,7 @@ private:
         bool EnableFarSystems = true;
         PS::MapAreas::RegionBridgeConfig Bridge;
         bool IsFar = false;
+        bool Discovered = false;
         bool HasShownBanner = false;
         bool PlayerWasInsideBounds = false;
         std::chrono::steady_clock::time_point ExitedAt{};
@@ -136,6 +137,8 @@ private:
 
     std::vector<SpawnedRegion> m_spawnedRegions;
     std::vector<FarPlayerNavState> m_farPlayerNavs;
+    std::string m_discoveredCharacterGuid;
+    std::set<std::string> m_discoveredRegions;
 
     WeakRef MakeWeak(RC::Unreal::UObject* obj) const noexcept;
     RC::Unreal::UObject* ResolveWeak(const WeakRef& ref) const noexcept;
@@ -160,6 +163,9 @@ private:
     void HandleRegionEntered(RC::Unreal::UWorld* world, SpawnedRegion& entry, const RC::Unreal::FVector& playerLoc, bool deferBanner);
     void HandleRegionExited(RC::Unreal::UWorld* world, SpawnedRegion& entry);
     void DispatchRegionBanner(RC::Unreal::UWorld* world, SpawnedRegion& entry);
+    void EnsureDiscoveredRegionsLoaded(RC::Unreal::UWorld* world, RC::Unreal::UObject* primaryFog);
+    bool IsRegionDiscovered(RC::Unreal::UWorld* world, RC::Unreal::UObject* primaryFog, SpawnedRegion& entry);
+    void MarkRegionDiscovered(RC::Unreal::UWorld* world, RC::Unreal::UObject* primaryFog, SpawnedRegion& entry);
     void ProcessDeferredBanner(RC::Unreal::UWorld* world);
     void ArmBannerDismissWatchdog();
     void TickBannerDismissWatchdog(RC::Unreal::UWorld* world);

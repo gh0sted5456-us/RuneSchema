@@ -127,11 +127,6 @@ inline std::string RandomIdentity(const json& row) {
     const auto internal=row.value("InternalName",std::string{});if(!internal.empty())return "N:"+internal;
     return {};
 }
-inline void RebuildRandomSeen(State& state) {
-    state.RandomSeen.clear();
-    if(!state.Rows.is_array())return;
-    for(const auto& row:state.Rows){const auto identity=RandomIdentity(row);if(!identity.empty())state.RandomSeen.insert(identity);}
-}
 inline const char* BrowseMode(int category){return category==0?"Alphabetical":"Search";}
 inline std::string CacheKey(const State& state,int category){return std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&state.Query.empty()?"@alphabetical":state.Query);}
 inline void SaveCache(int category) {

@@ -11,38 +11,12 @@
 #include <chrono>
 #include <nlohmann/json.hpp>
 namespace PS {
-struct NpcExportTag;struct SpawnToolTag;struct QuestStatusTag;struct ItemIconTag;
-template<class Tag> struct ToolRequest {
-    inline static std::mutex Mutex;
-    inline static std::optional<nlohmann::json> Pending;
-    inline static std::atomic<bool> Waiting=false;
-    inline static std::atomic<bool> Available=false;
-    inline static nlohmann::json Result={{"Status","Load a world before using runtime tools."}};
-    static void Submit(nlohmann::json request) {
-        std::lock_guard lock(Mutex);
-        if(!Available){Result={{"Status","Runtime tool is not ready. Enable its loader and load a world."}};return;}
-        if(Pending)return;
-        Pending=std::move(request);Waiting=true;Result["Status"]="Queued for the game thread.";
-    }
-    static std::optional<nlohmann::json> Take() {
-        if(!Waiting.load())return {};
-        std::lock_guard lock(Mutex);auto value=std::move(Pending);Pending.reset();Waiting=false;return value;
-    }
-    static void Publish(nlohmann::json result){std::lock_guard lock(Mutex);Result=std::move(result);}
-    static nlohmann::json Read(){std::lock_guard lock(Mutex);return Result;}
-    static void Clear(){std::lock_guard lock(Mutex);Pending.reset();Waiting=false;Result={{"Status","World changed; refresh tools."}};}
-};
+struct SpawnToolTag;struct ItemIconTag;
+template<class Tag> struct ToolRequest;
 template<> struct ToolRequest<ItemIconTag> {
     static bool TrySubmit(nlohmann::json request);
-    static void Submit(nlohmann::json request);
-    static bool HasPending();
-    static void SetAvailable(bool available);
-    static std::optional<nlohmann::json> Take();
-    static void Publish(nlohmann::json result);
     static nlohmann::json Read();
-    static void Clear();
 };
-using NpcExportRequests=ToolRequest<NpcExportTag>;
 // Spawn tools alone serialize mutation commands and retain one-shot acknowledgements.
 // Catalog indexing publishes independent progress and never owns the mutation slot.
 template<> struct ToolRequest<SpawnToolTag> {
@@ -82,9 +56,6 @@ template<> struct ToolRequest<SpawnToolTag> {
         if(RemoteSearch){RemoteSearch(std::move(query));return;}
         if(query.size()>2048)return;
         std::lock_guard lock(Mutex);SearchHint=std::move(query);
-    }
-    static std::optional<std::string> TakeSearchHint() {
-        std::lock_guard lock(Mutex);auto value=std::move(SearchHint);SearchHint.reset();return value;
     }
     static bool TrySubmit(nlohmann::json request) {
         if(RemoteSubmit)return RemoteSubmit(std::move(request));
@@ -188,23 +159,7 @@ template<> struct ToolRequest<SpawnToolTag> {
             if(!it.key().starts_with("_")&&it.key()!="Status")pushed[it.key()]=it.value();}
         if(PushUpdate)PushUpdate("result",pushed,revision);
     }
-    // Index snapshots never take/release the mutation slot or replace its receipt.
-    static void CatalogProgress(const nlohmann::json& snapshot) {
-        uint64_t revision=0;{
-        std::lock_guard lock(Mutex);
-        for(const auto* key:{"Definitions","Items","Players","PlayerRoles","ServerMods","RemoteAccess","CatalogReady","_CatalogIndexing","CatalogStatus",
-                "RegistryRecords","UnresolvedAssets","MetadataUnavailable","UnclassifiedRecords",
-                "CatalogAI","CatalogResources","CatalogCoverage","CookedVisuals","CatalogIssues",
-                "IndexStage","IndexDone","IndexTotal","IndexHasTotal","IndexFinished","IndexDetail"})
-            if(snapshot.contains(key))QuickCatalogData[key]=snapshot[key];
-        revision=++Revision;}
-        if(PushUpdate)PushUpdate("catalog",snapshot,revision);
-    }
     static nlohmann::json Read(){std::lock_guard lock(Mutex);return Result;}
-    static bool ReadIfChanged(uint64_t& revision,nlohmann::json& out) {
-        std::lock_guard lock(Mutex);if(revision==Revision)return false;
-        out=Result;revision=Revision;return true;
-    }
     // Only F2 opts into live index snapshots. The settings panel's Read() and
     // explicit saved Catalog result remain a point-in-time snapshot.
     static bool ReadQuickIfChanged(uint64_t& revision,int category,nlohmann::json& out) {
@@ -248,6 +203,5 @@ template<> struct ToolRequest<SpawnToolTag> {
     }
 };
 using SpawnToolRequests=ToolRequest<SpawnToolTag>;
-using QuestStatusRequests=ToolRequest<QuestStatusTag>;
 using ItemIconRequests=ToolRequest<ItemIconTag>;
 }

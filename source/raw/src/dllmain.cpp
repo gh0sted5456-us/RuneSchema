@@ -223,22 +223,6 @@ void EndRuneSchemaTab() {
     ImGui::EndTabItem();
 }
 
-void RenderToolsWarning() {
-    constexpr const char* warning = "Advanced tools: searches and dumps can stall the game and increase memory use. A game restart may be needed after a diagnostic session.";
-    const ImVec4 red(1.0f, 0.38f, 0.38f, 1.0f);
-    const auto position = ImGui::GetCursorScreenPos();
-    const auto width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    ImGui::PushStyleColor(ImGuiCol_Text, red);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(warning);
-    ImGui::PopTextWrapPos();
-    // Thicken the existing font without modifying the host's font atlas.
-    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-        ImVec2(position.x + ImGui::GetFontSize() / 28.0f, position.y),
-        ImGui::GetColorU32(red), warning, nullptr, width);
-    ImGui::PopStyleColor();
-}
-
 }
 
 class RuneSchema : public RC::CppUserModBase

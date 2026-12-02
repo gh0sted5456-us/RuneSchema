@@ -11,19 +11,34 @@ namespace saves::native {
 //
 // RSSaves keeps the document it supplied to that refused load ("before") and merges it into the next
 // save of the same character, so only the affected data is lost:
-// - the loadout keeps the save's (possibly emptied) equipment, because re-equipping is what failed;
+// - the loadout keeps the save's (possibly emptied) equipment slots, because re-equipping is what failed,
+//   while worn equipment pieces from before whose GUID is missing are moved into a free slot in Inventory
+//   first or PersonalInventory second; any piece that cannot fit in either is returned in unplacedLoadout
+//   so SaveUnplacedLoadoutBackup can keep a durable backup for manual splicing instead of deleting it;
 // - Character, Spellcasting and every value the save already holds stay as saved;
 // - lists of unlocked/seen things (recipes, buildings, journal entries, landmarks, pins, picked-up items,
 //   quest locations, killed-once AIs...) become the union of both;
 // - each quest keeps the further-along state; revealed fog regions are OR-ed; skills keep the higher XP;
-// - inventory items from before whose GUID is nowhere in the save (inventory, personal inventory,
-//   loadout) are put back, at their old slot when it is free.
+// - inventory and personal storage items from before whose GUID is nowhere in the save are put back,
+//   at their old slot when free or another free slot.
 // IDs the game no longer knows are still removed by RuneSchema's load-time pruner.
+struct UnplacedLoadoutItem {
+    std::string slot;    // Original GameProgress.Loadout slot key.
+    std::string record;  // Serialized JSON object of the original equipped item.
+};
 struct BypassMerge {
-    std::string document;               // Equal to current when nothing was restored.
-    std::vector<std::string> restored;  // What was brought back, for the log.
+    std::string document;                         // Equal to current when nothing was restored.
+    std::vector<std::string> restored;            // What was brought back, for the log.
+    std::vector<UnplacedLoadoutItem> unplacedLoadout; // Worn items that could not fit in Inventory or PersonalInventory.
 };
 BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before);
+
+// Keeps unplaced equipped items (and optionally the full pre-bypass character document) beside the sections
+// database for future manual splicing: unplaced-loadout-<char_guid>.json (merged by GUID/record so earlier
+// backups are never lost) and bypassed-<char_guid>.splice-backup.json. Returns the written backup path.
+std::string SaveUnplacedLoadoutBackup(const std::string& sections, std::string_view character,
+                                      const std::vector<UnplacedLoadoutItem>& items,
+                                      std::string_view beforeDocument = {});
 
 // Bypass record: bypassed-<char_guid>.json beside the sections database, so it survives a restart.
 // NoteBypassed keeps the document last supplied to the game (see NoteSuppliedDocument); an existing

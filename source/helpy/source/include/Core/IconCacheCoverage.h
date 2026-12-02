@@ -25,8 +25,4 @@ inline std::set<std::string> Expected(const Json& coverage,const std::string& so
     if(paths.size()!=coverage.value("Total",size_t{}))throw std::runtime_error("Full-build coverage count does not match its path manifest.");
     return paths;
 }
-inline void RequirePaths(const std::set<std::string>& expected,const std::set<std::string>& actual){
-    if(expected!=actual){size_t missing=0;for(const auto& path:expected)missing+=!actual.contains(path);
-        throw std::runtime_error("Full export blocked: "+std::to_string(missing)+" required icons are missing or stale. Run Build / update and retry.");}
-}
 }

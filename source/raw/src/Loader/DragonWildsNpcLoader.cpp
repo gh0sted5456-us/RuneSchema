@@ -51,6 +51,7 @@
 #include "Loader/QuestInspectorModel.h"
 #include "Loader/NpcIdentityPayload.h"
 #include "Loader/EventIdentity.h"
+#include "Loader/BinkVideoResolver.h"
 #include "Loader/QuestProgressText.h"
 #include "Loader/QuestHandIns.h"
 #include "Loader/QuestScrollIdentity.h"
@@ -453,6 +454,17 @@ namespace DragonWilds {
             TArray<UObject*> controllers;UECustom::UObjectGlobals::GetObjectsOfClass(type,controllers,true);
             for(auto* recipient:controllers)if(recipient && !recipient->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))deliver(recipient);
         };
+        m_events.PlayVideo=[](UObject* controller,const std::string& modOwner,const PS::VideoReference::Spec& video,Events::Scope scope) {
+            using namespace RC::Unreal;
+            if(!controller || !controller->GetWorld())return;
+            if(scope==Events::Scope::Participant){BinkVideoResolver::DispatchNotification(controller,video,modOwner);return;}
+            auto* type=ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerController"));
+            if(!type)return;
+            TArray<UObject*> controllers;UECustom::UObjectGlobals::GetObjectsOfClass(type,controllers,true);
+            for(auto* recipient:controllers)if(recipient && recipient->GetWorld()==controller->GetWorld()
+                && !recipient->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))
+                BinkVideoResolver::DispatchNotification(recipient,video,modOwner);
+        };
         m_vendorReport = {{"Build", PS::BuildInfo::Name},
             {"Phase", "Merchant.WaitingForWorld"}, {"VendorSpawningEnabled", true},
             {"InteractionBindingEnabled", true},
@@ -767,7 +779,6 @@ namespace DragonWilds {
                 PS::SlowWork::Measure("quests.refresh",[&]{PumpQuestRefreshes();});
                 PS::SlowWork::Measure("quests.status",[&]{PumpQuestStatus();});
                 PumpQuestLocationRefreshes(deltaSeconds);
-                PS::SaveViewer::PumpNpcExport();
                 PS::SlowWork::Measure("npcs.client",[&]{PumpClientReplicas(deltaSeconds);});
                 PumpHelpyNpcs();
                 PS::SlowWork::Measure("npcs.cleanup",[&]{PumpNpcCleanup(deltaSeconds);});
@@ -1462,51 +1473,77 @@ namespace DragonWilds {
                         if(active==quest.Stages.size() || state!="Given")return;
                         if(m_killCredits.StageForSignal(key,signal,active)!=active)return;
                         bool changed=false;
+                        std::vector<PendingQuestVideo> stageVideos;
+                        const auto modOwner=key.substr(0,key.find(':'));
                         for(const auto& objective:quest.Stages[active].second) {
                             if(!objective.Kill)continue;
                             const auto counter=Quests::StageCounter(objective);
                             const auto result=m_killCredits.Apply(objective,signal,character,true,[&]{return native.GetInt(counter);},[&](int value){native.SetInt(counter,value);});
-                            if(result==Quests::KillResult::Counted && objective.AnnounceProgress)try {
-                                m_events.Notify(controller,Quests::ObjectiveProgressText(objective,native.GetInt(counter),receipt.Run()),Events::Scope::Participant);
-                            }catch(const std::exception& error){ErrorOnce("quest-progress-message:"+key+":"+objective.ObjectiveId,PS::ToWideSafe(error.what()));}
+                            if(result==Quests::KillResult::Counted) {
+                                const int nowCount=native.GetInt(counter);
+                                if(objective.AnnounceProgress)try {
+                                    m_events.Notify(controller,Quests::ObjectiveProgressText(objective,nowCount,receipt.Run()),Events::Scope::Participant);
+                                }catch(const std::exception& error){ErrorOnce("quest-progress-message:"+key+":"+objective.ObjectiveId,PS::ToWideSafe(error.what()));}
+                                if(nowCount==objective.Required.Count && objective.ObjectiveVideo
+                                    && (objective.ObjectiveVideo->On=="Complete" || objective.ObjectiveVideo->On=="Both"))
+                                    stageVideos.push_back({*objective.ObjectiveVideo,modOwner,objective.CompleteText.empty()?objective.ObjectiveText:objective.CompleteText});
+                            }
                             changed|=result==Quests::KillResult::Counted;
                             if(quest.AnyStage(active) && staged.ActiveStage()!=active)break;
                         }
                         if(changed) {
-                            Quests::SetStageText(native,quest,staged.ActiveStage());
-                            if(staged.ActiveStage()>active)LogQuestStage(controller,key,active+1);
+                            const auto nextStage=staged.ActiveStage();
+                            Quests::SetStageText(native,quest,nextStage);
+                            if(nextStage>active) {
+                                LogQuestStage(controller,key,active+1);
+                                if(nextStage<quest.Stages.size()) {
+                                    for(const auto& nextObj:quest.Stages[nextStage].second)
+                                        if(nextObj.ObjectiveVideo && (nextObj.ObjectiveVideo->On=="Active" || nextObj.ObjectiveVideo->On=="Both"))
+                                            stageVideos.push_back({*nextObj.ObjectiveVideo,modOwner,nextObj.ObjectiveText});
+                                }
+                            }
                             if(staged.Complete())receipt.MarkObjectiveSatisfied();
-                            QueueQuestRefresh(controller,key);
+                            if(stageVideos.empty())QueueQuestRefresh(controller,key);
+                            else QueueQuestRefresh(controller,key,0,{},std::move(stageVideos));
                         }
                         return;
                     }
                     const FName counter(RC::to_generic_string(quest.ObjectiveId).c_str(),FNAME_Add);
                     const auto result=m_killCredits.Apply(quest,signal,character,state=="Given",[&]{return native.GetInt(counter);},[&](int value){native.SetInt(counter,value);});
                     if(result==Quests::KillResult::Counted) {
+                        const int nowCount=native.GetInt(counter);
                         if(quest.AnnounceProgress)try {
-                            m_events.Notify(controller,Quests::ObjectiveProgressText(quest,native.GetInt(counter),receipt.Run()),Events::Scope::Participant);
+                            m_events.Notify(controller,Quests::ObjectiveProgressText(quest,nowCount,receipt.Run()),Events::Scope::Participant);
                         }catch(const std::exception& error){ErrorOnce("quest-progress-message:"+key,PS::ToWideSafe(error.what()));}
-                        if(native.GetInt(counter)==quest.Required.Count) {
+                        std::vector<PendingQuestVideo> killVideos;
+                        if(nowCount==quest.Required.Count) {
                             receipt.MarkObjectiveSatisfied();
                             native.SetObjective(FName(TEXT("__ready"),FNAME_Add));
                             LogQuestStage(controller,key,1);
+                            if(quest.ObjectiveVideo && (quest.ObjectiveVideo->On=="Complete" || quest.ObjectiveVideo->On=="Both"))
+                                killVideos.push_back({*quest.ObjectiveVideo,key.substr(0,key.find(':')),quest.CompleteText.empty()?quest.ObjectiveText:quest.CompleteText});
                         }
-                        QueueQuestRefresh(controller,key);
-                        PS::Log<LogLevel::Verbose>(STR("Quest '{}': confirmed kills {}/{}.\n"),RC::to_generic_string(key),native.GetInt(counter),quest.Required.Count);
+                        if(killVideos.empty())QueueQuestRefresh(controller,key);
+                        else QueueQuestRefresh(controller,key,0,{},std::move(killVideos));
+                        PS::Log<LogLevel::Verbose>(STR("Quest '{}': confirmed kills {}/{}.\n"),RC::to_generic_string(key),nowCount,quest.Required.Count);
                     }
                 }catch(const std::exception& error){ErrorOnce("quest-kill:"+key,PS::ToWideSafe(error.what()));}
             });
         }catch(const std::exception& error){ErrorOnce("quest-kill-route",PS::ToWideSafe(error.what()));}
     }
 
-    void DragonWildsNpcLoader::QueueQuestRefresh(UObject* controller,const std::string& quest,double delaySeconds,std::string toast)
+    void DragonWildsNpcLoader::QueueQuestRefresh(UObject* controller,const std::string& quest,double delaySeconds,std::string toast,std::vector<PendingQuestVideo> videos)
     {
         if(!controller || quest.empty())return;
         const auto due=double(GetTickCount64())/1000.0+std::max(0.0,delaySeconds);
         const auto found=std::find_if(m_pendingQuestRefreshes.begin(),m_pendingQuestRefreshes.end(),
             [&](const auto& value){return value.Controller.Get()==controller && value.Quest==quest;});
-        if(found==m_pendingQuestRefreshes.end())m_pendingQuestRefreshes.push_back({PS::WeakObject(controller),quest,std::move(toast),due,0});
-        else {found->Due=std::max(found->Due,due);if(!toast.empty()){found->Toast=std::move(toast);found->ToastAttempts=0;}}
+        if(found==m_pendingQuestRefreshes.end())m_pendingQuestRefreshes.push_back({PS::WeakObject(controller),quest,std::move(toast),due,0,std::move(videos)});
+        else {
+            found->Due=std::max(found->Due,due);
+            if(!toast.empty()){found->Toast=std::move(toast);found->ToastAttempts=0;}
+            for(auto& v:videos)found->Videos.push_back(std::move(v));
+        }
     }
 
     void DragonWildsNpcLoader::PumpQuestRefreshes()
@@ -1525,6 +1562,10 @@ namespace DragonWilds {
                 if(native.IsInitialized())native.NotifyRecovery();
                 ReconcileQuestLocations(controller);
             }catch(const std::exception& error){ErrorOnce("quest-refresh:"+request.Quest,PS::ToWideSafe(error.what()));}
+            for(const auto& video:request.Videos) {
+                BinkVideoResolver::DispatchNotification(controller,video.Spec,video.ModOwner,video.FallbackText);
+            }
+            request.Videos.clear();
             // Presentation is independent of the native refresh. Standalone
             // can reject a client-RPC-shaped refresh while still owning a
             // perfectly valid local HUD and accepted quest.

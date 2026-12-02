@@ -5,9 +5,9 @@
 #include <filesystem>
 #include <string>
 #include <vector>
-// Calls the J4SSaves store through the DLL the game loaded. Nothing is loaded here: when
-// J4SSaves is absent, disabled or older than 1.1 (no list/delete), the store is unavailable
-// and Helpy works on the save copy alone.
+// Calls the bundled RSSaves store through the loaded RSSaves.dll plugin. Nothing is loaded
+// here: when RSSaves is absent or disabled, the store is unavailable and Helpy works on the
+// save copy alone.
 namespace PS::J4SSavesBridge {
 enum Status:int{Ok=0,Missing=1,Conflict=2,Invalid=3,Busy=4,Incompatible=5,StorageError=6,Unavailable=7,BufferTooSmall=8};
 inline const char* Name(int status){
@@ -23,14 +23,13 @@ using DeleteFn=int(*)(const char*,const char*,int64_t);
 using ListFn=int(*)(const char*,char*,uint32_t,uint32_t*);
 struct Api{ReadFn Read=nullptr;WriteFn Write=nullptr;DeleteFn Delete=nullptr;ListFn List=nullptr;
     bool Complete()const{return Read&&Write&&Delete&&List;}};
-// The exact installed DLL only, never a same-named module from another mod.
-inline Api Find(const std::filesystem::path& ue4ssMods){
-    Api api;const auto path=ue4ssMods/L"J4SSaves"/L"dlls"/L"main.dll";
-    const HMODULE module=GetModuleHandleW(path.c_str());if(!module)return api;
-    api.Read=reinterpret_cast<ReadFn>(GetProcAddress(module,"J4SSavesReadV1"));
-    api.Write=reinterpret_cast<WriteFn>(GetProcAddress(module,"J4SSavesWriteV1"));
-    api.Delete=reinterpret_cast<DeleteFn>(GetProcAddress(module,"J4SSavesDeleteV1"));
-    api.List=reinterpret_cast<ListFn>(GetProcAddress(module,"J4SSavesListV1"));
+inline Api Find(){
+    Api api;
+    const HMODULE module=GetModuleHandleW(L"RSSaves.dll");if(!module)return api;
+    api.Read=reinterpret_cast<ReadFn>(GetProcAddress(module,"RSSavesReadV1"));
+    api.Write=reinterpret_cast<WriteFn>(GetProcAddress(module,"RSSavesWriteV1"));
+    api.Delete=reinterpret_cast<DeleteFn>(GetProcAddress(module,"RSSavesDeleteV1"));
+    api.List=reinterpret_cast<ListFn>(GetProcAddress(module,"RSSavesListV1"));
     return api;
 }
 struct Stored{std::string Owner;int64_t Revision=0;int Schema=0;uint32_t Size=0;};

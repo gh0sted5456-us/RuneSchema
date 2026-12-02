@@ -9,6 +9,69 @@
         "^\\$": null
       },
       "properties": {
+        "$MainlandAttachment": {
+          "additionalProperties": false,
+          "description": "Stream an owned cooked level into Ashenfall at a world-space origin in Unreal centimetres.",
+          "properties": {
+            "Atlas": {
+              "additionalProperties": false,
+              "properties": {
+                "Max": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "Min": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "Texture": {
+                  "maxLength": 512,
+                  "minLength": 2,
+                  "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\]+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "Texture",
+                "Min",
+                "Max"
+              ],
+              "type": "object"
+            },
+            "Level": {
+              "maxLength": 256,
+              "pattern": "^/Game/Mods/[A-Za-z0-9_/]+$",
+              "type": "string"
+            },
+            "Origin": {
+              "items": {
+                "maximum": 10000000,
+                "minimum": -10000000,
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "Level",
+            "Origin"
+          ],
+          "type": "object"
+        },
         "BannerCooldownSeconds": {
           "default": 0,
           "description": "Minimum seconds after leaving a BannerOnEveryEntry region before re-arming its native region-name banner.",
@@ -18,7 +81,7 @@
         },
         "BannerOnEveryEntry": {
           "default": false,
-          "description": "When true, clears this custom region's reveal bit and banner cooldown after the player leaves so the native region-name banner reappears on every visit.",
+          "description": "When true, resets the banner cooldown after the player leaves so re-entering shows the vanilla region-name revisit toast without re-triggering 'New Region Discovered' once unlocked.",
           "type": "boolean"
         },
         "Description": {

@@ -76,6 +76,7 @@
 #include "Runtime/NativePersistenceRecovery.h"
 #include "Core/CharacterLoadAudit.h"
 #include "Misc/DragonWildsDataRegistrar.h"
+#include "Loader/BinkVideoResolver.h"
 #include "Core/SkillDefinitions.h"
 #include "Loader/EquipmentWearableBridge.h"
 #include "Unreal/UAssetRegistryHelpers.hpp"
@@ -1553,6 +1554,10 @@ namespace DragonWilds {
                     icon=PS::SkillDefinitions::DefaultPerkIcon;
                 }
                 set(object,STR("SkillPerkImage"),icon);
+            }
+            if(perk.Video){
+                if(!DragonWilds::BinkVideoResolver::ApplyToSkillPerk(object,*perk.Video,skill.Declared.Owner))
+                    PS::Log<LogLevel::Warning>(STR("[SKILLS][NEW] perk '{}': Video '{}' could not be attached to PerkUsageVideo.\n"),wide,PS::ToWideSafe(perk.Video->Path));
             }
             // One module per kind, owned by the perk (as the game's instanced modules are).
             std::vector<std::string> modules;

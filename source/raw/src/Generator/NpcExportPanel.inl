@@ -18,11 +18,3 @@ json ResolveNpcPreview(json preview) {
         preview["Status"]="Preview ready. Unresolved equipment is omitted with warnings. Export is disabled until you enable and place the NPC.";
     return preview;
 }
-void PumpNpcExport() {
-    NpcExportRequests::Available=true;
-    auto request=NpcExportRequests::Take();if(!request)return;
-    try {
-        auto preview=ResolveNpcPreview(std::move(*request));
-        NpcExportRequests::Publish(preview);
-    }catch(const std::exception& e){NpcExportRequests::Publish({{"Status",e.what()}});}
-}

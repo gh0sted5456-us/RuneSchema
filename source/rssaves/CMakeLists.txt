@@ -15,7 +15,7 @@ if(TARGET UE4SS)
     add_library(RSSavesPlugin SHARED
         src/Bridge.cpp src/NativeLoadHook.cpp src/SteamCloudPreview.cpp src/GamePassCloudPreview.cpp)
     set_target_properties(RSSavesPlugin PROPERTIES OUTPUT_NAME "RSSaves" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-    target_include_directories(RSSavesPlugin PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../raw/include")
+    target_include_directories(RSSavesPlugin PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../raw/include" "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
     target_compile_options(RSSavesPlugin PRIVATE /utf-8)
     # The shipped J4SSaves 1.3.2 configuration: Steam single-commit saves and Game Pass saves.
     target_compile_definitions(RSSavesPlugin PRIVATE J4S_EXPORTS J4S_STEAM_CLOUD_PREVIEW J4S_STEAM_PRECOMMIT

@@ -215,15 +215,21 @@ namespace DragonWilds {
         bool m_observingAcquisition=false;
         void ObserveQuestInventory(RC::Unreal::UObject* controller,bool credit);
         void OnQuestInventoryChanged(RC::Unreal::UObject* source,RC::Unreal::UFunction* function);
+        struct PendingQuestVideo {
+            PS::VideoReference::Spec Spec;
+            std::string ModOwner;
+            std::string FallbackText;
+        };
         struct PendingQuestRefresh {
             PS::WeakObjectHandle Controller;
             std::string Quest;
             std::string Toast;
             double Due=0;
             unsigned ToastAttempts=0;
+            std::vector<PendingQuestVideo> Videos;
         };
         std::vector<PendingQuestRefresh> m_pendingQuestRefreshes;
-        void QueueQuestRefresh(RC::Unreal::UObject* controller,const std::string& quest,double delaySeconds=0,std::string toast={});
+        void QueueQuestRefresh(RC::Unreal::UObject* controller,const std::string& quest,double delaySeconds=0,std::string toast={},std::vector<PendingQuestVideo> videos={});
         void PumpQuestRefreshes();
         void PumpQuestStatus();
         uint64_t m_killCreditEpoch=0;

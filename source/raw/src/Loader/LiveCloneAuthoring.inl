@@ -408,46 +408,6 @@ namespace DragonWilds {
         return {{"State","Completed"},{"File",file.Path().string()},{"Key",key},{"RequiresRestart",true}};
     }
 
-    nlohmann::json DragonWildsAssetModLoader::ExportToolOverrides(const nlohmann::json& request) {
-        std::scoped_lock lock{m_mutex};
-        const auto sourcePath=request.at("Source").get<std::string>();PS::Authoring::ValidateObjectPath(sourcePath);
-        auto* source=HelpyResolve(sourcePath);
-        if(!m_itemDataClass||!source->IsA(m_itemDataClass)||!IsReadyForPatch(source))throw std::runtime_error("Override target must be a loaded ItemData asset");
-        const auto& changes=request.at("Overrides");
-        if(!changes.is_object()||changes.empty()||changes.size()>PS::Authoring::MaxCloneFields||changes.dump().size()>PS::Authoring::MaxCloneDocumentBytes)
-            throw std::runtime_error("Item overrides must be a bounded, non-empty object");
-        nlohmann::json assetChanges=nlohmann::json::object();
-        std::map<std::pair<std::string,std::string>,nlohmann::json> rowChanges;
-        std::map<std::string,HelpyStatRow> rows;
-        for(const auto& [key,value]:changes.items()) {
-            if(const auto stat=PS::HelpyStatKey::Parse(key)) {
-                if(!rows.contains(stat->handle)) {
-                    auto* handle=PropertyHelper::GetPropertyByName(source->GetClassPrivate(),RC::to_generic_string(stat->handle));
-                    auto row=HelpyReadRow(source,handle);if(!row)throw std::runtime_error("Linked stat row changed; inspect the item again");
-                    rows.emplace(stat->handle,std::move(*row));
-                }
-                const auto found=rows.find(stat->handle);if(found==rows.end())throw std::runtime_error("Linked stat row changed; inspect the item again");
-                auto* property=PropertyHelper::GetPropertyByName(found->second.type,RC::to_generic_string(stat->field));
-                if(!CloneEditable(property)||!found->second.values.contains(stat->field))throw std::runtime_error("Unsupported linked item field: "+stat->field);
-                CloneValidateOverride(property,value);rowChanges[{found->second.tableName,found->second.sourceRow}][stat->field]=value;
-            }else {
-                if(!PS::Authoring::SafeFieldName(key))throw std::runtime_error("Unsupported direct item field: "+key);
-                auto* property=PropertyHelper::GetPropertyByName(source->GetClassPrivate(),RC::to_generic_string(key));
-                if(!CloneEditable(property))throw std::runtime_error("Direct item field is no longer editable: "+key);
-                CloneValidateOverride(property,value);assetChanges[key]=value;
-            }
-        }
-        nlohmann::json rawDocument=nlohmann::json::array();
-        for(auto& [identity,fields]:rowChanges)rawDocument.push_back({{"$Patch",identity.first+":"+identity.second},{"$Target",std::move(fields)}});
-        const auto stem=PS::Authoring::NewName();std::unique_ptr<PS::Authoring::StagedFile> assetFile,rawFile;
-        if(!assetChanges.empty())assetFile=std::make_unique<PS::Authoring::StagedFile>("assets",stem,nlohmann::json{{"Patch",{{"$Patch",sourcePath},{"$Target",assetChanges}}}});
-        if(!rawDocument.empty())rawFile=std::make_unique<PS::Authoring::StagedFile>("raw",stem,rawDocument);
-        nlohmann::json files=nlohmann::json::array();
-        if(rawFile){rawFile->Commit();files.push_back(rawFile->Path().string());}
-        if(assetFile){assetFile->Commit();files.push_back(assetFile->Path().string());}
-        return {{"State","Completed"},{"Files",std::move(files)},{"AssetFields",assetChanges.size()},{"RawRows",rowChanges.size()},{"RequiresRestart",true}};
-    }
-
     nlohmann::json DragonWildsAssetModLoader::CreateToolClone(const nlohmann::json& request,UWorld* world) {
         std::scoped_lock lock{m_mutex};
         const bool prepare=request.value("Action",std::string{})=="PrepareClone";

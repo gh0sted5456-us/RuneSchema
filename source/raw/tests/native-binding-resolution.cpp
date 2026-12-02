@@ -103,7 +103,7 @@ int main(int argc, char** argv)
     const auto navigation=Read(desktopRoot/"include/Core/HelpyNavigation.h");
     const auto desktop=Read(desktopRoot/"src/Generator/HelpyStandaloneWindow.cpp");
     const auto panel=Read(desktopRoot/"include/Generator/AuthoringPanel.h");
-    const auto protocol=Read(rawRoot/"include/Core/HelpyAuthoringProtocol.h");
+    const auto protocol=Read(rawRoot.parent_path()/"shared/Core/HelpyAuthoringProtocol.h");
     const auto registryBridge=Read(rawRoot/"src/Runtime/RegistryBridge.cpp");
     const auto placementStart=registryBridge.find("bool RegistryBridge::BlockBuildingRequest(");
     const auto localPlacement=registryBridge.find("if(authority&&LocalController(controller))return false;",placementStart);

@@ -34,12 +34,11 @@
 #include <imgui_internal.h>
 namespace PS::SpawnToolsPanel {
 inline bool ExtraLootBay=false;
-enum class View : unsigned char { All, Items, Ai, Resources, ItemLab, Buildings, Cleanup, Recipes };
+enum class View : unsigned char { Items, Ai, Resources, ItemLab, Buildings, Cleanup, Recipes };
 // The external shell owns the NPC/AI section selector. Keep one set of the
 // validated spawn controls and requests underneath it.
 inline int ForcedActorMode=-1;
 inline int CatalogCategory(View view) {
-    if(view==View::All)return -1;
     if(view==View::Items||view==View::ItemLab||view==View::Recipes)return 0;
     if(view==View::Ai)return 1;
     if(view==View::Resources)return 2;
@@ -993,10 +992,10 @@ inline void Render(View view) {
     ImGui::TextWrapped("%s",result.value("Status",std::string{}).c_str());
     ImGui::PopID();
     };
-    if(view==View::All||view==View::Ai)renderActorSection(0,ForcedActorMode==0?"NPCs":"AI / Enemies",ImGuiTreeNodeFlags_DefaultOpen);
-    if(view==View::All||view==View::Resources)renderActorSection(1,"Resources",ImGuiTreeNodeFlags_DefaultOpen);
-    if(view==View::All||view==View::Items||view==View::ItemLab) {
-        if(view==View::All||view==View::Items) {
+    if(view==View::Ai)renderActorSection(0,ForcedActorMode==0?"NPCs":"AI / Enemies",ImGuiTreeNodeFlags_DefaultOpen);
+    if(view==View::Resources)renderActorSection(1,"Resources",ImGuiTreeNodeFlags_DefaultOpen);
+    if(view==View::Items||view==View::ItemLab) {
+        if(view==View::Items) {
             const float width=ImGui::GetContentRegionAvail().x;
             // One placard column plus the narrow cart fits small desktop
             // windows; stacking both fixed-height panes hides delivery.
@@ -1019,10 +1018,10 @@ inline void Render(View view) {
             if(sideBySide){ImGui::SameLine(0,0);ItemGridPicker::ResizeDivider("item-cart-width",false,cartWidthLogical,210,500,-1.0f/std::max(.01f,ui.Scale()));ImGui::SameLine(0,0);}
             RenderCartDock(ImVec2(sideBySide?cartWidth:0,sideBySide?height:cartHeight),recipient);
         }
-        if(view==View::All||view==View::ItemLab)ItemAuthoringPanel::Render(result,resultRevision,player);
+        if(view==View::ItemLab)ItemAuthoringPanel::Render(result,resultRevision,player);
         ImGui::TextWrapped("%s",result.value("Status",std::string{}).c_str());
     }
-    if((view==View::All||view==View::Buildings) && HelpyImGuiTheme::SectionHeader("Buildings",HelpyImGuiTheme::Icon::Building,ImGuiTreeNodeFlags_DefaultOpen)) {
+    if(view==View::Buildings && HelpyImGuiTheme::SectionHeader("Buildings",HelpyImGuiTheme::Icon::Building,ImGuiTreeNodeFlags_DefaultOpen)) {
         if(HelpyImGuiTheme::SoftButton("Load saved building catalog"))SpawnToolRequests::Submit({{"Action","Catalog"}});
         SameLineIfRoom(230.0f);if(HelpyImGuiTheme::SoftButton("Rebuild building safety catalog"))SpawnToolRequests::Submit({{"Action","RebuildCatalogs"}});
         SearchOnEnter("Search loaded buildings","name or BuildingPieceData path",buildingFilter,sizeof(buildingFilter),buildingQuery);
@@ -1081,8 +1080,6 @@ inline void Render(View view) {
     }
 
 }
-
-inline void Render(){Render(View::All);}
 
 inline void RenderSessionCleanup() {
     static std::string player;RefreshSnapshot(-1);const auto& result=UiSnapshot;

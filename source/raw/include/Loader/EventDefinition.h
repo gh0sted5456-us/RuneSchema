@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/VideoReference.h"
 #include "Loader/DialogueDefinition.h"
 #include "Loader/NpcVisualEffect.h"
 #include "Loader/TimeOfDay.h"
@@ -59,6 +60,7 @@ struct Definition {
     std::optional<std::string> Weather;
     std::optional<Area> EventArea;
     Messages Text;
+    std::vector<PS::VideoReference::Spec> Videos;
     std::vector<HealthStage> HealthStages;
     std::vector<ActorAction> Actions;
     std::vector<std::vector<Member>> Waves;
@@ -73,7 +75,7 @@ inline std::string VisibilityName(AreaVisibility value) {
     throw std::runtime_error("Invalid event area visibility");
 }
 inline Definition Parse(const std::string& mod,const Json& data) {
-    Dialogue::Fields(data,{"Id","TimeoutSeconds","Scope","TimeOfDay","SpawnTimeOfDay","DespawnTimeOfDay","Weather","Area","Messages","HealthStages","Actions","Waves","Contract"});
+    Dialogue::Fields(data,{"Id","TimeoutSeconds","Scope","TimeOfDay","SpawnTimeOfDay","DespawnTimeOfDay","Weather","Area","Messages","Video","Videos","HealthStages","Actions","Waves","Contract"});
     Definition value;value.Key=Dialogue::Reference(mod,data.at("Id"));
     if(data.contains("TimeoutSeconds")) {
         if(!data["TimeoutSeconds"].is_number())throw std::runtime_error("Event TimeoutSeconds must be numeric");
@@ -132,6 +134,17 @@ inline Definition Parse(const std::string& mod,const Json& data) {
         const auto read=[&](const char* key,std::string& target){if(messages.contains(key))target=Dialogue::Text(messages.at(key),512);};
         read("Started",value.Text.Started);read("WaveStarted",value.Text.WaveStarted);read("BossStarted",value.Text.BossStarted);
         read("Completed",value.Text.Completed);read("Failed",value.Text.Failed);read("Cancelled",value.Text.Cancelled);
+    }
+    if(data.contains("Video") && data.contains("Videos"))
+        throw std::runtime_error("Use either Event Video or Videos, not both");
+    if(data.contains("Video"))
+        value.Videos.push_back(PS::VideoReference::Parse(data.at("Video"),false,PS::VideoReference::SoundMode::Simple,{"Started","WaveStarted","BossStarted","Completed","Failed"},"Started","Event '"+value.Key+"'"));
+    if(data.contains("Videos")) {
+        const auto& videos=data.at("Videos");
+        if(!videos.is_array() || videos.empty() || videos.size()>8)
+            throw std::runtime_error("Event Videos must be an array of 1..8 entries");
+        for(size_t i=0;i<videos.size();++i)
+            value.Videos.push_back(PS::VideoReference::Parse(videos[i],false,PS::VideoReference::SoundMode::Simple,{"Started","WaveStarted","BossStarted","Completed","Failed"},"Started","Event '"+value.Key+"' Videos["+std::to_string(i)+"]"));
     }
     if(data.contains("HealthStages")) {
         const auto& stages=data.at("HealthStages");

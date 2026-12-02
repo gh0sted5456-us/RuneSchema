@@ -14,7 +14,7 @@
 #include <chrono>
 #include <nlohmann/json.hpp>
 namespace PS {
-struct NpcExportTag;struct SpawnToolTag;struct QuestStatusTag;struct ItemIconTag;
+struct SpawnToolTag;struct QuestStatusTag;struct ItemIconTag;
 template<class Tag> struct ToolRequest {
     inline static std::mutex Mutex;
     inline static std::optional<nlohmann::json> Pending;
@@ -45,7 +45,6 @@ template<> struct ToolRequest<ItemIconTag> {
     static nlohmann::json Read();
     static void Clear();
 };
-using NpcExportRequests=ToolRequest<NpcExportTag>;
 // Spawn tools alone serialize mutation commands and retain one-shot acknowledgements.
 // Catalog indexing publishes independent progress and never owns the mutation slot.
 template<> struct ToolRequest<SpawnToolTag> {

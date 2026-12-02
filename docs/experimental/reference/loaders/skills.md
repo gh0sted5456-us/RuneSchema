@@ -207,6 +207,7 @@ perk: it shows in the skill's row of the Skills panel and unlocks at `Level`.
 | `Name` | Yes | Up to 64 characters. |
 | `Description` | No | Up to 1024 characters. |
 | `Icon` | No | A cooked texture; default: the game's generic ability icon. One that does not load also falls back to it. |
+| `Video` | No | Optional perk usage video (`USkillPerkData::PerkUsageVideo`): a cooked `UBinkMediaPlayer` path or mod-relative `.bk2` file (`Looping` defaults to `true`, `Sound` to `None`). See [Bink videos](../../../modders/bink-videos.md). |
 | `Effects` | No | Up to 8 cooked gameplay effect classes (`…_C`), applied while the perk is unlocked (the game's `SkillPerkModule_GameplayEffect`). |
 | `Spell` | No | A cooked `UtilitySpellData` the perk grants (`SkillPerkModule_Spell`). |
 | `Recipes` | No | Up to 16 cooked recipes the perk unlocks (`SkillPerkModule_Recipes`). |
@@ -359,8 +360,7 @@ then adds the enrolled perks to that list under their
 `PerkUnlockInfo.AssociatedSkill`, so they show in the Skills panel and unlock
 with the skill's level. The log shows `[SKILLS][PERK-INDEX] added N perks`.
 
-A perk's own modules (spells, effects) work as in the game. For behaviour the
-game's modules don't cover, add trigger rules in the skills file under `Perks`:
+A perk's own modules (spells, effects) work as in the game. Under `Perks`, you can also assign a `Video` (cooked `UBinkMediaPlayer` path or mod-relative `.bk2`, written to `USkillPerkData::PerkUsageVideo`) and/or add trigger rules:
 
 ```jsonc
 {
