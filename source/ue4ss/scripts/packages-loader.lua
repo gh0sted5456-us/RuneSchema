@@ -41,6 +41,47 @@ return function(root)
             local environment = setmetatable({}, {__index=_G})
             environment._G = environment
             environment.RuneSchemaUE4SS = setmetatable({Current=context}, {__index=registry})
+            -- Route off-thread UE4SS async timers onto the game thread. Nested Lua add-ons share
+            -- RuneSchema's single Lua 5.4 global_State; running UE4SS's m_async_lua concurrently
+            -- with m_main_lua races G(L)->l_registry and the GC heap (causing push_nameproperty /
+            -- lua_rawgeti crashes when ExecuteInGameThread rehashes the registry mid-lookup).
+            if type(LoopInGameThreadWithDelay) == "function" then
+                environment.LoopAsync = function(delayMs, callback)
+                    if type(callback) ~= "function" then error("LoopAsync expects a callback function") end
+                    local delay = math.max(1, math.floor(tonumber(delayMs) or 1))
+                    local handle, stopped = nil, false
+                    handle = LoopInGameThreadWithDelay(delay, function()
+                        if stopped then
+                            if handle ~= nil and type(CancelDelayedAction) == "function" then CancelDelayedAction(handle) end
+                            return
+                        end
+                        local ok, stop = pcall(callback)
+                        if not ok then
+                            log("[MOD:" .. entry.Owner .. "][LOOP-ERROR] '" .. entry.Name .. "': " .. tostring(stop))
+                        elseif stop == true then
+                            stopped = true
+                            if handle ~= nil and type(CancelDelayedAction) == "function" then CancelDelayedAction(handle) end
+                        end
+                    end)
+                    if stopped and handle ~= nil and type(CancelDelayedAction) == "function" then CancelDelayedAction(handle) end
+                    return handle
+                end
+            end
+            if type(ExecuteInGameThreadWithDelay) == "function" then
+                environment.ExecuteWithDelay = function(delayMs, callback)
+                    if type(callback) ~= "function" then error("ExecuteWithDelay expects a callback function") end
+                    return ExecuteInGameThreadWithDelay(math.max(0, math.floor(tonumber(delayMs) or 0)), callback)
+                end
+                environment.ExecuteAsync = function(callback)
+                    if type(callback) ~= "function" then error("ExecuteAsync expects a callback function") end
+                    return ExecuteInGameThreadWithDelay(0, callback)
+                end
+            elseif type(ExecuteInGameThread) == "function" then
+                environment.ExecuteAsync = function(callback)
+                    if type(callback) ~= "function" then error("ExecuteAsync expects a callback function") end
+                    return ExecuteInGameThread(callback)
+                end
+            end
             local own_package = {}; for name,value in pairs(package) do own_package[name]=value end
             own_package.path = scripts_root .. "/?.lua;" .. scripts_root .. "/?/init.lua;" .. entry.Root .. "/?.lua;" .. package.path
             own_package.loaded = {}; environment.package=own_package
