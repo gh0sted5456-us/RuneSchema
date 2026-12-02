@@ -8,7 +8,7 @@
 #define assert(expression) do { if(!(expression)) throw std::runtime_error("Assertion failed: " #expression); } while(false)
 int RunLoaderSchemas(int argc,char** argv) {
     const auto schemas=PS::JsonSchemaGenerator::LoaderSchemas();
-    assert(schemas.size()==24);
+    assert(schemas.size()==25);
     const auto& ownerEntry=schemas.at("registry").at("properties").at("Entries").at("items");
     assert(ownerEntry.at("properties").at("Authority").at("properties").contains("OwnerPresentation"));
     assert(ownerEntry.at("properties").at("Consumer").at("properties").at("Audience").at("enum")==nlohmann::json::array({"World","Owner"}));
@@ -113,7 +113,22 @@ int RunLoaderSchemas(int argc,char** argv) {
     }
     assert(schemas.contains("events"));
     assert(schemas.contains("quests"));
-    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","nameplates","niagara","players","raw","recipes","regions","skills","spawns","strings","vendors"}) {
+    {
+        const auto& spells=schemas.at("spells");
+        assert(spells.at("anyOf").size()==5);
+        const auto& props=spells.at("properties");
+        assert(props.at("NewSpells").at("maxProperties")==64 && props.at("NewSpells").at("propertyNames").at("pattern")=="^[A-Za-z0-9_]{1,48}$");
+        const auto& newSpell=props.at("NewSpells").at("additionalProperties");
+        assert(newSpell.at("required")==nlohmann::json::array({"Name"}));
+        assert(newSpell.at("not").at("required")==nlohmann::json::array({"OwningPerk","Unlock"}));
+        assert(newSpell.at("properties").at("CastType").at("enum").size()==4);
+        assert(newSpell.at("properties").at("Unlock").at("required")==nlohmann::json::array({"Skill","Level"}));
+        assert(props.at("UtilitySpells").at("additionalProperties").at("minProperties")==1);
+        assert(props.at("Combinations").at("items").at("required")==nlohmann::json::array({"Spell1","Spell2","CombinationSpell"}));
+        assert(props.at("DetectionFX").at("additionalProperties").at("required")==nlohmann::json::array({"Color"}));
+        assert(props.at("RequirementText").at("additionalProperties").at("type")=="string");
+    }
+    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","nameplates","niagara","players","raw","recipes","regions","skills","spawns","spells","strings","vendors"}) {
         assert(schemas.contains(name));
         assert(schemas[name]["x-runeschema-coverage"]=="structural");
         assert(schemas[name]["$schema"]=="http://json-schema.org/draft-07/schema#");

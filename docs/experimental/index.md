@@ -46,7 +46,7 @@ hide:
     <span class="rs-badge">Creator APIs</span>
     <h3>Skills Loader, Map Registry & Automation</h3>
     <p>Enroll cooked custom skills with XP hooks, add custom world map areas/markers to Helpy, or connect local tooling over the opt-in automation channel.</p>
-    <a href="reference/loaders/skills/">Skills loader →</a> · <a href="MAP-REGISTRY/">World map API →</a>
+    <a href="reference/loaders/skills/">Skills loader →</a> · <a href="reference/loaders/spells/">Spells loader →</a> · <a href="MAP-REGISTRY/">World map API →</a>
   </article>
 </div>
 

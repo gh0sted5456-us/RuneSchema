@@ -137,18 +137,39 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
         if((eraseProgress || pruneRegistryProgress) && game.contains("Progress")) {
             auto& progress=game.at("Progress");
             if(!progress.is_object())throw std::runtime_error("Unsupported item/recipe progress layout");
-            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew"}) {
+            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","SpellsNew"}) {
                 if(!progress.contains(field))continue;
                 auto& entries=progress.at(field);
                 if(!entries.is_array())throw std::runtime_error("Unsupported item/recipe unlock list");
-                const auto& known=std::string_view(field).starts_with("Recipes")?registry->Recipes:registry->Items;
-                if(!registry->CanClean(std::string_view(field).starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe:RegistryEnrollment::IdentityKind::Item))continue;
+                const auto kind=std::string_view(field).starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe:std::string_view(field).starts_with("Spells")?RegistryEnrollment::IdentityKind::UtilitySpell:RegistryEnrollment::IdentityKind::Item;
+                const auto& known=kind==RegistryEnrollment::IdentityKind::Recipe?registry->Recipes:kind==RegistryEnrollment::IdentityKind::UtilitySpell?registry->Spells:registry->Items;
+                if(!registry->CanClean(kind))continue;
                 for(auto it=entries.begin();it!=entries.end();) {
                     if(!it->is_string()){if(unresolvedOnly){retainUnknown(field);++it;continue;}throw std::runtime_error("Malformed item/recipe unlock identity");}
-                    const auto kind=std::string_view(field).starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe:RegistryEnrollment::IdentityKind::Item;
+                    // `kind` resolved above for Items, Recipes, and UtilitySpells.
                     if(!known.contains(it->get<std::string>())&&!RegistryEnrollment::IsPending(kind,it->get<std::string>())) {
                         result.Removed.push_back({{"Kind",field},{"Id",*it},{"Mod","Registry-unknown (owner unavailable)"}});it=entries.erase(it);
                     }else ++it;
+                }
+            }
+        }
+    }
+    // SelectedSpells is a positional 48-slot radial wheel array where empty slots are "".
+    // Replace orphaned spell IDs with "" instead of erasing so remaining wheel slots keep their positions.
+    if(registry && registry->CanClean(RegistryEnrollment::IdentityKind::UtilitySpell) && game.contains("Spellcasting")) {
+        auto& spellcasting=game.at("Spellcasting");
+        if(!spellcasting.is_object())throw std::runtime_error("Unsupported spellcasting save layout");
+        if(spellcasting.contains("SelectedSpells")) {
+            auto& slots=spellcasting.at("SelectedSpells");
+            if(!slots.is_array())throw std::runtime_error("Unsupported SelectedSpells save layout");
+            for(size_t i=0;i<slots.size();++i) {
+                auto& slot=slots[i];
+                if(!slot.is_string()){if(unresolvedOnly){retainUnknown("SelectedSpells");continue;}throw std::runtime_error("Malformed SelectedSpells identity");}
+                const auto id=slot.get<std::string>();
+                if(id.empty())continue;
+                if(!registry->Spells.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::UtilitySpell,id)) {
+                    result.Removed.push_back({{"Kind","SelectedSpells"},{"Id",id},{"Slot",std::to_string(i)},{"Mod","Registry-unknown (owner unavailable)"}});
+                    slot="";
                 }
             }
         }

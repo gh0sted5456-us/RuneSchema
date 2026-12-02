@@ -68,6 +68,7 @@ namespace PS {
         if (name == "recipes") return v.recipes;
         if (name == "regions") return v.regions;
         if (name == "skills") return v.skills;
+        if (name == "spells") return v.spells;
         if (name == "spawns") return v.spawns;
         if (name == "strings") return v.strings;
         if (name == "vendors") return v.vendors;
@@ -103,6 +104,7 @@ namespace PS {
         if (name == "recipes") return v.recipes;
         if (name == "regions") return v.regions;
         if (name == "skills") return v.skills;
+        if (name == "spells") return v.spells;
         if (name == "spawns") return v.spawns;
         if (name == "strings") return v.strings;
         if (name == "vendors") return v.vendors;

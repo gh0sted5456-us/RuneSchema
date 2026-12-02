@@ -47,6 +47,7 @@ namespace PS {
         bool regions = false;
         bool skills = false;
         bool spawns = false;
+        bool spells = false;
         bool strings = false;
         bool vendors = false;
     };
@@ -74,6 +75,7 @@ namespace PS {
         bool regions = true;
         bool skills = true;
         bool spawns = true;
+        bool spells = true;
         bool strings = true;
         bool vendors = true;
     };

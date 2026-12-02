@@ -1,0 +1,680 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "NewSpells"
+      ]
+    },
+    {
+      "required": [
+        "UtilitySpells"
+      ]
+    },
+    {
+      "required": [
+        "Combinations"
+      ]
+    },
+    {
+      "required": [
+        "DetectionFX"
+      ]
+    },
+    {
+      "required": [
+        "RequirementText"
+      ]
+    }
+  ],
+  "description": "Utility spells document: JSON-created utility spells (NewSpells), overrides on existing spells (UtilitySpells), spell combinations (Combinations), detection FX tags (DetectionFX), and special-requirement failure text (RequirementText). Read at startup; restart to apply.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "Combinations": {
+      "description": "Spell combinations appended to UtilityMagicSettings.SpellCombinations (USC_UtilitySpellCombinations).",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "CombinationSpell": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Spell1": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Spell2": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "TransformType": {
+            "default": "ExistingSpell",
+            "enum": [
+              "ExistingSpell",
+              "NewSpell",
+              "Midpoint",
+              "TypeOfSpell1",
+              "TypeOfSpell2"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "Spell1",
+          "Spell2",
+          "CombinationSpell"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+    },
+    "DetectionFX": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "Color": {
+            "items": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 3,
+            "type": "array"
+          },
+          "DepthStencilValue": {
+            "default": 1,
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "Color"
+        ],
+        "type": "object"
+      },
+      "description": "Detection spell highlight colors added to UtilityMagicSettings.TargetTagToDetectionSpellFXConfig.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 160,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "NewSpells": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "not": {
+          "required": [
+            "OwningPerk",
+            "Unlock"
+          ]
+        },
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AllowWhileFalling": {
+            "type": "boolean"
+          },
+          "AlwaysPlaceOnSurface": {
+            "type": "boolean"
+          },
+          "BlockInventoryDuringCast": {
+            "type": "boolean"
+          },
+          "BlockingTags": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "BlueprintGraphClass": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+            "type": "string"
+          },
+          "CastType": {
+            "enum": [
+              "Instant",
+              "Placed",
+              "Aimed",
+              "AllowMovementThenCastInstant"
+            ],
+            "type": "string"
+          },
+          "CastXPEvent": {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "DataTable": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "RowName": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "DataTable",
+              "RowName"
+            ],
+            "type": "object"
+          },
+          "CenterOnCaster": {
+            "type": "boolean"
+          },
+          "ContinuouslyCast": {
+            "type": "boolean"
+          },
+          "Cooldown": {
+            "maximum": 3600,
+            "minimum": 0,
+            "type": "number"
+          },
+          "DistanceAboveGround": {
+            "maximum": 10000,
+            "minimum": -1000,
+            "type": "number"
+          },
+          "Duration": {
+            "maximum": 3600,
+            "minimum": 0.05,
+            "type": "number"
+          },
+          "Effects": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$Comment": {
+                      "type": "string"
+                    },
+                    "Effect": {
+                      "maxLength": 1024,
+                      "minLength": 4,
+                      "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                      "type": "string"
+                    },
+                    "IgnoreOwner": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "RemoveOnShutdown": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "RemoveSameBeforeApply": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "Target": {
+                      "default": "SpellOwner",
+                      "enum": [
+                        "OverlappedTargets",
+                        "CollisionTarget",
+                        "SpellOwner",
+                        "SpellTargetActors"
+                      ],
+                      "type": "string"
+                    },
+                    "Trigger": {
+                      "default": "Immediate",
+                      "enum": [
+                        "Immediate",
+                        "FinishedCasting",
+                        "StartedExpiring",
+                        "Expired"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "Effect"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "InternalName": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "MaxPlacementDistance": {
+            "maximum": 50000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "Name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "NeedsUnlocking": {
+            "type": "boolean"
+          },
+          "NotifyFailedSpecialRequirements": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "OwningPerk": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "PersistenceID": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "PlacementActorClass": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+            "type": "string"
+          },
+          "PlacementAdjustment": {
+            "enum": [
+              "None",
+              "Distance",
+              "Rotation",
+              "Scale"
+            ],
+            "type": "string"
+          },
+          "ReplaceModules": {
+            "default": false,
+            "type": "boolean"
+          },
+          "RotateVisualizationWithAim": {
+            "type": "boolean"
+          },
+          "RuneCost": {
+            "description": "Item/rune costs for SpellModule_CostItems. Pass [] to remove rune costs.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "Count": {
+                  "default": 1,
+                  "maximum": 9999,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "Item": {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "Item"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "SpawnActor": {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "ActorClass": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "Attach": {
+                "default": false,
+                "type": "boolean"
+              },
+              "Lifespan": {
+                "default": 0,
+                "maximum": 3600,
+                "minimum": 0,
+                "type": "number"
+              },
+              "UseTargetTransform": {
+                "default": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ActorClass"
+            ],
+            "type": "object"
+          },
+          "SpawnVFX": {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "ActorClass": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "BlockExpiration": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ActorClass"
+            ],
+            "type": "object"
+          },
+          "SpecialRequirementsText": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "StaminaCost": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "TagIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Template": {
+            "allOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              {
+                "not": {
+                  "pattern": "^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/.*/[Ss][Pp][Ee][Ll][Ll][Ss]/"
+                }
+              }
+            ]
+          },
+          "Unlock": {
+            "additionalProperties": false,
+            "description": "Auto-generates a SkillPerkData unlocking this spell at Level of Skill and wires UtilitySpellData.OwningPerk.",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Description": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "Icon": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "Level": {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "PerkName": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "Skill": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "Video": {
+                "anyOf": [
+                  {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Loop": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "Path": {
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "Path"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "Skill",
+              "Level"
+            ],
+            "type": "object"
+          },
+          "UtilitySpellClass": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Name"
+        ],
+        "type": "object"
+      },
+      "description": "Utility spells created from JSON alone, keyed by short spell name. Built at startup at /Game/RuneSchema/<Mod>/Spells/USD_<Name> and enrolled into UtilitySpellDataSubsystem.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "RequirementText": {
+      "additionalProperties": {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+      },
+      "description": "Special requirement failure messages added to UtilityMagicSettings.SpecialRequirementTextMapDataAsset (DA_UtilityMagic_SpecialRequirementsTagToText).",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 160,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "UtilitySpells": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AllowWhileFalling": {
+            "type": "boolean"
+          },
+          "BlockInventoryDuringCast": {
+            "type": "boolean"
+          },
+          "Cooldown": {
+            "maximum": 3600,
+            "minimum": 0,
+            "type": "number"
+          },
+          "Duration": {
+            "maximum": 3600,
+            "minimum": 0.05,
+            "type": "number"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "NeedsUnlocking": {
+            "type": "boolean"
+          },
+          "OwningPerk": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "RuneCost": {
+            "description": "Item/rune costs for SpellModule_CostItems. Pass [] to remove rune costs.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "$Comment": {
+                  "type": "string"
+                },
+                "Count": {
+                  "default": 1,
+                  "maximum": 9999,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "Item": {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "Item"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "SpecialRequirementsText": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "StaminaCost": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "TagIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Overrides applied to existing vanilla or cooked UtilitySpellData assets (cooldown, rune cost, stamina cost, OwningPerk, etc.).",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+        "type": "string"
+      },
+      "type": "object"
+    }
+  },
+  "title": "RuneSchema /spells",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": false,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

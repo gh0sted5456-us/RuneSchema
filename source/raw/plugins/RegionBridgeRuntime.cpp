@@ -46,6 +46,7 @@ constexpr const TCHAR* RecastNavMeshClassPath = TEXT("/Script/NavigationSystem.R
 constexpr const TCHAR* NavigationSystemV1ClassPath = TEXT("/Script/NavigationSystem.NavigationSystemV1");
 constexpr const TCHAR* NavMeshBoundsVolumeClassPath = TEXT("/Script/NavigationSystem.NavMeshBoundsVolume");
 constexpr const TCHAR* RegionWeatherActorClassPath = TEXT("/Script/Dominion.RegionSpecificGlobalWeatherActor");
+constexpr const TCHAR* UtilitySpellVisualizerClassPath = TEXT("/Script/Dominion.UtilitySpellPlacementVisualizer");
 constexpr const TCHAR* BuildStructureVisualizerClassPath = TEXT("/Script/Dominion.SpellPlacementVisualizer_BuildStructure");
 constexpr const TCHAR* SpellcastingComponentClassPath = TEXT("/Script/Dominion.SpellcastingComponent");
 constexpr const TCHAR* NotificationQueueClassPath = TEXT("/Script/Dominion.NotificationQueue");
@@ -1463,7 +1464,10 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
                 if (m_spawnedRegions.empty()) return;
 
                 if (fnName == receiveBeginPlayName) {
-                    static auto* visClass = ResolveClassByPathOrName(m_host, BuildStructureVisualizerClassPath, TEXT("SpellPlacementVisualizer_BuildStructure"));
+                    static auto* visClass = [&]() -> UClass* {
+                        if (auto* base = ResolveClassByPathOrName(m_host, UtilitySpellVisualizerClassPath, TEXT("UtilitySpellPlacementVisualizer"))) return base;
+                        return ResolveClassByPathOrName(m_host, BuildStructureVisualizerClassPath, TEXT("SpellPlacementVisualizer_BuildStructure"));
+                    }();
                     if (visClass && object->IsA(visClass)) {
                         if (auto* world = static_cast<UWorld*>(ResolveWeak(m_syncedWorld)); IsLiveObject(world)) {
                             try { EnrollRegionsInUtilityMagic(world, object); } catch (...) {}
@@ -2457,7 +2461,8 @@ size_t RegionBridgeRuntime::EnrollRegionsInWeather(UWorld* world) {
 
 size_t RegionBridgeRuntime::EnrollRegionsInUtilityMagic(UWorld* world, UObject* specificVisualizer) {
     if (!world || m_spawnedRegions.empty()) return 0;
-    auto* visBaseClass = ResolveClassByPathOrName(m_host, BuildStructureVisualizerClassPath, TEXT("SpellPlacementVisualizer_BuildStructure"));
+    auto* visBaseClass = ResolveClassByPathOrName(m_host, UtilitySpellVisualizerClassPath, TEXT("UtilitySpellPlacementVisualizer"));
+    if (!visBaseClass) visBaseClass = ResolveClassByPathOrName(m_host, BuildStructureVisualizerClassPath, TEXT("SpellPlacementVisualizer_BuildStructure"));
     if (!visBaseClass) return 0;
 
     auto enrollTarget = [&](UObject* target) -> size_t {

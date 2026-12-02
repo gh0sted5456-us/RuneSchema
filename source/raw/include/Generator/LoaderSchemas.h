@@ -1594,6 +1594,120 @@ inline nlohmann::json LoaderSchemas() {
             {"description","Skills document: the mod's own cooked SkillData (Skills), extra XP sources for the game's skills (GameSkills), perk triggers (Perks) and spell XP rules (SpellXP). Read at startup; restart to apply."}};
     }
     {
+        const json objectPath={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^(?!.*\.\.)/(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+$)"}};
+        const json classPath={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^(?!.*\.\.)/(?:Script/(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+|(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+_C)$)"}};
+        const json identity={{"type","string"},{"pattern","^[!-~]{1,128}$"}};
+        const json gameplayTag={{"type","string"},{"minLength",1},{"maxLength",160},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"}};
+        const json cookedSpellTemplate={{"allOf",json::array({objectPath,json{{"not",{{"pattern","^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/.*/[Ss][Pp][Ee][Ll][Ll][Ss]/"}}}}})}};
+        const json runeCostEntry={{"type","object"},{"additionalProperties",false},{"required",{"Item"}},{"properties",{
+            {"Item",objectPath},{"Count",{{"type","integer"},{"minimum",1},{"maximum",9999},{"default",1}}},{"$Comment",text}}}};
+        const json runeCost={{"type","array"},{"maxItems",8},{"items",runeCostEntry},{"description","Item/rune costs for SpellModule_CostItems. Pass [] to remove rune costs."}};
+        const json effectEntry={{"anyOf",json::array({
+            classPath,
+            json{{"type","object"},{"additionalProperties",false},{"required",{"Effect"}},{"properties",{
+                {"Effect",classPath},
+                {"Target",{{"type","string"},{"enum",{"OverlappedTargets","CollisionTarget","SpellOwner","SpellTargetActors"}},{"default","SpellOwner"}}},
+                {"Trigger",{{"type","string"},{"enum",{"Immediate","FinishedCasting","StartedExpiring","Expired"}},{"default","Immediate"}}},
+                {"IgnoreOwner",{{"type","boolean"},{"default",false}}},
+                {"RemoveOnShutdown",{{"type","boolean"},{"default",false}}},
+                {"RemoveSameBeforeApply",{{"type","boolean"},{"default",false}}},
+                {"$Comment",text}}}}
+        })}};
+        const json castXpEvent={{"type","object"},{"additionalProperties",false},{"required",{"DataTable","RowName"}},{"properties",{
+            {"DataTable",objectPath},{"RowName",identity},{"$Comment",text}}}};
+        const json spawnActor={{"type","object"},{"additionalProperties",false},{"required",{"ActorClass"}},{"properties",{
+            {"ActorClass",classPath},{"Attach",{{"type","boolean"},{"default",false}}},
+            {"UseTargetTransform",{{"type","boolean"},{"default",true}}},
+            {"Lifespan",{{"type","number"},{"minimum",0},{"maximum",3600},{"default",0}}},
+            {"$Comment",text}}}};
+        const json spawnVfx={{"type","object"},{"additionalProperties",false},{"required",{"ActorClass"}},{"properties",{
+            {"ActorClass",classPath},{"BlockExpiration",{{"type","boolean"},{"default",false}}},{"$Comment",text}}}};
+        const json unlockVideo={{"anyOf",json::array({
+            json{{"type","string"},{"minLength",1},{"maxLength",512}},
+            json{{"type","object"},{"additionalProperties",false},{"required",{"Path"}},{"properties",{
+                {"Path",{{"type","string"},{"minLength",1},{"maxLength",512}}},
+                {"Loop",{{"type","boolean"},{"default",true}}},
+                {"$Comment",text}}}}
+        })}};
+        const json unlockSpec={{"type","object"},{"additionalProperties",false},{"required",{"Skill","Level"}},{"properties",{
+            {"Skill",objectPath},{"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},
+            {"PerkName",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"Icon",objectPath},{"Video",unlockVideo},{"$Comment",text}}},
+            {"description","Auto-generates a SkillPerkData unlocking this spell at Level of Skill and wires UtilitySpellData.OwningPerk."}};
+        const json newSpell={{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"SpecialRequirementsText",{{"type","string"},{"minLength",1},{"maxLength",256}}},
+            {"Template",cookedSpellTemplate},
+            {"PersistenceID",identity},{"InternalName",identity},
+            {"Icon",objectPath},{"TagIcon",objectPath},
+            {"Cooldown",{{"type","number"},{"minimum",0},{"maximum",3600}}},
+            {"CastType",{{"type","string"},{"enum",{"Instant","Placed","Aimed","AllowMovementThenCastInstant"}}}},
+            {"NeedsUnlocking",{{"type","boolean"}}},
+            {"AllowWhileFalling",{{"type","boolean"}}},
+            {"BlockInventoryDuringCast",{{"type","boolean"}}},
+            {"ContinuouslyCast",{{"type","boolean"}}},
+            {"CenterOnCaster",{{"type","boolean"}}},
+            {"AlwaysPlaceOnSurface",{{"type","boolean"}}},
+            {"RotateVisualizationWithAim",{{"type","boolean"}}},
+            {"PlacementActorClass",classPath},
+            {"PlacementAdjustment",{{"type","string"},{"enum",{"None","Distance","Rotation","Scale"}}}},
+            {"MaxPlacementDistance",{{"type","number"},{"minimum",0},{"maximum",50000}}},
+            {"DistanceAboveGround",{{"type","number"},{"minimum",-1000},{"maximum",10000}}},
+            {"BlockingTags",{{"type","array"},{"maxItems",16},{"items",gameplayTag}}},
+            {"NotifyFailedSpecialRequirements",{{"type","array"},{"maxItems",16},{"items",gameplayTag}}},
+            {"OwningPerk",objectPath},
+            {"Unlock",unlockSpec},
+            {"ReplaceModules",{{"type","boolean"},{"default",false}}},
+            {"RuneCost",runeCost},
+            {"StaminaCost",{{"type","number"},{"minimum",0},{"maximum",10000}}},
+            {"Duration",{{"type","number"},{"minimum",0.05},{"maximum",3600}}},
+            {"CastXPEvent",castXpEvent},
+            {"Effects",{{"type","array"},{"minItems",1},{"maxItems",8},{"items",effectEntry}}},
+            {"UtilitySpellClass",classPath},
+            {"BlueprintGraphClass",classPath},
+            {"SpawnActor",spawnActor},
+            {"SpawnVFX",spawnVfx},
+            {"$Comment",text}}},
+            {"not",{{"required",{"OwningPerk","Unlock"}}}}};
+        const json spellPatch={{"type","object"},{"additionalProperties",false},{"minProperties",1},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"SpecialRequirementsText",{{"type","string"},{"maxLength",256}}},
+            {"Icon",objectPath},{"TagIcon",objectPath},
+            {"Cooldown",{{"type","number"},{"minimum",0},{"maximum",3600}}},
+            {"NeedsUnlocking",{{"type","boolean"}}},
+            {"AllowWhileFalling",{{"type","boolean"}}},
+            {"BlockInventoryDuringCast",{{"type","boolean"}}},
+            {"OwningPerk",objectPath},
+            {"RuneCost",runeCost},
+            {"StaminaCost",{{"type","number"},{"minimum",0},{"maximum",10000}}},
+            {"Duration",{{"type","number"},{"minimum",0.05},{"maximum",3600}}},
+            {"$Comment",text}}}};
+        const json combination={{"type","object"},{"additionalProperties",false},{"required",{"Spell1","Spell2","CombinationSpell"}},{"properties",{
+            {"Spell1",objectPath},{"Spell2",objectPath},{"CombinationSpell",objectPath},
+            {"TransformType",{{"type","string"},{"enum",{"ExistingSpell","NewSpell","Midpoint","TypeOfSpell1","TypeOfSpell2"}},{"default","ExistingSpell"}}},
+            {"$Comment",text}}}};
+        const json detectionFx={{"type","object"},{"additionalProperties",false},{"required",{"Color"}},{"properties",{
+            {"Color",{{"type","array"},{"minItems",3},{"maxItems",4},{"items",{{"type","number"},{"minimum",0},{"maximum",100}}}}},
+            {"DepthStencilValue",{{"type","integer"},{"minimum",0},{"maximum",255},{"default",1}}},
+            {"$Comment",text}}}};
+        result["spells"]={{"type","object"},{"additionalProperties",false},
+            {"anyOf",json::array({json{{"required",{"NewSpells"}}},json{{"required",{"UtilitySpells"}}},json{{"required",{"Combinations"}}},json{{"required",{"DetectionFX"}}},json{{"required",{"RequirementText"}}}})},
+            {"properties",{
+                {"NewSpells",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",newSpell},
+                    {"description","Utility spells created from JSON alone, keyed by short spell name. Built at startup at /Game/RuneSchema/<Mod>/Spells/USD_<Name> and enrolled into UtilitySpellDataSubsystem."}}},
+                {"UtilitySpells",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",objectPath},{"additionalProperties",spellPatch},
+                    {"description","Overrides applied to existing vanilla or cooked UtilitySpellData assets (cooldown, rune cost, stamina cost, OwningPerk, etc.)."}}},
+                {"Combinations",{{"type","array"},{"minItems",1},{"maxItems",64},{"items",combination},
+                    {"description","Spell combinations appended to UtilityMagicSettings.SpellCombinations (USC_UtilitySpellCombinations)."}}},
+                {"DetectionFX",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",gameplayTag},{"additionalProperties",detectionFx},
+                    {"description","Detection spell highlight colors added to UtilityMagicSettings.TargetTagToDetectionSpellFXConfig."}}},
+                {"RequirementText",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",gameplayTag},{"additionalProperties",{{"type","string"},{"minLength",1},{"maxLength",256}}},
+                    {"description","Special requirement failure messages added to UtilityMagicSettings.SpecialRequirementTextMapDataAsset (DA_UtilityMagic_SpecialRequirementsTagToText)."}}},
+                {"$Comment",text}}},
+            {"description","Utility spells document: JSON-created utility spells (NewSpells), overrides on existing spells (UtilitySpells), spell combinations (Combinations), detection FX tags (DetectionFX), and special-requirement failure text (RequirementText). Read at startup; restart to apply."}};
+    }
+    {
         const json coord={{"type","number"},{"minimum",-10000000},{"maximum",10000000}};
         const json xy={{"type","array"},{"minItems",2},{"maxItems",2},{"items",coord}};
         const json xyz={{"type","array"},{"minItems",3},{"maxItems",3},{"items",coord}};

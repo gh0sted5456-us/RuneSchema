@@ -262,6 +262,32 @@ int Run() {
         Require(!retired.Save["GameProgress"]["Inventory"].contains("0"));
         PublishRegistry({});Require(!IncludeVerifiedIdentity(VerifiedKind::Item,clone)&&!ReadRegistry());
     }
+    {
+        // Certified UtilitySpell cleanup: prunes unknown IDs from SpellsUnlocked / SpellsNew
+        // and clears orphaned positional SelectedSpells slots to "" without shifting indices.
+        auto spellRegistry=registry;
+        for(int i=0;i<12;++i)spellRegistry.Spells.insert("spell"+std::to_string(i));
+        spellRegistry.SpellsComplete=true;
+        Require(spellRegistry.CanClean(VerifiedKind::UtilitySpell));
+
+        auto spellSave=assetSave;
+        spellSave["GameProgress"]["Progress"]["SpellsUnlocked"]={"spell0","removed-mod-spell","spell1"};
+        spellSave["GameProgress"]["Progress"]["SpellsNew"]={"removed-mod-new","spell2"};
+        spellSave["GameProgress"]["Spellcasting"]={{"SelectedSpells",{"spell0","","removed-mod-spell","spell3",""}}};
+
+        // Without eraseProgress/pruneRegistryProgress: SelectedSpells still clears orphaned wheel slots; Progress is preserved.
+        const auto wheelOnly=Plan(spellSave,{},false,&spellRegistry);
+        Require(wheelOnly.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
+        Require(wheelOnly.Save["GameProgress"]["Progress"]["SpellsUnlocked"]==spellSave["GameProgress"]["Progress"]["SpellsUnlocked"]);
+
+        // With pruneRegistryProgress: SpellsUnlocked, SpellsNew, AND SelectedSpells are cleaned.
+        const auto fullSpellClean=Plan(spellSave,{},false,&spellRegistry,false,true);
+        Require(fullSpellClean.Save["GameProgress"]["Progress"]["SpellsUnlocked"]==Json::array({"spell0","spell1"}));
+        Require(fullSpellClean.Save["GameProgress"]["Progress"]["SpellsNew"]==Json::array({"spell2"}));
+        Require(fullSpellClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
+        Require(fullSpellClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"].size()==5);
+        Require(Plan(fullSpellClean.Save,{},false,&spellRegistry,false,true).Save==fullSpellClean.Save);
+    }
     PublishRegistry({});Require(!ReadRegistry() && snapshot->Ready());
     return 0;
 }

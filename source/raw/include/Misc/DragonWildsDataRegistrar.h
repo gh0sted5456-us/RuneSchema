@@ -15,6 +15,7 @@
 #include "Core/NetworkIdentitySync.h"
 #include "Core/NativeDataFamilies.h"
 #include "Core/SkillDefinitions.h"
+#include "Core/SpellDefinitions.h"
 #include "SDK/WeakObjectHandle.h"
 
 namespace RC::Unreal {
@@ -118,6 +119,19 @@ namespace DragonWilds {
         void AssignSkillTypes();
         bool m_skillTypesAssigned = false;
         std::set<std::string> m_skillTypeRefused; // Folded paths of skills refused for a conflicting pinned SkillType.
+        // Once, before the UtilitySpellDataSubsystem pass: builds each NewSpells UtilitySpellData
+        // as a copy of its template at /Game/RuneSchema/<Mod>/Spells/USD_<Id> (rooted).
+        void CreateDeclaredNewSpells();
+        // Once, after UtilitySpellDataSubsystem enrollment: applies UtilitySpells overrides and
+        // UtilityMagicSettings entries (Combinations, DetectionFX, RequirementText).
+        void ApplyDeclaredUtilitySpellPatchesAndSettings();
+        // Once, after CreateDeclaredNewSkills: builds auto-generated SkillPerkData unlock perks
+        // for NewSpells with an Unlock block and retries explicit OwningPerk links.
+        void CreateNewSpellUnlockPerks();
+        bool m_newSpellsCreated = false;
+        bool m_spellPatchesApplied = false;
+        bool m_spellUnlockPerksCreated = false;
+        std::set<RC::Unreal::UObject*> m_createdSpells;
         // Once, before AssignSkillTypes: builds each NewSkills skill as a copy of its template SkillData at
         // /Game/RuneSchema/<Mod>/Skills/SKILL_<Id> (rooted), so it enrolls like a cooked mod skill.
         void CreateDeclaredNewSkills();

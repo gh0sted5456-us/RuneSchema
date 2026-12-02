@@ -1,4 +1,5 @@
 #include "Loader/SkillPerkIndex.h"
+#include "Loader/UtilitySpellRuntime.h"
 #include "Utility/NativeFunctionHook.h"
 #include <Windows.h>
 #include <chrono>
@@ -452,6 +453,7 @@ namespace DragonWilds {
     static constexpr const TCHAR* ItemDataClassPath = TEXT("/Script/Dominion.ItemData");
     static constexpr const TCHAR* RecipeDataClassPath = TEXT("/Script/Dominion.RecipeData");
     static constexpr const TCHAR* QuestDataClassPath = TEXT("/Script/Dominion.QuestData");
+    static constexpr const TCHAR* UtilitySpellDataClassPath = TEXT("/Script/Dominion.UtilitySpellData");
     static constexpr const TCHAR* JournalDataClassPath = TEXT("/Script/Dominion.JournalEntryWorldData");
     static constexpr const TCHAR* JournalSubsystemClassPath = TEXT("/Script/Dominion.JournalSubsystem");
     static constexpr const TCHAR* JournalLoadedPath =
@@ -547,10 +549,12 @@ namespace DragonWilds {
         append('Q', snapshot.Quests);
         append('J', snapshot.Journals);
         append('S', snapshot.Skills);
+        append('U', snapshot.Spells);
         for(const auto& [key,binding]:snapshot.Bindings)result+=key+"="+binding.Asset+"|"+binding.Class+"|"+binding.Owner+";";
         result += snapshot.QuestsComplete ? "Q1" : "Q0";
         result += snapshot.JournalsComplete ? "J1" : "J0";
         result += snapshot.SkillsComplete ? "S1" : "S0";
+        result += snapshot.SpellsComplete ? "U1" : "U0";
         return result;
     }
 
@@ -1440,8 +1444,10 @@ namespace DragonWilds {
     void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
+        const bool spells=PS::PSConfig::Get()->IsLoaderEnabled("spells");
         // JSON skills are built first; then every mod skill gets its own ESkill value before the first one enrolls.
         if(skills){CreateDeclaredNewSkills();AssignSkillTypes();PlaceNewSkillsInMenu();}
+        if(spells)CreateNewSpellUnlockPerks();
         const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
@@ -1451,7 +1457,14 @@ namespace DragonWilds {
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,paths);
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
-        if(!skills)return;
+        if(!skills){
+            if(spells&&!m_newPerkPaths.empty()){
+                for(const auto& [owner,entry]:m_newPerkPaths)
+                    (void)EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second);
+                (void)PS::SkillPerkIndex::Refresh();
+            }
+            return;
+        }
         // Skills declared by the `skills` loader. Each enrolls on its own, so one bad asset does not hold back the rest.
         std::map<std::string,std::pair<std::size_t,std::size_t>> owners;
         for(const auto& skill:PS::SkillDefinitions::Registry::Get().Snapshot()){
@@ -1475,6 +1488,7 @@ namespace DragonWilds {
         for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
             if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
+            if(enrolled)UtilitySpellRuntime::BacklinkCookedSkillPerkSpells(lane.Paths,m_createdSkills);
             if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second&&skillDetail)
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
@@ -1572,7 +1586,10 @@ namespace DragonWilds {
                 modules.push_back(RC::to_string(instance->GetPathName()));
             };
             if(!perk.Effects.empty())module(TEXT("/Script/Dominion.SkillPerkModule_GameplayEffect"),STR("GameplayEffectsToApply"),perk.Effects);
-            if(!perk.Spell.empty())module(TEXT("/Script/Dominion.SkillPerkModule_Spell"),STR("SpellData"),perk.Spell);
+            if(!perk.Spell.empty()){
+                module(TEXT("/Script/Dominion.SkillPerkModule_Spell"),STR("SpellData"),perk.Spell);
+                (void)UtilitySpellRuntime::LinkSpellOwningPerkByPath(perk.Spell,object,m_createdSkills);
+            }
             if(!perk.Recipes.empty())module(TEXT("/Script/Dominion.SkillPerkModule_Recipes"),STR("RecipesToUnlock"),perk.Recipes);
             if(!modules.empty())set(object,STR("PerkModules"),modules);
             // Every effect class and the spell must have resolved: a missing one would leave an empty slot.
@@ -1975,10 +1992,96 @@ namespace DragonWilds {
         }
     }
 
+    void DragonWildsDataRegistrar::CreateDeclaredNewSpells()
+    {
+        if(m_newSpellsCreated)return;
+        m_newSpellsCreated=true;
+        const auto declared=PS::SpellDefinitions::NewSpellRegistry::Get().Snapshot();
+        if(declared.empty())return;
+        const auto fold=[](const std::string& value){return PS::CookedPakRegistryManifest::Detail::Fold(value);};
+        std::vector<std::string> rows;
+        std::size_t built=0;
+        for(const auto& spell:declared){
+            const auto wide=PS::ToWideSafe(spell.Path);
+            try{
+                (void)UtilitySpellRuntime::BuildNewSpell(spell,m_createdSpells);
+                rows.push_back(fold(spell.Path)+"|"+spell.PersistenceID+"|"+spell.InternalName+"|"+fold(spell.Template));
+                ++built;
+                if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("spells"))
+                    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SPELLS][NEW] owner='{}' spell='{}' built from {} (PersistenceID {}).\n"),
+                        PS::ToWideSafe(spell.Owner),wide,PS::ToWideSafe(spell.Template),PS::ToWideSafe(spell.PersistenceID));
+            }catch(const std::exception& error){
+                PS::RegistryEnrollment::RecordDeclaration(spell.Owner,spell.Source,"NewSpells: "+std::string(error.what()));
+                PS::RegistryEnrollment::Reject("spells:"+spell.Owner+":"+spell.Path,error.what(),PS::RegistryEnrollment::IdentityKind::UtilitySpell);
+                PS::Log<LogLevel::Warning>(STR("[SPELLS][NEW] owner='{}' spell='{}' was not built: {}; it is not enrolled.\n"),
+                    PS::ToWideSafe(spell.Owner),wide,PS::ToWideSafe(error.what()));
+            }
+        }
+        std::ranges::sort(rows);
+        PS::NetworkIdentityState::Publish("spells:NewSpells",PS::NetworkIdentityPlan::Fingerprint(rows));
+        if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("spells"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SPELLS][NEW] {} of {} JSON utility spell(s) built.\n"),built,declared.size());
+    }
+
+    void DragonWildsDataRegistrar::ApplyDeclaredUtilitySpellPatchesAndSettings()
+    {
+        if(m_spellPatchesApplied)return;
+        m_spellPatchesApplied=true;
+        const auto patches=PS::SpellDefinitions::UtilitySpellPatchRegistry::Get().Snapshot();
+        std::size_t applied=0;
+        for(const auto& patch:patches){
+            try{
+                UtilitySpellRuntime::ApplyUtilitySpellPatch(patch);
+                ++applied;
+            }catch(const std::exception& error){
+                PS::Log<LogLevel::Warning>(STR("[SPELLS][PATCH] owner='{}' spell='{}' was not patched: {}.\n"),
+                    PS::ToWideSafe(patch.Owner),PS::ToWideSafe(patch.Path),PS::ToWideSafe(error.what()));
+            }
+        }
+        if(applied&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("spells"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SPELLS][PATCH] applied {} of {} utility spell patch(es).\n"),applied,patches.size());
+        UtilitySpellRuntime::ApplyUtilityMagicSettings(
+            PS::SpellDefinitions::CombinationRegistry::Get().Snapshot(),
+            PS::SpellDefinitions::DetectionFXRegistry::Get().Snapshot(),
+            PS::SpellDefinitions::RequirementTextRegistry::Get().Snapshot());
+    }
+
+    void DragonWildsDataRegistrar::CreateNewSpellUnlockPerks()
+    {
+        if(m_spellUnlockPerksCreated)return;
+        m_spellUnlockPerksCreated=true;
+        const auto declared=PS::SpellDefinitions::NewSpellRegistry::Get().Snapshot();
+        if(declared.empty())return;
+        std::size_t built=0;
+        for(const auto& spell:declared){
+            if(spell.Unlock){
+                try{
+                    (void)UtilitySpellRuntime::BuildSpellUnlockPerk(spell,m_createdSkills);
+                    auto& entry=m_newPerkPaths[spell.Owner];
+                    if(entry.first.empty())entry.first=spell.Source;
+                    entry.second.push_back(spell.Unlock->PerkPath);
+                    ++built;
+                }catch(const std::exception& error){
+                    PS::RegistryEnrollment::RecordDeclaration(spell.Owner,spell.Source,"NewSpells unlock perk "+spell.Id+": "+error.what());
+                    PS::Log<LogLevel::Warning>(STR("[SPELLS][UNLOCK] owner='{}' spell='{}' unlock perk was not built: {}.\n"),
+                        PS::ToWideSafe(spell.Owner),PS::ToWideSafe(spell.Path),PS::ToWideSafe(error.what()));
+                }
+            }else if(!spell.OwningPerk.empty()){
+                if(auto* perk=ActorHelper::ResolveObject(PS::ToWideSafe(spell.OwningPerk)))
+                    (void)UtilitySpellRuntime::LinkSpellOwningPerkByPath(spell.Path,perk,m_createdSkills);
+            }
+        }
+        if(built&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("spells"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SPELLS][UNLOCK] {} auto-generated spell unlock perk(s) built.\n"),built);
+    }
+
     void DragonWildsDataRegistrar::RegisterAll()
     {
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
         BootstrapCombatRegistries();
+        // Build JSON UtilitySpellData assets before taking the class snapshot so UtilitySpellDataSubsystem
+        // discovers and enrolls them alongside vanilla and cooked mod utility spells.
+        if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) CreateDeclaredNewSpells();
         // Registration below neither loads nor creates subsystems or data
         // assets, so each class is scanned once per pass. The scope ends with
         // this pass: the confirmation pass observes the live objects again.
@@ -1988,6 +2091,7 @@ namespace DragonWilds {
         bool itemsReady = false;
         bool recipesReady = false;
         bool questsReady = false;
+        bool spellsReady = false;
         std::size_t rangedEquipmentCollections = 0;
         std::size_t rangedQuickAttacks = 0;
         std::size_t rangedFullAttacks = 0;
@@ -2065,6 +2169,11 @@ namespace DragonWilds {
                     target = &snapshot.Quests;
                     questsReady = true;
                 }
+                else if (classPath == UtilitySpellDataClassPath)
+                {
+                    target = &snapshot.Spells;
+                    spellsReady = true;
+                }
                 UECustom::FScriptMapHelper idMap(
                     idMapProperty,
                     idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
@@ -2134,6 +2243,7 @@ namespace DragonWilds {
             if(dataClass->GetPathName()==ItemDataClassPath)itemsReady=itemsReady&&cleanBinding;
             if(dataClass->GetPathName()==RecipeDataClassPath)recipesReady=recipesReady&&cleanBinding;
             if(dataClass->GetPathName()==QuestDataClassPath)questsReady=questsReady&&cleanBinding;
+            if(dataClass->GetPathName()==UtilitySpellDataClassPath)spellsReady=spellsReady&&cleanBinding;
             if (!foundSubsystem && binding.CleanupAuthority)
             {
                 const auto statusKey = RC::to_string(
@@ -2184,12 +2294,14 @@ namespace DragonWilds {
             }
         }
 
+        if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) ApplyDeclaredUtilitySpellPatchesAndSettings();
         // Enroll dependent cooked families only after the established item/recipe/spell passes.
         RegisterDeclaredNativeFamilies();
         // Family enrollment may load cooked assets; later lookups scan afresh.
         BootClassSnapshot::Invalidate();
         snapshot.ItemsComplete=itemsReady;snapshot.RecipesComplete=recipesReady;
         snapshot.QuestsComplete = questsReady && !snapshot.Quests.empty();
+        snapshot.SpellsComplete = spellsReady && !snapshot.Spells.empty();
         snapshot.QuestCompletedState=QuestRegistry::NativeRegistry::CompletedState();
         if (auto* journalClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
                 nullptr, nullptr, JournalSubsystemClassPath, false))
@@ -2268,9 +2380,9 @@ namespace DragonWilds {
                 m_registrySummaryReported = true;
                 const auto published=PS::SaveCleanup::ReadRegistry();
                 if(published&&published->AnyCleanable())PS::Log<LogLevel::Normal>(STR(
-                    "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}, skills={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
+                    "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}, skills={}, spells={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
                     snapshot.Items.size(), snapshot.Recipes.size(),
-                    snapshot.Quests.size(), snapshot.Journals.size(), snapshot.Skills.size());
+                    snapshot.Quests.size(), snapshot.Journals.size(), snapshot.Skills.size(), snapshot.Spells.size());
                 else PS::Log<LogLevel::Warning>(STR("[REGISTRY][PERSISTENCE-PRUNER][DEFERRED] Registry enrollment is not certified; automatic character pruning remains disabled. Non-blocking: native loading continues; individually verified content remains eligible for its own runtime checks.\n"));
             }
         }

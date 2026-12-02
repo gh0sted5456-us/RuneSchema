@@ -10,7 +10,7 @@ struct LoaderCapability {
     bool AuthoredSearch, StarterPatch, Clone, Append;
     const char* Purpose;
 };
-inline constexpr std::array<LoaderCapability,24> LoaderCapabilities{{
+inline constexpr std::array<LoaderCapability,25> LoaderCapabilities{{
     {"assets","Assets",false,true,true,true,"Edit or clone item data, icons, stats and supported appearance metadata."},
     {"blueprints","Blueprints",false,true,false,true,"Edit reflected class/component defaults and supported appearance rules; no Blueprint class cloning."},
     {"buildings","Buildings",false,false,true,false,"Register or clone BuildingPieceData and patch authored definitions; not a workstation Blueprint compiler."},
@@ -33,6 +33,7 @@ inline constexpr std::array<LoaderCapability,24> LoaderCapabilities{{
     {"registry","Registry",false,false,false,true,"Merge JSON/JSONC and mounted cooked registry entries into the authority-validated action bridge."},
     {"skills","Skills",false,false,false,false,"Enroll a mod's cooked SkillData into the game's skill registry and award XP from game events. Restart to apply."},
     {"spawns","Spawns",true,false,false,false,"World actors and AI, resources, respawn and supported visuals; patch existing definitions."},
+    {"spells","Spells",false,false,false,false,"Create or patch UtilitySpellData assets, spell combinations, detection FX tags and special-requirement text. Restart to apply."},
     {"strings","Strings",false,false,false,false,"Replace source text globally or by table; last loaded wins within a scope."},
     {"vendors","Vendors",true,false,false,false,"Shared stores referenced by NPC VendorID. Supports recipe contributions and banner override. Requires npc and recipes; restart to apply."}
 }};
