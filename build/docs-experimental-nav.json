@@ -106,9 +106,6 @@
       },
       {
         "UE4SS Pak Loader": "experimental/UE4SS-PAK-LOADER.md"
-      },
-      {
-        "Advanced Tooling (in development)": "experimental/DEVELOPER-TOOLS.md"
       }
     ]
   },
@@ -137,6 +134,12 @@
       },
       {
         "Skills loader": "experimental/reference/loaders/skills.md"
+      },
+      {
+        "Spells loader": "experimental/reference/loaders/spells.md"
+      },
+      {
+        "Utility spells guide": "modders/utility-spells.md"
       },
       {
         "Raw table reference": "experimental/reference/loaders/raw.md"

@@ -14,12 +14,7 @@ PS::HelpyPluginHost Plugins;
 struct Service{RuneSchemaServiceFn Call;void* Context;std::string Owner;};std::map<std::string,Service> Services;
 std::mutex Data;std::atomic<unsigned> Reads=0,Writes=0;Json LastWrite;bool WrongHost=false;std::filesystem::path Runtime;
 void Check(bool value,const char* text){if(!value)throw std::runtime_error(text);}
-unsigned DeveloperLocked=0,DeveloperLoadFailures=0;
-void RS_PLUGIN_CALL Log(uint32_t,const char* owner,const char* text){
- if(std::string_view(owner)!="RuneSchema.DeveloperTools")return;
- if(std::string_view(text).starts_with("Advanced Tooling locked:"))++DeveloperLocked;
- if(std::string_view(text).starts_with("[RS-PLUG-003]"))++DeveloperLoadFailures;
-}
+void RS_PLUGIN_CALL Log(uint32_t,const char*,const char*){}
 int32_t RS_PLUGIN_CALL Capability(const char* owner,const char*){return Plugins.CanRegister(owner)?RS_PLUGIN_OK:RS_PLUGIN_INVALID_ARGUMENT;}
 int32_t RS_PLUGIN_CALL Register(const char* owner,const char* name,RuneSchemaServiceFn call,void* context){if(!Plugins.CanRegister(owner))return RS_PLUGIN_INVALID_ARGUMENT;return Services.emplace(name,Service{call,context,owner}).second?RS_PLUGIN_OK:RS_PLUGIN_DUPLICATE;}
 int32_t Reply(const Json& result,char* output,uint32_t capacity,uint32_t* size){const auto text=result.dump();*size=uint32_t(text.size()+1);if(!output||capacity<*size)return RS_PLUGIN_BUFFER_TOO_SMALL;std::memcpy(output,text.c_str(),*size);return RS_PLUGIN_OK;}
@@ -119,11 +114,5 @@ int main(int argc,char** argv)try{
  Write(root/"settings/plugins.txt","RuneSchema.ModMenu2:0");Plugins.Load(root,&host,remove);Check(Services.empty(),"Disabled frontend initialized");
  Write(root/"settings/plugins.txt","RuneSchema.ModMenu2:1");WrongHost=true;Plugins.Load(root,&host,remove);Check(Services.empty(),"Mod Menu initialized in the wrong host");WrongHost=false;
  fs::remove(plugin/"dll/RuneSchema.ModMenu2.dll");Plugins.Load(root,&host,remove);Check(Services.empty(),"Missing optional plugin broke host startup");
- const auto developer=root/"Helpy/plugins/RuneSchema.DeveloperTools";
- Write(developer/"plugin.json",R"({"Id":"RuneSchema.DeveloperTools","Version":"0.8.1.0","Host":"helpy","EntryPoint":"RuneSchema.DeveloperTools.dll"})");
- Write(developer/"dll/RuneSchema.DeveloperTools.dll","invalid DLL fixture");
- Plugins.Load(root,&host,remove);Check(DeveloperLocked==1&&!DeveloperLoadFailures&&!Plugins.Authorized("RuneSchema.DeveloperTools"),"Host tried loading developer DLL without its key");
- Write(developer/"devmenu.key","wrong");Plugins.Load(root,&host,remove);Check(DeveloperLocked==2&&!DeveloperLoadFailures,"Invalid key passed host gate");
- Write(developer/"devmenu.key",PS::DeveloperToolsKey::LicenseHash);Plugins.Load(root,&host,remove);Check(DeveloperLocked==2&&DeveloperLoadFailures==1,"Valid key did not reach normal DLL validation");
  std::cout<<"Native Helpy Mod Menu plugin: host ownership, activation, payloads, capacity probes, no mutation retries, disconnect, disable and unload passed.\n";
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

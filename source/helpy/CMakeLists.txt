@@ -120,12 +120,6 @@ target_link_libraries(RuneSchemaModMenuPlugin PRIVATE helpy_lua_runtime bcrypt s
 set_target_properties(RuneSchemaModMenuPlugin PROPERTIES OUTPUT_NAME RuneSchema.ModMenu2 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_link_options(RuneSchemaModMenuPlugin PRIVATE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
 
-add_library(RuneSchemaDeveloperPlugin SHARED source/plugins/developer/DeveloperPlugin.cpp)
-target_include_directories(RuneSchemaDeveloperPlugin PRIVATE source/include ../raw/include)
-set_target_properties(RuneSchemaDeveloperPlugin PROPERTIES OUTPUT_NAME "RuneSchema.DeveloperTools" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-
-target_link_options(RuneSchemaDeveloperPlugin PRIVATE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
-
 add_library(RuneSchemaAchievementsPlugin SHARED source/plugins/achievements/AchievementsPlugin.cpp)
 target_include_directories(RuneSchemaAchievementsPlugin PRIVATE source/include ../raw/include)
 set_target_properties(RuneSchemaAchievementsPlugin PROPERTIES OUTPUT_NAME "RuneSchema.Achievements" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -584,11 +578,6 @@ add_executable(controller-bindings source/tests/controller-bindings.cpp)
 target_compile_options(controller-bindings PRIVATE /UNDEBUG)
 add_test(NAME controller-bindings COMMAND controller-bindings)
 
-add_executable(developer-plugin-tests source/tests/developer-plugin.cpp)
-target_compile_options(developer-plugin-tests PRIVATE /UNDEBUG)
-target_include_directories(developer-plugin-tests PRIVATE ../raw/include)
-target_link_libraries(developer-plugin-tests PRIVATE bcrypt)
-add_test(NAME developer-plugin-tests COMMAND developer-plugin-tests "$<TARGET_FILE:RuneSchemaDeveloperPlugin>" "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
 add_executable(achievements-plugin-tests source/tests/achievements-plugin.cpp)
 target_compile_options(achievements-plugin-tests PRIVATE /UNDEBUG)
 target_include_directories(achievements-plugin-tests PRIVATE ../raw/include)

@@ -2365,19 +2365,6 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                     HelpyImGuiTheme::Current.controllerGlyphs=style;PreviewCapture=output/name;RenderFrame();PreviewCapture.clear();
                 }
                 {
-                    const auto savedPage=CurrentPage;const auto tool=CurrentTool;const auto select=PreviewSelectSections;PreviewSelectSections=false;CurrentPage=Page::Tools;CurrentTool=HelpyNavigation::ToolSection::Developer;DeveloperToolsPanel::Section=0;
-                    RenderFrame();PreviewCapture=output/"developer-tools-overview.png";RenderFrame();PreviewCapture.clear();
-                    const auto advancedEntry=HelpyPreviewHooks::MenuTabs.at("utilities/Advanced Tooling");
-                    if(advancedEntry.x<0||advancedEntry.y<0||advancedEntry.z>width||advancedEntry.w>height)throw std::runtime_error("Advanced Tooling capability is clipped in Tools");
-                    const auto advancedItems=HelpyPreviewHooks::MenuTabs.at("advanced-tooling/Items");
-                    HelpyPreviewHooks::MouseEnabled=true;HelpyPreviewHooks::Mouse={(advancedItems.x+advancedItems.z)*.5f,(advancedItems.y+advancedItems.w)*.5f};HelpyPreviewHooks::MouseDown=false;RenderFrame();HelpyPreviewHooks::MouseDown=true;RenderFrame();HelpyPreviewHooks::MouseDown=false;RenderFrame();
-                    if(DeveloperToolsPanel::Section!=1||CurrentTool!=HelpyNavigation::ToolSection::Developer)throw std::runtime_error("Advanced Tooling card did not open its shared Items capability");
-                    PreviewCapture=output/"advanced-tooling-items.png";RenderFrame();PreviewCapture.clear();HelpyPreviewHooks::MouseEnabled=false;HelpyPreviewHooks::Mouse={-1000,-1000};
-
-                    DeveloperToolsPanel::Section=6;DeveloperToolsPanel::Status="Preview report; shipping-game behavior is not verified.";DeveloperToolsPanel::Report={{"ReadOnly",true},{"InvokedFunctions",0},{"Classes",nlohmann::json::array({{{"Path","/Script/Dominion.ExampleDeveloperCommands"}}})},{"Functions",nlohmann::json::array({{{"Path","/Script/Dominion.ExampleDeveloperCommands:Example"},{"Native",false},{"Parameters",nlohmann::json::array()}}})}};
-                    PreviewCapture=output/"developer-tools-contracts.png";RenderFrame();PreviewCapture.clear();DeveloperToolsPanel::Report=nlohmann::json::object();DeveloperToolsPanel::Status.clear();DeveloperToolsPanel::Section=0;CurrentPage=savedPage;CurrentTool=tool;PreviewSelectSections=select;
-                }
-                {
                     const auto savedPage=CurrentPage;const auto category=SettingsCategory,section=RuneSchemaSettingsPanel::QuickSection;
                     CurrentPage=Page::Settings;SettingsCategory=0;RuneSchemaSettingsPanel::QuickSection=6;HelpyControllerInput::PreviewReading={true,{},HelpyControllerDevice::PlayStation};HelpyImGuiTheme::Current.controllerGlyphs=2;
                     HelpyPreviewHooks::BindingEditors.clear();RenderFrame();RenderFrame();PreviewCapture=output/"controller-settings.png";RenderFrame();PreviewCapture.clear();

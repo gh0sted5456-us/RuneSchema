@@ -2,7 +2,6 @@
 #include "Runtime/PluginCatalog.h"
 #include "Runtime/RuneSchemaPluginApi.h"
 #include "Core/RuneSchemaDataRoot.h"
-#include "DeveloperToolsKey.h"
 #include "Core/HelpyPluginNavigation.h"
 #include <windows.h>
 #include <mutex>
@@ -28,7 +27,6 @@ public:
   for(const auto& text:errors)api->Log(RS_LOG_WARNING,"RuneSchema.Helpy",("[RS-PLUG-009] "+text).c_str());
   for(const auto& manifest:manifests){
    if(!manifest.Enabled||manifest.Host!="helpy")continue;
-   if(manifest.Id=="RuneSchema.DeveloperTools"&&!DeveloperToolsKey::Present(manifest.Root)){api->Log(RS_LOG_INFO,manifest.Id.c_str(),"Advanced Tooling locked: add a valid devmenu.key and restart Helpy");continue;}
    HMODULE module=nullptr;void* instance=nullptr;RuneSchemaPluginShutdownFn stop=nullptr;const char* code="[RS-PLUG-005] ";
    try{
     if(manifest.ApiVersion!=RUNESCHEMA_PLUGIN_API_VERSION||manifest.EntryPoint.empty())throw std::runtime_error("Unsupported Helpy plugin API or missing entry point");

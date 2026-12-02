@@ -24,9 +24,6 @@ RuneSchema/
         plugin.json
         modmenu2.key
         dll/RuneSchema.ModMenu2.dll
-      RuneSchema.DeveloperTools/
-        plugin.json
-        dll/RuneSchema.DeveloperTools.dll
       RuneSchema.Achievements/
         plugin.json
         dll/RuneSchema.Achievements.dll

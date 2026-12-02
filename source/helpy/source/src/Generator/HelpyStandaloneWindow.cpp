@@ -18,7 +18,6 @@
 #include "Generator/HelpyCoordinates.h"
 #include "Generator/HelpyStartupProgress.h"
 #include "Generator/ModMenu2Panel.h"
-#include "Generator/DeveloperToolsPanel.h"
 #include "Generator/HelpyMiniMap.h"
 #include "Runtime/HelpyRuntimeMonitor.h"
 #include "Generator/RuntimeDetailsPanel.h"
@@ -2589,7 +2588,6 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                     constexpr std::array allRoutes{Tool::CacheBuilder,Tool::ItemCache,Tool::Repair,Tool::Extensions,Tool::Maintenance,Tool::Cleanup,Tool::Buildings};
                     const size_t count=t.workspaces.Tools?(t.advancedMode?7:6):4;
                     std::vector<const char*> labels(allLabels.begin(),allLabels.begin()+count);std::vector<Tool> routes(allRoutes.begin(),allRoutes.begin()+count);
-                    if(DeveloperToolsPanel::Loaded()){labels.push_back("Advanced Tooling");routes.push_back(Tool::Developer);}
                     const auto found=std::find(routes.begin(),routes.end(),CurrentTool);int section=found==routes.end()?0:static_cast<int>(found-routes.begin());
                     if(CurrentTool==Tool::CacheBuilder&&CacheReturnPage){
                         const auto label=std::string("Back to ")+HelpyNavigation::Title(*CacheReturnPage);
@@ -2611,7 +2609,6 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                     case Tool::ItemCache:RenderIconCacheSettings(true,true);break;
                     case Tool::Repair:RuneSchemaRepairPanel::Render();break;
                     case Tool::Extensions:HudExtensionsPanel::Render();break;
-                    case Tool::Developer:DeveloperToolsPanel::Render();break;
                     case Tool::Maintenance:{
                         ImGui::TextWrapped("Refresh catalogs and players when installed content changes.");
                         if(HelpyImGuiTheme::SoftButton("Refresh players"))QueuePlayerRefresh(false);
