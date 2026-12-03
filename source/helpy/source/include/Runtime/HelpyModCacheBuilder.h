@@ -29,5 +29,7 @@ void Control(const std::string& action);
 void Poll(bool advance=true); // Explicit jobs only; progress reads are limited to four/second, including in the tray.
 std::filesystem::path ReadyBundle();
 void BundleApplied();
+// Prunes stale {GUID} job staging folders and excess backup snapshots under core/tools/cache-builder.
+size_t PruneStorage(size_t keepJobs=8,size_t keepBackups=4,uint64_t maxBackupBytes=128ull*1024*1024) noexcept;
 void Shutdown() noexcept;
 }

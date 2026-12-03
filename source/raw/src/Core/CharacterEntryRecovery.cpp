@@ -21,7 +21,7 @@
 
 using namespace RC;
 namespace {
-std::atomic_bool Reported=false,PlayerStateReported=false,PlayerStateKept=false;
+std::atomic_bool Reported=false,PlayerStateReported=false,PlayerStateKept=false,RetryWarned=false;
 bool MayBypass()noexcept{try{
     const auto& settings=PS::PSConfig::Get()->GetSettings();
     return PS::NativePersistencePolicy::BypassRequested(PS::Storefront::IsDedicatedServer(),
@@ -34,10 +34,18 @@ void ReportPlayerStateKept()noexcept{try{
     if(PlayerStateKept.exchange(true))return;
     PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] The game could not load this character's saved state and kept it out of the world. RuneSchema left that in place so the character is not entered with default progress and saved over. Save Bypass enters anyway; keep a backup first.\n"));
 }catch(...){}}
+// Without the explicit setting, a refused player state may still enter when RSSaves has kept the document
+// it supplied: its next save then gets the unaffected progress back, so only the failing data is lost.
+bool ProtectedByRSSaves()noexcept{try{
+    auto* module=GetModuleHandleW(L"RSSaves.dll");
+    using Bypassed=int(*)();
+    const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
+    return bypassed&&bypassed()==0;
+}catch(...){return false;}}
 // The refusals seen so far come from re-equipping the loadout. RSSaves records the character it just
-// supplied and retries its next load with hand, ammo and quick slots unequipped (items stay in the inventory).
-// Returns true when a retry is queued; the refusal then stays in place even with Save Bypass, because a
-// bypassed entry would save default progress over the character before the retry could run.
+// supplied and retries its next load with loadout slots unequipped (items stay in inventory/storage).
+// Returns true when an automatic retry is armed (or when unprotected refusal must stay in place);
+// emits at most one warning per recovery sequence.
 bool ReportRefusalToRSSaves()noexcept{try{
     auto* module=GetModuleHandleW(L"RSSaves.dll");if(!module)return false;
     using Refused=int(*)();
@@ -45,14 +53,27 @@ bool ReportRefusalToRSSaves()noexcept{try{
     if(!refused)return false;
     const auto status=refused();
     if(status==0){
-        // Retried automatically on the next tick; the player only sees a slightly longer load.
-        if(PS::PlayerStateRetry::Arm())
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state; RSSaves retries it with its weapons, ammo and quick slots unequipped. Those items stay in the inventory.\n"));
-        else
-            PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state. Load the character again: RSSaves will supply it with its weapons, ammo and quick slots unequipped. Those items stay in the inventory; nothing is deleted.\n"));
+        // Retried automatically on the next tick so players do not have to manually retry.
+        if(PS::PlayerStateRetry::Arm()){
+            if(!RetryWarned.exchange(true))
+                PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state; RuneSchema/RSSaves is retrying automatically with loadout unequipped. Items stay safe in inventory or storage.\n"));
+            else
+                PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Automatic retry escalated to full loadout unequip.\n"));
+            return true;
+        }
+        // Automatic retry could not arm; if RSSaves already kept the document (or Save Bypass is enabled),
+        // enter automatically with protected bypass restoration instead of forcing manual retries.
+        if(MayBypass()&&(MayBypassPlayerState()||ProtectedByRSSaves())){
+            if(!RetryWarned.exchange(true))
+                PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state; entering automatically with RSSaves progress protection so earlier progress is restored on save.\n"));
+            return false;
+        }
+        if(!RetryWarned.exchange(true))
+            PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state. Load the character again: RSSaves will supply it with its loadout unequipped. Items stay safe in inventory or storage; nothing is deleted.\n"));
         return true;
     }
-    if(status==2)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY-FAILED] The game also refused this character with its weapons, ammo and quick slots unequipped. Something else in the save is the cause.\n"));
+    if(status==2)
+        PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY-FAILED] The game also refused this character with its loadout unequipped; falling back to protected Save Bypass.\n"));
     return false;
 }catch(...){return false;}}
 // Save Bypass entered a refused character: everything after the failing section runs with defaults. RSSaves
@@ -62,18 +83,10 @@ void ReportBypassToRSSaves()noexcept{try{
     using Bypassed=int(*)();
     const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
     if(bypassed&&bypassed()==0)
-        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][PLAYER-STATE][BYPASS-RESTORE] Save Bypass entered a refused character. RSSaves will restore earlier progress (recipes, quests, journal, map, inventory) on the next save and move missing equipped pieces to inventory or personal storage (or back them up for manual splicing if full).\n"));
+        PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][BYPASS-RESTORE] Save Bypass entered a refused character. RSSaves will restore earlier progress (recipes, quests, journal, map, inventory) on the next save and move missing equipped pieces to inventory or personal storage (or back them up for manual splicing if full).\n"));
     else
         PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] Save Bypass entered a refused character and RSSaves could not keep its earlier progress. Quit without saving and restore a backup if progress is missing.\n"));
 }catch(...){}}
-// Without the explicit setting, a refused player state may still enter when RSSaves has kept the document
-// it supplied: its next save then gets the unaffected progress back, so only the failing data is lost.
-bool ProtectedByRSSaves()noexcept{try{
-    auto* module=GetModuleHandleW(L"RSSaves.dll");
-    using Bypassed=int(*)();
-    const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
-    return bypassed&&bypassed()==0;
-}catch(...){return false;}}
 bool StandaloneBypassEnabledOrLoaded() {
     // enabled.txt starts after mods.txt, regardless of a mods.txt :0 entry.
     const auto mods=PS::HostServices::WorkingDirectory()/"Mods";
@@ -163,7 +176,7 @@ void CharacterEntryRecovery::Initialize() {
     State=forced?"Ready: Save Bypass by default":"Armed: automatic fallback after native rejection";
     PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][READY] {}. Native work runs first; bypass changes only a rejected return, without replaying a load or repairing data.\n"),forced?STR("Save Bypass by default"):STR("Automatic fallback after native rejection"));
 }
-void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;PlayerStateReported=false;PlayerStateKept=false;State="Disabled for this session";}
+void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;PlayerStateReported=false;PlayerStateKept=false;RetryWarned=false;State="Disabled for this session";}
 bool CharacterEntryRecovery::IsActive() const noexcept{return static_cast<bool>(AcceptanceHook)&&static_cast<bool>(PlayerStateHook);}
 void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
     if(context.rax&0xffu)return;

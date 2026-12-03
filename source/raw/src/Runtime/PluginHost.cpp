@@ -1,4 +1,5 @@
 #include "Runtime/HelpyHudInterfaces.h"
+#include "Core/SaveRegistrySnapshot.h"
 #include "Runtime/PluginHost.h"
 #include "Runtime/ModLocalServices.h"
 #include "Unreal/Hooks.hpp"
@@ -253,6 +254,30 @@ int32_t RS_PLUGIN_CALL CoreTools(void*,const char* requestJson,char* response,ui
         // Mod map additions: {Action:"MapRegistry", Op, Owner, Body}. See docs/experimental/MAP-REGISTRY.md.
         else if(action=="MapRegistry") result=MapRegistry::Exchange(request);
         else if(action=="Completed") {nlohmann::json receipt;const bool found=SpawnToolRequests::TakeCompleted(request.value("RequestId",uint64_t{}),receipt);result={{"Found",found}};if(found)result["Receipt"]=std::move(receipt);}
+        else if(action=="VaultResolve") {
+            nlohmann::json players=nlohmann::json::array();
+            {
+                std::lock_guard lock(SpawnToolRequests::Mutex);
+                const auto it=SpawnToolRequests::Result.find("Players");
+                if(it!=SpawnToolRequests::Result.end()&&it->second&&it->second->is_array())players=*it->second;
+            }
+            nlohmann::json resolved=nlohmann::json::object();
+            const auto reg=SaveCleanup::ReadRegistry();
+            if(reg&&request.contains("ItemIds")&&request["ItemIds"].is_array()){
+                for(const auto& entry:request["ItemIds"]){
+                    if(!entry.is_string())continue;
+                    const auto id=entry.get<std::string>();
+                    const auto found=reg->ItemAssets.find(id);
+                    if(found==reg->ItemAssets.end())continue;
+                    const auto& asset=found->second;
+                    std::string shortName=asset;
+                    if(const auto dot=shortName.rfind('.');dot!=std::string::npos)shortName=shortName.substr(dot+1);
+                    else if(const auto slash=shortName.rfind('/');slash!=std::string::npos)shortName=shortName.substr(slash+1);
+                    resolved[id]={{"Asset",asset},{"Name",shortName}};
+                }
+            }
+            result={{"Online",true},{"RegistryReady",reg&&reg->ItemsComplete},{"Players",std::move(players)},{"Resolved",std::move(resolved)}};
+        }
         else if(action=="Search") {SpawnToolRequests::PrioritizeSearch(request.value("Query",std::string{}));result={{"Accepted",true}};}
         else if(action=="Cancel") {SpawnToolRequests::CancelRequested=true;result={{"Accepted",true}};}
         else return RS_PLUGIN_INVALID_ARGUMENT;

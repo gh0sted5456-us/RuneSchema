@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 # Framework and bundled Helpy share this release version.
-project(RuneSchema VERSION 0.9.0.9 LANGUAGES CXX RC)
+project(RuneSchema VERSION 1.0.0 LANGUAGES CXX RC)
 
 # Reject leftover source files from the postponed RSDK Workspace/Inspector branch.
 file(GLOB_RECURSE RUNESCHEMA_DEFERRED_FILES
@@ -232,6 +232,7 @@ target_link_libraries(${TARGET} PRIVATE
     version
     cabinet
     advapi32
+    bcrypt
 )
 
 # Apply size optimization to UE4SS's custom Shipping configurations.

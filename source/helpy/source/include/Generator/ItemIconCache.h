@@ -8,6 +8,7 @@
 #include "Generator/HelpyIconTrace.h"
 #include "Generator/HelpyRuntimePreferences.h"
 #include "Runtime/HostServices.h"
+#include "Runtime/PluginRuntimeServices.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -68,7 +69,7 @@ namespace detail {
     // One persistent reader thread for cached .rsicon files. It never touches ImGui or CacheState;
     // the UI thread hands it batches and collects results under Mutex. Started on first use and
     // stopped by ClearRemote/Shutdown/CleanDiskCache (restarted lazily afterwards).
-    struct DiskBatch {std::vector<DiskRead> Reads;std::filesystem::path Cache;bool Persistent=false;};
+    struct DiskBatch {std::vector<DiskRead> Reads;std::filesystem::path Cache;std::vector<std::filesystem::path> FallbackCaches;bool Persistent=false,Offline=false;};
     struct DiskReader {
         std::mutex Mutex;std::condition_variable Wake;
         std::deque<DiskBatch> Jobs;std::vector<DiskRead> Done;
@@ -164,6 +165,71 @@ namespace detail {
         if(!state.DiskChecked.contains(iconPath))Install(iconPath,DiskFile(iconPath));
         return false;
     }
+    // Offline fallback index over previously captured item-icons/*/*/*.rsicon.json sidecars.
+    // Runs strictly on the background disk reader thread; never blocks UI rendering.
+    inline std::filesystem::path FallbackSidecarIconFile(const std::filesystem::path& primaryIconsDir,
+        const std::vector<std::filesystem::path>& fallbackIconsDirs,const std::string& iconPath){
+        static std::mutex mutex;
+        static std::vector<std::filesystem::path> scannedDirs;
+        static std::chrono::steady_clock::time_point nextRefresh{};
+        static std::unordered_map<std::string,std::filesystem::path> exactMap,lowerMap;
+        auto toLower=[](std::string s){for(char& c:s)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return s;};
+
+        std::vector<std::filesystem::path> dirs;
+        if(!primaryIconsDir.empty())dirs.push_back(primaryIconsDir);
+        for(const auto& d:fallbackIconsDirs)if(!d.empty())dirs.push_back(d);
+
+        std::lock_guard lock(mutex);
+        const auto now=std::chrono::steady_clock::now();
+        if(dirs!=scannedDirs||now>=nextRefresh){
+            scannedDirs=dirs;
+            nextRefresh=now+std::chrono::seconds(15);
+            exactMap.clear();
+            lowerMap.clear();
+            std::unordered_map<std::string,std::filesystem::file_time_type> bestTime;
+            std::size_t visited=0;
+            for(const auto& rootDir:dirs){
+                std::error_code ec;
+                if(!std::filesystem::is_directory(rootDir,ec)||ec)continue;
+                for(std::filesystem::recursive_directory_iterator it(rootDir,ec),end;!ec&&it!=end;it.increment(ec)){
+                    if(++visited>65536)break;
+                    const auto attrs=GetFileAttributesW(it->path().c_str());
+                    if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)){
+                        if(it->is_directory(ec))it.disable_recursion_pending();
+                        ec.clear();
+                        continue;
+                    }
+                    if(!it->is_regular_file(ec)||ec){ec.clear();continue;}
+                    const auto wname=it->path().filename().wstring();
+                    if(wname.size()<=12||!wname.ends_with(L".rsicon.json"))continue;
+                    const auto sz=it->file_size(ec);
+                    if(ec||sz==0||sz>8192){ec.clear();continue;}
+                    auto iconFile=it->path();
+                    iconFile.replace_extension(); // strips .json -> .rsicon
+                    if(!std::filesystem::is_regular_file(iconFile,ec)||ec){ec.clear();continue;}
+                    try{
+                        std::ifstream in(it->path(),std::ios::binary);
+                        if(!in)continue;
+                        const auto doc=nlohmann::json::parse(in,nullptr,false);
+                        if(!doc.is_object()||!doc.contains("Icon")||!doc["Icon"].is_string())continue;
+                        const auto mapped=doc["Icon"].get<std::string>();
+                        if(mapped.empty())continue;
+                        const auto mtime=std::filesystem::last_write_time(iconFile,ec);
+                        const auto low=toLower(mapped);
+                        const auto prev=bestTime.find(low);
+                        if(prev==bestTime.end()||(!ec&&mtime>prev->second)){
+                            bestTime[low]=ec?std::filesystem::file_time_type{}:mtime;
+                            exactMap[mapped]=iconFile;
+                            lowerMap[low]=iconFile;
+                        }
+                    }catch(...){}
+                }
+            }
+        }
+        if(const auto it=exactMap.find(iconPath);it!=exactMap.end())return it->second;
+        if(const auto it=lowerMap.find(toLower(iconPath));it!=lowerMap.end())return it->second;
+        return {};
+    }
     // Runs on the reader thread (or inline if it could not start). No ImGui, no CacheState.
     inline void ReadBatch(DiskReader& reader,DiskBatch& batch){
         for(auto& result:batch.Reads){
@@ -176,11 +242,28 @@ namespace detail {
                         std::error_code ec;std::filesystem::last_write_time(result.File,std::filesystem::file_time_type::clock::now(),ec);
                     }
                 }
-                else if(batch.Persistent){const auto file=HelpyPresentationCache::IconFile(batch.Cache,result.Icon);if(!file.empty()){
-                    const auto bytes=HelpyIconPack::Read(file,16+256*256*4);HelpyIconPack::Pixels(bytes);
-                    if(HelpyIconPack::Hash(bytes)!=file.stem().string())throw std::runtime_error("[RS-CACHE-004] Cached picture checksum mismatch.");
-                    result.File=file;result.Presentation=true;result.Valid=DecodeThumbnail(bytes.data(),bytes.size(),result.Width,result.Height,result.Pixels);
-                }}
+                else if(batch.Persistent){
+                    auto file=HelpyPresentationCache::IconFile(batch.Cache,result.Icon);
+                    if(file.empty()){
+                        for(const auto& fb:batch.FallbackCaches){
+                            file=HelpyPresentationCache::IconFile(fb,result.Icon);
+                            if(!file.empty())break;
+                        }
+                    }
+                    if(!file.empty()){
+                        const auto bytes=HelpyIconPack::Read(file,16+256*256*4);HelpyIconPack::Pixels(bytes);
+                        if(HelpyIconPack::Hash(bytes)!=file.stem().string())throw std::runtime_error("[RS-CACHE-004] Cached picture checksum mismatch.");
+                        result.File=file;result.Presentation=true;result.Valid=DecodeThumbnail(bytes.data(),bytes.size(),result.Width,result.Height,result.Pixels);
+                    }else if(batch.Offline){
+                        const auto sidecarFile=FallbackSidecarIconFile(batch.Cache,batch.FallbackCaches,result.Icon);
+                        if(!sidecarFile.empty()){
+                            HelpyIconPack::Safe(sidecarFile);
+                            if(ReadThumbnail(sidecarFile,result.Width,result.Height,result.Pixels)){
+                                result.File=sidecarFile;result.Presentation=true;result.Valid=true;
+                            }
+                        }
+                    }
+                }
             }catch(...){result.Valid=false;}
         }
     }
@@ -267,6 +350,19 @@ namespace detail {
         }
         if(batch.Reads.empty())return;
         batch.Cache=HelpySourceCache::Directory(false);batch.Persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
+        batch.Offline=(PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load())||!HelpyEnvironment::NativeIconCaptureAvailable;
+        {
+            const auto normPrimary=batch.Cache.empty()?std::filesystem::path{}:batch.Cache.lexically_normal();
+            for(const char* plat:{"steam","gamepass"}){
+                try{
+                    const auto cand=(RuneSchemaData::PlatformDirectory(plat)/"cache"/"item-icons").lexically_normal();
+                    if(!cand.empty()&&cand!=normPrimary){
+                        std::error_code ec;
+                        if(std::filesystem::is_directory(cand.parent_path(),ec)&&!ec)batch.FallbackCaches.push_back(cand);
+                    }
+                }catch(...){}
+            }
+        }
         if(!SubmitRead(batch)){
             // No reader thread available: read inline so cached pictures still appear.
             ReadBatch(Reader(),batch);

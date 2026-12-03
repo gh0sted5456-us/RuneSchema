@@ -106,6 +106,7 @@ namespace DragonWilds {
             double DuplicateRadius = 100.0;
             PS::WeakObjectHandle LiveActor;
             bool bUseNativeRespawn = false;
+            bool bHasSpudGuid = true;
             bool bBuildingProp = false;
             bool bNativeBuilding = false;
             bool bAllowDeconstruction = false;

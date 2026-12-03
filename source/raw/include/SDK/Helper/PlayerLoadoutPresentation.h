@@ -51,6 +51,6 @@ inline nlohmann::json Cached(RC::Unreal::UObject* controller,const std::string& 
     static uint64_t scope=0;static std::map<std::string,Entry> cache;if(scope!=generation){scope=generation;cache.clear();}
     if(!controller)return nullptr;const auto key=RC::to_string(controller->GetPathName());auto found=cache.find(key);const auto now=Clock::now();
     if(found!=cache.end()&&found->second.Guid==guid&&now<found->second.Next)return found->second.Value;
-    if(cache.size()>=256)cache.clear();auto value=Read(controller);value["Skills"]=Skills(controller);cache[key]={guid,value,now+std::chrono::seconds(3)};return value;
+    if(cache.size()>=256)cache.clear();auto value=Read(controller);value["Skills"]=Skills(controller);cache[key]={guid,value,now+std::chrono::seconds(8)};return value;
 }
 }

@@ -24,13 +24,83 @@ inline BoundedLru<std::string,std::chrono::steady_clock::time_point> Checked{64}
 inline BoundedLru<std::string,std::string> Resume{64};
 inline std::string CheckStatus;
 inline bool Connected(){return LazyCatalog::RemoteSubmit&&(!PluginRuntimeServices::ExternalDesktop||PluginRuntimeServices::GameProcessId.load());}
-inline std::string WarmKey,PresentedCacheKey,PreparedCacheKey;inline bool Warming=false;
+inline std::string WarmKey,PresentedCacheKey,PreparedCacheKey,LastPrunedKey;inline bool Warming=false;
+inline uint64_t LastPrunedInvalidation=0;
+inline PS::ProcessExitFuture<size_t> PruneWorker;
+inline std::string PruneStatus;
+inline bool PruneWasManual=false;
 inline std::chrono::steady_clock::time_point NextWarm{};
+inline bool PruneBusy(){return PruneWorker.valid();}
+inline void InvalidateAll(){
+    Files.Invalidate();LazyCatalog::For(0).Cache.clear();
+    WarmKey.clear();PresentedCacheKey.clear();PreparedCacheKey.clear();
+    LastPrunedKey.clear();LastPrunedInvalidation=0;Warming=true;NextWarm={};
+    Check.reset();Checked.Clear();Resume.Clear();CheckStatus.clear();
+    if(LazyCatalog::For(0).Started&&!LazyCatalog::For(0).Pending)LazyCatalog::Retry(0);
+}
+inline void MaybePruneStale(const HelpySourceCache::Snapshot& snapshot,bool force=false){
+    if(PruneWorker.valid()){
+        if(PruneWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            size_t removed=0;try{removed=PruneWorker.get();}catch(...){}
+            const bool manual=PruneWasManual;PruneWasManual=false;
+            if(removed>0){
+                PruneStatus="Purged "+std::to_string(removed)+" stale cache item(s) / orphaned file(s).";
+                Files.Invalidate();LazyCatalog::For(0).Cache.clear();Warming=true;NextWarm={};
+                if(LazyCatalog::For(0).Started&&!LazyCatalog::For(0).Pending)LazyCatalog::Retry(0);
+            }else if(manual){
+                PruneStatus="Cache is already clean — no stale items or orphaned files found.";
+            }
+        }
+        return;
+    }
+    if(!force&&!HelpyRuntimePreferences::AutoPurgeStaleCache.load())return;
+    const bool snapshotReady=snapshot.Authoritative&&snapshot.Complete&&!snapshot.Provisional&&!snapshot.PresentationOnly&&!snapshot.SourceKeys.empty();
+    if(!force&&!snapshotReady)return;
+    const auto inv=HelpySourceCache::CatalogInvalidationRevision;
+    if(!force&&LastPrunedKey==snapshot.Key&&LastPrunedInvalidation==inv)return;
+    if(snapshotReady){LastPrunedKey=snapshot.Key;LastPrunedInvalidation=inv;}
+    PruneWasManual=force;
+    if(force)PruneStatus="Scanning for stale cache items and orphaned files...";
+    const auto cache=HelpySourceCache::Directory(false),root=HostServices::ModDirectory();
+    PruneWorker=std::async(std::launch::async,[cache,root,snapshot,snapshotReady,force]() -> size_t {
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+        size_t total=0;
+        if(snapshotReady){
+            try{total+=CacheBundleStore::PruneStale(cache,root,snapshot);}catch(...){}
+            try{
+                if(snapshot.ContainerAssets&&!snapshot.ContainerAssets->empty()&&snapshot.Containers.is_object()){
+                    std::set<std::string> indexedMods;
+                    for(const auto& [file,entry]:snapshot.Containers.items()){
+                        if(!entry.is_object()||entry.value("Status",std::string{})!="Indexed"||entry.value("Packages",uint64_t{})==0)continue;
+                        const auto owner=entry.value("Owner",std::string{});
+                        if(owner.starts_with("mods/"))indexedMods.insert(owner);
+                    }
+                    if(!indexedMods.empty()){
+                        total+=HelpyPresentationCache::PruneStaleModItems(cache,indexedMods,[&](const std::string& path){
+                            const auto key=HelpyCacheSources::AssetKey(path);
+                            if(key.empty())return true;
+                            if(snapshot.ContainerAssets->contains(key))return true;
+                            if(snapshot.AuthoredAssets&&snapshot.AuthoredAssets->contains(key))return true;
+                            if(snapshot.AssetOwners&&snapshot.AssetOwners->contains(key))return true;
+                            return false;
+                        });
+                    }
+                }
+            }catch(...){}
+        }
+        if(force){try{total+=HelpyPresentationCache::PruneUnreferenced(cache);}catch(...){}}
+        return total;
+    });
+}
+inline void PruneStaleNow(){MaybePruneStale(HelpySourceCache::Current,true);}
 inline void WarmStartup(uint64_t cacheRevision=0){
-    HelpySourceCache::PollSaved();const auto& snapshot=HelpySourceCache::Current;if(snapshot.Key.empty()||Pending)return;
+    HelpySourceCache::PollSaved();const auto& snapshot=HelpySourceCache::Current;
+    MaybePruneStale(snapshot);
+    if(snapshot.Key.empty()||Pending)return;
     const auto key=snapshot.Key+"|"+snapshot.CatalogKey+"|"+std::to_string(HelpySourceCache::Revision)+"|"+std::to_string(cacheRevision);
-    if(WarmKey!=key){WarmKey=key;Warming=true;}
-    const auto now=std::chrono::steady_clock::now();if(!Warming&&now<NextWarm)return;
+    if(WarmKey!=key){WarmKey=key;Warming=true;Files.Invalidate();LazyCatalog::For(0).Cache.clear();}
+    const auto now=std::chrono::steady_clock::now();
+    if(!Warming&&(!PreparedCacheKey.empty()||now<NextWarm))return;
     const auto page=Files.Lookup(HelpySourceCache::Directory(false),HostServices::ModDirectory(),snapshot,CacheBundleStore::Locale(),{}, {},1,true);
     const auto prepared=Files.ContentKey();if(!prepared.empty()&&prepared!=PreparedCacheKey){PreparedCacheKey=prepared;LazyCatalog::For(0).Cache.clear();}
     if(page||!Files.Awaiting()){Warming=false;NextWarm=now+std::chrono::seconds(prepared.empty()?5:30);}
@@ -133,6 +203,7 @@ inline bool Submit(const nlohmann::json& request){
 }
 inline void Pump(){
     using namespace LazyCatalog;
+    MaybePruneStale(HelpySourceCache::Current);
     auto& state=For(0);
     if(Pending){
         const auto request=*Pending;
@@ -172,6 +243,6 @@ inline void Configure(){
     LazyCatalog::LocalSubmit=Submit;LazyCatalog::LocalPoll=Pump;
     LazyCatalog::LocalWaiting=[](uint64_t id){return Pending&&Pending->value("RequestId",uint64_t{})==id;};
     LazyCatalog::IgnoreResponse=[](const auto& result){if(ReceiveCheck(result))return true;const auto id=result.value("RequestId",uint64_t{});return std::find(PassiveRequests.begin(),PassiveRequests.end(),id)!=PassiveRequests.end();};
-    LazyCatalog::LocalShutdown=[]{Pending.reset();Files.Shutdown();WarmKey.clear();PresentedCacheKey.clear();PreparedCacheKey.clear();NextWarm={};Warming=false;PassiveRequests.clear();NextPassive={};ResetChecks();};
+    LazyCatalog::LocalShutdown=[]{Pending.reset();Files.Shutdown();if(PruneWorker.valid())try{(void)PruneWorker.get();}catch(...){}WarmKey.clear();PresentedCacheKey.clear();PreparedCacheKey.clear();LastPrunedKey.clear();LastPrunedInvalidation=0;NextWarm={};Warming=false;PassiveRequests.clear();NextPassive={};ResetChecks();};
 }
 }

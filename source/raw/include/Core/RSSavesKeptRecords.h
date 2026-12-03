@@ -1,8 +1,10 @@
 #pragma once
 // What RuneSchema's pre-load cleanup removes is kept with the character by the bundled RSSaves
 // plugin (services rssaves.kept.read / rssaves.kept.write), and comes back once it is registered:
-//  - skill XP goes to RSSaves' j4ssaves.kept-skills record; RSSaves restores it at character load.
-//  - whole item records go to rssaves.kept-items; this restores them (SaveCleanup::RestoreKeptItems).
+//  - skill XP goes to RSSaves' j4ssaves.kept-skills record; restored on load (highest XP wins).
+//  - whole item records go to rssaves.kept-items; restored to free slots (SaveCleanup::RestoreKeptItems).
+//  - recipes, building unlocks, journals, spells, item pickups, and quests go to rssaves.kept-progress;
+//    restored automatically when their mod returns (SaveCleanup::RestoreKeptProgress).
 // Perks are not saved in characters; they follow skill levels, so kept skill XP keeps them too.
 // Without RSSaves (not installed, turned off, or standing down for a standalone J4SSaves) cleanup
 // removes as before and keeps nothing.
@@ -20,10 +22,15 @@ using Call = std::function<std::string(const std::string&, const std::string&)>;
 struct Session {
     bool Available = false;
     std::string Character;
-    Json Items = Json::array();      // as read
+    Json Items = Json::array();          // as read
     std::int64_t ItemsRevision = 0;
-    Json Remaining = Json::array();  // still kept after restoring
-    Json Restored = Json::array();   // put back (or retired) in this document
+    Json Remaining = Json::array();      // still kept items after restoring
+    Json Progress = Json::object();      // as read (recipes, buildings, journals, spells, pickups, quests)
+    std::int64_t ProgressRevision = 0;
+    Json RemainingProgress = Json::object();
+    Json ObservedProgress = Json::object(); // unregistered building unlocks observed before Dragonwilds drops them
+    Json RetiredSkills = Json::array();
+    Json Restored = Json::array();       // put back (or retired) across all systems in this document
     std::string Problem;
     bool ChangedDocument() const {
         for (const auto& row : Restored) if (!row.contains("Retired")) return true;
@@ -31,9 +38,10 @@ struct Session {
     }
 };
 
-// Reads the character's kept records and puts registered items back into document.
+// Reads the character's kept records and puts registered items, skills, and progress back into document.
+// When holdItemsInVault is true (GE-style Recovery Vault mode), kept items remain in RSSaves for manual claim.
 inline Session Begin(const Call& call, const std::string& character, Json& document,
-                     const SaveCleanup::RegistrySnapshot& registry) {
+                     const SaveCleanup::RegistrySnapshot& registry, bool holdItemsInVault = false) {
     Session session;
     session.Character = character;
     if (character.empty()) return session;
@@ -44,10 +52,53 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
         if (!session.Available) return session;
         if (reply.contains("Items") && reply["Items"].is_array()) session.Items = reply["Items"];
         session.ItemsRevision = reply.value("ItemsRevision", std::int64_t{0});
-        auto restored = SaveCleanup::RestoreKeptItems(document, session.Items, registry);
-        session.Remaining = std::move(restored.Remaining);
-        session.Restored = std::move(restored.Restored);
-        if (session.ChangedDocument()) document = std::move(restored.Save);
+        if (reply.contains("Progress") && reply["Progress"].is_object()) session.Progress = reply["Progress"];
+        session.ProgressRevision = reply.value("ProgressRevision", std::int64_t{0});
+
+        // Proactively snapshot any unregistered building unlocks before Dragonwilds drops them on save.
+        session.ObservedProgress = SaveCleanup::UnregisteredBuildingUnlocksFrom(document, registry);
+
+        bool docChanged = false;
+        Json working = document;
+        if (holdItemsInVault) {
+            session.Remaining = session.Items;
+        } else {
+            auto restoredItems = SaveCleanup::RestoreKeptItems(working, session.Items, registry);
+            session.Remaining = std::move(restoredItems.Remaining);
+            for (auto& row : restoredItems.Restored) {
+                if (!row.contains("Retired")) docChanged = true;
+                session.Restored.push_back(std::move(row));
+            }
+            if (docChanged) working = std::move(restoredItems.Save);
+        }
+
+        auto restoredProgress = SaveCleanup::RestoreKeptProgress(working, session.Progress, registry);
+        session.RemainingProgress = std::move(restoredProgress.Remaining);
+        bool progressChanged = false;
+        for (auto& row : restoredProgress.Restored) {
+            if (!row.contains("Retired")) progressChanged = true;
+            session.Restored.push_back(std::move(row));
+        }
+        if (progressChanged) {
+            working = std::move(restoredProgress.Save);
+            docChanged = true;
+        }
+
+        if (reply.contains("Skills") && reply["Skills"].is_object() && !reply["Skills"].empty()) {
+            auto restoredSkills = SaveCleanup::RestoreKeptSkills(working, reply["Skills"], registry);
+            session.RetiredSkills = std::move(restoredSkills.Retired);
+            bool skillsChanged = false;
+            for (auto& row : restoredSkills.Restored) {
+                if (!row.contains("Retired")) skillsChanged = true;
+                session.Restored.push_back(std::move(row));
+            }
+            if (skillsChanged) {
+                working = std::move(restoredSkills.Save);
+                docChanged = true;
+            }
+        }
+
+        if (docChanged) document = std::move(working);
     } catch (const std::exception& error) {
         session.Available = false;
         session.Problem = error.what();
@@ -55,8 +106,8 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
     return session;
 }
 
-// The rssaves.kept.write request for this load: the kept items still waiting plus the ones cleanup
-// just removed, and removed skill XP. Empty when nothing changed.
+// The rssaves.kept.write request for this load: kept items, skills, and progress still waiting plus
+// what cleanup just removed (and unregistered building unlocks observed). Empty when nothing changed.
 inline std::optional<Json> Update(const Session& session, const std::vector<Json>& removed) {
     if (!session.Available) return std::nullopt;
     auto items = session.Remaining;
@@ -77,10 +128,16 @@ inline std::optional<Json> Update(const Session& session, const std::vector<Json
     Json skills = Json::array();
     for (const auto& row : removed)
         if (row.value("Kind", std::string{}) == "Skill" && row.contains("Id") && row["Id"].is_string())
-            skills.push_back({{"Id", row["Id"]}, {"Xp", row.contains("Xp") && row["Xp"].is_number_integer() ? row["Xp"] : Json(0)}});
+            skills.push_back({{"Id", row["Id"]}, {"Xp", row.contains("Xp") && row["Xp"].is_number() ? Json(static_cast<std::int64_t>(row["Xp"].get<double>())) : Json(0)}});
+
+    Json progress = SaveCleanup::MergeKeptProgress(session.RemainingProgress, session.ObservedProgress);
+    progress = SaveCleanup::MergeKeptProgress(std::move(progress), SaveCleanup::KeptProgressFrom(removed));
+
     Json request{{"Character", session.Character}};
     if (items != session.Items) { request["Items"] = std::move(items); request["ItemsRevision"] = session.ItemsRevision; }
     if (!skills.empty()) request["KeepSkills"] = std::move(skills);
+    if (!session.RetiredSkills.empty()) request["RetireSkills"] = session.RetiredSkills;
+    if (progress != session.Progress) { request["Progress"] = std::move(progress); request["ProgressRevision"] = session.ProgressRevision; }
     if (request.size() == 1) return std::nullopt;
     return request;
 }
@@ -97,13 +154,23 @@ inline std::string Commit(const Call& call, const Session& session, const std::v
     }
 }
 
+inline std::size_t ProgressEntryCount(const Json& progress) {
+    std::size_t total = 0;
+    if (!progress.is_object()) return 0;
+    for (const auto& [k, v] : progress.items())
+        if (v.is_array()) total += v.size();
+    return total;
+}
+
 inline std::string Summary(const Session& session, const std::vector<Json>& removed) {
     std::size_t items = 0, skills = 0, restored = 0, retired = 0;
     for (const auto& entry : SaveCleanup::KeptItemsFrom(removed)) { (void)entry; ++items; }
     for (const auto& row : removed) if (row.value("Kind", std::string{}) == "Skill") ++skills;
+    const std::size_t progressAdded = ProgressEntryCount(SaveCleanup::KeptProgressFrom(removed)) + ProgressEntryCount(session.ObservedProgress);
     for (const auto& row : session.Restored) (row.contains("Retired") ? retired : restored)++;
     return "kept items=" + std::to_string(items) + " kept skills=" + std::to_string(skills) +
-           " restored items=" + std::to_string(restored) + " retired=" + std::to_string(retired) +
-           " still kept=" + std::to_string(session.Remaining.size());
+           " kept progress=" + std::to_string(progressAdded) +
+           " restored=" + std::to_string(restored) + " retired=" + std::to_string(retired) +
+           " still kept=" + std::to_string(session.Remaining.size() + ProgressEntryCount(session.RemainingProgress));
 }
 }

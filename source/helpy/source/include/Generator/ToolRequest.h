@@ -71,6 +71,7 @@ template<> struct ToolRequest<SpawnToolTag> {
         Result.erase("InventorySnapshot");
         Result.erase("InventoryAction");Result.erase("EquipmentAction");Result.erase("StorageResult");
         Result.erase("SpawnDefinition");Result.erase("MapSnapshot");Result.erase("MapBuildings");Result.erase("MapPoint");Result.erase("MapTravel");
+        Result.erase("DestroyResult");Result.erase("VaultTakeResult");
         Result["Status"]="Queued for the game thread.";return true;
     }
     // Read-only, latest-point-wins mailbox; never owns the mutation slot.
@@ -133,6 +134,8 @@ template<> struct ToolRequest<SpawnToolTag> {
             if(result.contains("RecipeWorkspaceSource"))receipt["RecipeWorkspaceSource"]=result["RecipeWorkspaceSource"];
             if(result.contains("SpawnDefinition"))receipt["SpawnDefinition"]=result["SpawnDefinition"];
             if(result.contains("ItemOverrideExportResult"))receipt["ItemOverrideExportResult"]=result["ItemOverrideExportResult"];
+            if(result.contains("DestroyResult"))receipt["DestroyResult"]=result["DestroyResult"];
+            if(result.contains("VaultTakeResult"))receipt["VaultTakeResult"]=result["VaultTakeResult"];
             Completed[ActiveRequest]=std::move(receipt);
             while(Completed.size()>16)Completed.erase(Completed.begin());
         }

@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RuneSchema.RegionBridge",
   "Name": "RuneSchema Region Bridge",
-  "Version": "0.9.0.9",
-  "BuiltForRuneSchema": "0.9.0.9",
+  "Version": "1.0.0",
+  "BuiltForRuneSchema": "1.0.0",
   "EntryPoint": "RuneSchema.RegionBridge.dll",
   "ConsoleMessage": "RuneSchema event-driven region bridge content is available.",
   "Capabilities": [

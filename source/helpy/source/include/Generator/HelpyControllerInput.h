@@ -82,7 +82,7 @@ inline void Poll(int mode,const XINPUT_GAMEPAD* native=nullptr,bool pointerInter
     ControllerChanged(0);
     if(native){Refresh=false;ReportedGlyphs=mapped.Connected?mapped.Glyphs:HelpyControllerDevice::Xbox;Feed(*native);return;}Initialize();
     const auto now=GetTickCount64();
-    if(Refresh||(!Connected&&now>=NextXInputProbe)){NextXInputProbe=now+250;Connected=0;if(GetCaps)for(unsigned i=0;i<4;++i){XINPUT_CAPABILITIES caps{};if(GetCaps(i,XINPUT_FLAG_GAMEPAD,&caps)==ERROR_SUCCESS)Connected|=1u<<i;}Refresh=false;for(int i=0;i<4;++i)if(Connected&(1u<<i)){Slot=i;break;}}
+    if(Refresh||(!Connected&&now>=NextXInputProbe)){NextXInputProbe=now+2000;Connected=0;if(GetCaps)for(unsigned i=0;i<4;++i){XINPUT_CAPABILITIES caps{};if(GetCaps(i,XINPUT_FLAG_GAMEPAD,&caps)==ERROR_SUCCESS)Connected|=1u<<i;}Refresh=false;for(int i=0;i<4;++i)if(Connected&(1u<<i)){Slot=i;break;}}
     XINPUT_STATE chosen{};bool found=false;static std::array<XINPUT_GAMEPAD,4> prior{};
     for(int i=0;i<4;++i)if(Connected&(1u<<i)){XINPUT_STATE state{};
         if(!GetState||GetState(i,&state)!=ERROR_SUCCESS){Connected&=~(1u<<i);continue;}

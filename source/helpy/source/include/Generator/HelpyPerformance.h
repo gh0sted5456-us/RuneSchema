@@ -1,7 +1,9 @@
 #pragma once
 #include "Core/FrameRate.h"
+#include "Core/ProcessExitFuture.h"
 #include <nlohmann/json.hpp>
 #include <functional>
+#include <future>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,19 +12,28 @@ namespace PS::HelpyPerformance {
 inline FrameRate Counter;
 inline FrameRate::Clock::time_point Next{};
 inline double UiFps=0,GameFps=0;
+inline PS::ProcessExitFuture<double> Worker;
 inline void PollGame(bool enabled,int refreshMs,const std::function<bool(const nlohmann::json&,nlohmann::json&)>& read){
     if(!enabled){Next={};GameFps=0;return;}
+    if(Worker.valid()&&Worker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{const double fps=Worker.get();GameFps=(std::isfinite(fps)&&fps>0)?fps:0;}catch(...){GameFps=0;}
+    }
+    if(Worker.valid())return;
     const auto now=FrameRate::Clock::now();
     const auto interval=std::chrono::milliseconds(std::clamp(refreshMs,500,2000));
     if(now<Next)return;
-    Next=now+interval;GameFps=0;
-    // This service reads two cached atomics. It never queues work on the game thread.
-    nlohmann::json result;
-    try{
-        if(read&&read({{"Action","FrameRate"}},result)&&result.value("Available",false)){
-            const auto fps=result.value("Fps",0.0);if(std::isfinite(fps)&&fps>0)GameFps=fps;
-        }
-    }catch(...){} // An older or unavailable core cannot stop the UI counter.
+    Next=now+interval;
+    if(!read){GameFps=0;return;}
+    // Asynchronous read off the UI thread so pipe contention never stalls rendering.
+    Worker=std::async(std::launch::async,[read]() -> double {
+        nlohmann::json result;
+        try{
+            if(read({{"Action","FrameRate"}},result)&&result.value("Available",false)){
+                const auto fps=result.value("Fps",0.0);if(std::isfinite(fps)&&fps>0)return fps;
+            }
+        }catch(...){}
+        return 0.0;
+    });
 }
 inline void Poll(bool enabled,int refreshMs,const std::function<bool(const nlohmann::json&,nlohmann::json&)>& read){
     if(!enabled){Counter={};UiFps=0;return;}

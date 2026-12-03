@@ -180,16 +180,16 @@ json EditorTransfer(const json& args){
         return {{"File",SavePathText(output)},{"Status","Saved for Steam/Epic as "+output.filename().string()+". Steam Cloud uploads it the next time Steam syncs."}};
     }
     if(target=="Xbox"){
-        const auto folder=local/"J4SSaves";
-        if(!fs::is_directory(folder))throw std::runtime_error("J4SSaves is not set up on this PC. Install J4SSaves on Game Pass and start the game once");
+        const auto folder=PS::RSSavesRoot::Root(false);
+        if(!fs::is_directory(folder))throw std::runtime_error("RSSaves is not set up on this PC. Install RuneSchema on Game Pass and start the game once");
         const auto request=folder/"import-character.json";
         if(fs::exists(request))throw std::runtime_error("A Game Pass import is already queued. Open character selection on Game Pass, or delete import-character.json with the game closed to cancel it");
         const auto identity=[](const fs::path& file){try{return CharacterSaveEditor::Identity(Read(file));}catch(...){return std::string{};}};
         for(const auto& file:XboxCharacterSaves::Candidates(HostServices::XboxSaveRoot()))
-            if(identity(file)==guid)throw std::runtime_error("Game Pass already has this character. J4SSaves imports into a new slot only; delete that slot first");
+            if(identity(file)==guid)throw std::runtime_error("Game Pass already has this character. RSSaves imports into a new slot only; delete that slot first");
         const auto staged=WriteSaveCopy(RuneSchemaData::CharacterCopiesDirectory()/guid/"exports","xbox-transfer",source);
         if(!CopyFileW(staged.c_str(),request.c_str(),TRUE))throw std::runtime_error("Could not queue the Game Pass import");
-        return {{"File",SavePathText(request)},{"Status","Queued for Game Pass. Start the Game Pass game with J4SSaves, open character selection and wait for the import to confirm. Use the same gameplay mods on both."}};
+        return {{"File",SavePathText(request)},{"Status","Queued for Game Pass. Start the Game Pass game with RSSaves, open character selection and wait for the import to confirm. Use the same gameplay mods on both."}};
     }
     throw std::runtime_error("Choose Steam or Xbox");
 }

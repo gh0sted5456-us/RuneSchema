@@ -26,4 +26,11 @@ int main(){
     assert(JoinKeys({"A","B"})=="'A', 'B'"&&JoinKeys({}).empty());
     // A repeated warning (the same typo in every array element) is logged once.
     assert(FirstWarning("Struct.Field:'Damgae'")&&!FirstWarning("Struct.Field:'Damgae'")&&FirstWarning("Struct.Other:'Damgae'"));
+    // FGuid words accept both signed int32 and unsigned uint32 whole numbers, preserving exact 32-bit patterns.
+    std::int32_t word=0;
+    assert(GuidWordToInt32(json(2985354000u),word)&&static_cast<std::uint32_t>(word)==2985354000u);
+    assert(GuidWordToInt32(json(0xFFFFFFFFu),word)&&word==-1);
+    assert(GuidWordToInt32(json(std::numeric_limits<std::int32_t>::min()),word)&&word==std::numeric_limits<std::int32_t>::min());
+    assert(GuidWordToInt32(json(2985354000.0),word)&&static_cast<std::uint32_t>(word)==2985354000u);
+    assert(!GuidWordToInt32(json(2.5),word)&&!GuidWordToInt32(json(4294967296ULL),word)&&!GuidWordToInt32(json(-2147483649LL),word)&&!GuidWordToInt32(json("123"),word));
 }

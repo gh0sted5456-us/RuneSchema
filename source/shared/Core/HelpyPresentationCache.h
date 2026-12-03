@@ -154,14 +154,144 @@ inline Json Records(const fs::path& icons,const std::string& locale,const std::s
 }
 inline fs::path IconFile(const fs::path& icons,const std::string& icon){
     // Called by the existing thumbnail file worker, never by the UI renderer.
-    static std::mutex mutex;static fs::path location;static std::chrono::steady_clock::time_point next{};static uint64_t epoch=~uint64_t{};static std::map<std::string,fs::path> files;static fs::file_time_type stamp{};
-    std::lock_guard lock(mutex);const auto folder=Directory(icons);const auto now=std::chrono::steady_clock::now();
-    if(folder!=location||epoch!=Epoch.load()||now>=next){
+    struct FolderCache {
+        std::chrono::steady_clock::time_point Next{};
+        uint64_t Epoch=~uint64_t{};
+        fs::file_time_type Stamp{};
+        std::map<std::string,fs::path> Files;
+    };
+    static std::mutex mutex;static std::map<fs::path,FolderCache> caches;
+    std::lock_guard lock(mutex);
+    const auto folder=Directory(icons).lexically_normal();
+    auto& cache=caches[folder];
+    const auto now=std::chrono::steady_clock::now();
+    const auto curEpoch=Epoch.load();
+    if(cache.Epoch!=curEpoch||now>=cache.Next){
         std::error_code error;const auto modified=fs::last_write_time(folder/"index.json",error);
-        next=now+std::chrono::seconds(2);if(folder==location&&epoch==Epoch.load()&&!error&&modified==stamp){const auto found=files.find(icon);return found==files.end()?fs::path{}:found->second;}
-        location=folder;epoch=Epoch;stamp=modified;files.clear();
-        const auto index=Index(folder);for(const auto& [id,entry]:index["Sources"].items())try{const auto data=ParseVerifiedDocument(folder,entry);for(const auto& [path,pixel]:data.at("Icons").items())files[path]=folder/"pixels"/(pixel.at("SHA256").get<std::string>()+".rsicon");}catch(...){}
+        cache.Next=now+std::chrono::seconds(2);
+        if(cache.Epoch==curEpoch&&!error&&modified==cache.Stamp){
+            const auto found=cache.Files.find(icon);return found==cache.Files.end()?fs::path{}:found->second;
+        }
+        cache.Epoch=curEpoch;cache.Stamp=modified;cache.Files.clear();
+        try{
+            const auto index=Index(folder);
+            for(const auto& [id,entry]:index["Sources"].items())try{
+                const auto data=ParseVerifiedDocument(folder,entry);
+                for(const auto& [path,pixel]:data.at("Icons").items())
+                    cache.Files[path]=folder/"pixels"/(pixel.at("SHA256").get<std::string>()+".rsicon");
+            }catch(...){}
+        }catch(...){}
     }
-    const auto found=files.find(icon);return found==files.end()?fs::path{}:found->second;
+    const auto found=cache.Files.find(icon);return found==cache.Files.end()?fs::path{}:found->second;
+}
+inline bool Clean(const fs::path& icons){
+    std::lock_guard guard(Mutex);const auto folder=Directory(icons);
+    std::error_code error;if(!fs::exists(folder,error))return !error;
+    CacheBundleIO::Safe(folder);
+    const auto lockFile=CacheBundleIO::NativePath(folder/"write.lock");CacheBundleIO::Safe(lockFile);
+    struct Lock{HANDLE Handle;~Lock(){if(Handle!=INVALID_HANDLE_VALUE)CloseHandle(Handle);}}lock{CreateFileW(lockFile.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
+    if(lock.Handle==INVALID_HANDLE_VALUE)return false;
+    bool ok=true;
+    for(const auto& entry:fs::directory_iterator(folder,error)){
+        if(entry.path().filename()==L"write.lock")continue;
+        std::error_code removeError;fs::remove_all(entry.path(),removeError);
+        if(removeError)ok=false;
+    }
+    ++Epoch;
+    return ok&&!error;
+}
+inline size_t PruneUnreferenced(const fs::path& icons){
+    std::lock_guard guard(Mutex);const auto folder=Directory(icons);
+    std::error_code error;if(!fs::exists(folder,error))return 0;
+    CacheBundleIO::Safe(folder);
+    const auto lockFile=CacheBundleIO::NativePath(folder/"write.lock");CacheBundleIO::Safe(lockFile);
+    struct Lock{HANDLE Handle;~Lock(){if(Handle!=INVALID_HANDLE_VALUE)CloseHandle(Handle);}}lock{CreateFileW(lockFile.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
+    if(lock.Handle==INVALID_HANDLE_VALUE)return 0;
+    std::set<std::string> activeData,activePixels;
+    try{
+        const auto index=Index(folder);
+        for(const auto& [id,entry]:index["Sources"].items())try{
+            const auto digest=entry.at("SHA256").get<std::string>();activeData.insert(digest);
+            const auto data=ParseVerifiedDocument(folder,entry);
+            for(const auto& [path,pixel]:data.at("Icons").items())activePixels.insert(pixel.at("SHA256").get<std::string>());
+        }catch(...){}
+    }catch(...){return 0;}
+    size_t removed=0;
+    for(const auto& entry:fs::directory_iterator(folder,error)){
+        if(!entry.is_regular_file())continue;
+        const auto name=entry.path().filename().string();
+        if(name=="index.json"||name=="write.lock")continue;
+        if(entry.path().extension()==L".json"&&!activeData.contains(entry.path().stem().string())){
+            std::error_code rm;if(fs::remove(entry.path(),rm)&&!rm)++removed;
+        }
+    }
+    const auto pixelsDir=folder/"pixels";
+    if(fs::is_directory(pixelsDir,error)){
+        for(const auto& entry:fs::directory_iterator(pixelsDir,error)){
+            if(!entry.is_regular_file())continue;
+            if(entry.path().extension()==L".rsicon"&&!activePixels.contains(entry.path().stem().string())){
+                std::error_code rm;if(fs::remove(entry.path(),rm)&&!rm)++removed;
+            }
+        }
+    }
+    if(removed)++Epoch;
+    return removed;
+}
+// Removes cached item records from PAK-backed mods when the live container index shows those assets were deleted or renamed in a mod update.
+inline size_t PruneStaleModItems(const fs::path& icons,const std::set<std::string>& indexedModOwners,
+    const std::function<bool(const std::string&)>& assetStillExists){
+    if(indexedModOwners.empty()||!assetStillExists)return 0;
+    std::lock_guard guard(Mutex);const auto folder=Directory(icons);
+    std::error_code error;if(!fs::exists(folder/"index.json",error))return 0;
+    CacheBundleIO::Safe(folder);
+    const auto lockFile=CacheBundleIO::NativePath(folder/"write.lock");CacheBundleIO::Safe(lockFile);
+    struct Lock{HANDLE Handle;~Lock(){if(Handle!=INVALID_HANDLE_VALUE)CloseHandle(Handle);}}lock{CreateFileW(lockFile.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
+    if(lock.Handle==INVALID_HANDLE_VALUE)return 0;
+    size_t removedRecords=0;
+    try{
+        auto before=Index(folder),index=before;
+        std::set<std::string> previousData,activeData;
+        for(auto& [id,entry]:index["Sources"].items()){
+            const auto oldDigest=entry.at("SHA256").get<std::string>();
+            previousData.insert(oldDigest);
+            bool matchesIndexedMod=indexedModOwners.contains(entry.value("Owner",std::string{}));
+            if(!matchesIndexedMod&&entry.contains("Aliases")&&entry["Aliases"].is_array()){
+                for(const auto& a:entry["Aliases"])if(a.is_string()&&indexedModOwners.contains(a.get<std::string>())){matchesIndexedMod=true;break;}
+            }
+            if(!matchesIndexedMod){activeData.insert(oldDigest);continue;}
+            try{
+                auto data=ParseVerifiedDocument(folder,entry);
+                auto& records=data.at("Records");
+                if(!records.is_array()){activeData.insert(oldDigest);continue;}
+                Json kept=Json::array();
+                size_t prunedHere=0;
+                for(const auto& row:records){
+                    if(row.is_object()&&row.value("Kind",std::string{})=="items"){
+                        const auto path=row.value("Path",std::string{});
+                        if(!path.empty()&&!assetStillExists(path)){++prunedHere;continue;}
+                    }
+                    kept.push_back(row);
+                }
+                if(!prunedHere){activeData.insert(oldDigest);continue;}
+                data["Records"]=std::move(kept);
+                const auto text=data.dump(),newDigest=CacheBundleIO::Hash(text);
+                if(text.size()<=CacheBundle::MaxMetadata){
+                    CacheBundleIO::Publish(folder/(newDigest+".json"),text);
+                    entry["SHA256"]=newDigest;
+                    entry["Revision"]=entry.value("Revision",uint64_t{})+1;
+                    activeData.insert(newDigest);
+                    removedRecords+=prunedHere;
+                }else{
+                    activeData.insert(oldDigest);
+                }
+            }catch(...){activeData.insert(oldDigest);}
+        }
+        if(removedRecords>0&&index!=before){
+            CacheBundleIO::Publish(folder/"index.json",index.dump());
+            ++Epoch;
+            for(const auto& digest:previousData)if(!activeData.contains(digest)){std::error_code rm;fs::remove(folder/(digest+".json"),rm);}
+        }
+    }catch(...){}
+    return removedRecords;
 }
 }

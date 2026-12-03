@@ -601,7 +601,7 @@ inline void LayoutControls() {
             dirty=true;HelpyRuntimePreferences::CollapseVariants=!theme.itemShowVariants;auto& list=LazyCatalog::For(0);list.Cache.clear();if(list.Started)LazyCatalog::Retry(0);}
         if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Off: one card per item, with its colour and trim variants counted on it. On: a card for every variant.");
         if(HelpyImGuiTheme::SoftButton("Reset to 5 x 4")){theme.itemGridColumns=ItemBayLayout::DefaultColumns;theme.itemGridRows=ItemBayLayout::DefaultRows;theme.itemGridFitRows=true;dirty=true;}}
-        if(HelpyImGuiTheme::SoftButton("Reload items / groupings")){HelpyCachedCatalog::Files.Invalidate();LazyCatalog::For(0).Cache.clear();ItemIconCache::RetryFailed();LazyCatalog::Retry(0);}
+        if(HelpyImGuiTheme::SoftButton("Reload items / groupings")){HelpyCachedCatalog::PruneStaleNow();HelpyCachedCatalog::Files.Invalidate();LazyCatalog::For(0).Cache.clear();ItemIconCache::RetryFailed();LazyCatalog::Retry(0);}
         if(HelpyImGuiTheme::SoftButton("Grouping reference...")){try{const auto active=ItemGroupings::UserFile(HostServices::ModDirectory());auto file=active;
             if(!std::filesystem::is_regular_file(active)){file=active.parent_path()/"item-groupings.example.json";if(!std::filesystem::is_regular_file(file))ConfigFiles::Write(file,R"({
   "Format": 1,

@@ -89,6 +89,7 @@ private:
     bool m_verboseLog = false;
 
     RC::Unreal::Hook::GlobalCallbackId m_worldTeardownId = RC::Unreal::Hook::ERROR_ID;
+    RC::Unreal::Hook::GlobalCallbackId m_processEventPreId = RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId m_processEventId = RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId m_maintenanceTickId = RC::Unreal::Hook::ERROR_ID;
 
@@ -108,11 +109,15 @@ private:
     PS::MapProjection::Projection m_originalAtlas;
     WeakRef m_navDonorVolume;
     uint64_t m_syncedRevision = 0;
+    std::string m_syncedAreasSignature;
 
     bool m_eventDrivenActive = false;
     bool m_oneShotResyncPending = false;
     bool m_inMaintenanceTick = false;
     bool m_stopMaintenanceTickRequested = false;
+    bool m_dispatchingCustomBanner = false;
+    bool m_hasLastRevealedRegion = false;
+    uint8_t m_lastRevealedRegionId = 0;
     bool m_farNavWorldReady = false;
     bool m_farBuildCellEnsured = false;
     bool m_farBuildingCheatActive = false;

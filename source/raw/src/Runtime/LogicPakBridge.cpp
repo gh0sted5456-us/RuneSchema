@@ -199,17 +199,22 @@ void LogicPakBridge::Activate(UWorld* world) {
 }
 
 void LogicPakBridge::Tick() {
-    if (++m_tickCadence % 30 != 0 || m_world.Get()) return;
+    if (++m_tickCadence % 60 != 0 || m_world.Get()) return;
     UWorld* world = nullptr;
-    UObjectGlobals::ForEachUObject([&](UObject* object, int32_t, int32_t) -> LoopAction {
-        if (!object || !object->IsA<AActor>() || object->HasAnyFlags(static_cast<EObjectFlags>(
-                RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
-            return LoopAction::Continue;
-        auto* candidate = static_cast<AActor*>(object)->GetWorld();
-        if (!IsSupportedWorld(candidate)) return LoopAction::Continue;
-        world = candidate;
-        return LoopAction::Break;
-    });
+    auto* worldClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, TEXT("/Script/Engine.World"));
+    if (worldClass) {
+        TArray<UObject*> worlds;
+        UECustom::UObjectGlobals::GetObjectsOfClass(worldClass, worlds, false);
+        for (auto* object : worlds) {
+            if (!object || object->HasAnyFlags(static_cast<EObjectFlags>(
+                    RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                continue;
+            auto* candidate = static_cast<UWorld*>(object);
+            if (!IsSupportedWorld(candidate)) continue;
+            world = candidate;
+            break;
+        }
+    }
     if (world) Activate(world);
 }
 }

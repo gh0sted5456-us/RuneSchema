@@ -56,7 +56,7 @@ inline void Poll(bool visible){
         }}catch(const std::exception& error){Status=error.what();}
     }
     if(!pid||Worker.valid()||!RuneSchemaSettingsPanel::Remote)return;
-    const auto now=Clock::now();if(Commands.empty()&&now<Next)return;Next=now+std::chrono::milliseconds(visible||!PanelId.empty()?200:1500);
+    const auto now=Clock::now();if(Commands.empty()&&now<Next)return;Next=now+std::chrono::milliseconds(visible||!PanelId.empty()?500:5000);
     const auto remote=RuneSchemaSettingsPanel::Remote;const auto revision=Revision;
     Json command;if(!Commands.empty()){command=std::move(Commands.front());Commands.pop_front();}
     Worker=std::async(std::launch::async,[remote,pid,revision,command]{

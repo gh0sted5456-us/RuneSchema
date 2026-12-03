@@ -1,0 +1,12 @@
+{
+  "SchemaVersion": 1,
+  "Id": "RuneSchema.RecoveryVault",
+  "Name": "Vault",
+  "Version": "1.0.0",
+  "BuiltForRuneSchema": "1.0.0",
+  "ApiVersion": 1,
+  "Host": "helpy",
+  "EntryPoint": "RuneSchema.RecoveryVault.dll",
+  "MountPaks": false,
+  "Capabilities": ["helpy.nav-tab"]
+}

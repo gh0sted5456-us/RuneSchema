@@ -1450,6 +1450,10 @@ namespace DragonWilds {
         {
             throw std::runtime_error(std::format("Class '{}' was not found", classPath));
         }
+        if (!ActorHelper::IsActorClass(actorClass) || ActorHelper::IsAbstract(actorClass))
+        {
+            throw std::runtime_error(std::format("Class '{}' is not a concrete Actor class", classPath));
+        }
         if(spawn.bTemporaryResource) {
             // Cooked silver nodes derive through BP_OreNode_Large_PARENT from
             // this native ore Blueprint, not from a BP_OreNode_Base asset.
@@ -1464,10 +1468,16 @@ namespace DragonWilds {
         }
 
         auto* guidProperty = PropertyHelper::GetPropertyByName(actorClass, TEXT("SpudGuid"));
-        if (!guidProperty || guidProperty->GetSize() != sizeof(FGuid))
+        spawn.bHasSpudGuid = (guidProperty != nullptr && guidProperty->GetSize() == sizeof(FGuid));
+        if (!spawn.bHasSpudGuid)
         {
-            throw std::runtime_error(std::format(
-                "Class '{}' has no SpudGuid property; managed resource actors require a native identity", classPath));
+            if (spawn.bTemporaryResource || spawn.bBuildingProp || spawn.bNativeBuilding)
+            {
+                throw std::runtime_error(std::format(
+                    "Class '{}' has no SpudGuid property; managed resource/building actors require a native identity", classPath));
+            }
+            PS::Log<LogLevel::Verbose>(STR("Actor '{}' ({}) has no SpudGuid property; tracking by live handle and spawn proximity.\n"),
+                spawn.EntryId, spawn.ClassPath);
         }
 
         const auto identity = std::format("{}|actor|{}", RC::to_string(spawn.ModName), entryId);
@@ -1480,6 +1490,9 @@ namespace DragonWilds {
             if (!value.at("UseNativeRespawn").is_boolean())
                 throw std::runtime_error("UseNativeRespawn must be a boolean");
             spawn.bUseNativeRespawn = value.at("UseNativeRespawn").get<bool>();
+            if (spawn.bUseNativeRespawn && !spawn.bHasSpudGuid)
+                throw std::runtime_error(std::format(
+                    "Class '{}' has no SpudGuid property; UseNativeRespawn requires a native identity", classPath));
         }
         if(value.contains("TimeOfDay")) {
             if(!value.at("TimeOfDay").is_string())throw std::runtime_error("TimeOfDay must be Any, Day, or Night");
@@ -3280,7 +3293,7 @@ namespace DragonWilds {
             {
                 if(spawn.bTemporaryResource && TemporaryResourceCondition(spawn,world)!=true)continue;
                 if(spawn.Type!=ESpawnEntryType::RemoveActor && !spawn.QuestCompleted.empty()) {
-                    if(spawn.bPersistAfterCondition && FindActorByStableId(world,spawn.StableId))spawn.bConditionLatched=true;
+                    if(spawn.bPersistAfterCondition && spawn.bHasSpudGuid && FindActorByStableId(world,spawn.StableId))spawn.bConditionLatched=true;
                     if(!spawn.bConditionLatched) {
                         bool complete=false;
                         try {complete=IsQuestCompleted && IsQuestCompleted(world,spawn.QuestCompleted);} catch(...) {continue;}
@@ -3382,6 +3395,24 @@ namespace DragonWilds {
                 spawn.bSatisfiedByExisting=true;spawn.bExistsInWorld=true;return;
             }
             CreateActor(world,spawn);return;
+        }
+        if (!spawn.bHasSpudGuid)
+        {
+            auto* live = static_cast<AActor*>(spawn.LiveActor.Get());
+            if (live && live->GetWorld() == world
+                && !live->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed)))
+            {
+                spawn.bExistsInWorld = true;
+                return;
+            }
+            if (HasEquivalentActorNear(world, spawn))
+            {
+                spawn.bSatisfiedByExisting = true;
+                spawn.bExistsInWorld = true;
+                return;
+            }
+            CreateActor(world, spawn);
+            return;
         }
         auto* existing = FindActorByStableId(world, spawn.StableId,spawn.bBuildingProp);
         bool needsRecreate = false;
@@ -3531,6 +3562,14 @@ namespace DragonWilds {
                 continue;
             }
 
+            const bool trackedLive = std::any_of(m_spawns.begin(), m_spawns.end(), [&](const SpawnInfo& entry) {
+                return entry.Type == ESpawnEntryType::Actor && entry.LiveActor.Get() == actor;
+            });
+            if (trackedLive)
+            {
+                continue;
+            }
+
             if (auto* guidProperty = PropertyHelper::GetPropertyByName(actor->GetClassPrivate(), TEXT("SpudGuid"));
                 guidProperty && guidProperty->GetSize() == sizeof(FGuid))
             {
@@ -3573,12 +3612,20 @@ namespace DragonWilds {
         FVector impact{};
         std::string traceError;
         std::vector<AActor*> ignoredActors;
-        if (auto* existing = FindActorByStableId(world, spawn.StableId))
-            ignoredActors.push_back(existing);
-        if (auto* legacy = FindActorByStableId(world, spawn.LegacyId);
-            legacy && std::find(ignoredActors.begin(), ignoredActors.end(), legacy)
-                == ignoredActors.end())
-            ignoredActors.push_back(legacy);
+        if (spawn.bHasSpudGuid)
+        {
+            if (auto* existing = FindActorByStableId(world, spawn.StableId))
+                ignoredActors.push_back(existing);
+            if (auto* legacy = FindActorByStableId(world, spawn.LegacyId);
+                legacy && std::find(ignoredActors.begin(), ignoredActors.end(), legacy)
+                    == ignoredActors.end())
+                ignoredActors.push_back(legacy);
+        }
+        else if (auto* live = static_cast<AActor*>(spawn.LiveActor.Get());
+            live && live->GetWorld() == world)
+        {
+            ignoredActors.push_back(live);
+        }
 
         auto clearance=spawn.GroundClearance;
         if(!clearance&&spawn.Type==ESpawnEntryType::AISpawnPoint) {
@@ -4075,13 +4122,16 @@ namespace DragonWilds {
         if(spawn.bBuildingProp)RememberBuildingOwnership();
         auto* actor = ActorHelper::SpawnActor(world, actorClass, spawn.Location, spawn.Rotation,
             [&](AActor* spawned) {
-                if(spawn.Time!=TimeOfDay::Requirement::Any || spawn.bBuildingProp || spawn.bTemporaryResource) {
+                if(spawn.Time!=TimeOfDay::Requirement::Any || spawn.bBuildingProp || spawn.bTemporaryResource || !spawn.bHasSpudGuid) {
                     spawned->SetFlags(RF_Transient);
                     if(auto* skip=CastField<FBoolProperty>(PropertyHelper::GetPropertyByName(
                         spawned->GetClassPrivate(),TEXT("bSkipSpudStore"))))
                         skip->SetPropertyValue(skip->ContainerPtrToValuePtr<void>(spawned),true);
                 }
-                SetGuidProperty(spawned, TEXT("SpudGuid"), spawn.StableId);
+                if (spawn.bHasSpudGuid)
+                {
+                    SetGuidProperty(spawned, TEXT("SpudGuid"), spawn.StableId);
+                }
                 ApplyBuildingData(spawned,spawn);
                 ApplyEntryProperties(spawned, spawn.Properties);
                 MarkManagedBuilding(spawned,spawn);
@@ -4190,10 +4240,14 @@ namespace DragonWilds {
             if(!actorClass)throw std::runtime_error("Actor class was unavailable");
             TArray<UObject*> instances;
             UECustom::UObjectGlobals::GetObjectsOfClass(actorClass,instances,true,static_cast<EObjectFlags>(0));
+            std::unordered_map<UClass*,FProperty*> spudGuidCache;
             GuidIndex index;
             for(auto* object:instances) {
                 if(!object || object->GetWorld()!=m_readyWorld)continue;
-                auto* property=PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("SpudGuid"));
+                auto* cls=object->GetClassPrivate();
+                auto cached=spudGuidCache.find(cls);
+                if(cached==spudGuidCache.end())cached=spudGuidCache.emplace(cls,PropertyHelper::GetPropertyByName(cls,TEXT("SpudGuid"))).first;
+                auto* property=cached->second;
                 if(!property || property->GetSize()!=sizeof(FGuid))continue;
                 const auto guid=ReadGuidProperty(object,property);
                 index.emplace(std::string(reinterpret_cast<const char*>(&guid),sizeof(guid)),static_cast<AActor*>(object));
@@ -4204,19 +4258,12 @@ namespace DragonWilds {
         for(auto& spawn:m_spawns) {
             if(spawn.bNativeBuilding||spawn.Type==ESpawnEntryType::RemoveActor || (spawn.Time==TimeOfDay::Requirement::Any && spawn.QuestCompleted.empty() && !spawn.bTemporaryResource) || !spawn.bCellActivated)continue;
             auto* actor=spawn.LiveActor.Get();
-            if(!actor) {
-                const auto& index=actorsByGuid.Get(buildGuidIndex);
-                const auto found=index.find(std::string(reinterpret_cast<const char*>(&spawn.StableId),sizeof(spawn.StableId)));
-                actor=found==index.end()?nullptr:found->second;
-            }
             if(actor && (actor->GetWorld()!=m_readyWorld
                 || actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))))actor=nullptr;
-            if(actor && !spawn.QuestCompleted.empty() && spawn.bPersistAfterCondition)spawn.bConditionLatched=true;
             bool questAllowed=spawn.QuestCompleted.empty() || spawn.bConditionLatched;
             if(!questAllowed)questAllowed=questCompleted.Get(spawn.QuestCompleted,[&] {
                 try {return IsQuestCompleted && IsQuestCompleted(m_readyWorld,spawn.QuestCompleted);} catch(...) {return false;}
             });
-            if(questAllowed && !spawn.QuestCompleted.empty() && spawn.bPersistAfterCondition)spawn.bConditionLatched=true;
             bool temporaryAllowed=true;
             if(spawn.bTemporaryResource) {
                 const auto condition=TemporaryResourceCondition(spawn,m_readyWorld);
@@ -4224,6 +4271,16 @@ namespace DragonWilds {
                 temporaryAllowed=*condition;
             }
             const bool allowed=(spawn.Time==TimeOfDay::Requirement::Any || spawn.Time==current) && questAllowed && temporaryAllowed;
+            // Only scan all world actors by SpudGuid when we actually need to find/spawn an allowed actor
+            // or retire one that was previously active/present in the world.
+            if(!actor && spawn.bHasSpudGuid && (allowed || spawn.bTimeAllowed || spawn.bExistsInWorld || spawn.bTemporaryResourceSpawned)) {
+                const auto& index=actorsByGuid.Get(buildGuidIndex);
+                const auto found=index.find(std::string(reinterpret_cast<const char*>(&spawn.StableId),sizeof(spawn.StableId)));
+                actor=found==index.end()?nullptr:found->second;
+                if(actor && (actor->GetWorld()!=m_readyWorld
+                    || actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))))actor=nullptr;
+            }
+            if((actor || questAllowed) && !spawn.QuestCompleted.empty() && spawn.bPersistAfterCondition)spawn.bConditionLatched=true;
             if(allowed!=spawn.bTimeAllowed) {
                 spawn.bTimeAllowed=allowed;
                 if(allowed) {
@@ -4369,7 +4426,7 @@ namespace DragonWilds {
                 continue;
 
             auto* actor = spawn.LiveActor.Get();
-            if (!actor && spawn.Type != ESpawnEntryType::AISpawnPoint)
+            if (!actor && spawn.bHasSpudGuid && spawn.Type != ESpawnEntryType::AISpawnPoint)
                 actor = FindActorByStableId(m_readyWorld, spawn.StableId);
             if (!actor && spawn.Type == ESpawnEntryType::AISpawnPoint)
             {

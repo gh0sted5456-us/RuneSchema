@@ -23,6 +23,7 @@
 #include "Generator/CatalogProgressView.h"
 #include "Generator/ItemAuthoringPanel.h"
 #include "Generator/SpawnStudioPanel.h"
+#include "RecoveryVaultFile.h"
 #include <algorithm>
 #include <cctype>
 #include <random>
@@ -117,6 +118,17 @@ inline void ReconcileCartRecipients(const nlohmann::json& snapshot){
         if(recipient.Name.empty())recipient.Name=recipient.Path;
     }
     if(!CurrentCartPlayer(snapshot,SelectedPlayer))SelectedPlayer.clear();
+    // Auto-select the local player (or sole connected player) by default so Give items is ready immediately.
+    if(!CartRecipientsChosen&&SelectedPlayer.empty()&&snapshot.is_object()&&snapshot.contains("Players")&&snapshot["Players"].is_array()&&!snapshot["Players"].empty()){
+        const auto& players=snapshot["Players"];
+        for(const auto& row:players)if(row.is_object()&&row.value("IsLocal",false)){
+            const auto path=ItemPresentation::Text(row,"Path");
+            if(!path.empty()){SelectedPlayer=path;break;}
+        }
+        if(SelectedPlayer.empty()&&players.size()==1&&players[0].is_object()){
+            SelectedPlayer=ItemPresentation::Text(players[0],"Path");
+        }
+    }
 }
 inline std::vector<CartDeliveryBatch::Recipient> EffectiveCartRecipients(){
     if(CartGeneration!=SpawnToolRequests::CurrentGeneration())return {};
@@ -209,6 +221,15 @@ inline void OpenQuickSend(const nlohmann::json& row){
         }
     }else if(LastQuickSendGeneration==QuickSend.Generation&&CurrentCartPlayer(UiSnapshot,LastQuickSendPath))QuickSend.Player=LastQuickSendPath;
     else if(CurrentCartPlayer(UiSnapshot,SelectedPlayer))QuickSend.Player=SelectedPlayer;
+    if(QuickSend.Player.empty()&&UiSnapshot.is_object()&&UiSnapshot.contains("Players")&&UiSnapshot["Players"].is_array()&&!UiSnapshot["Players"].empty()){
+        const auto& players=UiSnapshot["Players"];
+        for(const auto& p:players)if(p.is_object()&&p.value("IsLocal",false)){
+            const auto path=ItemPresentation::Text(p,"Path");
+            if(!path.empty()){QuickSend.Player=path;break;}
+        }
+        if(QuickSend.Player.empty()&&players.size()==1&&players[0].is_object())
+            QuickSend.Player=ItemPresentation::Text(players[0],"Path");
+    }
     if(const auto* player=CurrentCartPlayer(UiSnapshot,QuickSend.Player))QuickSend.Guid=ItemPresentation::Text(*player,"Guid");else QuickSend.Player.clear();
 }
 inline bool SelectQuickSendPlayer(const std::string& path){
@@ -216,6 +237,65 @@ inline bool SelectQuickSendPlayer(const std::string& path){
     QuickSend.Player=LastQuickSendPath=path;LastQuickSendGeneration=QuickSend.Generation;
     auto& guid=HelpyImGuiTheme::Current.quickSendPlayerGuid;const auto selected=ItemPresentation::Text(*row,"Guid");QuickSend.Guid=selected;
     if(guid!=selected){guid=selected;HelpyImGuiTheme::SaveCurrent();}return true;
+}
+inline bool DeliverRowsToVault(const std::vector<std::pair<nlohmann::json,int>>& items,const std::string& originSection,std::string& statusOut){
+    if(items.empty()){statusOut="No items selected to send to Vault.";return false;}
+    const auto localGuid=DeliveryStatus::LocalGuid(UiSnapshot);
+    if(!localGuid.empty()){
+        const auto st=DeliveryStatus::For(localGuid,localGuid,true);
+        if(st.Block){
+            statusOut=st.Block->User
+                ?"Helpy deliveries are off for your character; turn them on before sending to Vault."
+                :(st.Block->ModName+" has paused Helpy deliveries for your character.");
+            return false;
+        }
+    }
+    namespace RVF=PS::RecoveryVaultFile;
+    std::vector<RVF::VaultEntry> batch;batch.reserve(items.size());
+    for(const auto& [row,rawQty]:items){
+        const int qty=std::clamp(rawQty,1,10000);
+        const auto path=ItemPresentation::Text(row,"Path");
+        auto pid=ItemPresentation::Text(row,"PersistenceID");
+        if(pid.empty())pid=path;
+        if(pid.empty())continue;
+        RVF::VaultEntry e;
+        e.Storage=RVF::StorageKind::SharedVaultFile;
+        e.ItemData=pid;
+        e.DisplayName=ItemPresentation::Name(row);
+        if(e.DisplayName.empty())e.DisplayName=pid;
+        e.ModName=RVF::ExtractModNameFromRow(row,path);
+        e.AssetPath=path;
+        e.IconPath=ItemGridPicker::IconForRow(row);
+        e.Count=qty;
+        e.Durability=1.0;
+        e.OriginCharacterName="Helpy Delivery";
+        e.OriginSection=originSection;
+        e.Record={{"ItemData",pid},{"GUID",RVF::NewRandomHexGuid()},{"Count",qty}};
+        batch.push_back(std::move(e));
+    }
+    if(batch.empty()){statusOut="Selected items have no usable PersistenceID or asset path.";return false;}
+    try{
+        const auto rssRoot=PS::RSSavesVaultSettings::RSSavesRoot();
+        std::vector<RVF::CatalogRecord> catRows;catRows.reserve(batch.size());
+        for(const auto& e:batch){
+            if(!e.ItemData.empty()){
+                RVF::CatalogRecord cr;
+                cr.PersistenceId=e.ItemData;cr.Name=(e.DisplayName==e.ItemData)?std::string{}:e.DisplayName;
+                cr.ModName=e.ModName;cr.AssetPath=e.AssetPath;cr.IconPath=e.IconPath;
+                catRows.push_back(std::move(cr));
+            }
+        }
+        try{(void)RVF::MergePersistenceCatalog(rssRoot,catRows);}catch(...){}
+        const auto res=RVF::DepositBatchToVault(rssRoot,std::move(batch),0,true);
+        statusOut="Delivered "+std::to_string(res.Deposited)+" item(s) to Vault (Box "
+            +std::to_string(res.FirstBox+1)
+            +(res.LastBox!=res.FirstBox?("-"+std::to_string(res.LastBox+1)):"")
+            +(res.CreatedNewBox?", new 60-slot box created":"")+").";
+        return true;
+    }catch(const std::exception& e){
+        statusOut=std::string("Vault delivery failed: ")+e.what();
+        return false;
+    }
 }
 inline bool SubmitQuickSend(){
     if(QuickSend.Generation!=SpawnToolRequests::CurrentGeneration()){QuickSend.Error="The world changed. Close this panel and select the item again.";return false;}
@@ -264,7 +344,17 @@ inline void RenderQuickSend(){
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::QuickSendSubmit=HelpyPreviewHooks::LastRect();
 #endif
-    ImGui::EndDisabled();ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Cancel"))ImGui::CloseCurrentPopup();
+    ImGui::EndDisabled();ImGui::SameLine();
+    ImGui::BeginDisabled(DirectGiveId||ItemGridPicker::SharedCart.Delivery());
+    if(HelpyImGuiTheme::SoftButton("Send to Vault")){
+        std::string msg;
+        if(DeliverRowsToVault({{QuickSend.Row,QuickSend.Quantity}},"Helpy Quick Send",msg)){
+            ItemGridPicker::CartStatus=std::move(msg);
+            ImGui::CloseCurrentPopup();
+        }else QuickSend.Error=std::move(msg);
+    }
+    ImGui::EndDisabled();ImGui::SameLine();
+    if(HelpyImGuiTheme::SoftButton("Cancel"))ImGui::CloseCurrentPopup();
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::QuickSendCancel=HelpyPreviewHooks::LastRect();
 #endif
@@ -413,10 +503,27 @@ inline void PollCartDelivery() {
             else if(CartDeliveryBatch::MissingReceiptExpired(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-CartRequestedAt).count(),false))CartBatch.Stop();
         }
         if(CartBatch.Finished()){
-            ItemGridPicker::SharedCart.CompleteDelivery(request,CartBatch.Aggregate());
-            CartNeedsReview=CartBatch.Stopped()&&!ItemGridPicker::SharedCart.Entries().empty();CartReviewAcknowledged=false;
-            ItemGridPicker::CartStatus=CartNeedsReview?"Delivery stopped or unconfirmed. Remaining cart retained. Check Delivery results for the exact reason; inspect inventories before retrying.":
-                "Delivery finished for "+std::to_string(CartBatch.Total())+" player(s). Confirmed and rejected entries cleared; see Delivery results.";
+            const auto aggregate=CartBatch.Aggregate();
+            ItemGridPicker::SharedCart.CompleteDelivery(request,aggregate);
+            bool anyUnconfirmed=false;
+            if(aggregate.contains("GrantResults")&&aggregate["GrantResults"].is_array()){
+                for(const auto& row:aggregate["GrantResults"])if(row.is_object()&&row.value("State",std::string{})=="Unconfirmed"){anyUnconfirmed=true;break;}
+            }
+            const bool cleanPreflightError=!anyUnconfirmed&&!CartBatch.Receipts().empty()
+                &&std::all_of(CartBatch.Receipts().begin(),CartBatch.Receipts().end(),[](const auto& r){
+                    return !r.contains("Receipt")||!r["Receipt"].is_object()||!r["Receipt"].contains("GrantResults");
+                });
+            CartNeedsReview=CartBatch.Stopped()&&!cleanPreflightError&&!ItemGridPicker::SharedCart.Entries().empty();
+            CartReviewAcknowledged=false;
+            if(cleanPreflightError){
+                std::string reason="Delivery did not run; no items were granted.";
+                if(CartBatch.Receipts().front().contains("Receipt")&&CartBatch.Receipts().front()["Receipt"].is_object())
+                    reason=CartBatch.Receipts().front()["Receipt"].value("Status",reason);
+                ItemGridPicker::CartStatus=reason;
+            }else{
+                ItemGridPicker::CartStatus=CartNeedsReview?"Delivery stopped or unconfirmed. Remaining cart retained. Check Delivery results for the exact reason; inspect inventories before retrying.":
+                    "Delivery finished for "+std::to_string(CartBatch.Total())+" player(s). Confirmed and rejected entries cleared; see Delivery results.";
+            }
         }else if(!CartBatch.Pending()&&!SpawnToolRequests::IsWaiting()&&SpawnToolRequests::IsAvailable()){
             if(!SubmitNextCartRecipient(++CartSequence)){ItemGridPicker::SharedCart.CancelDelivery();CartNeedsReview=true;CartReviewAcknowledged=false;ItemGridPicker::CartStatus="Next recipient was not submitted. Check completed recipients before retrying.";}
         }
@@ -592,7 +699,7 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
         std::string removePath;
         const auto recipientCount=EffectiveCartRecipients().size();
         const float recipientHeight=recipientCount?ImGui::GetTextLineHeightWithSpacing()*float(std::min<size_t>(recipientCount,3)+(recipientCount>1?1:0)):0.0f;
-        const float footer=theme.Y((ItemGridPicker::CartStatus.empty()?146.0f:190.0f)+(CartNeedsReview?90.0f:0.0f))+recipientHeight+(cart.Selection().empty()?0.f:ImGui::GetFrameHeightWithSpacing());
+        const float footer=theme.Y((ItemGridPicker::CartStatus.empty()?146.0f:190.0f)+(CartNeedsReview?90.0f:0.0f))+recipientHeight+ImGui::GetFrameHeightWithSpacing()+(cart.Selection().empty()?0.f:ImGui::GetFrameHeightWithSpacing());
         const float listHeight=std::max(theme.Y(12.0f),ImGui::GetContentRegionAvail().y-footer);
         if(HelpyImGuiTheme::BeginPanel("##cart-items",ImVec2(0,listHeight),false)){
             if(empty&&cart.Outcomes().empty()){ImGui::Spacing();ImGui::TextWrapped("Drag items here");ImGui::TextDisabled("or right-click an item.");}
@@ -720,7 +827,10 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
         ImGui::Separator();ImGui::TextDisabled("Give to");recipient();
         ImGui::BeginDisabled(delivering);HelpyImGuiTheme::Toggle("Equip on receipt",&equipOnReceipt);ImGui::EndDisabled();
         if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("Opt-in native equipment transfer. One new equipment instance per item type; empty slots only. Non-equipment stays in inventory. Equip errors never repeat delivery.");
-        ImGui::BeginDisabled(EffectiveCartRecipients().empty()||!live||delivering||DirectGiveId||empty||CartNeedsReview);
+        if(CartNeedsReview){ImGui::Checkbox("I checked affected inventories",&CartReviewAcknowledged);ImGui::BeginDisabled(!CartReviewAcknowledged);if(ImGui::SmallButton("Allow a new delivery")){CartNeedsReview=false;CartReviewAcknowledged=false;ItemGridPicker::CartStatus="Cart unlocked after inventory review. Quantities are per selected player.";}ImGui::EndDisabled();}
+        const auto recipientsNow=EffectiveCartRecipients();
+        const bool giveDisabled=recipientsNow.empty()||!live||delivering||DirectGiveId||empty||CartNeedsReview;
+        ImGui::BeginDisabled(giveDisabled);
         if(!cart.Selection().empty()&&HelpyImGuiTheme::SoftButton("Give selected",ImVec2(-1,0)))deliver(0,true);
         ImGui::PushStyleColor(ImGuiCol_Button,theme.accent);ImGui::PushStyleColor(ImGuiCol_ButtonHovered,theme.accentHover);ImGui::PushStyleColor(ImGuiCol_ButtonActive,theme.accentActive);ImGui::PushStyleColor(ImGuiCol_Text,theme.onAccent);
         if(HelpyImGuiTheme::SoftButton(delivering?"Giving items...":cart.Selection().empty()?"Give items":"Give all items",ImVec2(-1,0)))deliver(0);
@@ -728,6 +838,30 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
         HelpyPreviewHooks::Give=HelpyPreviewHooks::LastRect();
 #endif
         ImGui::PopStyleColor(4);ImGui::EndDisabled();
+        if(giveDisabled&&ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
+            const char* why=!live?"Connect to a running world in Dragonwilds to give items."
+                :empty?"Add at least one item to the cart first."
+                :recipientsNow.empty()?"Choose a connected player above (click Refresh players if you just entered the world)."
+                :CartNeedsReview?"Review the unconfirmed delivery notice above to unlock delivery."
+                :"Wait for the active delivery to finish.";
+            HelpyImGuiTheme::Tooltip("%s",why);
+        }
+        ImGui::BeginDisabled(delivering||DirectGiveId||empty||CartNeedsReview);
+        if(HelpyImGuiTheme::SoftButton(cart.Selection().empty()?"Send to Vault":"Send selected to Vault",ImVec2(-1,0))){
+            const bool selectedOnly=!cart.Selection().empty();
+            std::vector<std::pair<nlohmann::json,int>> rows;
+            for(const auto& entry:cart.Entries()){
+                if(selectedOnly&&!cart.Selection().contains(entry.Path))continue;
+                rows.emplace_back(entry.Row,entry.Quantity);
+            }
+            std::string msg;
+            if(DeliverRowsToVault(rows,"Helpy Cart",msg)){
+                if(selectedOnly)cart.RemoveSelected();
+                else ItemGridPicker::ClearSharedCart();
+            }
+            ItemGridPicker::CartStatus=std::move(msg);
+        }
+        ImGui::EndDisabled();
         if(!ItemGridPicker::CartStatus.empty())ImGui::TextWrapped("%s",ItemGridPicker::CartStatus.c_str());
         if(!CartBatch.Receipts().empty()&&ImGui::TreeNode("Delivery results")){
             for(const auto& result:CartBatch.Receipts()){
@@ -737,7 +871,6 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
                     if(row.contains("Equip")&&row["Equip"].is_object())ImGui::TextWrapped("Equip: %s — %s",row["Equip"].value("State",std::string{}).c_str(),row["Equip"].value("Message",std::string{}).c_str());}
             }ImGui::TreePop();
         }
-        if(CartNeedsReview){ImGui::Checkbox("I checked affected inventories",&CartReviewAcknowledged);ImGui::BeginDisabled(!CartReviewAcknowledged);if(ImGui::SmallButton("Allow a new delivery")){CartNeedsReview=false;CartReviewAcknowledged=false;ItemGridPicker::CartStatus="Cart unlocked after inventory review. Quantities are per selected player.";}ImGui::EndDisabled();}
     }PS::HelpyImGuiTheme::EndPanel();ImGui::PopStyleColor();
 }
 inline void RefreshSnapshot(int category,bool force=false) {
@@ -748,7 +881,42 @@ inline void RefreshSnapshot(int category,bool force=false) {
     // before reading the new generation's roster, even if the UI was hidden.
     if(CartGeneration!=SpawnToolRequests::CurrentGeneration()){SyncCartWorld();SpawnToolRequests::ReadQuickIfChanged(UiRevision,category,UiSnapshot);force=true;}
     ReconcileCartRecipients(UiSnapshot);
-    if(force||UiRevision!=prior){LazyCatalog::Apply(UiSnapshot,UiRevision);LazyCatalog::ReleaseFailedWindow(UiRevision,UiSnapshot);}
+    if(force||UiRevision!=prior){
+        LazyCatalog::Apply(UiSnapshot,UiRevision);LazyCatalog::ReleaseFailedWindow(UiRevision,UiSnapshot);
+        // Passively record seen PersistenceIDs + mod metadata into recovery-catalog.json so removed mod items retain their names.
+        static std::set<std::string> recordedPids;
+        static PS::ProcessExitFuture<void> catalogSaveWorker;
+        if(!catalogSaveWorker.valid()||catalogSaveWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            if(catalogSaveWorker.valid())try{catalogSaveWorker.get();}catch(...){}
+            std::vector<PS::RecoveryVaultFile::CatalogRecord> batch;
+            auto collect=[&](const nlohmann::json& rows){
+                if(!rows.is_array())return;
+                for(const auto& row:rows){
+                    if(!row.is_object())continue;
+                    const auto pid=ItemPresentation::Text(row,"PersistenceID");
+                    if(pid.empty()||!recordedPids.insert(pid).second)continue;
+                    PS::RecoveryVaultFile::CatalogRecord rec;
+                    rec.PersistenceId=pid;
+                    const auto n=ItemPresentation::Name(row);
+                    rec.Name=(n==pid)?std::string{}:n;
+                    rec.AssetPath=ItemPresentation::Text(row,"Path");
+                    rec.ModName=PS::RecoveryVaultFile::ExtractModNameFromRow(row,rec.AssetPath);
+                    rec.IconPath=ItemGridPicker::IconForRow(row);
+                    rec.Category=ItemPresentation::Text(row,"Category");
+                    batch.push_back(std::move(rec));
+                    if(batch.size()>=2048)break;
+                }
+            };
+            if(UiSnapshot.contains("Items"))collect(UiSnapshot["Items"]);
+            LazyCatalog::ForEachKnownItem(SpawnToolRequests::CurrentGeneration(),collect);
+            if(!batch.empty()){
+                const auto rssRoot=PS::RSSavesVaultSettings::RSSavesRoot();
+                catalogSaveWorker=std::async(std::launch::async,[rssRoot,batch=std::move(batch)]()mutable{
+                    try{(void)PS::RecoveryVaultFile::MergePersistenceCatalog(rssRoot,batch);}catch(...){}
+                });
+            }
+        }
+    }
     if(category!=0)LazyCatalog::Overlay(UiSnapshot,category);
     const auto generation=SpawnToolRequests::CurrentGeneration();
     if(generation!=DefinitionGeneration){DefinitionGeneration=generation;DefinitionPending=0;InspectedDefinitions.clear();DefinitionStatus.clear();}
@@ -794,12 +962,6 @@ inline void Render(View view) {
     if(HelpyImGuiTheme::SoftButton("Refresh current list")){buildingConfirmed=false;actors[0].Confirmed=false;actors[1].Confirmed=false;
         const int category=CatalogCategory(view);if(category>=0){auto& window=LazyCatalog::For(category);const char* mode=(category==0&&window.Query.empty())?"Random":"Search";LazyCatalog::Retry(category);}}
     SameLineIfRoom(145.0f);if(HelpyImGuiTheme::SoftButton("Refresh players"))SpawnToolRequests::Submit({{"Action","QuickPlayers"}});
-    if(ui.advancedMode){ImGui::Checkbox("I understand Full Scan may load additional candidate assets",&rebuildCatalogs);
-    ImGui::BeginDisabled(!rebuildCatalogs);
-    if(HelpyImGuiTheme::SoftButton("Full Scan / rebuild live RSMK catalog")) {
-        buildingConfirmed=false;actors[0].Confirmed=false;actors[1].Confirmed=false;rebuildCatalogs=false;SpawnToolRequests::Submit({{"Action","IndexQuickCatalog"}});
-    }
-    ImGui::EndDisabled();}
     };
     if(!itemPage&&view!=View::ItemLab)maintenance();
     const auto recipient=[&]{

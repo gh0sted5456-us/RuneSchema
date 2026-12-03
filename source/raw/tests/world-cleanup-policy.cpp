@@ -84,6 +84,23 @@ static void Transform() {
         Need(retired.removedIds==std::vector<std::uint32_t>({2,4}),"removing Siege affected another mod or vanilla");
         const auto kept=P::Parse(retired.bytes);
         Need(kept.pieces.size()==2&&kept.pieces[0].id==1&&kept.pieces[1].id==3&&kept.pieces[0].links==std::vector<std::uint32_t>{3},"unrelated buildings or their retained links changed");
+        // Kept-building restoration round-trip: capture removed pieces, stay untouched while mod is absent,
+        // restore cleanly when mod returns, and retire duplicates on a second pass.
+        Need(retired.removedPieces.size()==2&&retired.removedPieces[0].id==2&&retired.removedPieces[1].id==4,
+            "removed building binary slices were not captured");
+        const auto stillMissing=P::RestorePieces(retired.bytes,retired.removedPieces,{"vanilla-platform","enabled-other-mod"});
+        Need(stillMissing.restoredIds.empty()&&stillMissing.bytes.empty()&&stillMissing.remaining.size()==2,
+            "kept buildings restored before their mod returned");
+        const auto restored=P::RestorePieces(retired.bytes,retired.removedPieces,{"vanilla-platform","enabled-other-mod","retired-siege-piece"});
+        Need(restored.restoredIds.size()==2&&restored.remaining.empty()&&!restored.bytes.empty(),
+            "kept buildings did not restore when mod returned");
+        const auto afterRestore=P::Parse(restored.bytes);
+        Need(afterRestore.pieces.size()==4,"restored world piece count mismatch");
+        Need(P::RemoveUnresolved(restored.bytes,{"vanilla-platform","enabled-other-mod","retired-siege-piece"}).bytes.empty(),
+            "restored world did not pass unresolved check");
+        const auto secondPass=P::RestorePieces(restored.bytes,retired.removedPieces,{"vanilla-platform","enabled-other-mod","retired-siege-piece"});
+        Need(secondPass.restoredIds.empty()&&secondPass.remaining.empty(),
+            "duplicate kept buildings were not retired when already present");
     }
     Reject([&]{P::RemoveUnresolved(original,{});});
     auto malformed=original;P::PutU32(malformed,4,1);Reject([&]{P::RemoveUnresolved(malformed,{"vanilla-platform"});});

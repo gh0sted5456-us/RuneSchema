@@ -42,7 +42,7 @@ inline std::map<std::string,bool> ArrayErrors;
 struct NamedSetting { const char* Path; const char* Label; const char* Help; };
 inline constexpr std::array RSSavesSettings{
     NamedSetting{"/rssaves/portableJson","Keep a shareable character JSON",
-        "Export character JSON to %LOCALAPPDATA%\\J4SSaves\\saves. Game Pass updates the copy after a successful load. Applies on the next character load or save."},
+        "Export character JSON to %LOCALAPPDATA%\\RSDragonwilds\\RuneSchema\\RSSaves\\saves. Game Pass updates the copy after a successful load. Applies on the next character load or save."},
     NamedSetting{"/rssaves/followSaveFolderLink","Allow a linked saves folder",
         "Use a folder junction to store exports on another drive. Used only with a shareable character JSON."},
     NamedSetting{"/rssaves/companionSections","Keep mod data in a companion save",
@@ -98,6 +98,9 @@ inline void QuickToggle(const char* label,const char* path,bool risky=false){
         if(HelpyImGuiTheme::SoftButton("Cancel"))ImGui::CloseCurrentPopup();ImGui::EndPopup();
     }ImGui::PopID();
 }
+inline std::function<void()> PurgeStaleCacheAction, PurgeIconCacheAction, PurgeAllCacheAction;
+inline std::function<bool()> CacheMaintenanceBusy;
+inline std::function<std::string()> CacheMaintenanceStatus;
 inline void CachePreferences(){
     using namespace HelpyRuntimePreferences;
     ImGui::SeparatorText("Content & cache");
@@ -107,11 +110,47 @@ inline void CachePreferences(){
     if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Cache first opens saved/imported item references immediately. Game first discovers loaded game items in bounded slices, using saved references when a live page is unavailable. Neither mode loads every PAK asset or bypasses gameplay validation.");
     bool passive=PassiveRefresh.load();changed|=HelpyImGuiTheme::Toggle("Passive content updates",&passive);
     if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Allow bounded background item-catalogue discovery after content changes. Turn off to update through searches and explicit refresh instead. Source verification and live action checks remain active; this does not disable every map or icon update.");
-    if(changed){CacheFirst=order==0;PassiveRefresh=passive;HelpyImGuiTheme::SaveCurrent();auto& list=LazyCatalog::For(0);list.Cache.clear();if(list.Started)LazyCatalog::Retry(0);}
+    bool autoPurge=AutoPurgeStaleCache.load();changed|=HelpyImGuiTheme::Toggle("Automatically purge stale cache items on mod updates",&autoPurge);
+    if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("When installed mods change or remove items in a PAK update, Helpy automatically prunes outdated cached item entries and unreferenced bundle files.");
+    if(changed){CacheFirst=order==0;PassiveRefresh=passive;AutoPurgeStaleCache=autoPurge;HelpyImGuiTheme::SaveCurrent();auto& list=LazyCatalog::For(0);list.Cache.clear();if(list.Started)LazyCatalog::Retry(0);}
     if(HelpyImGuiTheme::Status.starts_with("[RS-CFG-003]"))ImGui::TextWrapped("%s",HelpyImGuiTheme::Status.c_str());
+
+    ImGui::Spacing();
+    ImGui::SeparatorText("Purge cache");
+    ImGui::TextWrapped("Remove outdated mod items or reset all cached items, icons, content libraries, and bundles for this runtime. Your saves, Vault, and settings are never touched.");
+    const bool busy=CacheMaintenanceBusy&&CacheMaintenanceBusy();
+    ImGui::BeginDisabled(busy);
+    if(HelpyImGuiTheme::SoftButton("Purge stale items")&&PurgeStaleCacheAction)PurgeStaleCacheAction();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))HelpyImGuiTheme::Tooltip("Prunes stale bundle entries, deleted/renamed mod items, orphaned pixel files, and old cache-builder staging folders while keeping valid cached data.");
+    ImGui::SameLine();
+    if(HelpyImGuiTheme::SoftButton("Clean icon cache")&&PurgeIconCacheAction)PurgeIconCacheAction();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))HelpyImGuiTheme::Tooltip("Clears cached thumbnail images on disk. Visible icons re-cache automatically.");
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button,HelpyImGuiTheme::Current.error);
+    if(HelpyImGuiTheme::SoftButton("Purge entire cache..."))ImGui::OpenPopup("Confirm purge entire cache");
+    ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if(HelpyImGuiTheme::BeginCenteredModal("Confirm purge entire cache",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+HelpyImGuiTheme::Current.X(420));
+        ImGui::TextWrapped("Delete all Helpy item catalogues, mod content libraries, content bundles, source snapshots, and cached icons for this runtime?");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Your character saves, worlds, Vault, and preferences stay intact. Helpy will re-download or rebuild cached items on demand.");
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button,HelpyImGuiTheme::Current.error);
+        if(HelpyImGuiTheme::SoftButton("Purge entire cache")){if(PurgeAllCacheAction)PurgeAllCacheAction();ImGui::CloseCurrentPopup();}
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if(HelpyImGuiTheme::SoftButton("Cancel"))ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if(CacheMaintenanceStatus){
+        const auto status=CacheMaintenanceStatus();
+        if(!status.empty())ImGui::TextWrapped("%s",status.c_str());
+    }
 }
 inline int QuickSection=0;
-inline std::function<void()> ModMenuSettings,TopicSettings,BrowserSettings;
+inline std::function<void()> ModMenuSettings,TopicSettings,BrowserSettings,OpenDiagnosticsPerformance;
 inline void QuickSettings(){
     HelpyFeatureSettings::Load();constexpr std::array allLabels{"Display","Startup","Cache","Performance","Saves","HUD","Controllers","Topics","Help","Mod Menu 2"};
     const auto labels=std::span(allLabels).first(HelpyFeatureSettings::Key&&ModMenuSettings?10:9);
@@ -224,14 +263,8 @@ inline void QuickSettings(){
         auto& theme=HelpyImGuiTheme::Current;
         bool save=HelpyImGuiTheme::Toggle("Play-time reminders",&theme.playTimeReminders);
         hint("Informational reminder after three observed hours of gameplay, then hourly. Menus, disconnected intervals and suspend gaps are excluded. Turning this off stops reminders; it never pauses the game.");
-        save|=HelpyImGuiTheme::Toggle("Resource diagnostics",&theme.resourceDiagnostics);
-        hint("Samples Helpy and Dragonwilds CPU/RAM and optional GPU counters on a worker every five seconds. Thresholds and current measurements are in Settings > Diagnostics > Performance.");
-        ImGui::BeginDisabled(!theme.resourceDiagnostics);
-        save|=HelpyImGuiTheme::Toggle("Resource alerts during startup",&theme.startupResourceAlerts);
-        hint("Off by default: measurements continue, but resource alerts wait two minutes after monitoring starts or a new game attaches. Enable to report startup activity too. Later alerts still use your CPU/RAM/GPU thresholds.");
-        ImGui::EndDisabled();
-        save|=HelpyImGuiTheme::Toggle("UE4SS activity diagnostics",&theme.ue4ssDiagnostics);
-        hint("Read-only attribution of log bursts and known Lua errors. Stock UE4SS is unchanged; this does not measure per-mod callback timing or prove contention.");
+        if(OpenDiagnosticsPerformance&&HelpyImGuiTheme::SoftButton("Resource & UE4SS diagnostics..."))OpenDiagnosticsPerformance();
+        hint("Configure CPU/RAM/GPU resource monitoring, startup alerts, and UE4SS activity diagnostics in Settings > Diagnostics > Performance.");
         ImGui::SeparatorText("Frame rate");
         save|=HelpyImGuiTheme::Toggle("Show FPS in Helpy's window",&theme.showFps);
         hint("Shows engine tick FPS and Helpy's own rendered FPS in the window frame. The counter reads cached game timing only while visible; it does not scan game objects. Dedicated servers show server tick rate.");

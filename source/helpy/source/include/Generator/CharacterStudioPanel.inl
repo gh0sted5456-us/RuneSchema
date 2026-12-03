@@ -317,33 +317,7 @@ inline void StudioAppearancePage(){
     StudioAppearanceControls();
 }
 inline std::string StudioGuid(){return DeliveryFlagsPanel::F::NormalizeGuid(Browser.value("CharacterGuid",std::string{}));}
-// Deliveries for this character: the player's own switch, and every mod pause that applies
-// to it or its world. The core enforces these; the page explains and records choices.
-inline void StudioDeliveries(){
-    namespace F=DeliveryFlagsPanel::F;DeliveryFlagsPanel::Refresh();const auto& snapshot=DeliveryFlagsPanel::Snapshot;
-    const auto guid=StudioGuid();if(guid.empty()){ImGui::TextDisabled("This save has no character identity.");return;}
-    const auto name=StudioAppearance.value("Name",StudioSaveName);
-    ImGui::SeparatorText("Helpy item delivery");
-    bool allowed=F::UserAllows(snapshot.State,guid);
-    if(HelpyImGuiTheme::Toggle("Allow Helpy deliveries to this character",&allowed))
-        DeliveryFlagsPanel::Apply([&]{F::SetUserDeliveries(DeliveryFlagsPanel::Folder(),guid,allowed,DeliveryFlagsPanel::Now(),name);},allowed?"Deliveries are on for this character.":"Deliveries are off for this character.");
-    ImGui::TextWrapped("%s",allowed?"Items you send to yourself from Helpy arrive normally.":"Helpy refuses deliveries you make to this character. A server host can still give you items.");
-    ImGui::SeparatorText("Mods that pause Helpy for this character");
-    size_t shown=0;
-    for(const auto* list:{&snapshot.Active,&snapshot.Declined})for(const auto& flag:*list){
-        if(flag.Target=="character"&&F::NormalizeGuid(flag.Id)!=guid)continue;
-        ++shown;const auto mod=F::ModName(snapshot,flag.Mod);
-        ImGui::BulletText("%s · %s",mod.c_str(),flag.Target=="world"?("world "+DeliveryFlagsPanel::Short(flag.Id)).c_str():"this character");
-        ImGui::Indent();ImGui::TextWrapped("%s",flag.Message.empty()?"Deliveries paused.":flag.Message.c_str());
-        if(list==&snapshot.Declined)ImGui::TextDisabled("You stopped honouring this mod's pauses, so it does not block deliveries.");
-        ImGui::Unindent();
-    }
-    if(!shown)ImGui::TextDisabled("No mod pauses deliveries to this character.");
-    ImGui::TextDisabled("Manage which mods may pause deliveries in Settings › Deliveries.");
-    if(!DeliveryFlagsPanel::Status.empty())ImGui::TextWrapped("%s",DeliveryFlagsPanel::Status.c_str());
-}
-// Deliveries, folded into the inventory page: the header says whether Helpy can deliver to
-// this character; opening it shows the switch and any mod pauses.
+// Deliveries summary: shows current status and links directly to Settings > Deliveries (single source of truth).
 inline void StudioDeliverySummary(){
     namespace F=DeliveryFlagsPanel::F;DeliveryFlagsPanel::Refresh();const auto guid=StudioGuid();if(guid.empty())return;
     const auto block=F::Check(DeliveryFlagsPanel::Snapshot,guid,{});
@@ -351,11 +325,12 @@ inline void StudioDeliverySummary(){
     std::string label="Helpy deliveries: ";
     if(block)label+=block->User?"off for this character":"paused by "+block->ModName;
     else label+=worldPauses?"on (paused in some worlds)":"on";
-    label+="###studio-deliveries";
-    if(block)ImGui::PushStyleColor(ImGuiCol_Text,HelpyImGuiTheme::Current.warning);
-    const bool open=ImGui::CollapsingHeader(label.c_str());
-    if(block)ImGui::PopStyleColor();
-    if(open){ImGui::Indent();StudioDeliveries();ImGui::Unindent();}
+    if(block)ImGui::TextColored(HelpyImGuiTheme::Current.warning,"%s",label.c_str());
+    else ImGui::TextDisabled("%s",label.c_str());
+    if(OpenDeliveriesSettings){
+        ImGui::SameLine();
+        if(ImGui::SmallButton("Manage in Settings > Deliveries"))OpenDeliveriesSettings();
+    }
 }
 inline std::string StudioBytes(uint64_t bytes){char text[32]{};if(bytes<1024)std::snprintf(text,sizeof(text),"%llu B",static_cast<unsigned long long>(bytes));else std::snprintf(text,sizeof(text),"%.1f KiB",bytes/1024.0);return text;}
 inline Json StudioPickedOwners(){Json owners=Json::array();for(const auto& owner:StudioSectionPicks)owners.push_back(owner);return owners;}
@@ -365,10 +340,10 @@ inline void StudioSectionsPage(){
     if(!StudioSectionsRequested&&!AuthoringClient::Busy())StudioSectionsRequested=AuthoringClient::Submit("SaveEditorSections");
     if(!StudioSections.contains("Sections")){ImGui::TextDisabled("Reading save sections…");if(StudioSectionsRequested&&HelpyImGuiTheme::SoftButton("Retry"))StudioSectionsRequested=false;return;}
     const bool store=StudioSections.value("StoreAvailable",false);
-    ImGui::TextWrapped("J4SSaves lets mods keep their own data with a character. Sections travel inside the save, and J4SSaves also keeps a local copy.");
-    ImGui::TextDisabled("J4SSaves store: %s",StudioSections.value("Store",std::string("unavailable")).c_str());
+    ImGui::TextWrapped("RSSaves lets mods keep their own data with a character. Sections travel inside the save, and RSSaves also keeps a local copy.");
+    ImGui::TextDisabled("RSSaves store: %s",StudioSections.value("Store",std::string("unavailable")).c_str());
     const auto& rows=StudioSections["Sections"];
-    if(rows.empty())ImGui::TextDisabled("This character has no J4SSaves sections.");
+    if(rows.empty())ImGui::TextDisabled("This character has no RSSaves sections.");
     else if(ImGui::BeginTable("##j4s-sections",5,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg)){
         ImGui::TableSetupColumn("",ImGuiTableColumnFlags_WidthFixed,HelpyImGuiTheme::Current.X(28));ImGui::TableSetupColumn("Mod section",ImGuiTableColumnFlags_WidthStretch,2.f);
         ImGui::TableSetupColumn("Size");ImGui::TableSetupColumn("Schema · revision");ImGui::TableSetupColumn("Kept in");ImGui::TableHeadersRow();
@@ -380,20 +355,20 @@ inline void StudioSectionsPage(){
             ImGui::TableNextColumn();ImGui::TextUnformatted(StudioBytes(row.value("Bytes",uint64_t{})).c_str());
             ImGui::TableNextColumn();ImGui::Text("%lld · %lld",static_cast<long long>(row.value("Schema",int64_t{})),static_cast<long long>(row.value("Revision",int64_t{})));
             ImGui::TableNextColumn();const bool inSave=row.value("InSave",false);const auto storedRevision=row.value("StoredRevision",int64_t{});
-            ImGui::TextUnformatted(inSave&&storedRevision?"Save + J4SSaves":inSave?"Save only":"J4SSaves only");
-            if(inSave&&storedRevision&&storedRevision!=row.value("Revision",int64_t{})&&ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("J4SSaves holds revision %lld; the newer copy wins on the next load.",static_cast<long long>(storedRevision));
+            ImGui::TextUnformatted(inSave&&storedRevision?"Save + RSSaves":inSave?"Save only":"RSSaves only");
+            if(inSave&&storedRevision&&storedRevision!=row.value("Revision",int64_t{})&&ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("RSSaves holds revision %lld; the newer copy wins on the next load.",static_cast<long long>(storedRevision));
             ImGui::PopID();
         }ImGui::EndTable();
     }
-    if(store)ImGui::Checkbox("Also apply to the J4SSaves store",&StudioSectionStore);else StudioSectionStore=false;
-    if(store&&ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Without this, only the save copy changes. J4SSaves keeps its own copy and may put it back on the next save.");
+    if(store)ImGui::Checkbox("Also apply to the RSSaves store",&StudioSectionStore);else StudioSectionStore=false;
+    if(store&&ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Without this, only the save copy changes. RSSaves keeps its own copy and may put it back on the next save.");
     const auto revision=StudioAppearance.value("Revision",StudioSections.value("Revision",uint64_t{}));
     ImGui::BeginDisabled(StudioSectionPicks.empty()||AuthoringClient::Busy());
     Button("Back up selected","SaveEditorSectionBackup",{{"Owners",StudioPickedOwners()}});ImGui::SameLine();
     if(HelpyImGuiTheme::SoftButton("Clean selected…"))StudioCleanConfirm=true;
     ImGui::EndDisabled();
     if(StudioCleanConfirm&&!StudioSectionPicks.empty()){
-        ImGui::TextWrapped("Remove %zu section(s) from the save copy%s? The mods lose this data unless you restore a backup.",StudioSectionPicks.size(),StudioSectionStore?" and the J4SSaves store":"");
+        ImGui::TextWrapped("Remove %zu section(s) from the save copy%s? The mods lose this data unless you restore a backup.",StudioSectionPicks.size(),StudioSectionStore?" and the RSSaves store":"");
         ImGui::BeginDisabled(AuthoringClient::Busy());if(Button("Remove sections","SaveEditorSectionClean",{{"Owners",StudioPickedOwners()},{"Store",StudioSectionStore},{"Revision",revision}}))StudioCleanConfirm=false;ImGui::EndDisabled();
         ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Keep them"))StudioCleanConfirm=false;
     }
@@ -423,10 +398,10 @@ inline void StudioTransfer(){
     const auto submit=[](const char* target,bool replace){StudioTransferTarget=target;Json args={{"Target",target},{"Replace",replace}};if(!LiveCharacterGuid.empty())args["LiveCharacterGuid"]=LiveCharacterGuid;AuthoringClient::Submit("SaveEditorTransfer",args);};
     ImGui::BeginDisabled(AuthoringClient::Busy()||!Opened);
     if(HelpyImGuiTheme::SoftButton("Send to Steam / Epic"))submit("Steam",false);
-    ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Send to Game Pass (J4SSaves)"))submit("Xbox",false);
+    ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Send to Game Pass (RSSaves)"))submit("Xbox",false);
     ImGui::EndDisabled();
     ImGui::TextDisabled("Steam: writes a save file in Steam's character folder; Steam Cloud uploads it.");
-    ImGui::TextDisabled("Game Pass: queues the copy; start Game Pass with J4SSaves and open character selection.");
+    ImGui::TextDisabled("Game Pass: queues the copy; start Game Pass with RSSaves and open character selection.");
     if(StudioTransferResult.value("NeedsConfirm",false)){
         ImGui::TextWrapped("%s",StudioTransferResult.value("Status",std::string{}).c_str());
         ImGui::BeginDisabled(AuthoringClient::Busy());if(HelpyImGuiTheme::SoftButton("Replace the Steam save"))submit("Steam",true);ImGui::EndDisabled();

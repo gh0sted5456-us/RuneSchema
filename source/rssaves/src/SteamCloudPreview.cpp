@@ -7,6 +7,7 @@
 #include "SteamImport.h"
 #include "ControllerIdentity.h"
 #include "SaveRuntime.h"
+#include "RSSavesWorldStore.h"
 #include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <Unreal/UObjectGlobals.hpp>
 #include <Unreal/UFunctionStructs.hpp>
@@ -195,8 +196,39 @@ fs::path NativePath(const wchar_t* raw) {
     return fs::path(path).lexically_normal().make_preferred();
 }
 
+bool IsWorldSaveTarget(const fs::path& target) {
+    if (_wcsicmp(target.extension().c_str(), L".sav") != 0) return false;
+    if (_wcsicmp(target.filename().c_str(), L"EnhancedInputUserSettings.sav") == 0) return false;
+    return _wcsicmp(target.parent_path().filename().c_str(), L"SaveGames") == 0;
+}
+
 bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept {
     if (!source || !destination) return true;
+    // Mirror Steam SPUD world saves to %LOCALAPPDATA%\J4SSaves\worlds\ (read-only, never blocks native save).
+    try {
+        const auto target = NativePath(destination);
+        if (IsWorldSaveTarget(target)) {
+            const auto staged = NativePath(source);
+            if (staged.is_absolute() && fs::is_regular_file(staged)) {
+                const auto raw = PS::RSSavesWorldStore::ReadBinary(staged);
+                if (raw.size() >= 8 && raw.substr(0, 4) == "SAVE") {
+                    const auto slot = PS::RSSavesWorldStore::WideToUtf8(target.stem().wstring());
+                    const auto root = PS::RSSavesWorldStore::DefaultRoot();
+                    if (!root.empty() && PS::RSSavesWorldStore::ValidSlot(slot)) {
+                        const auto result = PS::RSSavesWorldStore::MirrorWorld(root, slot, raw, "Save");
+                        if (result.Mirrored || result.BackupCreated)
+                            LoadLog("Mirrored Steam world '" + slot + "' (" + std::to_string(raw.size()) + " bytes)");
+                    }
+                }
+            }
+            return true;
+        }
+    } catch (const std::exception& e) {
+        LoadLog(std::string("Steam world mirror skipped: ") + e.what());
+        return true;
+    } catch (...) {
+        return true;
+    }
     bool matchedPrimary=false;
     try {
         std::lock_guard lock(pendingMutex);

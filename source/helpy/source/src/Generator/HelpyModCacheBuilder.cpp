@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <fstream>
 #include <deque>
+#include <map>
 
 namespace PS::HelpyModCacheBuilder {
 namespace {
@@ -25,6 +26,7 @@ std::wstring Quote(const fs::path& path){const auto value=path.wstring();if(valu
 fs::path NewJob(){
     GUID id{};if(FAILED(CoCreateGuid(&id)))throw std::runtime_error("Could not reserve a cache job.");wchar_t key[40]{};StringFromGUID2(id,key,40);
     const auto root=RuneSchemaData::Directory()/"core/tools/cache-builder";RuneSchemaData::Safe(root);fs::create_directories(root);
+    (void)PruneStorage(8,4,128ull*1024*1024);
     const auto job=root/key;RuneSchemaData::Safe(job);if(!fs::create_directory(job))throw std::runtime_error("Cache job already exists.");return job;
 }
 void Start(const fs::path& input,bool creation,bool installNet,const std::string& platform){
@@ -178,5 +180,70 @@ void Poll(bool advance){
 }
 fs::path ReadyBundle(){return !State.Cache.empty()&&!State.Repair&&!Creation&&!Imported&&!State.Running&&State.State=="Succeeded"?State.Cache/"offline-helpy.rsmk-cache":fs::path{};}
 void BundleApplied(){Imported=true;}
+size_t PruneStorage(size_t keepJobs,size_t keepBackups,uint64_t maxBackupBytes) noexcept{
+    size_t removed=0;
+    try{
+        const auto root=RuneSchemaData::Directory()/"core/tools/cache-builder";
+        std::error_code ec;if(!fs::is_directory(root,ec))return 0;
+        RuneSchemaData::Safe(root);
+
+        // 1. Prune finished {GUID} staging directories beyond keepJobs newest.
+        struct Entry {fs::path Path;fs::file_time_type Time;uint64_t Bytes=0;};
+        std::vector<Entry> jobs;
+        for(const auto& item:fs::directory_iterator(root,ec)){
+            if(!item.is_directory())continue;
+            const auto name=item.path().filename().string();
+            if(name.size()<36||name.front()!='{'||name.back()!='}')continue;
+            if(!State.Job.empty()&&item.path()==State.Job)continue;
+            std::error_code te;jobs.push_back({item.path(),fs::last_write_time(item.path(),te),0});
+        }
+        std::sort(jobs.begin(),jobs.end(),[](const Entry& a,const Entry& b){return a.Time>b.Time;});
+        for(size_t i=keepJobs;i<jobs.size();++i){
+            std::error_code rm;fs::remove_all(jobs[i].Path,rm);if(!rm)++removed;
+        }
+
+        // 2. Prune cache-builder/backups entries beyond keepBackups or maxBackupBytes.
+        const auto backups=root/"backups";
+        if(fs::is_directory(backups,ec)){
+            RuneSchemaData::Safe(backups);
+            auto treeSize=[](const fs::path& p)->uint64_t{
+                std::error_code se;
+                if(fs::is_regular_file(p,se))return fs::file_size(p,se);
+                uint64_t sum=0;
+                for(const auto& sub:fs::recursive_directory_iterator(p,se))
+                    if(sub.is_regular_file(se))sum+=sub.file_size(se);
+                return sum;
+            };
+            std::map<std::string,Entry> grouped;
+            for(const auto& item:fs::directory_iterator(backups,ec)){
+                const auto name=item.path().filename().string();
+                if(!name.starts_with("cache-"))continue;
+                const auto stem=item.path().extension()==L".json"?item.path().stem().string():name;
+                std::error_code te;const auto mt=fs::last_write_time(item.path(),te);
+                const auto sz=treeSize(item.path());
+                auto& slot=grouped[stem];
+                if(slot.Path.empty()||mt>slot.Time){slot.Path=backups/stem;slot.Time=mt;}
+                slot.Bytes+=sz;
+            }
+            std::vector<Entry> list;list.reserve(grouped.size());
+            for(auto& [k,v]:grouped)list.push_back(std::move(v));
+            std::sort(list.begin(),list.end(),[](const Entry& a,const Entry& b){return a.Time>b.Time;});
+            uint64_t keptBytes=0;
+            for(size_t i=0;i<list.size();++i){
+                const bool overCount=i>=keepBackups;
+                const bool overBytes=i>=2&&maxBackupBytes>0&&(keptBytes+list[i].Bytes)>maxBackupBytes;
+                if(overCount||overBytes){
+                    std::error_code rm1,rm2;
+                    fs::remove_all(list[i].Path,rm1);
+                    fs::remove(list[i].Path.string()+".json",rm2);
+                    if(!rm1||!rm2)++removed;
+                }else{
+                    keptBytes+=list[i].Bytes;
+                }
+            }
+        }
+    }catch(...){}
+    return removed;
+}
 void Shutdown() noexcept{Queue.clear();Batch.Active=false;if(Process){if(!HotfixHandedOff)try{Control("stop");}catch(...){}CloseHandle(Process);Process=nullptr;State.Running=false;}}
 }

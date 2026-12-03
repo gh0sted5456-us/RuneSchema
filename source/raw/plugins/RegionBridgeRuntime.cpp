@@ -1283,6 +1283,10 @@ void RegionBridgeRuntime::RequestResync() {
 
 void RegionBridgeRuntime::Shutdown() noexcept {
     StopMaintenanceTick();
+    if (m_processEventPreId != Hook::ERROR_ID) {
+        try { Hook::UnregisterCallback(m_processEventPreId); } catch (...) {}
+        m_processEventPreId = Hook::ERROR_ID;
+    }
     if (m_processEventId != Hook::ERROR_ID) {
         try { Hook::UnregisterCallback(m_processEventId); } catch (...) {}
         m_processEventId = Hook::ERROR_ID;
@@ -1305,8 +1309,12 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_syncedSubsystem.Reset();
     m_navDonorVolume.Reset();
     m_syncedRevision = 0;
+    m_syncedAreasSignature.clear();
     m_eventDrivenActive = false;
     m_oneShotResyncPending = false;
+    m_dispatchingCustomBanner = false;
+    m_hasLastRevealedRegion = false;
+    m_lastRevealedRegionId = 0;
     m_farNavWorldReady = false;
     m_farBuildCellEnsured = false;
     m_farBuildingCheatActive = false;
@@ -1430,6 +1438,63 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
             teardownOpts);
     }
 
+    Hook::FCallbackOptions revealGuardOpts{};
+    revealGuardOpts.OwnerModName = TEXT("RuneSchema.RegionBridge");
+    revealGuardOpts.HookName = TEXT("RegionBridgeRevealGuard");
+    if (m_processEventPreId == Hook::ERROR_ID) {
+        m_processEventPreId = Hook::RegisterProcessEventPreCallback(
+            [this](Hook::TCallbackIterationData<void>&, UObject* object, UFunction* function, void* params) {
+                if (!object || !function || !params) return;
+                static const FName clientOnRegionRevealedName(TEXT("Client_OnRegionRevealed"), FNAME_Add);
+                if (function->GetFName() != clientOnRegionRevealedName) return;
+
+                auto* regParam = CastField<FObjectPropertyBase>(FindProp(function, TEXT("RevealedRegion")));
+                auto* reParam = CastField<FBoolProperty>(FindProp(function, TEXT("bIsReReveal")));
+                if (!regParam || !reParam || regParam->GetSize() != sizeof(UObject*)) return;
+
+                UObject* revealedRegion = ReadObjPtr(regParam, params);
+                if (!IsLiveObject(revealedRegion)) return;
+
+                auto* regionIdProp = CastField<FByteProperty>(FindProp(revealedRegion->GetClassPrivate(), TEXT("RegionID")));
+                if (!regionIdProp) return;
+                const uint8_t regionId = regionIdProp->GetPropertyValue(regionIdProp->ContainerPtrToValuePtr<void>(revealedRegion));
+                const bool isReReveal = reParam->GetPropertyValueInContainer(params);
+
+                // Only guard the local player's fog component so remote clients on a listen server are unaffected.
+                bool isLocal = m_dispatchingCustomBanner;
+                if (!isLocal) {
+                    try {
+                        FnCall ownerCall(m_host, object, TEXT("/Script/Engine.ActorComponent:GetOwner"));
+                        ownerCall.Invoke();
+                        if (auto* owner = ownerCall.RetObj(); IsLiveObject(owner)) {
+                            if (auto* isLocalFn = owner->GetFunctionByNameInChain(TEXT("IsLocalPlayerController"))) {
+                                FnCall lc(owner, isLocalFn);
+                                lc.Invoke();
+                                isLocal = lc.RetBool();
+                            }
+                        }
+                    } catch (...) { return; }
+                }
+                if (!isLocal) return;
+
+                // Vanilla URevealedMapFogComponent::UpdateRegion nulls CurrentMapRegion if FindCurrentRegion
+                // briefly misses on a single frame or while World Partition cells refresh, then re-fires
+                // Client_OnRegionRevealed(SameRegion, bIsReReveal=true) after ReRevealWaitDuration (30s)
+                // even while standing completely idle. Suppress duplicate re-reveals for the same RegionID
+                // when the player has not entered any other region in between.
+                if (isReReveal && !m_dispatchingCustomBanner
+                    && m_hasLastRevealedRegion && m_lastRevealedRegionId == regionId) {
+                    WriteObjPtr(regParam, params, nullptr);
+                    LogVerbose(std::format("Suppressed idle duplicate region re-reveal (RegionID={}).", static_cast<int>(regionId)));
+                    return;
+                }
+
+                m_hasLastRevealedRegion = true;
+                m_lastRevealedRegionId = regionId;
+            },
+            revealGuardOpts);
+    }
+
     Hook::FCallbackOptions eventOpts{};
     eventOpts.OwnerModName = TEXT("RuneSchema.RegionBridge");
     eventOpts.HookName = TEXT("RegionBridgeEvents");
@@ -1542,6 +1607,22 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
                             }
                         } catch (...) {}
                     } else {
+                        // Guard against spurious Unreal EndOverlap refreshes (collision/equipment/streaming)
+                        // while the player is still physically standing inside the region's bounds.
+                        bool stillInsideBounds = false;
+                        try {
+                            const auto loc = GetActorLocationSafe(m_host, static_cast<AActor*>(overlapping));
+                            if (std::isfinite(loc.X()) && std::isfinite(loc.Y()) && std::isfinite(loc.Z())) {
+                                const bool inBox = loc.X() >= entry.MinX && loc.X() <= entry.MaxX
+                                    && loc.Y() >= entry.MinY && loc.Y() <= entry.MaxY
+                                    && loc.Z() >= entry.MinZ && loc.Z() <= entry.MaxZ;
+                                stillInsideBounds = inBox && (entry.Polygon.size() < 3
+                                    || PointInPolygon2D(loc.X(), loc.Y(), entry.Polygon));
+                            }
+                        } catch (...) {}
+                        if (stillInsideBounds) {
+                            return;
+                        }
                         if (isLocalPlayer) {
                             HandleRegionExited(world, entry);
                         }
@@ -1742,7 +1823,6 @@ void RegionBridgeRuntime::DispatchRegionBanner(UWorld* world, SpawnedRegion& ent
     if (!IsLiveObject(regionActor)) return;
 
     auto* fogClass = ResolveClassByPathOrName(m_host, RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"));
-    auto* lastRevealProp = fogClass ? CastField<FDoubleProperty>(FindProp(fogClass, TEXT("LastRevealTimestamp"))) : nullptr;
     const auto fogComponents = fogClass ? HostGetObjectsOfClass(m_host, fogClass) : std::vector<UObject*>{};
     auto [mapUIAPI, primaryFog] = FindLocalMapUIAndFog(m_host, world, fogComponents);
     if (!primaryFog) return;
@@ -1755,9 +1835,11 @@ void RegionBridgeRuntime::DispatchRegionBanner(UWorld* world, SpawnedRegion& ent
 
     const bool alreadyDiscovered = IsRegionDiscovered(world, primaryFog, entry);
     const bool isReReveal = alreadyDiscovered;
-    if (lastRevealProp) {
-        if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(primaryFog)) *tsPtr = 0.0;
-    }
+    struct DispatchScope {
+        bool& Flag;
+        explicit DispatchScope(bool& flag) : Flag(flag) { Flag = true; }
+        ~DispatchScope() { Flag = false; }
+    } dispatchGuard(m_dispatchingCustomBanner);
     if (InvokeRegionRevealed(primaryFog, regionActor, isReReveal)) {
         entry.HasShownBanner = true;
         if (!alreadyDiscovered) {
@@ -1807,7 +1889,6 @@ void RegionBridgeRuntime::HandleRegionEntered(UWorld* world, SpawnedRegion& entr
 
     auto* fogClass = ResolveClassByPathOrName(m_host, RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"));
     auto* currentRegionProp = fogClass ? CastField<FObjectPropertyBase>(FindProp(fogClass, TEXT("CurrentMapRegion"))) : nullptr;
-    auto* lastRevealProp = fogClass ? CastField<FDoubleProperty>(FindProp(fogClass, TEXT("LastRevealTimestamp"))) : nullptr;
 
     const auto fogComponents = fogClass ? HostGetObjectsOfClass(m_host, fogClass) : std::vector<UObject*>{};
     auto [mapUIAPI, primaryFog] = FindLocalMapUIAndFog(m_host, world, fogComponents);
@@ -1845,9 +1926,11 @@ void RegionBridgeRuntime::HandleRegionEntered(UWorld* world, SpawnedRegion& entr
                     bannerDeferred = true;
                     EnsureMaintenanceTick();
                 } else {
-                    if (lastRevealProp) {
-                        if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(primaryFog)) *tsPtr = 0.0;
-                    }
+                    struct DispatchScope {
+                        bool& Flag;
+                        explicit DispatchScope(bool& flag) : Flag(flag) { Flag = true; }
+                        ~DispatchScope() { Flag = false; }
+                    } dispatchGuard(m_dispatchingCustomBanner);
                     bannerTriggered = InvokeRegionRevealed(primaryFog, regionActor, isReReveal);
                     if (bannerTriggered) {
                         entry.HasShownBanner = true;
@@ -1879,23 +1962,16 @@ void RegionBridgeRuntime::HandleRegionEntered(UWorld* world, SpawnedRegion& entr
     }
 }
 
-void RegionBridgeRuntime::HandleRegionExited(UWorld* world, SpawnedRegion& entry) {
+void RegionBridgeRuntime::HandleRegionExited(UWorld* /*world*/, SpawnedRegion& entry) {
     if (!entry.PlayerWasInsideBounds) return;
     entry.PlayerWasInsideBounds = false;
     entry.ExitedAt = std::chrono::steady_clock::now();
 
-    // Never clear RevealedMapRegionsBitmap on exit — keep the character's unlocked region state intact
-    // so re-entering shows the normal vanilla region-name banner (bIsReReveal=true) rather than "New Region".
-    if (world && entry.BannerOnEveryEntry) {
-        if (auto* fogClass = ResolveClassByPathOrName(m_host, RevealedMapFogComponentClassPath, TEXT("RevealedMapFogComponent"))) {
-            auto* lastRevealProp = CastField<FDoubleProperty>(FindProp(fogClass, TEXT("LastRevealTimestamp")));
-            if (lastRevealProp) {
-                for (auto* fog : HostGetObjectsOfClass(m_host, fogClass)) {
-                    if (!IsLiveObject(fog) || !InWorld(fog, world)) continue;
-                    if (auto* tsPtr = lastRevealProp->ContainerPtrToValuePtr<double>(fog)) *tsPtr = 0.0;
-                }
-            }
-        }
+    // Never clear RevealedMapRegionsBitmap or LastRevealTimestamp on exit:
+    // keeping RevealedMapRegionsBitmap preserves discovery state (bIsReReveal=true on re-entry),
+    // and leaving LastRevealTimestamp intact preserves vanilla ReRevealWaitDuration cooldowns.
+    if (m_hasLastRevealedRegion && m_lastRevealedRegionId == entry.RegionId) {
+        m_hasLastRevealedRegion = false;
     }
 
     LogVerbose(std::format("Exited '{}' (mode={}).", entry.Key, m_eventDrivenActive ? "event" : "fallback"));
@@ -2137,8 +2213,16 @@ void RegionBridgeRuntime::SyncNativeRegions() {
     }
     m_loggedResolveFailureOnce = false;
 
+    const auto worldPath = RC::to_string(world->GetPathName());
+    std::string areasSignature;
+    for (const auto& area : areas) {
+        if (!area.SpawnNativeRegion || !PS::MapAreas::SameWorld(area.World, worldPath)) continue;
+        areasSignature += PS::MapAreas::ToJson(area).dump();
+        areasSignature.push_back('\n');
+    }
+
     const bool sameWorld = (previousWorld == world);
-    if (sameWorld && m_syncedRevision == currentRevision) {
+    if (sameWorld && (m_syncedRevision == currentRevision || m_syncedAreasSignature == areasSignature)) {
         bool allAlive = true;
         for (const auto& entry : m_spawnedRegions) {
             auto* obj = ResolveWeak(entry.Actor);
@@ -2148,12 +2232,25 @@ void RegionBridgeRuntime::SyncNativeRegions() {
             }
         }
         if (allAlive) {
+            m_syncedRevision = currentRevision;
             m_oneShotResyncPending = false;
             return;
         }
     }
 
+    struct PreservedRegionState {
+        std::string Key;
+        bool Discovered = false;
+        bool HasShownBanner = false;
+        bool PlayerWasInsideBounds = false;
+        std::chrono::steady_clock::time_point ExitedAt{};
+    };
+    std::vector<PreservedRegionState> preservedStates;
     if (sameWorld) {
+        preservedStates.reserve(m_spawnedRegions.size());
+        for (const auto& entry : m_spawnedRegions) {
+            preservedStates.push_back({entry.Key, entry.Discovered, entry.HasShownBanner, entry.PlayerWasInsideBounds, entry.ExitedAt});
+        }
         DestroySpawnedRegions(world);
         CleanupFarNavState(world);
     } else {
@@ -2168,8 +2265,8 @@ void RegionBridgeRuntime::SyncNativeRegions() {
     m_syncedWorld = MakeWeak(world);
     m_syncedSubsystem = MakeWeak(subsystem);
     m_syncedRevision = currentRevision;
+    m_syncedAreasSignature = std::move(areasSignature);
 
-    const auto worldPath = RC::to_string(world->GetPathName());
     const int32_t setCountBefore = GetMapRegionsSetCount(subsystem);
     auto usedIds = CollectUsedRegionIds(m_host, world, mapRegionClass);
 
@@ -2375,6 +2472,15 @@ void RegionBridgeRuntime::SyncNativeRegions() {
                 record.EnableFarSystems = area.EnableFarSystems;
                 record.Bridge = area.RegionBridge;
                 record.IsFar = IsFarLocation(center);
+                for (const auto& prev : preservedStates) {
+                    if (prev.Key == record.Key) {
+                        record.Discovered = prev.Discovered;
+                        record.HasShownBanner = prev.HasShownBanner;
+                        record.PlayerWasInsideBounds = prev.PlayerWasInsideBounds;
+                        record.ExitedAt = prev.ExitedAt;
+                        break;
+                    }
+                }
                 m_spawnedRegions.push_back(std::move(record));
                 ++spawnedCount;
             }

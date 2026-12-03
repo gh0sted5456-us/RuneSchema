@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 if ($ManagedUE4SSHost) {
     throw 'Custom UE4SS hosts are retired. RuneSchema must run on an unmodified UE4SS.dll; build a framework-only package instead.'
 }
-$Version = '0.9.0.9'
+$Version = '1.0.0'
 $BuildRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 if (-not (Test-Path -LiteralPath (Join-Path $BuildRoot 'source\raw\CMakeLists.txt') -PathType Leaf)) {
     $BuildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -451,7 +451,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         )
         $configureArgs += '-DRUNESCHEMA_BUILD_MANAGED_UE4SS_HOST=OFF'
         Ensure-CMakeConfigured $RawSource $build $configureArgs 'universal RuneSchema'
-        $targets = if ($OnlyPlugin) { @('RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin') } else { @('RuneSchema', 'RuneSchemaMultiplayerPlugin','RuneSchemaRegionBridgePlugin','RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin') }
+        $targets = if ($OnlyPlugin) { @('RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin','RuneSchemaRecoveryVaultPlugin') } else { @('RuneSchema', 'RuneSchemaMultiplayerPlugin','RuneSchemaRegionBridgePlugin','RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin','RuneSchemaRecoveryVaultPlugin') }
         Write-Host $(if ($OnlyPlugin) { '=== Compile Helpy plugin only (RuneSchema.dll is untouched) ===' } else { '=== Compile universal RuneSchema ===' }) -ForegroundColor Cyan
         Write-Host 'Ninja auto-regeneration is disabled; build.ps1 owns all CMake reconfiguration.' -ForegroundColor DarkGray
 
@@ -537,7 +537,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         Get-ChildItem -LiteralPath (Join-Path $SourceRoot 'plugins/RuneSchema.Helpy') -Force|ForEach-Object{Copy-Item -LiteralPath $_.FullName -Destination $payload -Recurse -Force}
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'dll')
         Copy-HudPlugin $HelpyDll (Join-Path $runtime 'plugins/RuneSchema.HUD')
-        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $runtime ('plugins/'+$id))}
+        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync','RuneSchema.RecoveryVault')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $runtime ('plugins/'+$id))}
         & (Join-Path $BuildRoot 'build/package-optional-art.ps1') -PayloadRoot $payload -StagingRoot $DistRoot -RepositoryRoot $BuildRoot
         . (Join-Path $PSScriptRoot 'runtime-layout.ps1')
         Set-RuneSchemaRuntimeLayout $runtime
@@ -779,7 +779,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         Copy-Item -LiteralPath (Join-Path $rssavesSource 'license-jonesing4space.txt') -Destination (Join-Path $rssaves 'license-jonesing4space.txt') -Force
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'plugins\RuneSchema.Helpy\dll')
         Copy-HudPlugin $HelpyDll (Join-Path $payload 'plugins\RuneSchema.HUD')
-        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}
+        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync','RuneSchema.RecoveryVault')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}
         . (Join-Path $PSScriptRoot "runtime-layout.ps1")
         Set-RuneSchemaRuntimeLayout $payload
         $dlls = @(Get-ChildItem -LiteralPath $payload -Filter '*.dll' -File -Recurse | ForEach-Object FullName)

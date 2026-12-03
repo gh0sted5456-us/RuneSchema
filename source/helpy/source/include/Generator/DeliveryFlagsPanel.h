@@ -3,6 +3,7 @@
 #include "Core/RuneSchemaDataRoot.h"
 #include "Generator/HelpyImGuiTheme.h"
 #include "Generator/HelpyMenu.h"
+#include "Generator/DeliveryStatus.h"
 #include "Generator/SpawnToolsPanel.h"
 #include "imgui.h"
 #include <chrono>
@@ -15,16 +16,26 @@ namespace F=PS::HelpyDeliveryFlags;
 inline F::Snapshot Snapshot;
 inline std::string Status;
 inline double NextRead=0;
+inline uint64_t LastFolderStamp=~uint64_t{};
+inline int64_t EarliestExpiryUnix=INT64_MAX;
 inline std::filesystem::path Folder(){return RuneSchemaData::SharedDirectory("HELPY")/"flags";}
 inline int64_t Now(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 inline void Refresh(bool now=false){
     if(!now&&ImGui::GetTime()<NextRead)return;
-    NextRead=ImGui::GetTime()+2.0;
-    try{Snapshot=F::Read(Folder(),F::Signature::DefaultVerifier(),Now());}
-    catch(const std::exception& error){Status=std::string("Could not read delivery flags: ")+error.what();}
+    NextRead=ImGui::GetTime()+2.5;
+    const auto folder=Folder();
+    const auto nowUnix=Now();
+    const auto stamp=DeliveryStatus::FolderStamp(folder);
+    if(!now&&stamp==LastFolderStamp&&nowUnix<EarliestExpiryUnix)return;
+    try{
+        Snapshot=F::Read(folder,F::Signature::DefaultVerifier(),nowUnix);
+        LastFolderStamp=stamp;
+        EarliestExpiryUnix=DeliveryStatus::NextExpiry(Snapshot);
+    }catch(const std::exception& error){Status=std::string("Could not read delivery flags: ")+error.what();}
 }
 inline void Apply(const std::function<void()>& change,const char* done){
     try{change();Status=done;}catch(const std::exception& error){Status=error.what();}
+    LastFolderStamp=~uint64_t{};
     NextRead=0; // Re-read next frame: the caller may still be iterating the current snapshot.
 }
 inline const char* Trust(F::ModStatus::Trust trust){

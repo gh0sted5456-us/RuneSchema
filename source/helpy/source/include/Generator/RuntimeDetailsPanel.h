@@ -1,6 +1,8 @@
 #pragma once
 #include "Core/HelpyBranding.h"
+#include "Core/ProcessExitFuture.h"
 #include "Core/RuntimeDuration.h"
+#include <future>
 #include "Core/HelpyEnvironment.h"
 #include "Core/HelpyTaskbar.h"
 #include "Generator/HelpyWindowChrome.h"
@@ -40,13 +42,31 @@ inline int LastSurface=-1;
 inline nlohmann::json Startup=nlohmann::json::object();
 inline std::string StatsStatus;
 inline std::chrono::steady_clock::time_point NextPoll{};
+inline PS::ProcessExitFuture<std::pair<bool,nlohmann::json>> StatsWorker;
+inline uint32_t LastStatsPid=0;
 inline void Request(Tab tab=Tab::Runtime){Open=true;Selected=tab;SelectTab=true;FocusWanted=true;NextPoll={};HelpyTaskbar::Current.Restore(HelpyTaskbar::Window::Runtime);}
 inline void PollStats(){
-    const auto now=std::chrono::steady_clock::now();if(now<NextPoll)return;NextPoll=now+std::chrono::seconds(1);
-    nlohmann::json reply;
-    if(RuneSchemaSettingsPanel::Remote&&RuneSchemaSettingsPanel::Remote({{"Action","StartupStats"}},reply)&&reply.is_object()&&reply.value("Available",false)){
-        Startup=std::move(reply);StatsStatus.clear();
-    }else StatsStatus="Startup statistics are not available from this runtime yet.";
+    if(StatsWorker.valid()&&StatsWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{
+            auto [ok,reply]=StatsWorker.get();
+            if(ok&&reply.is_object()&&reply.value("Available",false)){Startup=std::move(reply);StatsStatus.clear();}
+            else StatsStatus="Startup statistics are not available from this runtime yet.";
+        }catch(...){StatsStatus="Startup statistics are not available from this runtime yet.";}
+    }
+    const auto pid=PluginRuntimeServices::GameProcessId.load();
+    if(pid!=LastStatsPid){LastStatsPid=pid;Startup=nlohmann::json::object();NextPoll={};}
+    if(StatsWorker.valid())return;
+    // Startup checkpoints are immutable once Complete == true; stop polling until Refresh or a new game process attaches.
+    if(Startup.value("Complete",false)&&NextPoll!=std::chrono::steady_clock::time_point{})return;
+    const auto now=std::chrono::steady_clock::now();if(now<NextPoll)return;
+    NextPoll=now+std::chrono::seconds(2);
+    const auto remote=RuneSchemaSettingsPanel::Remote;
+    if(!remote){StatsStatus="Startup statistics are not available from this runtime yet.";return;}
+    StatsWorker=std::async(std::launch::async,[remote]() -> std::pair<bool,nlohmann::json> {
+        nlohmann::json reply;
+        const bool ok=remote({{"Action","StartupStats"}},reply);
+        return {ok,std::move(reply)};
+    });
 }
 inline void RenderRuntime(){
     PollStats();const auto& theme=HelpyImGuiTheme::Current;

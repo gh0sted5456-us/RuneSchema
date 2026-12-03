@@ -56,7 +56,7 @@ std::optional<std::vector<Row>> Rows(sqlite3* db, std::string_view document) {
         SELECT CASE WHEN type IN ('object','array') THEN value WHEN type IN ('true','false','null') THEN type
                     ELSE json_quote(value) END,
                CASE WHEN type = 'object' AND json_type(value, '$.Id') = 'text' THEN json_extract(value, '$.Id') END,
-               CASE WHEN type = 'object' AND json_type(value, '$.Xp') = 'integer' THEN json_extract(value, '$.Xp') END,
+               CASE WHEN type = 'object' AND json_type(value, '$.Xp') IN ('integer','real') THEN CAST(json_extract(value, '$.Xp') AS INTEGER) END,
                type
         FROM json_each(?1, ?2) ORDER BY key)SQL");
     Bind(each.get(), 1, document);

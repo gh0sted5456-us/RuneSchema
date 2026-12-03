@@ -5,6 +5,7 @@
 #include "Core/SavedLoadout.h"
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <optional>
 #include <set>
 #include <map>
@@ -223,7 +224,7 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             // pending-exchange guard applies only to explicit owner removal.
             if(!registryOrphan && !removePendingOwned)CheckPending(row);
             removed.insert(id);
-            result.Removed.push_back({{"Kind","Quest/dialogue"},{"Id",id},{"Mod",owner.empty()?"Registry-unknown (owner unavailable)":owner}});
+            result.Removed.push_back({{"Kind","Quest/dialogue"},{"Id",id},{"Mod",owner.empty()?"Registry-unknown (owner unavailable)":owner},{"Record",row}});
             if(row.contains("QuestInts")&&row.at("QuestInts").is_array())for(const auto& variable:row.at("QuestInts")) {
                 if(!variable.is_object()||!variable.value("QuestVariableName",Json{}).is_string())continue;
                 const auto name=variable.value("QuestVariableName",std::string{});
@@ -251,7 +252,7 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             for(const auto& row:progress.at("QuestLocations")) {
                 if(!row.is_object() || !row.contains("QuestLocationId") || !row.at("QuestLocationId").is_string()){if(unresolvedOnly){kept.push_back(row);continue;}throw std::runtime_error("Unsupported quest location record");}
                 const auto id=row.at("QuestLocationId").get<std::string>();
-                if(locations.contains(id))result.Removed.push_back({{"Kind","Quest location"},{"Id",id}});
+                if(locations.contains(id))result.Removed.push_back({{"Kind","Quest location"},{"Id",id},{"Record",row}});
                 else kept.push_back(row);
             }
             progress["QuestLocations"]=std::move(kept);
@@ -353,6 +354,363 @@ inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,con
     return result;
 }
 
+// Kept progress records (RSSaves rssaves.kept-progress): secures recipes, building unlocks,
+// journals, utility spells (including SelectedSpells wheel slots), item pickup milestones,
+// and quests/quest locations when mods are removed, and restores them once registered again.
+inline Json UnregisteredBuildingUnlocksFrom(const Json& source,const RegistrySnapshot& registry){
+    Json out=Json::object();
+    if(!registry.BuildingsComplete||!source.is_object()||!source.contains("GameProgress")||!source["GameProgress"].is_object())return out;
+    const auto& game=source["GameProgress"];
+    if(!game.contains("Progress")||!game["Progress"].is_object())return out;
+    const auto& progress=game["Progress"];
+    for(const auto* field:{"BuildingsUnlocked","BuildingPiecesNew","BuildingsFavourited"}){
+        if(!progress.contains(field)||!progress[field].is_array())continue;
+        Json list=Json::array();
+        std::set<std::string> seen;
+        for(const auto& entry:progress[field]){
+            if(!entry.is_string())continue;
+            const auto id=entry.get<std::string>();
+            if(id.empty()||registry.Buildings.contains(id)||!seen.insert(id).second)continue;
+            list.push_back(id);
+        }
+        if(!list.empty())out[field]=std::move(list);
+    }
+    return out;
+}
+
+inline Json KeptProgressFrom(const std::vector<Json>& removed){
+    Json out=Json::object();
+    const auto addId=[&](const char* key,const std::string& id){
+        if(id.empty())return;
+        if(!out.contains(key))out[key]=Json::array();
+        auto& arr=out[key];
+        for(const auto& cur:arr)if(cur.is_string()&&cur.get<std::string>()==id)return;
+        arr.push_back(id);
+    };
+    for(const auto& row:removed){
+        if(!row.is_object())continue;
+        const auto kind=row.value("Kind",std::string{});
+        const auto id=row.contains("Id")&&row["Id"].is_string()?row["Id"].get<std::string>():std::string{};
+        if(kind=="RecipesUnlocked"||kind=="RecipesNew"||kind=="ItemsPickedUp"
+            ||kind=="MilestoneMaterialsPickedUp"||kind=="SpellsUnlocked"||kind=="SpellsNew"){
+            addId(kind.c_str(),id);
+        }else if(kind=="UnlockedEntries"){
+            addId("JournalUnlocked",id);
+        }else if(kind=="UnreadEntries"){
+            addId("JournalUnread",id);
+        }else if(kind=="SelectedSpells"){
+            if(id.empty())continue;
+            const auto slotStr=row.value("Slot",std::string{});
+            int slotIndex=-1;
+            try{if(!slotStr.empty())slotIndex=std::stoi(slotStr);}catch(...){slotIndex=-1;}
+            if(slotIndex<0)continue;
+            if(!out.contains("SelectedSpells"))out["SelectedSpells"]=Json::array();
+            bool dup=false;
+            for(const auto& cur:out["SelectedSpells"])
+                if(cur.is_object()&&cur.value("Slot",-1)==slotIndex&&cur.value("Id",std::string{})==id){dup=true;break;}
+            if(!dup)out["SelectedSpells"].push_back({{"Slot",slotIndex},{"Id",id}});
+        }else if(kind=="Quest/dialogue"&&row.contains("Record")&&row["Record"].is_object()){
+            if(id.empty())continue;
+            if(!out.contains("Quests"))out["Quests"]=Json::array();
+            bool dup=false;
+            for(const auto& cur:out["Quests"])
+                if(cur.is_object()&&cur.value("QuestId",std::string{})==id){dup=true;break;}
+            if(!dup)out["Quests"].push_back(row["Record"]);
+        }else if(kind=="Quest tracked"){
+            addId("QuestTracked",id);
+        }else if(kind=="Quest location"&&row.contains("Record")&&row["Record"].is_object()){
+            if(id.empty())continue;
+            if(!out.contains("QuestLocations"))out["QuestLocations"]=Json::array();
+            bool dup=false;
+            for(const auto& cur:out["QuestLocations"])
+                if(cur.is_object()&&cur.value("QuestLocationId",std::string{})==id){dup=true;break;}
+            if(!dup)out["QuestLocations"].push_back(row["Record"]);
+        }
+    }
+    return out;
+}
+
+inline Json MergeKeptProgress(Json base,const Json& additions){
+    if(!base.is_object())base=Json::object();
+    if(!additions.is_object())return base;
+    for(const auto* key:{"RecipesUnlocked","RecipesNew","BuildingsUnlocked","BuildingPiecesNew","BuildingsFavourited",
+        "ItemsPickedUp","MilestoneMaterialsPickedUp","SpellsUnlocked","SpellsNew","JournalUnlocked","JournalUnread","QuestTracked"}){
+        if(!additions.contains(key)||!additions[key].is_array())continue;
+        if(!base.contains(key)||!base[key].is_array())base[key]=Json::array();
+        std::set<std::string> seen;
+        for(const auto& cur:base[key])if(cur.is_string())seen.insert(cur.get<std::string>());
+        for(const auto& val:additions[key]){
+            if(!val.is_string())continue;
+            const auto s=val.get<std::string>();
+            if(!s.empty()&&seen.insert(s).second)base[key].push_back(s);
+        }
+    }
+    if(additions.contains("SelectedSpells")&&additions["SelectedSpells"].is_array()){
+        if(!base.contains("SelectedSpells")||!base["SelectedSpells"].is_array())base["SelectedSpells"]=Json::array();
+        for(const auto& entry:additions["SelectedSpells"]){
+            if(!entry.is_object()||!entry.contains("Slot")||!entry["Slot"].is_number_integer()
+                ||!entry.contains("Id")||!entry["Id"].is_string())continue;
+            const int slot=entry["Slot"].get<int>();
+            const auto id=entry["Id"].get<std::string>();
+            if(slot<0||id.empty())continue;
+            bool dup=false;
+            for(const auto& cur:base["SelectedSpells"])
+                if(cur.is_object()&&cur.value("Slot",-1)==slot&&cur.value("Id",std::string{})==id){dup=true;break;}
+            if(!dup)base["SelectedSpells"].push_back({{"Slot",slot},{"Id",id}});
+        }
+    }
+    if(additions.contains("Quests")&&additions["Quests"].is_array()){
+        if(!base.contains("Quests")||!base["Quests"].is_array())base["Quests"]=Json::array();
+        for(const auto& row:additions["Quests"]){
+            if(!row.is_object()||!row.contains("QuestId")||!row["QuestId"].is_string())continue;
+            const auto id=row["QuestId"].get<std::string>();
+            if(id.empty())continue;
+            bool found=false;
+            for(auto& cur:base["Quests"]){
+                if(cur.is_object()&&cur.value("QuestId",std::string{})==id){cur=row;found=true;break;}
+            }
+            if(!found)base["Quests"].push_back(row);
+        }
+    }
+    if(additions.contains("QuestLocations")&&additions["QuestLocations"].is_array()){
+        if(!base.contains("QuestLocations")||!base["QuestLocations"].is_array())base["QuestLocations"]=Json::array();
+        for(const auto& row:additions["QuestLocations"]){
+            if(!row.is_object()||!row.contains("QuestLocationId")||!row["QuestLocationId"].is_string())continue;
+            const auto id=row["QuestLocationId"].get<std::string>();
+            if(id.empty())continue;
+            bool found=false;
+            for(auto& cur:base["QuestLocations"]){
+                if(cur.is_object()&&cur.value("QuestLocationId",std::string{})==id){cur=row;found=true;break;}
+            }
+            if(!found)base["QuestLocations"].push_back(row);
+        }
+    }
+    for(auto it=base.begin();it!=base.end();){
+        if(!it.value().is_array()||it.value().empty())it=base.erase(it);
+        else ++it;
+    }
+    return base;
+}
+
+struct KeptProgressRestore{Json Save;Json Remaining=Json::object();Json Restored=Json::array();};
+inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& keptProgress,const RegistrySnapshot& registry){
+    KeptProgressRestore result{source};
+    if(!keptProgress.is_object()||keptProgress.empty())return result;
+    if(!result.Save.contains("GameProgress")||!result.Save["GameProgress"].is_object()){
+        result.Remaining=keptProgress;return result;
+    }
+    auto& game=result.Save["GameProgress"];
+
+    auto restoreIdArray=[&](const char* keptKey,const char* section,const char* targetKey,
+        bool canRestore,const std::function<bool(const std::string&)>& isLive){
+        if(!keptProgress.contains(keptKey)||!keptProgress[keptKey].is_array())return;
+        if(!canRestore){
+            if(!keptProgress[keptKey].empty())result.Remaining[keptKey]=keptProgress[keptKey];
+            return;
+        }
+        if(!game.contains(section)||!game[section].is_object())game[section]=Json::object();
+        if(!game[section].contains(targetKey)||!game[section][targetKey].is_array())
+            game[section][targetKey]=Json::array();
+        auto& target=game[section][targetKey];
+        std::set<std::string> present;
+        for(const auto& v:target)if(v.is_string())present.insert(v.get<std::string>());
+        Json rem=Json::array();
+        for(const auto& v:keptProgress[keptKey]){
+            if(!v.is_string())continue;
+            const auto id=v.get<std::string>();
+            if(id.empty())continue;
+            if(!isLive(id)){rem.push_back(id);continue;}
+            if(present.contains(id)){
+                result.Restored.push_back({{"Section",keptKey},{"Id",id},{"Retired","already present"}});
+            }else{
+                target.push_back(id);
+                present.insert(id);
+                result.Restored.push_back({{"Section",keptKey},{"Id",id}});
+            }
+        }
+        if(!rem.empty())result.Remaining[keptKey]=std::move(rem);
+    };
+
+    const auto liveRecipe=[&](const std::string& id){return registry.Recipes.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Recipe,id);};
+    const auto liveItem=[&](const std::string& id){return registry.Items.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id);};
+    const auto liveSpell=[&](const std::string& id){return registry.Spells.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::UtilitySpell,id);};
+    const auto liveJournal=[&](const std::string& id){return registry.Journals.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Journal,id);};
+    const auto liveBuilding=[&](const std::string& id){return registry.Buildings.contains(id);};
+    const auto liveQuest=[&](const std::string& id){return registry.Quests.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Quest,id);};
+
+    restoreIdArray("RecipesUnlocked","Progress","RecipesUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::Recipe),liveRecipe);
+    restoreIdArray("RecipesNew","Progress","RecipesNew",registry.CanClean(RegistryEnrollment::IdentityKind::Recipe),liveRecipe);
+    restoreIdArray("ItemsPickedUp","Progress","ItemsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
+    restoreIdArray("MilestoneMaterialsPickedUp","Progress","MilestoneMaterialsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
+    restoreIdArray("SpellsUnlocked","Progress","SpellsUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell),liveSpell);
+    restoreIdArray("SpellsNew","Progress","SpellsNew",registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell),liveSpell);
+    restoreIdArray("JournalUnlocked","Journal","UnlockedEntries",registry.CanClean(RegistryEnrollment::IdentityKind::Journal),liveJournal);
+    restoreIdArray("JournalUnread","Journal","UnreadEntries",registry.CanClean(RegistryEnrollment::IdentityKind::Journal),liveJournal);
+    restoreIdArray("BuildingsUnlocked","Progress","BuildingsUnlocked",registry.BuildingsComplete,liveBuilding);
+    restoreIdArray("BuildingPiecesNew","Progress","BuildingPiecesNew",registry.BuildingsComplete,liveBuilding);
+    restoreIdArray("BuildingsFavourited","Progress","BuildingsFavourited",registry.BuildingsComplete,liveBuilding);
+
+    if(keptProgress.contains("SelectedSpells")&&keptProgress["SelectedSpells"].is_array()){
+        if(!registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)){
+            if(!keptProgress["SelectedSpells"].empty())result.Remaining["SelectedSpells"]=keptProgress["SelectedSpells"];
+        }else if(game.contains("Spellcasting")&&game["Spellcasting"].is_object()
+            &&game["Spellcasting"].contains("SelectedSpells")&&game["Spellcasting"]["SelectedSpells"].is_array()){
+            auto& slots=game["Spellcasting"]["SelectedSpells"];
+            std::set<std::string> alreadyBound;
+            for(const auto& s:slots)if(s.is_string()&&!s.get<std::string>().empty())alreadyBound.insert(s.get<std::string>());
+            Json rem=Json::array();
+            for(const auto& entry:keptProgress["SelectedSpells"]){
+                if(!entry.is_object()||!entry.contains("Slot")||!entry["Slot"].is_number_integer()
+                    ||!entry.contains("Id")||!entry["Id"].is_string())continue;
+                const int idx=entry["Slot"].get<int>();
+                const auto id=entry["Id"].get<std::string>();
+                if(idx<0||id.empty())continue;
+                if(!liveSpell(id)){rem.push_back(entry);continue;}
+                if(alreadyBound.contains(id)){
+                    result.Restored.push_back({{"Section","SelectedSpells"},{"Id",id},{"Retired","already bound"}});
+                    continue;
+                }
+                if(static_cast<std::size_t>(idx)<slots.size()&&slots[static_cast<std::size_t>(idx)].is_string()
+                    &&slots[static_cast<std::size_t>(idx)].get<std::string>().empty()){
+                    slots[static_cast<std::size_t>(idx)]=id;
+                    alreadyBound.insert(id);
+                    result.Restored.push_back({{"Section","SelectedSpells"},{"Id",id},{"Slot",std::to_string(idx)}});
+                }else{
+                    result.Restored.push_back({{"Section","SelectedSpells"},{"Id",id},{"Retired","slot occupied"}});
+                }
+            }
+            if(!rem.empty())result.Remaining["SelectedSpells"]=std::move(rem);
+        }else if(!keptProgress["SelectedSpells"].empty()){
+            result.Remaining["SelectedSpells"]=keptProgress["SelectedSpells"];
+        }
+    }
+
+    std::set<std::string> stillKeptLocations;
+    if(keptProgress.contains("Quests")&&keptProgress["Quests"].is_array()){
+        if(!registry.CanClean(RegistryEnrollment::IdentityKind::Quest)){
+            if(!keptProgress["Quests"].empty())result.Remaining["Quests"]=keptProgress["Quests"];
+        }else{
+            if(!game.contains("QuestProgress")||!game["QuestProgress"].is_object())game["QuestProgress"]=Json::object();
+            if(!game["QuestProgress"].contains("Quests")||!game["QuestProgress"]["Quests"].is_array())
+                game["QuestProgress"]["Quests"]=Json::array();
+            auto& target=game["QuestProgress"]["Quests"];
+            std::set<std::string> present;
+            for(const auto& row:target)if(row.is_object()&&row.contains("QuestId")&&row["QuestId"].is_string())
+                present.insert(row["QuestId"].get<std::string>());
+            Json rem=Json::array();
+            for(const auto& row:keptProgress["Quests"]){
+                if(!row.is_object()||!row.contains("QuestId")||!row["QuestId"].is_string())continue;
+                const auto id=row["QuestId"].get<std::string>();
+                if(id.empty())continue;
+                if(!liveQuest(id)){
+                    rem.push_back(row);
+                    if(row.contains("QuestInts")&&row["QuestInts"].is_array())for(const auto& v:row["QuestInts"]){
+                        if(!v.is_object()||!v.value("QuestVariableName",Json{}).is_string())continue;
+                        const auto name=v["QuestVariableName"].get<std::string>();
+                        if(name.starts_with("RuneSchema.Location:"))stillKeptLocations.insert(name.substr(20));
+                    }
+                    continue;
+                }
+                if(present.contains(id)){
+                    result.Restored.push_back({{"Section","Quests"},{"Id",id},{"Retired","already present"}});
+                }else{
+                    target.push_back(row);
+                    present.insert(id);
+                    result.Restored.push_back({{"Section","Quests"},{"Id",id}});
+                }
+            }
+            if(!rem.empty())result.Remaining["Quests"]=std::move(rem);
+        }
+    }
+    if(keptProgress.contains("QuestLocations")&&keptProgress["QuestLocations"].is_array()){
+        if(!registry.CanClean(RegistryEnrollment::IdentityKind::Quest)){
+            if(!keptProgress["QuestLocations"].empty())result.Remaining["QuestLocations"]=keptProgress["QuestLocations"];
+        }else{
+            if(!game.contains("QuestProgress")||!game["QuestProgress"].is_object())game["QuestProgress"]=Json::object();
+            if(!game["QuestProgress"].contains("QuestLocations")||!game["QuestProgress"]["QuestLocations"].is_array())
+                game["QuestProgress"]["QuestLocations"]=Json::array();
+            auto& target=game["QuestProgress"]["QuestLocations"];
+            std::set<std::string> present;
+            for(const auto& row:target)if(row.is_object()&&row.contains("QuestLocationId")&&row["QuestLocationId"].is_string())
+                present.insert(row["QuestLocationId"].get<std::string>());
+            Json rem=Json::array();
+            for(const auto& row:keptProgress["QuestLocations"]){
+                if(!row.is_object()||!row.contains("QuestLocationId")||!row["QuestLocationId"].is_string())continue;
+                const auto id=row["QuestLocationId"].get<std::string>();
+                if(id.empty())continue;
+                if(stillKeptLocations.contains(id)){rem.push_back(row);continue;}
+                if(present.contains(id)){
+                    result.Restored.push_back({{"Section","QuestLocations"},{"Id",id},{"Retired","already present"}});
+                }else{
+                    target.push_back(row);
+                    present.insert(id);
+                    result.Restored.push_back({{"Section","QuestLocations"},{"Id",id}});
+                }
+            }
+            if(!rem.empty())result.Remaining["QuestLocations"]=std::move(rem);
+        }
+    }
+    if(keptProgress.contains("QuestTracked")&&keptProgress["QuestTracked"].is_array()){
+        if(!registry.CanClean(RegistryEnrollment::IdentityKind::Quest)){
+            if(!keptProgress["QuestTracked"].empty())result.Remaining["QuestTracked"]=keptProgress["QuestTracked"];
+        }else{
+            if(!game.contains("QuestProgress")||!game["QuestProgress"].is_object())game["QuestProgress"]=Json::object();
+            Json rem=Json::array();
+            for(const auto& v:keptProgress["QuestTracked"]){
+                if(!v.is_string())continue;
+                const auto id=v.get<std::string>();
+                if(id.empty())continue;
+                if(!liveQuest(id)){rem.push_back(id);continue;}
+                const auto cur=game["QuestProgress"].value("QuestTracked",std::string{});
+                if(cur.empty()){
+                    game["QuestProgress"]["QuestTracked"]=id;
+                    result.Restored.push_back({{"Section","QuestTracked"},{"Id",id}});
+                }else{
+                    result.Restored.push_back({{"Section","QuestTracked"},{"Id",id},{"Retired","another quest tracked"}});
+                }
+            }
+            if(!rem.empty())result.Remaining["QuestTracked"]=std::move(rem);
+        }
+    }
+    return result;
+}
+
+struct KeptSkillsRestore{Json Save;Json Retired=Json::array();Json Restored=Json::array();};
+inline KeptSkillsRestore RestoreKeptSkills(const Json& source,const Json& keptSkills,const RegistrySnapshot& registry){
+    KeptSkillsRestore result{source};
+    if(!keptSkills.is_object()||keptSkills.empty())return result;
+    if(!registry.CanClean(RegistryEnrollment::IdentityKind::Skill)
+        ||!result.Save.contains("GameProgress")||!result.Save["GameProgress"].is_object())return result;
+    auto& game=result.Save["GameProgress"];
+    if(!game.contains("Skills")||!game["Skills"].is_object()
+        ||!game["Skills"].contains("Skills")||!game["Skills"]["Skills"].is_array())return result;
+    auto& list=game["Skills"]["Skills"];
+    for(const auto& [id,xpVal]:keptSkills.items()){
+        if(id.empty()||!xpVal.is_number())continue;
+        if(!registry.Skills.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Skill,id))continue;
+        const auto keptXp=std::max<std::int64_t>(static_cast<std::int64_t>(xpVal.get<double>()),0);
+        bool found=false;
+        for(auto& row:list){
+            if(!row.is_object()||!row.contains("Id")||!row["Id"].is_string()||row["Id"].get<std::string>()!=id)continue;
+            found=true;
+            const auto curXp=row.contains("Xp")&&row["Xp"].is_number()?static_cast<std::int64_t>(row["Xp"].get<double>()):0;
+            if(curXp<keptXp){
+                row["Xp"]=keptXp;
+                result.Restored.push_back({{"Section","Skills"},{"Id",id},{"Xp",keptXp}});
+            }else{
+                result.Retired.push_back(id);
+                result.Restored.push_back({{"Section","Skills"},{"Id",id},{"Retired","save already carries XP"}});
+            }
+            break;
+        }
+        if(!found){
+            list.push_back({{"Id",id},{"Xp",keptXp}});
+            result.Restored.push_back({{"Section","Skills"},{"Id",id},{"Xp",keptXp}});
+        }
+    }
+    return result;
+}
+
 // Automatic cleanup isolates dependent sections; a malformed section cannot roll back a different verified repair.
 inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry){
     RequireCharacter(source);Preview result{source};const auto& game=source.at("GameProgress");
@@ -373,9 +731,10 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
     if(!inventory.empty())run("Inventory / loadout",inventory);
     for(const auto* section:{"Progress","Journal"})if(game.contains(section)){
         if(!game[section].is_object()){result.Skipped.push_back({{"Section",section},{"Reason","Unsupported section layout; retained"}});continue;}
-        const auto keys=std::string_view(section)=="Progress"?std::vector<std::string>{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew"}:std::vector<std::string>{"UnlockedEntries","UnreadEntries"};
+        const auto keys=std::string_view(section)=="Progress"?std::vector<std::string>{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","SpellsNew"}:std::vector<std::string>{"UnlockedEntries","UnreadEntries"};
         for(const auto& key:keys)if(game[section].contains(key))run(section,{{section,{{key,game[section][key]}}}},key);
     }
+    if(game.contains("Spellcasting"))run("Spellcasting",{{"Spellcasting",game["Spellcasting"]}});
     if(game.contains("QuestProgress"))run("QuestProgress",{{"QuestProgress",game["QuestProgress"]}});
     // The game refuses a whole character when a saved skill Id has no registered SkillData (for example a removed
     // skill mod). Drop only those entries, and only from a certified skill registry; the row keeps the XP for the log.
@@ -387,12 +746,13 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
             for(const auto& entry:section["Skills"]){
                 const auto id=entry.is_object()&&entry.contains("Id")&&entry["Id"].is_string()?entry["Id"].get<std::string>():std::string{};
                 if(id.empty()||registry.Skills.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Skill,id)){kept.push_back(entry);continue;}
-                result.Removed.push_back({{"Kind","Skill"},{"Id",id},{"Xp",entry.contains("Xp")?entry["Xp"]:Json(nullptr)},{"Mod","Registry-unknown (owner unavailable)"}});
+                const Json xp=entry.contains("Xp")&&entry["Xp"].is_number()?Json(static_cast<std::int64_t>(entry["Xp"].get<double>())):Json(nullptr);
+                result.Removed.push_back({{"Kind","Skill"},{"Id",id},{"Xp",xp},{"Mod","Registry-unknown (owner unavailable)"}});
             }
             if(kept.size()!=section["Skills"].size())result.Save["GameProgress"]["Skills"]["Skills"]=std::move(kept);
         }
     }
-    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"}})
+    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"},std::pair{RegistryEnrollment::IdentityKind::UtilitySpell,"Spells"}})
         if(!registry.CanClean(kind))result.Skipped.push_back({{"Section",name},{"Reason","Applicable registry is incomplete; other sections continue"}});
     return result;
 }

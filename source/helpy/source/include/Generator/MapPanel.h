@@ -369,7 +369,7 @@ inline void Poll(){
     if(Data.Operation!=2&&Data.ProbeWanted){const auto id=++Data.Sequence;if(SpawnToolRequests::TrySubmit({{"Action","MapProbe"},{"NearMarker",Data.NearMarker},{"_Source","HelpyMap"},{"_RequestId",id},{"TargetLocation",{{"X",Data.Point.X},{"Y",Data.Point.Y}}}})){Data.ProbePoint=Data.Point;Data.ProbePending=id;Data.ProbeRequested=now;Data.ProbeWanted=false;}return;}
     if(Data.Operation==1&&Data.BuildingsWanted&&now>=Data.BuildingSearchDue){const auto id=++Data.Sequence;if(SpawnToolRequests::TrySubmit({{"Action","MapBuildings"},{"_Source","HelpyMap"},{"_RequestId",id},{"Query",""},{"Offset",Data.BuildingsOffset}})){Data.BuildingsPending=id;Data.BuildingsSentQuery="";Data.BuildingsSentOffset=Data.BuildingsOffset;Data.BuildingsRequested=now;Data.BuildingsWanted=false;}return;}
     if(!Data.Popup&&now>=Data.Next){
-        const auto id=++Data.Sequence;Data.Next=now+std::chrono::milliseconds(750);
+        const auto id=++Data.Sequence;Data.Next=now+std::chrono::milliseconds(1500);
         const auto& options=HelpyMapCache::Current().Filters;
         if(SpawnToolRequests::TrySubmit({{"Action","MapSnapshot"},{"Lodestones",Data.ShowLodestones},{"Placements",Data.ShowPlaced},{"Resources",Data.ShowResources},{"AI",Data.ShowAI},{"Chests",Data.ShowChests},{"ObserveNearbyResources",options.ObserveNearbyResources},{"ResourceRadiusMetres",options.ResourceRadiusMetres},{"_Source","HelpyMap"},{"_RequestId",id}})){Data.Pending=id;Data.Requested=now;}
     }

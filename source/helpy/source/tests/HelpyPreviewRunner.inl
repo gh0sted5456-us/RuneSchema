@@ -566,7 +566,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 recovery::Current.WorldRecovery=false;Hooks::RecoveryRows.clear();for(int i=0;i<3;++i)RenderFrame();
                 if(Hooks::RecoveryRows.contains(recovery::Key(world)))throw std::runtime_error("Experimental world recovery was visible before being enabled");
                 PreviewCapture=output/"save-recovery-default.png";RenderFrame();PreviewCapture.clear();
-                recovery::Current.WorldRecovery=true;recovery::Filter=0;
+                recovery::Current.WorldRecovery=true;recovery::Section=1;
                 for(int i=0;i<4;++i)RenderFrame();PreviewCapture=output/"save-recovery-list.png";RenderFrame();PreviewCapture.clear();
                 const auto row=Hooks::RecoveryRows.at(recovery::Key(character));
                 if(row.z<=row.x||row.y<0||row.w>height)throw std::runtime_error("Save Recovery row is clipped");

@@ -13,6 +13,7 @@
 #include "Core/ConfigFiles.h"
 #include "Core/SaveCleanup.h"
 #include "Core/RSSavesKeptRecords.h"
+#include "RSSavesVaultSettings.h"
 #include "Runtime/PluginHost.h"
 #include "Core/SaveRegistrySnapshot.h"
 #include "Core/SavePruneBackup.h"
@@ -117,7 +118,7 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
     const auto runtime=std::string(Storefront::MappingCachePlatform(Storefront::CurrentDetection()));
     std::filesystem::path backups;
     bool backupWork=false;
-    try{backups=SavePruneBackup::Directory(runtime);backupWork=SaveBackups::Automatic(backups)||std::filesystem::exists(backups/"requests");}catch(const std::exception& error){Log<LogLevel::Warning>(STR("[RS-SAVE-005] Backup preferences unavailable: {}. Native load continues.\n"),ToWideSafe(error.what()));}
+    try{backups=SavePruneBackup::Directory(runtime);backupWork=SaveBackups::Automatic(backups)||std::filesystem::exists(backups/"requests")||RSSavesVaultSettings::HasQueuedGamePassTransfers();}catch(const std::exception& error){Log<LogLevel::Warning>(STR("[RS-SAVE-005] Backup preferences unavailable: {}. Native load continues.\n"),ToWideSafe(error.what()));}
     if ((!registry || !registry->AnyCleanable())&&!backupWork) {
         if(!m_cleanupDeferredReported){m_cleanupDeferredReported=true;
             CodedLog<LogLevel::Warning>(Diagnostics::Id::PersistenceUncertified,STR(
@@ -168,6 +169,14 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
                     if(RC::to_string(RC::StringType(*written))!=bytes)throw std::runtime_error("Native restore readback did not match");
                     value=std::move(restored);
                 }))Log<LogLevel::Normal>(STR("[RS-SAVE-004] Selected character snapshot loaded once through the native save contract. Its prior payload is backed up; persistence waits for the game's next save.\n"));
+                if(RSSavesVaultSettings::ApplyQueuedGamePassCharacter(RSSavesVaultSettings::J4SSavesRoot(),guid,RC::to_string(RC::StringType(*value)),[&](const std::string& bytes){
+                    FString restored(RC::to_generic_string(bytes).c_str());
+                    if(RC::to_string(RC::StringType(*restored))!=bytes)throw std::runtime_error("Vault transfer JSON did not survive native conversion");
+                    jsonProperty->SetPropertyValue(jsonAddress,restored);
+                    const auto written=jsonProperty->GetPropertyValue(jsonAddress);
+                    if(RC::to_string(RC::StringType(*written))!=bytes)throw std::runtime_error("Native vault transfer readback did not match");
+                    value=std::move(restored);
+                }))Log<LogLevel::Normal>(STR("[RS-SAVE-004] Queued Recovery Vault transfer applied once to character; native saving will persist it to cloud/disk.\n"));
                 if(SaveBackups::Automatic(backups)){
                     SaveBackups::Store(backups,RC::to_string(RC::StringType(*value)),guid,"Automatic",{{"Mods",SaveBackups::ActiveMods()},{"LastPlayedUtc",SaveBackups::Now()}});
                     Log<LogLevel::Normal>(STR("[RS-SAVE-003] Selected character entry snapshot verified.\n"));
@@ -228,7 +237,7 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
 
         // RSSaves keeps what cleanup removes; registered kept items come back first.
         const RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PluginHost::Call("RuneSchema.Core",service,request);};
-        const auto kept=RSSavesKept::Begin(keptCall,characterId,source,*registry);
+        const auto kept=RSSavesKept::Begin(keptCall,characterId,source,*registry,RSSavesVaultSettings::HoldItemsInVault());
         if(!kept.Available&&!kept.Problem.empty()&&kept.Problem.find("Plugin service unavailable")==std::string::npos)
             Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][UNAVAILABLE] Kept records could not be read: {}. Cleanup continues without keeping.\n"),ToWideSafe(kept.Problem));
         const auto commitKept=[&](const std::vector<nlohmann::json>& removed){

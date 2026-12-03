@@ -785,13 +785,25 @@ namespace DragonWilds {
         }
 
         std::set<std::string> Reflected;
+        const bool IsGuidStruct = Struct->GetName() == STR("Guid");
         FField* Field = Struct->GetChildProperties();
         while (Field)
         {
             auto FieldName = GetPropertyNameAsUTF8String(static_cast<FProperty*>(Field));
             if (ParsedObject.contains(FieldName))
             {
-                CopyJsonValueToContainer(Data, static_cast<FProperty*>(Field), ParsedObject.at(FieldName));
+                const auto& FieldValue = ParsedObject.at(FieldName);
+                std::int32_t NormalizedGuidWord = 0;
+                if (IsGuidStruct
+                    && (FieldName == "A" || FieldName == "B" || FieldName == "C" || FieldName == "D")
+                    && PS::JsonValueChecks::GuidWordToInt32(FieldValue, NormalizedGuidWord))
+                {
+                    CopyJsonValueToContainer(Data, static_cast<FProperty*>(Field), nlohmann::json(NormalizedGuidWord));
+                }
+                else
+                {
+                    CopyJsonValueToContainer(Data, static_cast<FProperty*>(Field), FieldValue);
+                }
             }
             Reflected.insert(std::move(FieldName));
 

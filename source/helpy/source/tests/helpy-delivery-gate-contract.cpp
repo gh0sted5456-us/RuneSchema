@@ -44,6 +44,13 @@ int main(int argc,char** argv){
         Check(At(tools,"} else if(action==\"DestroyItem\"){",network)<At(tools,"if(!savedAccess&&!policy.allowClientTemporarySpawns)",network),"Destroy never falls into the temporary-spawn branch");
         const auto bridge=Read(root/"raw/src/Runtime/RegistryBridge.cpp");
         Check(bridge.contains("compact[\"DestroyResult\"]=result[\"DestroyResult\"]"),"The server returns the bounded Destroy result to the client");
+        Check(bridge.contains("compact[\"VaultTakeResult\"]=result[\"VaultTakeResult\"]"),"The server returns VaultTakeResult to the client");
+        const auto rawToolReq=Read(root/"raw/include/Generator/ToolRequest.h");
+        const auto helpyToolReq=Read(root/"helpy/source/include/Generator/ToolRequest.h");
+        Check(rawToolReq.contains("\"VaultTakeResult\"")&&rawToolReq.contains("\"DestroyResult\""),"Core ToolRequest::Publish must preserve VaultTakeResult and DestroyResult in completed receipts");
+        Check(helpyToolReq.contains("\"VaultTakeResult\"")&&helpyToolReq.contains("\"DestroyResult\""),"Helpy ToolRequest::Publish must preserve VaultTakeResult and DestroyResult in completed receipts");
+        const auto helpyPlugin=Read(root/"helpy/source/plugins/helpy/HelpyPlugin.cpp");
+        Check(helpyPlugin.contains("\"VaultTakeResult\"")&&helpyPlugin.contains("\"DestroyResult\""),"HelpyPlugin BuildReceipt must preserve VaultTakeResult and DestroyResult from ToolsPush");
         const auto inventory=Read(root/"helpy/source/include/Generator/PlayerInventoryPanel.h");
         Check(inventory.contains("HelpyItemDestroy::Build(")&&inventory.contains("ImGui::Checkbox(label.c_str(),&DestroyUnderstood)")&&inventory.contains("BeginDisabled(!DestroyUnderstood||expired"),"Destroy needs the menu item, the checkbox and the button");
         // Offline save editing that adds items is a delivery too.

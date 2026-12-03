@@ -53,7 +53,7 @@ inline void Poll(bool visible){
 #else
     if(!Loaded()){Available=false;return;}
 #endif
-    const auto now=Clock::now();if(Commands.empty()&&now<Next)return;Next=now+std::chrono::milliseconds(visible?16:250);
+    const auto now=Clock::now();if(Commands.empty()&&now<Next)return;Next=now+std::chrono::milliseconds(visible?100:1000);
     Json reply;
     while(!Commands.empty()){
         if(!Backend({{"Op","queue"},{"Command",Commands.front()}},reply)||!reply.value("Accepted",false)){Status=reply.value("Status",std::string("Mod Menu plugin is unavailable."));break;}Commands.pop_front();

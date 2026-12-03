@@ -4,6 +4,7 @@
 #include "Generator/CharacterNativeData.h"
 #include "Loader/PlayerActivityEvents.h"
 #include "Loader/SkillPerkIndex.h"
+#include "Loader/SpellBookSkillOrderFix.h"
 #include "Generator/EventParameters.h"
 #include "Utility/Config.h"
 #include "Runtime/BuildingPolicy/WorldEffects.h"
@@ -168,6 +169,7 @@ DragonWildsSkillLoader::~DragonWildsSkillLoader() {
     PS::ProcessEventDispatch::Remove(m_watchRoute);
     PS::ProcessEventDispatch::Remove(m_indexRoute);
     PS::ProcessEventDispatch::Remove(m_charSelectLayoutRoute);
+    PS::ProcessEventDispatch::Remove(m_spellBookOrderRoute);
     PS::ProcessEventDispatch::Remove(m_spellRoute);
     PS::ProcessEventDispatch::Remove(m_layoutRoute);
     // Undo what perks applied, through the same path as RemoveEffect.
@@ -263,6 +265,30 @@ void DragonWildsSkillLoader::InstallXPSources() {
             }
         });
     DragonWilds::CharacterSelectUiFix::RelocateExistingScreens();
+    if (!PS::Storefront::IsDedicatedServer()) {
+        m_spellBookOrderRoute = PS::ProcessEventDispatch::Add(
+            PS::ProcessEventDispatch::Phase::Pre,
+            std::vector<FName>{
+                FName(STR("HandlePossessedPawnChanged"), FNAME_Add),
+                FName(STR("Construct"), FNAME_Add),
+                FName(STR("BP_OnActivated"), FNAME_Add)
+            },
+            "RuneSchemaSpellBookSkillOrder",
+            [this](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void*) {
+                if (!function) return;
+                const bool onPossess = to_string(function->GetPathName()) == "/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged";
+                if (!onPossess && !PS::SpellBookSkillOrderFix::IsSpellBookScreen(source)) return;
+                const auto synced = PS::SpellBookSkillOrderFix::Sync();
+                if (!synced.Problem.empty()) {
+                    Report("spellbook skill order", true, "problem:" + synced.Problem,
+                        "could not sync DA_SkillOrderData for Spellbook: " + synced.Problem);
+                } else if (synced.Added > 0) {
+                    Report("spellbook skill order", false, "added:" + std::to_string(synced.Existing + synced.Added),
+                        "appended " + std::to_string(synced.Added) + " spell-bearing skill(s) to DA_SkillOrderData.SkillOrder (total "
+                        + std::to_string(synced.Existing + synced.Added) + ") to prevent vanilla Spellbook truncation");
+                }
+            });
+    }
     m_bindings.clear();
     m_perkBindings.clear();
     m_spellRules = PS::SkillDefinitions::SpellXPRegistry::Get().Snapshot();

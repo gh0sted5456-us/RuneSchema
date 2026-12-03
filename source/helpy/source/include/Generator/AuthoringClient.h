@@ -1,7 +1,9 @@
 #pragma once
 #include "Core/HelpyAuthoringProtocol.h"
+#include "Core/ProcessExitFuture.h"
 #include <chrono>
 #include <functional>
+#include <future>
 #include <map>
 namespace PS::AuthoringClient {
 using Json=nlohmann::json;
@@ -12,10 +14,10 @@ inline std::string Error;
 inline Json ExportOptions={{"Name",""},{"Jsonc",false}};
 inline uint64_t Sequence=0x7500000000000000ull,Revision=0,LastReceipt=0,Pending=0;
 inline auto NextPoll=std::chrono::steady_clock::time_point{};
+inline PS::ProcessExitFuture<std::pair<bool,Json>> PollWorker;
 inline bool Busy(){return Pending!=0||Snapshot.value("Busy",false);}
-inline void Poll(bool force=false){
-    if(!Remote)return;const auto now=std::chrono::steady_clock::now();if(!force&&now<NextPoll)return;NextPoll=now+std::chrono::milliseconds(300);
-    Json reply;if(!Remote({{"Action","AuthoringSnapshot"},{"Revision",Revision}},reply)){Error="Authoring bridge unavailable. Use a matching RuneSchema core build.";Pending=0;return;}
+inline void ApplyPollReply(bool ok,Json reply){
+    if(!ok){Error="Authoring bridge unavailable. Use a matching RuneSchema core build.";Pending=0;return;}
     if(!reply.is_object()){Error="Invalid authoring snapshot.";Pending=0;return;}
     if(reply.value("Generation",uint64_t{})!=Snapshot.value("Generation",uint64_t{})){Results.clear();Pending=0;LastReceipt=0;}
     if(!reply.contains("Result")&&Snapshot.contains("Result"))reply["Result"]=Snapshot["Result"];
@@ -24,6 +26,21 @@ inline void Poll(bool force=false){
     const auto id=Snapshot.value("RequestId",uint64_t{});
     if(id&&!Snapshot.value("Busy",false)&&id!=LastReceipt){LastReceipt=id;Results[Snapshot.value("Operation",std::string{})]=Snapshot.value("Result",Json::object());if(Pending==id)Pending=0;}
     if(!Snapshot.value("Busy",false))Pending=0;
+}
+inline void Poll(bool force=false){
+    if(PollWorker.valid()&&PollWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{auto [ok,reply]=PollWorker.get();ApplyPollReply(ok,std::move(reply));}
+        catch(...){Error="Authoring bridge unavailable. Use a matching RuneSchema core build.";Pending=0;}
+    }
+    if(!Remote||PollWorker.valid())return;
+    const auto now=std::chrono::steady_clock::now();
+    if(!force&&now<NextPoll)return;
+    NextPoll=now+std::chrono::milliseconds(Busy()?300:2500);
+    const auto remote=Remote;const auto rev=Revision;
+    PollWorker=std::async(std::launch::async,[remote,rev]() -> std::pair<bool,Json> {
+        Json reply;const bool ok=remote({{"Action","AuthoringSnapshot"},{"Revision",rev}},reply);
+        return {ok,std::move(reply)};
+    });
 }
 inline bool Activate(){if(!Remote)return false;Json reply;if(!Remote({{"Action","AuthoringActivate"}},reply)||!reply.value("Accepted",false)){Error=reply.value("Status",std::string("Activation request failed."));return false;}NextPoll={};return true;}
 // Explicit preview/fitting requests may originate outside the editor. Poll and
@@ -41,5 +58,5 @@ inline bool Submit(const char* operation,Json arguments=Json::object()){
     }catch(const std::exception& error){Error=error.what();return false;}
 }
 inline const Json& Result(const char* operation){static const Json empty=Json::object();const auto found=Results.find(operation);return found==Results.end()?empty:found->second;}
-inline void Clear(){Remote={};Snapshot=Json::object();Results.clear();Pending=0;Revision=0;LastReceipt=0;Error.clear();NextPoll={};}
+inline void Clear(){if(PollWorker.valid())try{(void)PollWorker.get();}catch(...){}Remote={};Snapshot=Json::object();Results.clear();Pending=0;Revision=0;LastReceipt=0;Error.clear();NextPoll={};}
 }

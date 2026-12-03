@@ -21,6 +21,8 @@
 #include "SkillRetention.h"
 #include "LoadoutRetry.h"
 #include "BypassRestore.h"
+#include "RSSavesRoot.h"
+#include "RSSavesWorldStore.h"
 
 // The save code reads its options from RuneSchema settings.ini [rssaves] (PortableExport.h).
 saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
@@ -72,25 +74,11 @@ int LuaRuntimeLane(const Lua& lua) {
 }
 
 std::string DatabasePath(bool write) {
-    // Resolve the local user directory from the process, including isolated launch profiles.
-    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
-    std::filesystem::path local;
-    if (length != 0) {
-        std::wstring value(length, L'\0');
-        const DWORD copied = GetEnvironmentVariableW(L"LOCALAPPDATA", value.data(), length);
-        if (copied == 0 || copied >= length) return {};
-        value.resize(copied);
-        local = value;
-    } else {
-        PWSTR raw = nullptr;
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw))) return {};
-        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> known(raw, CoTaskMemFree);
-        local = known.get();
-    }
-    if (!local.is_absolute()) return {};
-    const auto folder = local / L"J4SSaves";
+    // Resolve canonical %LOCALAPPDATA%\RSDragonwilds\RuneSchema\RSSaves (migrating legacy J4SSaves + junction).
+    const auto folder = PS::RSSavesRoot::Root(write);
+    if (folder.empty()) return {};
     if (write) std::filesystem::create_directories(folder);
-    const auto path = (folder / L"J4SSaves.sqlite3").u8string();
+    const auto path = PS::RSSavesRoot::DatabaseFile(folder).u8string();
     return {path.begin(), path.end()};
 }
 
@@ -474,14 +462,17 @@ void RegisterOwn(const Lua& lua) {
 
 // Kept records for RuneSchema's pre-load cleanup. RuneSchema decides what a character cannot load
 // (it holds the certified registries); RSSaves keeps what was removed with the character:
-//  - skill XP in j4ssaves.kept-skills (the record J4SSaves 1.3.2 already uses), and
-//  - whole item records in rssaves.kept-items: {"format":1,"items":[{"Section","Slot","Record"}]}.
-// rssaves.kept.read  {"Character"} -> {"Available","Skills":{Id:Xp},"Items":[...],"ItemsRevision","Problem"}
-// rssaves.kept.write {"Character","KeepSkills":[{"Id","Xp"}],"Items":[...],"ItemsRevision"} -> {"Ok","Problem"}
-// Items, when present, replaces the whole kept-item list; ItemsRevision is the revision read.
+//  - skill XP in j4ssaves.kept-skills (the record J4SSaves 1.3.2 already uses),
+//  - whole item records in rssaves.kept-items: {"format":1,"items":[{"Section","Slot","Record"}]}, and
+//  - recipes, building unlocks, journals, spells, item pickups, and quests in rssaves.kept-progress:
+//    {"format":1,"progress":{...}}.
+// rssaves.kept.read  {"Character"} -> {"Available","Skills":{Id:Xp},"Items":[...],"ItemsRevision","Progress":{...},"ProgressRevision","Problem"}
+// rssaves.kept.write {"Character","KeepSkills":[{"Id","Xp"}],"RetireSkills":[Id,...],"Items":[...],"ItemsRevision","Progress":{...},"ProgressRevision"} -> {"Ok","Problem"}
+// Items / Progress, when present, replace their respective kept records; revisions are the ones read.
 namespace {
 using Json = nlohmann::json;
 constexpr std::string_view keptItemsOwner = "rssaves.kept-items";
+constexpr std::string_view keptProgressOwner = "rssaves.kept-progress";
 int32_t Reply(const Json& value, char* response, std::uint32_t capacity, std::uint32_t* size) {
     if (!size) return RS_PLUGIN_INVALID_ARGUMENT;
     const auto text = value.dump();
@@ -498,21 +489,24 @@ std::string Character(const Json& request) {
     return character;
 }
 int32_t RS_PLUGIN_CALL KeptRead(void*, const char* requestJson, char* response, std::uint32_t capacity, std::uint32_t* size) {
-    Json reply{{"Available", false}, {"Skills", Json::object()}, {"Items", Json::array()}, {"ItemsRevision", 0}, {"Problem", ""}};
+    Json reply{{"Available", false}, {"Skills", Json::object()}, {"Items", Json::array()}, {"ItemsRevision", 0},
+               {"Progress", Json::object()}, {"ProgressRevision", 0}, {"Problem", ""}};
     try {
         const auto character = Character(Json::parse(requestJson ? requestJson : "{}"));
         if (!enabled) return Reply(reply, response, capacity, size);
         const auto path = ModDatabasePath(character, false);
         if (path.empty()) throw std::runtime_error("store unavailable");
-        saves::Section skills, items;
+        saves::Section skills, items, progress;
         const auto skillStatus = saves::Read(path.c_str(), character, saves::native::keptSkillsOwner, skills);
         const auto itemStatus = saves::Read(path.c_str(), character, keptItemsOwner, items);
-        for (const auto status : {skillStatus, itemStatus})
+        const auto progressStatus = saves::Read(path.c_str(), character, keptProgressOwner, progress);
+        for (const auto status : {skillStatus, itemStatus, progressStatus})
             if (status != Status::Ok && status != Status::Missing) throw std::runtime_error(std::string("store ") + saves::Name(status));
         if (skillStatus == Status::Ok) {
             const auto kept = Json::parse(skills.payload, nullptr, false);
             if (kept.is_object() && kept.value("format", 0) == 1 && kept.contains("skills") && kept["skills"].is_object())
-                for (const auto& [id, xp] : kept["skills"].items()) if (xp.is_number_integer()) reply["Skills"][id] = xp;
+                for (const auto& [id, xp] : kept["skills"].items())
+                    if (xp.is_number()) reply["Skills"][id] = static_cast<std::int64_t>(xp.get<double>());
         }
         if (itemStatus == Status::Ok) {
             const auto kept = Json::parse(items.payload, nullptr, false);
@@ -520,6 +514,13 @@ int32_t RS_PLUGIN_CALL KeptRead(void*, const char* requestJson, char* response, 
                 throw std::runtime_error("kept-item record is unreadable");
             reply["Items"] = kept["items"];
             reply["ItemsRevision"] = items.revision;
+        }
+        if (progressStatus == Status::Ok) {
+            const auto kept = Json::parse(progress.payload, nullptr, false);
+            if (!kept.is_object() || kept.value("format", 0) != 1 || !kept.contains("progress") || !kept["progress"].is_object())
+                throw std::runtime_error("kept-progress record is unreadable");
+            reply["Progress"] = kept["progress"];
+            reply["ProgressRevision"] = progress.revision;
         }
         reply["Available"] = true;
     } catch (const std::exception& e) {
@@ -544,8 +545,33 @@ int32_t RS_PLUGIN_CALL KeptWrite(void*, const char* requestJson, char* response,
             std::vector<saves::native::SkillEntry> entries;
             for (const auto& row : request.at("KeepSkills"))
                 if (row.is_object() && row.contains("Id") && row["Id"].is_string())
-                    entries.push_back({row["Id"].get<std::string>(), row.contains("Xp") && row["Xp"].is_number_integer() ? row["Xp"].get<std::int64_t>() : 0});
+                    entries.push_back({row["Id"].get<std::string>(), row.contains("Xp") && row["Xp"].is_number() ? static_cast<std::int64_t>(row["Xp"].get<double>()) : 0});
             problems += saves::native::KeepSkills(path.c_str(), character, entries);
+        }
+        if (request.contains("RetireSkills") && request["RetireSkills"].is_array() && !request["RetireSkills"].empty()) {
+            saves::Section stored;
+            const auto readStatus = saves::Read(path.c_str(), character, saves::native::keptSkillsOwner, stored);
+            if (readStatus == Status::Ok) {
+                auto kept = Json::parse(stored.payload, nullptr, false);
+                if (kept.is_object() && kept.value("format", 0) == 1 && kept.contains("skills") && kept["skills"].is_object()) {
+                    bool changed = false;
+                    for (const auto& id : request["RetireSkills"]) {
+                        if (id.is_string() && kept["skills"].erase(id.get<std::string>()) > 0) changed = true;
+                    }
+                    if (changed) {
+                        Status status;
+                        if (kept["skills"].empty()) {
+                            status = saves::Delete(path.c_str(), character, saves::native::keptSkillsOwner, stored.revision);
+                        } else {
+                            std::int64_t revision = 0;
+                            status = saves::Write(path.c_str(), character, saves::native::keptSkillsOwner, stored.revision, 1,
+                                                  kept.dump(), revision);
+                        }
+                        if (status != Status::Ok)
+                            problems += std::string(problems.empty() ? "" : "; ") + "kept skills could not be retired (" + saves::Name(status) + ")";
+                    }
+                }
+            }
         }
         if (request.contains("Items")) {
             const auto& items = request.at("Items");
@@ -560,6 +586,20 @@ int32_t RS_PLUGIN_CALL KeptWrite(void*, const char* requestJson, char* response,
                                       Json{{"format", 1}, {"items", items}}.dump(), revision);
             }
             if (status != Status::Ok) problems += std::string(problems.empty() ? "" : "; ") + "kept items could not be stored (" + saves::Name(status) + ")";
+        }
+        if (request.contains("Progress")) {
+            const auto& progress = request.at("Progress");
+            if (!progress.is_object()) throw std::runtime_error("Progress must be an object");
+            const auto expected = request.value("ProgressRevision", std::int64_t{0});
+            Status status;
+            if (progress.empty()) {
+                status = expected ? saves::Delete(path.c_str(), character, keptProgressOwner, expected) : Status::Ok;
+            } else {
+                std::int64_t revision = 0;
+                status = saves::Write(path.c_str(), character, keptProgressOwner, expected, 1,
+                                      Json{{"format", 1}, {"progress", progress}}.dump(), revision);
+            }
+            if (status != Status::Ok) problems += std::string(problems.empty() ? "" : "; ") + "kept progress could not be stored (" + saves::Name(status) + ")";
         }
         reply["Ok"] = problems.empty();
         reply["Problem"] = problems.substr(0, 3000);
@@ -605,7 +645,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
 #endif
     HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " is active on the " +
         (SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported") +
-        " lane. Data: %LOCALAPPDATA%\\J4SSaves");
+        " lane. Data: %LOCALAPPDATA%\\RSDragonwilds\\RuneSchema\\RSSaves");
     return RS_PLUGIN_OK;
 }
 
@@ -707,7 +747,12 @@ extern "C" __declspec(dllexport) int RSSavesPlayerStateRefusedV1() {
 // supplied no load in this process.
 extern "C" __declspec(dllexport) int RSSavesPlayerStateBypassedV1() {
     try {
-        return saves::native::NoteBypassed(DatabasePath(true)).empty() ? J4S_MISSING : J4S_OK;
+        const auto database = DatabasePath(true);
+        const auto character = saves::native::NoteBypassed(database);
+        if (character.empty()) return J4S_MISSING;
+        // Clear any pending refusal entry for this character so the next clean load does not needlessly unequip it.
+        (void)saves::native::TakeRefusedStage(database, character);
+        return J4S_OK;
     } catch (...) {
         return J4S_STORAGE_ERROR;
     }
@@ -777,4 +822,74 @@ extern "C" __declspec(dllexport) int RSSavesListV1(const char* character, char* 
 extern "C" __declspec(dllexport) int RSSavesEmbeddedRevisionV1(const char* character, const char* owner,
     std::int64_t* revision, std::int64_t* saveGeneration) {
     return J4SSavesEmbeddedRevisionV1(character, owner, revision, saveGeneration);
+}
+
+// Portable world save mirror + rolling backups + kept removed buildings (RSSavesWorldStore.h).
+// Data lives under %LOCALAPPDATA%\J4SSaves\worlds\.
+extern "C" __declspec(dllexport) int RSSavesWorldMirrorV1(const wchar_t* slot, const std::uint8_t* data,
+    std::uint32_t size, const char* reason) {
+    if (!slot || !data || size < 8) return J4S_INVALID;
+    if (!enabled) return J4S_UNAVAILABLE;
+    try {
+        const auto root = PS::RSSavesWorldStore::DefaultRoot();
+        if (root.empty()) return J4S_STORAGE_ERROR;
+        const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+        const std::string_view bytes(reinterpret_cast<const char*>(data), size);
+        (void)PS::RSSavesWorldStore::MirrorWorld(root, slotUtf8, bytes, reason && *reason ? reason : "Save");
+        return J4S_OK;
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int RSSavesWorldKeepBuildingsV1(const wchar_t* slot, const char* piecesJson) {
+    if (!slot || !piecesJson) return J4S_INVALID;
+    if (!enabled) return J4S_UNAVAILABLE;
+    try {
+        const auto root = PS::RSSavesWorldStore::DefaultRoot();
+        if (root.empty()) return J4S_STORAGE_ERROR;
+        const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+        const auto additions = PS::RSSavesWorldStore::ParseKeptBuildingsJson(piecesJson);
+        (void)PS::RSSavesWorldStore::KeepBuildings(root, slotUtf8, additions);
+        return J4S_OK;
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int RSSavesWorldReadKeptBuildingsV1(const wchar_t* slot, char* buffer,
+    std::uint32_t capacity, std::uint32_t* outSize) {
+    if (!outSize) return J4S_INVALID;
+    *outSize = 0;
+    if (!slot || (!buffer && capacity != 0)) return J4S_INVALID;
+    if (!enabled) return J4S_UNAVAILABLE;
+    try {
+        const auto root = PS::RSSavesWorldStore::DefaultRoot();
+        if (root.empty()) return J4S_STORAGE_ERROR;
+        const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+        const auto kept = PS::RSSavesWorldStore::ReadKeptBuildings(root, slotUtf8);
+        if (kept.empty()) return J4S_MISSING;
+        const auto text = PS::RSSavesWorldStore::SerializeKeptBuildingsJson(kept);
+        *outSize = static_cast<std::uint32_t>(text.size());
+        if (capacity < *outSize) return J4S_BUFFER_TOO_SMALL;
+        std::memcpy(buffer, text.data(), *outSize);
+        return J4S_OK;
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int RSSavesWorldWriteKeptBuildingsV1(const wchar_t* slot, const char* remainingJson) {
+    if (!slot || !remainingJson) return J4S_INVALID;
+    if (!enabled) return J4S_UNAVAILABLE;
+    try {
+        const auto root = PS::RSSavesWorldStore::DefaultRoot();
+        if (root.empty()) return J4S_STORAGE_ERROR;
+        const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+        const auto remaining = PS::RSSavesWorldStore::ParseKeptBuildingsJson(remainingJson);
+        PS::RSSavesWorldStore::WriteKeptBuildings(root, slotUtf8, remaining);
+        return J4S_OK;
+    } catch (...) {
+        return J4S_STORAGE_ERROR;
+    }
 }

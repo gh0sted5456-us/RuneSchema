@@ -8,9 +8,9 @@ enum class SpawnSection { Resources, Npcs, Ai };
 enum class ToolSection { Maintenance, Cleanup, Buildings, ItemCache, CacheBuilder, Repair, Extensions };
 inline constexpr std::array Pages{Page::Home, Page::Items, Page::Creation, Page::Recipes, Page::Spawns, Page::Map, Page::Journal, Page::Authoring, Page::Tools, Page::Settings, Page::LiveLog, Page::SaveEditor, Page::DedicatedServer,Page::Mods,Page::Profile,Page::BugReport,Page::SaveRecovery,Page::Notifications,Page::ModMenu2};
 // Keep route identities stable: regrouping must not reset editors or drafts.
-inline constexpr std::array SidebarPages{Page::Home,Page::Items,Page::Map,Page::Mods,Page::SaveRecovery,Page::Tools,Page::Settings,Page::LiveLog,Page::BugReport,Page::DedicatedServer,Page::Notifications};
+inline constexpr std::array SidebarPages{Page::Home,Page::Items,Page::Map,Page::Mods,Page::Tools,Page::Settings,Page::LiveLog,Page::BugReport,Page::DedicatedServer,Page::Notifications};
 inline constexpr std::array PlayerTabs{Page::Items,Page::Creation,Page::Recipes};
-inline constexpr std::array ProfileTabs{Page::Profile,Page::SaveEditor};
+inline constexpr std::array ProfileTabs{Page::Profile};
 inline constexpr std::array WorldTabs{Page::Map,Page::Spawns,Page::Journal};
 inline constexpr std::array ToolTabs{Page::Tools,Page::Authoring};
 inline constexpr std::array ModTabs{Page::Mods,Page::ModMenu2};

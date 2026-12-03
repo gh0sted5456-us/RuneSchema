@@ -287,6 +287,21 @@ int Run() {
         Require(fullSpellClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
         Require(fullSpellClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"].size()==5);
         Require(Plan(fullSpellClean.Save,{},false,&spellRegistry,false,true).Save==fullSpellClean.Save);
+
+        // PlanAvailable (automatic runtime cleanup) must also prune removed skills (including float Xp)
+        // AND removed utility spells from SpellsUnlocked, SpellsNew, and positional SelectedSpells.
+        for(int i=0;i<12;++i)spellRegistry.Skills.insert("skill"+std::to_string(i));
+        spellRegistry.SkillsComplete=true;
+        spellSave["GameProgress"]["Skills"]={{"Skills",Json::array({{{"Id","skill0"},{"Xp",100}},{{"Id","removed-mod-skill"},{"Xp",250.5}}})}};
+        const auto autoClean=PlanAvailable(spellSave,spellRegistry);
+        Require(autoClean.Save["GameProgress"]["Progress"]["SpellsUnlocked"]==Json::array({"spell0","spell1"}));
+        Require(autoClean.Save["GameProgress"]["Progress"]["SpellsNew"]==Json::array({"spell2"}));
+        Require(autoClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
+        Require(autoClean.Save["GameProgress"]["Skills"]["Skills"]==Json::array({{{"Id","skill0"},{"Xp",100}}}));
+        bool sawRemovedSkill=false;
+        for(const auto& row:autoClean.Removed)if(row["Kind"]=="Skill"&&row["Id"]=="removed-mod-skill"&&row["Xp"]==250)sawRemovedSkill=true;
+        Require(sawRemovedSkill);
+        Require(PlanAvailable(autoClean.Save,spellRegistry).Save==autoClean.Save);
     }
     PublishRegistry({});Require(!ReadRegistry() && snapshot->Ready());
     return 0;

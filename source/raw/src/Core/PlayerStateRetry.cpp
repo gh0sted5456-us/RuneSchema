@@ -1,15 +1,19 @@
 #include "Core/PlayerStateRetry.h"
 #include "Runtime/ProcessEventDispatch.h"
+#include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "Utility/Logging.h"
+#include "Utility/NativeFunctionHook.h"
 #include "Unreal/Hooks.hpp"
-#include "Unreal/UObject.hpp"
 #include "Unreal/UFunction.hpp"
+#include "Unreal/UFunctionStructs.hpp"
+#include "Unreal/UObject.hpp"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Unreal/Property/FStructProperty.hpp"
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
-#include <atomic>
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -21,8 +25,10 @@ constexpr auto LoadPlayerState = STR("/Script/Dominion.PersistenceSubsystem:Load
 std::mutex gate;
 std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> prepared, armed;
 PS::ProcessEventDispatch::Route route;
+UFunction* nativeFunction = nullptr;
+int32_t nativePreHookId = 0;
 Hook::GlobalCallbackId tick = Hook::ERROR_ID;
-std::atomic<bool> pending{false}, unrealReady{false};
+std::atomic<bool> pending{false}, unrealReady{false}, nativeAttempted{false};
 
 // Deep-copies this result's save slot into a LoadPlayerState call on the same subsystem.
 void Prepare(UObject* subsystem, UFunction* function, void* parameters) {
@@ -35,12 +41,30 @@ void Prepare(UObject* subsystem, UFunction* function, void* parameters) {
     std::scoped_lock lock{gate};
     prepared = std::move(call);
 }
+
+// On WinGDK / native C++ invocations, OnPersistentStoreLoadPlayerResult can bypass ProcessEvent.
+// Hook the native UFunction thunk directly so Prepare() runs reliably on every storefront.
+void EnsureNativeHook() {
+    if (nativePreHookId) return;
+    auto* function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, LoadResult);
+    if (!function) return;
+    const auto id = PS::RegisterNativePreHook(function,
+        [function](UnrealScriptFunctionCallableContext& context, void*) {
+            try { Prepare(context.Context, function, context.TheStack.Locals()); }
+            catch (...) { std::scoped_lock lock{gate}; prepared.reset(); }
+        });
+    if (id) {
+        nativeFunction = function;
+        nativePreHookId = id;
+    }
+}
 }
 
 // Character entry recovery starts during early startup, before Unreal is initialized; installing the
 // ProcessEvent route or engine tick callback then corrupts the heap. Defer them to OnUnrealInit().
 void Start() {
     if (!unrealReady.load(std::memory_order_acquire)) { pending.store(true, std::memory_order_release); return; }
+    EnsureNativeHook();
     if (route) return;
     route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, {STR("OnPersistentStoreLoadPlayerResult")}, "PlayerStateRetry",
         [](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
@@ -50,6 +74,8 @@ void Start() {
     options.OwnerModName = STR("RuneSchema");
     options.HookName = STR("PlayerStateRetry");
     tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+        if (!nativePreHookId && !nativeAttempted.exchange(true, std::memory_order_acq_rel))
+            EnsureNativeHook();
         std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> call;
         {
             std::scoped_lock lock{gate};
@@ -58,7 +84,7 @@ void Start() {
         }
         try {
             call->Invoke();
-            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][PLAYER-STATE][RETRY] Loading the character again with its weapons, ammo and quick slots unequipped.\n"));
+            PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Automatic retry invoked PersistenceSubsystem::LoadPlayerState with loadout unequipped.\n"));
         } catch (const std::exception& error) {
             PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The automatic retry could not start ({}). Load the character again to retry it unequipped.\n"), PS::ToWideSafe(error.what()));
         }
@@ -72,6 +98,12 @@ void OnUnrealInit() {
 
 void Stop() {
     pending.store(false, std::memory_order_release);
+    nativeAttempted.store(false, std::memory_order_release);
+    if (nativeFunction && nativePreHookId) {
+        nativeFunction->UnregisterHook(nativePreHookId);
+        nativeFunction = nullptr;
+        nativePreHookId = 0;
+    }
     PS::ProcessEventDispatch::Remove(route);
     if (tick != Hook::ERROR_ID) { Hook::UnregisterCallback(tick); tick = Hook::ERROR_ID; }
     std::scoped_lock lock{gate};

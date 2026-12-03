@@ -184,10 +184,17 @@ inline ParsedSave Parse(std::span<const std::uint8_t> data) {
     return { root, pces, std::move(ancestors), ReadPieces(data, pces) };
 }
 
+struct KeptPiece {
+    std::uint32_t id{};
+    std::string persistenceId;
+    Bytes rawBytes;
+};
+
 struct Repair {
     Bytes bytes;
     std::vector<std::uint32_t> removedIds;
     std::vector<std::string> removedPersistenceIds;
+    std::vector<KeptPiece> removedPieces;
 };
 
 inline Repair RemoveUnresolved(std::span<const std::uint8_t> original,
@@ -201,6 +208,11 @@ inline Repair RemoveUnresolved(std::span<const std::uint8_t> original,
             removed.insert(piece.id);
             result.removedIds.push_back(piece.id);
             result.removedPersistenceIds.push_back(piece.persistenceId);
+            result.removedPieces.push_back({
+                piece.id,
+                piece.persistenceId,
+                Bytes(original.begin() + piece.offset, original.begin() + piece.end)
+            });
         }
     if (removed.empty()) return result; // No-op: caller must not rewrite the save.
 
@@ -251,6 +263,121 @@ inline Repair RemoveUnresolved(std::span<const std::uint8_t> original,
         for (const auto link : piece.links)
             Require(!removed.contains(link), "repaired save retains an orphan connection");
     }
+    return result;
+}
+
+struct RestoreResult {
+    Bytes bytes;
+    std::vector<std::uint32_t> restoredIds;
+    std::vector<std::string> restoredPersistenceIds;
+    std::vector<KeptPiece> remaining;
+    bool retiredAny = false;
+};
+
+// Re-injects previously kept building pieces whose PersistenceID is now registered again.
+// Validates each kept slice as an exact single SPUD building record, prunes dangling link IDs
+// against the resulting piece set, updates all ancestor chunk lengths, and re-parses to verify.
+inline RestoreResult RestorePieces(std::span<const std::uint8_t> original,
+    const std::vector<KeptPiece>& kept,
+    const std::unordered_set<std::string>& livePersistenceIds) {
+    RestoreResult result;
+    if (kept.empty() || livePersistenceIds.empty()) {
+        result.remaining = kept;
+        return result;
+    }
+    const auto parsed = Parse(original);
+    std::unordered_set<std::uint32_t> allIds;
+    for (const auto& piece : parsed.pieces) allIds.insert(piece.id);
+
+    struct ValidatedKept {
+        KeptPiece kept;
+        Piece parsed;
+    };
+    std::vector<ValidatedKept> toRestore;
+    std::unordered_set<std::uint32_t> stagedIds;
+
+    for (const auto& entry : kept) {
+        if (entry.persistenceId.empty() || entry.rawBytes.empty()) {
+            result.retiredAny = true;
+            continue;
+        }
+        if (!livePersistenceIds.contains(entry.persistenceId)) {
+            result.remaining.push_back(entry);
+            continue;
+        }
+        if (allIds.contains(entry.id) || stagedIds.contains(entry.id)) {
+            // Already present in the world save: retire the kept record without duplicating.
+            result.retiredAny = true;
+            continue;
+        }
+        try {
+            const Chunk singleChunk{0, 0, entry.rawBytes.size(),
+                static_cast<std::uint32_t>(entry.rawBytes.size())};
+            const auto decoded = ReadPieces(entry.rawBytes, singleChunk);
+            if (decoded.size() != 1 || decoded[0].id != entry.id
+                || decoded[0].persistenceId != entry.persistenceId) {
+                result.remaining.push_back(entry);
+                continue;
+            }
+            stagedIds.insert(entry.id);
+            allIds.insert(entry.id);
+            toRestore.push_back({entry, decoded[0]});
+        } catch (...) {
+            result.remaining.push_back(entry);
+        }
+    }
+
+    if (toRestore.empty()) return result;
+
+    Bytes appended;
+    for (const auto& item : toRestore) {
+        appended.insert(appended.end(),
+            item.kept.rawBytes.begin(),
+            item.kept.rawBytes.begin() + item.parsed.linksOffset);
+        const auto countAt = appended.size();
+        appended.resize(countAt + 4);
+        std::uint32_t linkCount = 0;
+        for (const auto link : item.parsed.links) {
+            if (allIds.contains(link)) {
+                const auto at = appended.size();
+                appended.resize(at + 4);
+                PutU32(appended, at, link);
+                ++linkCount;
+            }
+        }
+        PutU32(appended, countAt, linkCount);
+        result.restoredIds.push_back(item.kept.id);
+        result.restoredPersistenceIds.push_back(item.kept.persistenceId);
+    }
+
+    const auto addition = appended.size();
+    Require(addition > 0 && addition <= 512u * 1024u * 1024u - original.size(),
+        "restored building payload exceeds save size limit");
+    for (const auto& chunk : parsed.ancestors)
+        Require(chunk.length <= std::numeric_limits<std::uint32_t>::max() - addition,
+            "building restore exceeds chunk length range");
+    Require(parsed.piecesChunk.length <= std::numeric_limits<std::uint32_t>::max() - addition,
+        "building restore exceeds Pces chunk length range");
+
+    result.bytes.reserve(original.size() + addition);
+    result.bytes.insert(result.bytes.end(), original.begin(),
+        original.begin() + parsed.piecesChunk.end);
+    result.bytes.insert(result.bytes.end(), appended.begin(), appended.end());
+    result.bytes.insert(result.bytes.end(), original.begin() + parsed.piecesChunk.end,
+        original.end());
+
+    for (const auto& chunk : parsed.ancestors)
+        PutU32(result.bytes, chunk.offset + 4,
+            static_cast<std::uint32_t>(chunk.length + addition));
+    PutU32(result.bytes, parsed.piecesChunk.offset + 4,
+        static_cast<std::uint32_t>(parsed.piecesChunk.length + addition));
+    const auto& cust = parsed.ancestors.back();
+    PutU32(result.bytes, cust.start,
+        static_cast<std::uint32_t>(cust.length - 4 + addition));
+
+    const auto verified = Parse(result.bytes);
+    Require(verified.pieces.size() == parsed.pieces.size() + result.restoredIds.size(),
+        "restored building count mismatch");
     return result;
 }
 

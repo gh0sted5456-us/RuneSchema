@@ -55,30 +55,44 @@ inline bool RefreshNative(const std::string& item,const std::string& source){
     Status=item.empty()?"Refreshing this mod's icons from the game.":"Refreshing the selected item's icon from the game.";
     CompletionNotify=true;return true;
 }
+inline PS::ProcessExitFuture<std::pair<nlohmann::json,nlohmann::json>> BuildPollWorker;
 inline void PollBuild(){
+    if(BuildPollWorker.valid()&&BuildPollWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{
+            auto [reply,manifest]=BuildPollWorker.get();
+            if(reply.is_object()){
+                const bool active=Building()||!PendingBuildExport.empty();
+                if(active&&BuildState.value("Refresh",false)&&!reply.value("Active",false)){
+                    const auto stage=reply.value("Stage",std::string{});
+                    if(manifest.is_object()&&manifest.value("Sequence",uint64_t{})==reply.value("Sequence",uint64_t{})){
+                        if(manifest.contains("RefreshedIcons")&&manifest["RefreshedIcons"].is_array()&&!manifest["RefreshedIcons"].empty())
+                            ItemIconCache::InvalidateIcons(manifest["RefreshedIcons"].get<std::vector<std::string>>());
+                        if(manifest.contains("ItemIcons"))LazyCatalog::RecordNativeIcons(manifest["ItemIcons"]);
+                    }
+                    if(stage=="Complete")Status="Live icon refresh finished.";
+                    else if(stage=="Completed with failures")Status="Live icon refresh finished with failures. See Icon Cache for details.";
+                    else Status=reply.value("Error",std::string("Live icon refresh stopped."));
+                    CompletionNotify=true;
+                }
+                BuildState=std::move(reply);
+            }
+        }catch(...){}
+    }
     const bool visible=Open&&!HelpyTaskbar::Current.Contains(HelpyTaskbar::Window::IconCache);
     const bool opened=visible&&!BuildWasVisible;BuildWasVisible=visible;
     const bool active=Building()||!PendingBuildExport.empty();
-    if(!RemoteBuild||(!visible&&!active))return;
+    if(!RemoteBuild||BuildPollWorker.valid()||(!visible&&!active))return;
     const auto now=std::chrono::steady_clock::now();if(!opened&&now<NextBuildRead)return;
-    NextBuildRead=now+std::chrono::milliseconds(active?500:2000);
-    nlohmann::json reply;
-    if(!RemoteBuild({{"Action","IconCacheBuildRead"}},reply)||!reply.is_object())return;
-    if(active&&BuildState.value("Refresh",false)&&!reply.value("Active",false)){
-        const auto stage=reply.value("Stage",std::string{});
-        nlohmann::json manifest;
-        if(RemoteBuild({{"Action","IconCacheBuildRead"},{"IncludeManifest",true}},manifest)&&manifest.is_object()
-            &&manifest.value("Sequence",uint64_t{})==reply.value("Sequence",uint64_t{})){
-            if(manifest.contains("RefreshedIcons")&&manifest["RefreshedIcons"].is_array()&&!manifest["RefreshedIcons"].empty())
-                ItemIconCache::InvalidateIcons(manifest["RefreshedIcons"].get<std::vector<std::string>>());
-            if(manifest.contains("ItemIcons"))LazyCatalog::RecordNativeIcons(manifest["ItemIcons"]);
+    NextBuildRead=now+std::chrono::milliseconds(active?500:4000);
+    const auto remote=RemoteBuild;const bool wantRefreshManifest=active&&BuildState.value("Refresh",false);
+    BuildPollWorker=std::async(std::launch::async,[remote,wantRefreshManifest]() -> std::pair<nlohmann::json,nlohmann::json> {
+        nlohmann::json reply,manifest;
+        if(!remote({{"Action","IconCacheBuildRead"}},reply)||!reply.is_object())return {};
+        if(wantRefreshManifest&&!reply.value("Active",false)){
+            remote({{"Action","IconCacheBuildRead"},{"IncludeManifest",true}},manifest);
         }
-        if(stage=="Complete")Status="Live icon refresh finished.";
-        else if(stage=="Completed with failures")Status="Live icon refresh finished with failures. See Icon Cache for details.";
-        else Status=reply.value("Error",std::string("Live icon refresh stopped."));
-        CompletionNotify=true;
-    }
-    BuildState=std::move(reply);
+        return {std::move(reply),std::move(manifest)};
+    });
 }
 inline bool Start(const std::filesystem::path& file,bool importing,const nlohmann::json& coverage=nlohmann::json::object(),bool nativeArtworkFallback=false){
     if(Busy()||Building()||SourceBanners::Busy()){Status="Wait for the active cache/artwork operation to finish.";return false;}
@@ -127,7 +141,11 @@ inline void Poll(){PollBuild();
 inline void PollPackaged(){
     if(Busy()||Building()||!PendingBuildExport.empty()||std::chrono::steady_clock::now()<NextPackaged)return;
     const auto limit=HelpyRuntimePreferences::IconCacheLimitMB.load();if(limit<=0)return;
-    const auto snapshot=HelpySourceCache::Current;NextPackaged=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+    const auto snapshot=HelpySourceCache::Current;
+    const auto packagedSig=snapshot.Key+"|"+std::to_string(HelpySourceCache::Revision);
+    if(!PackagedKey.empty()&&PackagedKey==packagedSig)return;
+    PackagedKey=packagedSig;
+    NextPackaged=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     const auto root=HostServices::ModDirectory(),cache=HelpySourceCache::Directory(false),shared=RuneSchemaData::Directory()/"core"/"cache";
     Progress.Cancel=false;Progress.Begin(HelpyIconPack::Phase::Discover);Importing=true;Packaged=true;CompletionNotify=false;
     const auto ownership=RemoteBuild;
@@ -135,7 +153,7 @@ inline void PollPackaged(){
         return HelpyModIconPacks::ImportAll(root,cache,snapshot,uint64_t(limit)*1024*1024,Progress,shared,true);
     });
 }
-inline void Shutdown() noexcept {PendingBuildExport.clear();Progress.Cancel=true;if(RemoteBuild)try{nlohmann::json ignored;RemoteBuild({{"Action","IconCacheBuildCancel"}},ignored);}catch(...){}if(Worker.valid())try{(void)Worker.get();}catch(...){};}
+inline void Shutdown() noexcept {PendingBuildExport.clear();Progress.Cancel=true;if(RemoteBuild)try{nlohmann::json ignored;RemoteBuild({{"Action","IconCacheBuildCancel"}},ignored);}catch(...){}if(BuildPollWorker.valid())try{(void)BuildPollWorker.get();}catch(...){}if(Worker.valid())try{(void)Worker.get();}catch(...){};}
 inline void Choose(bool importing,bool buildFirst=false){
     wchar_t file[32768]{};if(!importing){const auto name=SelectedSource.empty()?std::wstring(L"Helpy content cache.rsmk-cache"):std::filesystem::path(SelectedSource.substr(SelectedSource.find_last_of('/')+1)+".rsmk-cache").wstring();wcscpy_s(file,name.c_str());}
     OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=GetActiveWindow();dialog.lpstrFile=file;dialog.nMaxFile=32768;
@@ -292,8 +310,6 @@ inline void Render(bool catalogueBusy=false){
         ImGui::TextWrapped("Matches exact icon paths in active server sources, even when the server cook omits textures. These pictures may differ from the server version; they are not item definitions and are excluded from verified cache exports.");
     }
     if(ImGui::Button("Build / update, then export..."))Choose(false,true);ImGui::EndDisabled();
-    int megabytes=HelpyRuntimePreferences::IconCacheLimitMB.load();ImGui::BeginDisabled(Busy()||Building());
-    if(ImGui::InputInt("Cache limit (MB)",&megabytes,64,256)){HelpyRuntimePreferences::IconCacheLimitMB.store(std::clamp(megabytes,1,16384));HelpyImGuiTheme::SaveCurrent();}ImGui::EndDisabled();
     ImGui::TextWrapped("Packs contain preview pixels, exact asset paths, source mappings and coverage. Imports merge matching sources automatically; missing mods are not registered. No world login is needed for menu capture.");
     if(BuildState.contains("Issues")&&ImGui::TreeNode("Build warnings")){
         for(const auto& issue:BuildState["Issues"])ImGui::TextWrapped("%s: %s",issue.value("Path",std::string{}).c_str(),issue.value("Reason",std::string{}).c_str());

@@ -66,7 +66,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
         if (host->RegisterCapability(Descriptor.Id, "helpy.nav-tab") != RS_PLUGIN_OK) return RS_PLUGIN_DUPLICATE;
         if (host->RegisterService(Descriptor.Id, "RuneSchema.Wiki.events", Events, nullptr) != RS_PLUGIN_OK) return RS_PLUGIN_DUPLICATE;
         static const RuneSchemaNavTabV1 tab{sizeof(RuneSchemaNavTabV1), Route, "Wiki", "W", Draw, nullptr,
-            "Read the Dragonwilds wiki without leaving the game.", "wiki.png", 0,
+            "Read the Dragonwilds wiki without leaving the game.", "wiki.png", RS_NAV_ICON_FULL_COLOR,
             "Content from the RuneScape: Dragonwilds Wiki (dragonwilds.runescape.wiki), written by its editors and "
             "used under CC BY-NC-SA 3.0.\nRuneScape and RuneScape: Dragonwilds are trademarks of Jagex Ltd. Helpy, "
             "RuneSchema and this plugin are not made or endorsed by Jagex or by the wiki."};

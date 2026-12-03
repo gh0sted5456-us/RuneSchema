@@ -71,11 +71,16 @@ namespace {
         if(kind=="Chest")row["Icon"]=PS::AssetSearch::PresentationIcon(object);return row;
     }
     nlohmann::json ToolMapNativeMarkers(UWorld* world,bool& scanning,const nlohmann::json& filters,const nlohmann::json& players){
-        struct Marker{PS::WeakObjectHandle Actor;std::string Kind;nlohmann::json Row;};
+        struct Marker{PS::WeakObjectHandle Actor;std::string Key;std::string Kind;nlohmann::json Row;};
         static uint64_t generation=0;static size_t cursor=0;static std::vector<Marker> found;
         static std::unordered_set<std::string> seen;static std::unordered_map<std::string,std::string> kinds;static auto next=std::chrono::steady_clock::time_point{};
         const auto now=std::chrono::steady_clock::now(),begin=now;const auto current=PS::SpawnToolRequests::Generation.load();
         if(generation!=current){generation=current;cursor=0;found.clear();seen.clear();kinds.clear();next={};}
+        const bool wantLodestones=filters.value("Lodestones",true);
+        const bool wantChests=filters.value("Chests",false);
+        const bool wantResources=filters.value("Resources",false);
+        const bool wantAi=filters.value("AI",false);
+        if(!wantLodestones&&!wantChests&&!wantResources&&!wantAi){scanning=false;return nlohmann::json::array();}
         const auto count=FUObjectArray::GetNumElements();if(count<0||count>4'000'000)throw std::runtime_error("Map actor discovery exceeds its bound");
         if(now>=next){
             size_t scanned=0;
@@ -85,22 +90,31 @@ namespace {
                 auto* type=object->GetClassPrivate();const auto className=RC::to_string(type->GetPathName());auto it=kinds.find(className);
                 if(it==kinds.end())it=kinds.emplace(className,ToolMapActorKind(type)).first;
                 if(it->second.empty())continue;const auto key=RC::to_string(object->GetPathName());
-                if(found.size()<8192&&!seen.contains(key)){auto row=ToolMapActor(object,world,it->second);if(!row.is_null()){seen.insert(key);const auto kind=row.value("Kind",it->second);found.push_back({PS::WeakObject(object),kind,std::move(row)});}}
+                if(found.size()<8192&&!seen.contains(key)){auto row=ToolMapActor(object,world,it->second);if(!row.is_null()){seen.insert(key);const auto kind=row.value("Kind",it->second);found.push_back({PS::WeakObject(object),key,kind,std::move(row)});}}
             }
             if(cursor>=static_cast<size_t>(count)){cursor=0;next=now+std::chrono::seconds(4);kinds.clear();}
         }
         scanning=cursor!=0;auto rows=nlohmann::json::array();
         static size_t resourceCursor=0;const auto resourceStart=std::chrono::steady_clock::now();size_t sampled=0;
-        const auto radius=filters.value("ResourceRadiusMetres",200.0);const bool observations=filters.value("ObserveNearbyResources",true)&&filters.value("Resources",false);
+        const auto radius=filters.value("ResourceRadiusMetres",200.0);const bool observations=filters.value("ObserveNearbyResources",true)&&wantResources;
         if(observations&&!found.empty())for(size_t visited=0;visited<found.size()&&sampled<24&&std::chrono::steady_clock::now()-resourceStart<std::chrono::microseconds(1000);++visited){
             resourceCursor%=found.size();auto& marker=found[resourceCursor++];if(marker.Kind!="Resource"||marker.Row.is_null()||!PS::ResourceObservation::Near(marker.Row["Location"],players,radius))continue;
             auto* actor=marker.Actor.Get();if(!actor||!ToolMapInWorld(actor,world)||actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)))continue;
             marker.Row["ResourceObservation"]=PS::ResourceObservation::Read(actor);++sampled;
         }
-        for(auto it=found.begin();it!=found.end();){auto* actor=it->Actor.Get();
-            if(!actor||!ToolMapInWorld(actor,world)||actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))||it->Row.is_null()){it=found.erase(it);continue;}if(filters.value(it->Kind=="Lodestone"?"Lodestones":it->Kind=="Chest"?"Chests":it->Kind=="Resource"?"Resources":"AI",it->Kind=="Lodestone"))rows.push_back(it->Row);++it;}
-        // Rebuild identity membership so a streamed-out marker can return later.
-        seen.clear();for(const auto& marker:found)seen.insert(marker.Row.at("Path").get<std::string>());
+        // O(1) swap-and-pop removal keeps `seen` in sync without rebuilding up to 8,192 strings every snapshot.
+        for(size_t i=0;i<found.size();){
+            auto* actor=found[i].Actor.Get();
+            if(!actor||!ToolMapInWorld(actor,world)||actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))||found[i].Row.is_null()){
+                seen.erase(found[i].Key);
+                if(i+1<found.size())found[i]=std::move(found.back());
+                found.pop_back();
+                continue;
+            }
+            const bool include=found[i].Kind=="Lodestone"?wantLodestones:found[i].Kind=="Chest"?wantChests:found[i].Kind=="Resource"?wantResources:wantAi;
+            if(include)rows.push_back(found[i].Row);
+            ++i;
+        }
         return rows;
     }
     nlohmann::json ToolCatalog(const std::filesystem::path& file,const char* kind) {
@@ -1236,6 +1250,91 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             if(request->value("Generation",uint64_t{})!=PS::SpawnToolRequests::CurrentGeneration()||request->value("PlayerGuid",std::string{}).empty()||request->value("PlayerGuid",std::string{})!=GetPlayerCharacterGuid(selected))throw std::runtime_error("Inventory target/world changed; refresh the party member");
             auto snapshot=PS::PlayerInventoryPresentation::Read(selected,*request);snapshot["Player"]=request->at("Player");snapshot["PlayerGuid"]=request->at("PlayerGuid");snapshot["Generation"]=PS::SpawnToolRequests::CurrentGeneration();
             PS::SpawnToolRequests::Publish({{"InventorySnapshot",snapshot},{"Status","Read native player inventory; no items or save files changed."}});return;
+        }
+        if(action=="VaultTakeItem"){
+            // Direct GE-grade slot removal for moving an item from the player's own live inventory into the PC-wide Vault.
+            if(world!=m_readyWorld)throw std::runtime_error("Vault target is not in the current ready world");
+            if(request->value("Generation",uint64_t{})!=PS::SpawnToolRequests::CurrentGeneration()
+                ||request->value("PlayerGuid",std::string{}).empty()
+                ||request->value("PlayerGuid",std::string{})!=GetPlayerCharacterGuid(selected))
+                throw std::runtime_error("Inventory target/world changed; refresh Vault before transferring");
+            const bool personal=request->value("Personal",false);
+            const int32_t slotIndex=request->at("Slot").get<int32_t>();
+            const int32_t requestedCount=request->at("Count").get<int32_t>();
+            if(slotIndex<0||slotIndex>=1024||requestedCount<1||requestedCount>10000)
+                throw std::runtime_error("Vault take request has an invalid slot or count");
+            auto* inventory=ActorHelper::GetObjectRef(selected,personal?TEXT("PersonalInventoryComponent"):TEXT("InventoryComponent"));
+            auto* invType=ActorHelper::ResolveClass(TEXT("/Script/Dominion.InventoryComponent"));
+            if(!inventory||!invType||!inventory->IsA(invType)||inventory->GetOuterPrivate()!=selected)
+                throw std::runtime_error("Selected player's inventory component is unavailable");
+            ActorHelper::FunctionCall getBefore(inventory,TEXT("/Script/Dominion.InventoryComponent:GetItemFromSlot"));
+            getBefore.Arg(TEXT("SlotIndex"),slotIndex).Invoke();
+            auto* liveItem=getBefore.Result<UObject*>();
+            if(!liveItem)throw std::runtime_error("Selected slot is now empty; refresh Vault");
+            auto* itemData=PS::EquipmentDelivery::Data(liveItem);
+            if(!itemData)throw std::runtime_error("Live item definition is unavailable");
+            const auto livePath=RC::to_string(itemData->GetPathName());
+            const auto expectedPath=request->value("Item",std::string{});
+            if(!expectedPath.empty()&&livePath!=expectedPath)
+                throw std::runtime_error("The item in that slot changed; refresh Vault before transferring");
+            PS::EquipmentDelivery::Call stackCall(liveItem,TEXT("/Script/Dominion.Item:GetStackSize"),1);
+            stackCall.Invoke();
+            const int32_t liveCount=stackCall.Integer();
+            if(liveCount<requestedCount)
+                throw std::runtime_error("The stack count in that slot changed; refresh Vault before transferring");
+            const auto id=PS::EquipmentDelivery::Identity(liveItem);
+            const auto liveGuid=std::format("{:08X}{:08X}{:08X}{:08X}",id[0],id[1],id[2],id[3]);
+            const auto expectedInst=PS::ItemSnapshot::NormalizeGuid(request->value("Instance",std::string{}));
+            if(!expectedInst.empty()&&PS::ItemSnapshot::NormalizeGuid(liveGuid)!=expectedInst)
+                throw std::runtime_error("The item instance in that slot changed; refresh Vault before transferring");
+            std::string persistenceId;
+            if(auto* pidProp=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(itemData->GetClassPrivate(),TEXT("PersistenceID")))){
+                const auto& fstr=pidProp->GetPropertyValue(pidProp->ContainerPtrToValuePtr<void>(itemData));
+                const auto& chars=fstr.GetCharArray();
+                if(chars.Num()>1&&chars.GetData()&&chars.GetData()[chars.Num()-1]==0)
+                    persistenceId=RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1));
+            }
+            if(persistenceId.empty()){
+                try{const auto meta=PS::AssetSearch::ItemMetadata(livePath);persistenceId=meta.value("PersistenceID",std::string{});}catch(...){}
+            }
+            double durability=1.0;
+            try{
+                if(auto* durProp=CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(liveItem->GetClassPrivate(),TEXT("DurabilityPercentage")))){
+                    durability=std::clamp(durProp->GetFloatingPointPropertyValue(durProp->ContainerPtrToValuePtr<void>(liveItem)),0.0,1.0);
+                }
+            }catch(...){}
+            UObject* nullInstigator=nullptr;
+            ActorHelper::FunctionCall removeCall(inventory,TEXT("/Script/Dominion.InventoryComponent:RemoveFromSlot"));
+            removeCall.Arg(TEXT("SlotIndex"),slotIndex).Arg(TEXT("Count"),requestedCount).Arg(TEXT("Instigator"),nullInstigator).Invoke();
+            const bool removed=removeCall.Result<bool>();
+            ActorHelper::FunctionCall getAfter(inventory,TEXT("/Script/Dominion.InventoryComponent:GetItemFromSlot"));
+            getAfter.Arg(TEXT("SlotIndex"),slotIndex).Invoke();
+            auto* afterItem=getAfter.Result<UObject*>();
+            bool confirmed=false;
+            if(removed){
+                if(requestedCount==liveCount)confirmed=(afterItem==nullptr);
+                else if(afterItem){
+                    PS::EquipmentDelivery::Call afterStack(afterItem,TEXT("/Script/Dominion.Item:GetStackSize"),1);
+                    afterStack.Invoke();
+                    confirmed=(afterStack.Integer()==liveCount-requestedCount);
+                }
+            }
+            if(!confirmed)throw std::runtime_error("Native slot removal could not be confirmed; item retained in inventory");
+            try{
+                if(auto* persistence=ActorHelper::GetObjectRef(selected,TEXT("PersistenceSubsystem"))){
+                    ActorHelper::FunctionCall saveCall(persistence,TEXT("/Script/Dominion.PersistenceSubsystem:SavePlayerState"));
+                    saveCall.Arg(TEXT("DomPC"),selected).Invoke();
+                }
+            }catch(...){}
+            const nlohmann::json reply={
+                {"State","Confirmed"},
+                {"ItemData",persistenceId.empty()?livePath:persistenceId},
+                {"Path",livePath},
+                {"Count",requestedCount},
+                {"Instance",liveGuid},
+                {"Durability",durability}
+            };
+            PS::SpawnToolRequests::Publish({{"VaultTakeResult",reply},{"Status","Moved item into Vault and saved character state."}});return;
         }
         if(action=="MapTeleport"){
             auto* pawn=static_cast<AActor*>(ActorHelper::GetObjectRef(selected,TEXT("Pawn")));if(!pawn)throw std::runtime_error("Selected player has no active character");

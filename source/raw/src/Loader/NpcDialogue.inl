@@ -491,7 +491,7 @@ UObject* DragonWildsNpcLoader::BuildDialogueGraph(const VendorDefinition& defini
         std::vector<std::pair<UObject*,std::string>> questNodes;
         const auto guid=[&](const std::string& node){
             const auto words=DialogueIdentity::Node(cacheKey,node);
-            return Json{{"A",words[0]},{"B",words[1]},{"C",words[2]},{"D",words[3]}};
+            return Json{{"A",static_cast<std::int32_t>(words[0])},{"B",static_cast<std::int32_t>(words[1])},{"C",static_cast<std::int32_t>(words[2])},{"D",static_cast<std::int32_t>(words[3])}};
         };
         const auto link=[&](const std::string& node){return Json::array({guid(node)});};
         const auto path=[](UObject* object){return RC::to_string(object->GetPathName());};

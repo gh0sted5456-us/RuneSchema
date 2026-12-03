@@ -123,10 +123,30 @@ class Store {
     struct NativeRows{std::string Key;std::vector<Json> References;bool Valid=false,Current=false;};
     struct FileState{std::string Stamp,PageKey,GroupingStatus;std::shared_ptr<const Index> Items;ItemGroupings::Plan Groups;Json Window;bool NativeIndexed=false;std::shared_ptr<const NativeRows> Native;};std::shared_ptr<FileState> Files=std::make_shared<FileState>();
     std::shared_ptr<const Index> Published;std::string PublishedScope;bool Fast=false;
+    uint64_t LastQuickStamp=~uint64_t{};
+    static uint64_t QuickStamp(const std::filesystem::path& cache,const std::filesystem::path& root){
+        uint64_t hash=1469598103934665603ull;
+        const auto mix=[&](uint64_t v){hash^=v;hash*=1099511628211ull;};
+        const std::array<std::filesystem::path,4> files{
+            HelpyPresentationCache::Directory(cache)/"index.json",
+            CacheBundleStore::Directory(cache,root)/"index.json",
+            CacheBundleStore::Directory(cache,cache.parent_path())/"index.json",
+            cache.parent_path()/"item-catalogues"/"native-items.json"
+        };
+        for(const auto& f:files){
+            std::error_code ec;
+            if(std::filesystem::is_regular_file(f,ec)&&!ec){
+                mix(1);
+                mix(static_cast<uint64_t>(std::filesystem::last_write_time(f,ec).time_since_epoch().count()));
+                mix(static_cast<uint64_t>(std::filesystem::file_size(f,ec)));
+            }else mix(0);
+        }
+        return hash;
+    }
 public:
     std::string GroupingStatus;
     std::string ContentKey()const{return Published?Published->Ticket:std::string{};}
-    void Invalidate(){++Epoch;Next={};Files=std::make_shared<FileState>();Published.reset();PublishedScope.clear();Fast=false;}
+    void Invalidate(){++Epoch;Next={};LastQuickStamp=~uint64_t{};Files=std::make_shared<FileState>();Published.reset();PublishedScope.clear();Fast=false;}
     bool Awaiting()const{return Work.valid()&&Key!=Wanted;}
     std::optional<Json> Lookup(const std::filesystem::path& cache,const std::filesystem::path& root,const HelpySourceCache::Snapshot& snapshot,const std::string& locale,const std::string& query,const std::string& cursor,size_t limit,bool prepare=false,bool collapse=false){
         const auto scope=Json::array({cache.generic_string(),root.generic_string(),snapshot.Key,snapshot.CatalogKey,snapshot.Authoritative,snapshot.Provisional,snapshot.PresentationOnly,snapshot.Owners,snapshot.DeclaredOwners,snapshot.SourceKeys,snapshot.NativePlugins,locale,Epoch}).dump();
@@ -134,7 +154,15 @@ public:
         Wanted=key;
         if(Work.valid()&&Work.wait_for(std::chrono::seconds(0))==std::future_status::ready){auto result=Work.get();if(result.Page.is_object()||Key!=result.Key)Window=std::move(result.Page);Key=std::move(result.Key);Next=Clock::now()+std::chrono::seconds(2);if(result.Items){Published=std::move(result.Items);PublishedScope=std::move(result.Scope);Fast=result.Fast;GroupingStatus=std::move(result.GroupingStatus);}}
         const bool ready=Published&&Fast&&PublishedScope==scope&&!cursor.starts_with("P:");
-        if(!Work.valid()&&((!ready&&Key!=key)||Clock::now()>=Next))Work=std::async(std::launch::async,[cache,root,snapshot,locale,query,cursor,limit,key,scope,prepare,collapse,files=Files]{
+        bool launch=!ready&&Key!=key;
+        if(!launch&&!Work.valid()&&Clock::now()>=Next){
+            const auto quick=QuickStamp(cache,root);
+            if(quick!=LastQuickStamp){LastQuickStamp=quick;launch=true;}
+            else Next=Clock::now()+std::chrono::seconds(2);
+        }
+        if(!Work.valid()&&launch){
+            LastQuickStamp=QuickStamp(cache,root);
+            Work=std::async(std::launch::async,[cache,root,snapshot,locale,query,cursor,limit,key,scope,prepare,collapse,files=Files]{
             SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
             try{
                 const auto published=HelpyPresentationCache::Directory(cache)/"index.json",legacy=CacheBundleStore::Directory(cache,root)/"index.json";
@@ -241,6 +269,7 @@ public:
                 return Result{key,files->Window,files->Items,scope,files->GroupingStatus,files->NativeIndexed||!currentPages};
             }catch(...){return Result{key,Json{}};}
         });
+        }
         if(ready){Key=key;Window=Published->Page(query,cursor,limit,collapse);return Window;}
         if(Key==key&&Window.is_object()&&(!Window.at("Rows").empty()||Window.value("HasMore",false)||cursor.starts_with("P:")||cursor.starts_with("B:")))return Window;return {};
     }

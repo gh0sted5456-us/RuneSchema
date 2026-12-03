@@ -330,6 +330,8 @@ public:
                     // Capacity and preflight rejections leave the receipt eligible on the next join.
                 }catch(const std::exception& error){Once(Diagnostics::Id::ItemDeliveryHeld,error.what(),item);}
             }
+            const bool allSettled=!m_pending&&std::all_of(m_joins.begin(),m_joins.end(),[&](const Join& j){return j.Next>=m_items.size();});
+            if(allSettled)m_next=now+std::chrono::seconds(5);
         }catch(const std::exception& error){Once(Diagnostics::Id::ItemDeliveryUnavailable,error.what(),m_items.front());}
     }
 };

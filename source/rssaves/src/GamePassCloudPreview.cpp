@@ -9,6 +9,7 @@
 #include "SaveReceipt.h"
 #include "SaveRuntime.h"
 #include "Store.h"
+#include "RSSavesWorldStore.h"
 #include <unordered_set>
 #include <Unreal/UFunctionStructs.hpp>
 #include <Unreal/UObjectGlobals.hpp>
@@ -140,6 +141,20 @@ std::string Receipt(const Document& character) {
     return allowedGuid.empty() ? character.guid + "-" + generation : generation;
 }
 
+std::string WorldSlotFromBlobName(const char* name) {
+    if (!name || !*name) return "World";
+    std::string_view raw(name);
+    const auto slash = raw.find_last_of("/\\");
+    if (slash != std::string_view::npos) raw.remove_prefix(slash + 1);
+    if (raw.size() > 4) {
+        const auto tail = raw.substr(raw.size() - 4);
+        if ((tail[0] == '.') && (tail[1] == 's' || tail[1] == 'S')
+            && (tail[2] == 'a' || tail[2] == 'A') && (tail[3] == 'v' || tail[3] == 'V'))
+            raw.remove_suffix(4);
+    }
+    return PS::RSSavesWorldStore::SanitizeSlot(raw);
+}
+
 HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* data, size_t count) {
     std::shared_ptr<const std::string> owned;
     int64_t generation = -1;
@@ -154,6 +169,22 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
         if (data && count >= 512 && data[0] == '{') {
             const std::string_view input(reinterpret_cast<const char*>(data), count);
             characterSave = input.find("\"char_guid\"") != input.npos && input.find("\"GameProgress\"") != input.npos;
+        } else if (data && count >= 8 && count <= PS::RSSavesWorldStore::MaximumWorldBytes
+            && std::memcmp(data, "SAVE", 4) == 0 && Enabled()) {
+            // Mirror Game Pass SPUD world saves to %LOCALAPPDATA%\J4SSaves\worlds\ (read-only, never blocks Xbox write).
+            try {
+                const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
+                if (!worldsRoot.empty()) {
+                    const auto slot = WorldSlotFromBlobName(name);
+                    const auto result = PS::RSSavesWorldStore::MirrorWorld(
+                        worldsRoot, slot, std::string_view(reinterpret_cast<const char*>(data), count), "Save");
+                    if (result.Mirrored || result.BackupCreated)
+                        Log(std::format("Mirrored Game Pass world '{}' ({} bytes, backup={})",
+                            slot, count, result.BackupCreated ? "created" : "deduplicated"));
+                }
+            } catch (const std::exception& e) {
+                Log(std::string("Game Pass world mirror skipped: ") + e.what());
+            }
         }
         if (characterSave && update && count <= maxDocument && Enabled()) {
             const std::string_view input(reinterpret_cast<const char*>(data), count);
@@ -552,7 +583,7 @@ void StartGamePassCloudPreview(const std::string& localDatabase) {
         journal.assign(encoded.begin(), encoded.end());
         modDatabase = localDatabase;
         if (!evidenceDirectory.empty()) {
-            const auto testDatabase = (evidenceDirectory / L"J4SSaves.sqlite3").u8string();
+            const auto testDatabase = PS::RSSavesRoot::DatabaseFile(evidenceDirectory).u8string();
             modDatabase.assign(testDatabase.begin(), testDatabase.end());
         }
         logPath = folder / L"WinGdkPreview.log";

@@ -5,10 +5,10 @@
 
 add_library(RSSavesStore STATIC
     src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp src/BypassRestore.cpp)
-target_include_directories(RSSavesStore PUBLIC src)
+target_include_directories(RSSavesStore PUBLIC src "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 target_compile_features(RSSavesStore PUBLIC cxx_std_23)
 target_compile_definitions(RSSavesStore PUBLIC _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
-target_link_libraries(RSSavesStore PUBLIC winsqlite3 nlohmann_json::nlohmann_json)
+target_link_libraries(RSSavesStore PUBLIC winsqlite3 nlohmann_json::nlohmann_json bcrypt shell32 ole32)
 set_target_properties(RSSavesStore PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 
 if(TARGET UE4SS)
@@ -82,4 +82,7 @@ rssaves_test(rssaves-runeschema-settings tests/RuneSchemaSettingsTest.cpp ole32)
 add_test(NAME rssaves-runeschema-settings COMMAND rssaves-runeschema-settings "${RSSAVES_TEST_ROOT}/runeschema-settings")
 rssaves_test(rssaves-keep-skills tests/KeepSkillsTest.cpp)
 add_test(NAME rssaves-keep-skills COMMAND rssaves-keep-skills "${RSSAVES_TEST_ROOT}/keep-skills-test")
+rssaves_test(rssaves-world-mirror tests/WorldMirrorTest.cpp)
+target_compile_definitions(rssaves-world-mirror PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_test(NAME rssaves-world-mirror COMMAND rssaves-world-mirror "${RSSAVES_TEST_ROOT}/world-mirror-test")
 file(MAKE_DIRECTORY "${RSSAVES_TEST_ROOT}")

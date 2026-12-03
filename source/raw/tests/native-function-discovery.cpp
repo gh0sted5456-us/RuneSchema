@@ -12,7 +12,7 @@ namespace Patterns=PS::NativeHookPatterns;
 static unsigned Checks=0;
 static void Require(bool value,const char* why){++Checks;if(!value)throw std::runtime_error(why);}
 static void Synthetic() {
-    for(const auto pattern:{Patterns::SteamWearableBuilder,Patterns::SteamWearableEvaluator,Patterns::GamePassWearableBuilder,
+    for(const auto pattern:{Patterns::SteamWearableBuilder,Patterns::SteamWearableEvaluator,Patterns::SteamSpudLoad,Patterns::GamePassWearableBuilder,
         Patterns::GamePassWearableEvaluator,Patterns::GamePassSpudLoad,Patterns::GamePassSpudDeserialize}) {
         const auto parsed=Discover::Parse(pattern);std::vector<uint8_t> bytes(parsed.size()+32,0xcc);
         for(size_t i=0;i<parsed.size();++i)bytes[16+i]=parsed[i]<0?0x79:static_cast<uint8_t>(parsed[i]);
@@ -57,7 +57,8 @@ static void AuditImage(const char* path,bool gamePass,bool rawPe) {
     };
     if(gamePass){check(Patterns::GamePassWearableBuilder,0x6cd0380);check(Patterns::GamePassWearableEvaluator,0x6ea5020);
         check(Patterns::GamePassSpudLoad,0x654c8b0);check(Patterns::GamePassSpudDeserialize,0x6530c20);}
-    else {check(Patterns::SteamWearableBuilder,0x6396930);check(Patterns::SteamWearableEvaluator,0x6599e10);}
+    else {check(Patterns::SteamWearableBuilder,0x63a29d0);check(Patterns::SteamWearableEvaluator,0x65956b0);
+        check(Patterns::SteamSpudLoad,0x5deeb80);}
 }
 #endif
 int main(int argc,char** argv) {

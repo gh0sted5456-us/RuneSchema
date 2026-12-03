@@ -357,6 +357,36 @@ int main(){try{
         const auto cached=HelpyPresentationCache::Records(destination,locale);assert(cached.size()==1&&!CacheBundleStore::Browsable(cached[0],idleServer));
         Reject([&]{HelpyIconPack::Import(savedFile,root,destination,idleServer,1024*1024,progress,HelpyIconPack::ImportPolicy::VerifiedContent);});
     }
+    // Mod update detection & stale item pruning: updated SourceKey prunes old bundle routes + files,
+    // and updated PAK ContainerAssets hides/prunes deleted mod items from presentation cache.
+    {
+        const auto pruneCache=fixture/"prune-test"/"item-icons";
+        const auto keptPath="/ExampleMount/Items/KeptSword.KeptSword";
+        const auto deletedPath="/ExampleMount/Items/DeletedSword.DeletedSword";
+        auto keptRow=row;keptRow.Path=keptPath;keptRow.Data["Path"]=keptPath;keptRow.Data["Name"]="Kept Sword";
+        auto deletedRow=row;deletedRow.Path=deletedPath;deletedRow.Data["Path"]=deletedPath;deletedRow.Data["Name"]="Deleted Sword";
+        assert(CacheBundleStore::Commit(pruneCache,root,snapshot,locale,{keptRow,deletedRow})==2);
+        auto updated=snapshot;updated.SourceKeys["examplemount"]="fedcba9876543210";
+        assert(CacheBundleStore::PruneStale(pruneCache,root,updated)>=1);
+        assert(CacheBundleStore::Read(pruneCache,root,updated,locale,"items",true).empty());
+
+        HelpyPresentationCache::Group grp;grp.Owner="mods/example";grp.Fingerprint=CacheBundleIO::Hash("v1-pak");grp.Locale=locale;
+        grp.Records=Json::array({CacheBundle::Document(keptRow),CacheBundle::Document(deletedRow)});
+        HelpyPresentationCache::Commit(pruneCache,{grp},1024*1024,[](const auto&){return std::vector<char>{};});
+        auto pakUpdated=snapshot;
+        pakUpdated.Containers={{"mods/example/mod.pak",{{"Owner","mods/example"},{"Status","Indexed"},{"Packages",1}}}};
+        auto cAssets=std::make_shared<HelpyCacheSources::Plan::AssetOwnerMap>();
+        (*cAssets)[HelpyCacheSources::AssetKey(keptPath)].insert("mods/example");
+        pakUpdated.ContainerAssets=cAssets;
+        assert(CacheBundleStore::Browsable(keptRow,pakUpdated));
+        assert(!CacheBundleStore::Browsable(deletedRow,pakUpdated));
+        const size_t pruned=HelpyPresentationCache::PruneStaleModItems(pruneCache,{"mods/example"},[&](const std::string& p){
+            return cAssets->contains(HelpyCacheSources::AssetKey(p));
+        });
+        assert(pruned==1);
+        const auto remaining=HelpyPresentationCache::ParsedRecords(pruneCache,locale,"items");
+        assert(remaining.size()==1&&remaining[0].Path==keptPath);
+    }
     // All paths generated from digests; no arbitrary member extraction.
     fs::remove_all(fixture);std::cout<<"Content bundles preserve paths/IDs, isolate owners, retain last-good state and support metadata-only round trips.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

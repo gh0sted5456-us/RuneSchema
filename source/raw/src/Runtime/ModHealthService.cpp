@@ -45,12 +45,16 @@ void Run()noexcept{
             if(now>=nextScan){
                 std::lock_guard gate(ModManager::Gate);rows=ModManager::Read(root,true).at("Rows");auto before=std::move(present);present.clear();
                 for(const auto& row:rows)if(row.value("Present",false))present.insert(row.at("Name").get<std::string>());
-                {const bool reconciled=ledger.Reconcile(present);dirty|=reconciled;publish|=reconciled||before!=present;}nextScan=now+std::chrono::seconds(5);
-                const auto game=LiveLog::ResolveGameLog(root,local);
-                // Never replay an older play/storefront's game log into this session.
+                {const bool reconciled=ledger.Reconcile(present);dirty|=reconciled;publish|=reconciled||before!=present;}nextScan=now+std::chrono::seconds(15);
+                // Avoid re-scanning the log directory and re-reading 128 KiB of the already-verified game log every scan.
                 WIN32_FILE_ATTRIBUTE_DATA attributes{};
-                if(processTime&&GetFileAttributesExW(game.c_str(),GetFileExInfoStandard,&attributes)&&CompareFileTime(&attributes.ftLastWriteTime,&started)>=0&&GameLogMatchesProcess(game)){if(game!=paths[2]){paths[2]=game;cursors[2]={};}}
-                else{publish|=readable[2];paths[2].clear();cursors[2]={};readable[2]=false;}
+                const bool currentGameValid=!paths[2].empty()&&GetFileAttributesExW(paths[2].c_str(),GetFileExInfoStandard,&attributes)!=FALSE;
+                if(!currentGameValid){
+                    const auto game=LiveLog::ResolveGameLog(root,local);
+                    // Never replay an older play/storefront's game log into this session.
+                    if(processTime&&GetFileAttributesExW(game.c_str(),GetFileExInfoStandard,&attributes)&&CompareFileTime(&attributes.ftLastWriteTime,&started)>=0&&GameLogMatchesProcess(game)){if(game!=paths[2]){paths[2]=game;cursors[2]={};}}
+                    else{publish|=readable[2];paths[2].clear();cursors[2]={};readable[2]=false;}
+                }
             }
             for(size_t source=0;source<paths.size();++source){
                 if(paths[source].empty())continue;auto batch=LiveLog::Read(paths[source],cursors[source],false);cursors[source]=std::move(batch.Next);publish|=readable[source]!=batch.Error.empty();readable[source]=batch.Error.empty();
@@ -68,7 +72,7 @@ void Run()noexcept{
             }
             // Logs are read in batches; once a second keeps the counters current
             // for the Mods page without waking four times a second all session.
-            {std::unique_lock lock(Mutex);if(Wake.wait_for(lock,std::chrono::seconds(1),[]{return Stop;}))break;}
+            {std::unique_lock lock(Mutex);if(Wake.wait_for(lock,std::chrono::seconds(2),[]{return Stop;}))break;}
         }
         if(dirty){const auto text=ledger.Document().dump();if(text.size()<=8*1024*1024)ConfigFiles::Write(file,text);}
     }catch(const std::exception& error){std::lock_guard lock(Mutex);Snapshot={{"Ready",false},{"StorageError",error.what()}};}

@@ -4,6 +4,7 @@
 #include "Core/JsonDocument.h"
 #include "../../../shared/SaveBackupStore.h"
 #include "../../../shared/SaveWorldBackups.h"
+#include "../../../shared/RSSavesWorldStore.h"
 #include "Core/LoadProtectionNotice.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Core/RuneSchemaDataRoot.h"
@@ -308,6 +309,127 @@ namespace {
 
     fs::path BackupWorldBuildingPayload(const std::wstring& slot,std::span<const std::uint8_t> original,bool enteringWorld=true);
 
+    bool RSSavesWorldMirror(const std::wstring& slot, std::span<const std::uint8_t> bytes, const char* reason)
+    {
+        if (slot.empty() || bytes.size() < 8) return false;
+        try {
+            using MirrorFn = int (*)(const wchar_t*, const std::uint8_t*, std::uint32_t, const char*);
+            if (auto* mod = GetModuleHandleW(L"RSSaves.dll")) {
+                if (auto* fn = reinterpret_cast<MirrorFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RSSavesWorldMirrorV1")))) {
+                    if (fn(slot.c_str(), bytes.data(), static_cast<std::uint32_t>(bytes.size()), reason) == 0)
+                        return true;
+                }
+            }
+            const auto root = PS::RSSavesWorldStore::DefaultRoot();
+            if (root.empty()) return false;
+            const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+            (void)PS::RSSavesWorldStore::MirrorWorld(root, slotUtf8,
+                std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                reason && *reason ? reason : "Load");
+            return true;
+        } catch (const std::exception& error) {
+            PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] RSSaves world mirror skipped for '{}': {}.\n"),
+                slot, PS::ToWideSafe(error.what()));
+            return false;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    std::vector<PS::RSSavesWorldStore::KeptBuilding> ToStoreKept(
+        const std::vector<PS::WorldBuildingSavePreflight::KeptPiece>& pieces)
+    {
+        std::vector<PS::RSSavesWorldStore::KeptBuilding> out;
+        out.reserve(pieces.size());
+        for (const auto& p : pieces) out.push_back({p.id, p.persistenceId, p.rawBytes});
+        return out;
+    }
+
+    std::vector<PS::WorldBuildingSavePreflight::KeptPiece> FromStoreKept(
+        const std::vector<PS::RSSavesWorldStore::KeptBuilding>& pieces)
+    {
+        std::vector<PS::WorldBuildingSavePreflight::KeptPiece> out;
+        out.reserve(pieces.size());
+        for (const auto& p : pieces) out.push_back({p.Id, p.PersistenceId, p.RawBytes});
+        return out;
+    }
+
+    std::vector<PS::WorldBuildingSavePreflight::KeptPiece> RSSavesWorldReadKeptBuildings(const std::wstring& slot)
+    {
+        if (slot.empty()) return {};
+        try {
+            using ReadFn = int (*)(const wchar_t*, char*, std::uint32_t, std::uint32_t*);
+            if (auto* mod = GetModuleHandleW(L"RSSaves.dll")) {
+                if (auto* fn = reinterpret_cast<ReadFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RSSavesWorldReadKeptBuildingsV1")))) {
+                    std::uint32_t needed = 0;
+                    int status = fn(slot.c_str(), nullptr, 0, &needed);
+                    if (status == 2) return {}; // J4S_MISSING
+                    if (status == 5 && needed > 0 && needed <= 32u * 1024u * 1024u) { // J4S_BUFFER_TOO_SMALL
+                        std::string buf(needed, '\0');
+                        if (fn(slot.c_str(), buf.data(), needed, &needed) == 0)
+                            return FromStoreKept(PS::RSSavesWorldStore::ParseKeptBuildingsJson(buf));
+                    }
+                }
+            }
+            const auto root = PS::RSSavesWorldStore::DefaultRoot();
+            if (root.empty()) return {};
+            const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+            return FromStoreKept(PS::RSSavesWorldStore::ReadKeptBuildings(root, slotUtf8));
+        } catch (const std::exception& error) {
+            PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Could not read kept buildings for '{}': {}.\n"),
+                slot, PS::ToWideSafe(error.what()));
+            return {};
+        } catch (...) {
+            return {};
+        }
+    }
+
+    void RSSavesWorldKeepBuildings(const std::wstring& slot,
+        const std::vector<PS::WorldBuildingSavePreflight::KeptPiece>& pieces)
+    {
+        if (slot.empty() || pieces.empty()) return;
+        try {
+            const auto storePieces = ToStoreKept(pieces);
+            using KeepFn = int (*)(const wchar_t*, const char*);
+            if (auto* mod = GetModuleHandleW(L"RSSaves.dll")) {
+                if (auto* fn = reinterpret_cast<KeepFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RSSavesWorldKeepBuildingsV1")))) {
+                    const auto json = PS::RSSavesWorldStore::SerializeKeptBuildingsJson(storePieces);
+                    if (fn(slot.c_str(), json.c_str()) == 0) return;
+                }
+            }
+            const auto root = PS::RSSavesWorldStore::DefaultRoot();
+            if (root.empty()) return;
+            const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+            (void)PS::RSSavesWorldStore::KeepBuildings(root, slotUtf8, storePieces);
+        } catch (const std::exception& error) {
+            PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Could not store kept buildings for '{}': {}.\n"),
+                slot, PS::ToWideSafe(error.what()));
+        } catch (...) {}
+    }
+
+    void RSSavesWorldWriteKeptBuildings(const std::wstring& slot,
+        const std::vector<PS::WorldBuildingSavePreflight::KeptPiece>& remaining)
+    {
+        if (slot.empty()) return;
+        try {
+            const auto storePieces = ToStoreKept(remaining);
+            using WriteFn = int (*)(const wchar_t*, const char*);
+            if (auto* mod = GetModuleHandleW(L"RSSaves.dll")) {
+                if (auto* fn = reinterpret_cast<WriteFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RSSavesWorldWriteKeptBuildingsV1")))) {
+                    const auto json = PS::RSSavesWorldStore::SerializeKeptBuildingsJson(storePieces);
+                    if (fn(slot.c_str(), json.c_str()) == 0) return;
+                }
+            }
+            const auto root = PS::RSSavesWorldStore::DefaultRoot();
+            if (root.empty()) return;
+            const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+            PS::RSSavesWorldStore::WriteKeptBuildings(root, slotUtf8, storePieces);
+        } catch (const std::exception& error) {
+            PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Could not update kept buildings for '{}': {}.\n"),
+                slot, PS::ToWideSafe(error.what()));
+        } catch (...) {}
+    }
+
     void RunLocalWorldBuildingPreflight(const fs::path& target,
         const std::unordered_set<std::string>& live,
         const std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow>& window = {},bool enteringWorld=false)
@@ -324,13 +446,43 @@ namespace {
         Preflight::Bytes original(std::istreambuf_iterator<char>{input},
             std::istreambuf_iterator<char>{});
         input.close();
-        auto repair = Preflight::RemoveUnresolved(original, live);
-        if (repair.removedIds.empty()) {
-            PS::Log<LogLevel::Verbose>(STR(
-                "[PERSISTENCE-PRUNER][BUILDINGS][CHECKED] '{}' has no unresolved building IDs; save unchanged.\n"),
-                target.filename().wstring());
+        const auto slotName = target.stem().wstring();
+        const auto kept = enteringWorld ? RSSavesWorldReadKeptBuildings(slotName)
+            : std::vector<Preflight::KeptPiece>{};
+        Preflight::RestoreResult restored;
+        if (!kept.empty()) {
+            try {
+                restored = Preflight::RestorePieces(original, kept, live);
+            } catch (const std::exception& error) {
+                PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Kept-building restore skipped for '{}': {}.\n"),
+                    slotName, PS::ToWideSafe(error.what()));
+                restored = {};
+                restored.remaining = kept;
+            }
+        }
+        const Preflight::Bytes& working = !restored.restoredIds.empty() ? restored.bytes : original;
+        auto repair = Preflight::RemoveUnresolved(working, live);
+        if (repair.removedIds.empty() && restored.restoredIds.empty()) {
+            if (!kept.empty() && restored.remaining.size() != kept.size())
+                RSSavesWorldWriteKeptBuildings(slotName, restored.remaining);
+            if (enteringWorld) {
+                static std::mutex checkedLocalMutex;
+                static std::unordered_set<std::wstring> checkedLocalSlots;
+                bool first = false;
+                { std::lock_guard lock(checkedLocalMutex); first = checkedLocalSlots.insert(slotName).second; }
+                if (first)
+                    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                        "[RuneSchema] [SAVE-CLEANUP][BUILDINGS][CHECKED] world='{}' | unresolved=0 | unchanged.\n"),
+                        slotName);
+            } else {
+                PS::Log<LogLevel::Verbose>(STR(
+                    "[PERSISTENCE-PRUNER][BUILDINGS][CHECKED] '{}' has no unresolved building IDs; save unchanged.\n"),
+                    target.filename().wstring());
+            }
             return;
         }
+        Preflight::Bytes finalBytes = !repair.removedIds.empty()
+            ? std::move(repair.bytes) : std::move(restored.bytes);
         // Fail if another writer touched the world after it was read. This
         // pass runs before the game reads this world save.
         std::ifstream recheck(target, std::ios::binary);
@@ -339,15 +491,17 @@ namespace {
         recheck.close();
         if (current != original) throw std::runtime_error("save changed during preflight");
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-        const auto backup=BackupWorldBuildingPayload(target.stem().wstring(),original,enteringWorld);
+        const bool rssavesBackedUp = RSSavesWorldMirror(slotName, original,
+            !repair.removedIds.empty() ? "Before cleanup" : "Before restore");
+        const auto backup=BackupWorldBuildingPayload(slotName,original,enteringWorld);
         const fs::path temporary = target.wstring() + L".runeschema-"
             + std::to_wstring(nonce) + L".tmp";
         if (fs::exists(temporary))
             throw std::runtime_error("preflight output path already exists");
         {
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-            output.write(reinterpret_cast<const char*>(repair.bytes.data()),
-                static_cast<std::streamsize>(repair.bytes.size()));
+            output.write(reinterpret_cast<const char*>(finalBytes.data()),
+                static_cast<std::streamsize>(finalBytes.size()));
             output.flush();
             if (!output) throw std::runtime_error("temporary repaired save write failed");
         }
@@ -355,30 +509,56 @@ namespace {
             std::ifstream verification(temporary, std::ios::binary);
             const Preflight::Bytes written(std::istreambuf_iterator<char>{verification},
                 std::istreambuf_iterator<char>{});
-            if (written != repair.bytes)
+            if (written != finalBytes)
                 throw std::runtime_error("temporary repaired save did not verify");
             (void)Preflight::Parse(written);
         }
-        const auto repairedBytes = std::make_shared<const Preflight::Bytes>(std::move(repair.bytes));
-        const auto logSuccess = [target, backup, removedIds = repair.removedIds,
-            persistenceIds = repair.removedPersistenceIds, repairedBytes]() {
+        const auto repairedBytes = std::make_shared<const Preflight::Bytes>(std::move(finalBytes));
+        const auto hadKept = !kept.empty();
+        const auto restoredCount = restored.restoredIds.size();
+        const auto logSuccess = [target, slotName, backup, rssavesBackedUp,
+            removedIds = repair.removedIds,
+            persistenceIds = repair.removedPersistenceIds,
+            removedPieces = repair.removedPieces,
+            remainingKept = restored.remaining,
+            hadKept, restoredCount, repairedBytes]() {
             std::ifstream verification(target, std::ios::binary);
             const Preflight::Bytes saved(std::istreambuf_iterator<char>{verification},
                 std::istreambuf_iterator<char>{});
             if (!verification || saved != *repairedBytes)
                 throw std::runtime_error("committed repaired save did not verify; preserve the source and available recovery copies");
             (void)Preflight::Parse(saved);
-            WorldCleanupReceipt.Record(target.stem().wstring(),removedIds.size());
-            const auto backupLabel = backup.empty() ? L"not created" : backup.filename().wstring();
-            PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
-                "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | backup='{}'.\n"),
-                target.filename().wstring(), removedIds.size(), backupLabel);
-            for (std::size_t i = 0; i < removedIds.size(); ++i)
-                PS::Log<LogLevel::Verbose>(STR(
-                    "[PERSISTENCE-PRUNER][BUILDINGS][REMOVED] world='{}' instance={} PersistenceID='{}' backup='{}'.\n"),
-                    target.filename().wstring(),
-                    removedIds[i], PS::ToWideSafe(persistenceIds[i]),
-                    backupLabel);
+            if (hadKept) {
+                auto merged = remainingKept;
+                for (const auto& removedPiece : removedPieces) {
+                    const auto it = std::find_if(merged.begin(), merged.end(),
+                        [&](const Preflight::KeptPiece& cur) { return cur.id == removedPiece.id; });
+                    if (it == merged.end()) merged.push_back(removedPiece);
+                    else *it = removedPiece;
+                }
+                RSSavesWorldWriteKeptBuildings(slotName, merged);
+            } else if (!removedPieces.empty()) {
+                RSSavesWorldKeepBuildings(slotName, removedPieces);
+            }
+            const auto backupLabel = !backup.empty() ? backup.filename().wstring()
+                : (rssavesBackedUp ? L"RSSaves rolling backup" : L"not created");
+            if (restoredCount > 0) {
+                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                    "[RuneSchema] [summary] Save restore | world='{}' | restored kept buildings={} | remaining={} | backup='{}'.\n"),
+                    target.filename().wstring(), restoredCount, remainingKept.size(), backupLabel);
+            }
+            if (!removedIds.empty()) {
+                WorldCleanupReceipt.Record(slotName, removedIds.size());
+                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | kept={} | backup='{}'.\n"),
+                    target.filename().wstring(), removedIds.size(), removedPieces.size(), backupLabel);
+                for (std::size_t i = 0; i < removedIds.size(); ++i)
+                    PS::Log<LogLevel::Verbose>(STR(
+                        "[PERSISTENCE-PRUNER][BUILDINGS][REMOVED] world='{}' instance={} PersistenceID='{}' backup='{}'.\n"),
+                        target.filename().wstring(),
+                        removedIds[i], PS::ToWideSafe(persistenceIds[i]),
+                        backupLabel);
+            }
         };
         if(window&&!window->MayWrite())throw std::runtime_error("startup cleanup write window has closed; original retained");
         if (ReplaceFileW(target.c_str(), temporary.c_str(),
@@ -499,8 +679,45 @@ namespace {
             throw std::runtime_error("world save directory is not a regular directory");
         const auto target=saves/(std::wstring(slot)+L".sav");
         if(!fs::exists(target))return; // A new world has no payload to clean.
+        if(!fs::is_regular_file(target)||fs::is_symlink(fs::symlink_status(target)))
+            throw std::runtime_error("world save candidate is not a regular .sav file");
+        if(fs::file_size(target)>PS::WorldCleanupPolicy::MaximumPayloadBytes)
+            throw std::runtime_error("world save exceeds cleanup size limit");
         if(!buildingLoader)throw std::runtime_error("building loader is unavailable for selected-world cleanup");
-        const auto live=ReadValidatedLiveBuildingIds(buildingLoader->CleanupExpectations());
+        std::unordered_set<std::string> present;
+        {
+            std::ifstream scan(target,std::ios::binary);
+            if(!scan)throw std::runtime_error("world save could not be read");
+            PS::WorldBuildingSavePreflight::Bytes raw(std::istreambuf_iterator<char>{scan},
+                std::istreambuf_iterator<char>{});
+            scan.close();
+            try {
+                const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
+                const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
+                if (!worldsRoot.empty()) {
+                    const std::string_view rawView(reinterpret_cast<const char*>(raw.data()), raw.size());
+                    if (PS::RSSavesWorldStore::ApplyQueuedWorldImport(worldsRoot, slotUtf8, rawView,
+                            [&](const std::string& imported) {
+                                PS::RSSavesWorldStore::WriteAtomicVerified(target, imported);
+                                raw.assign(imported.begin(), imported.end());
+                            })) {
+                        PS::Log<LogLevel::Normal>(STR(
+                            "[RS-SAVE-004] Queued portable world import loaded once into '{}'. Prior world was backed up.\n"),
+                            std::wstring(slot));
+                    }
+                }
+            } catch (const std::exception& error) {
+                PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Queued world import skipped for '{}': {}.\n"),
+                    std::wstring(slot), PS::ToWideSafe(error.what()));
+            }
+            (void)RSSavesWorldMirror(std::wstring(slot), raw, "Load");
+            const auto parsed=PS::WorldBuildingSavePreflight::Parse(raw);
+            const auto kept=RSSavesWorldReadKeptBuildings(std::wstring(slot));
+            if(parsed.pieces.empty()&&kept.empty())return;
+            for(const auto& piece:parsed.pieces)present.insert(piece.persistenceId);
+            for(const auto& piece:kept)present.insert(piece.persistenceId);
+        }
+        const auto live=ReadValidatedLiveBuildingIds(buildingLoader->CleanupExpectations(&present));
         auto window=std::make_shared<PS::WorldCleanupPolicy::MenuWindow>();
         struct CloseBeforeNativeLoad {
             std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow> Window;
@@ -687,9 +904,10 @@ namespace {
         if(FinishNativeWorldCleanup)FinishNativeWorldCleanup();
     }
 
-    void InstallNativeSpudLoadGameProbe()
+    void InstallNativeSpudLoadGameProbe(std::string_view pattern = PS::NativeHookPatterns::GamePassSpudLoad)
     {
-        auto* routine=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::GamePassSpudLoad);
+        if (NativeSpudLoadSlotReady) return;
+        auto* routine=PS::NativeExecutableDiscovery::Resolve(pattern);
         const auto installed = routine && PS::InstallInlineHook(NativeSpudLoadGameProbe,
             routine, reinterpret_cast<void*>(&NativeSpudLoadGameReadOnly));
         NativeSpudLoadSlotReady = installed;
@@ -743,6 +961,21 @@ namespace {
                                 try {
                                     std::vector<std::uint8_t> original(bytes,
                                         bytes + static_cast<std::size_t>(count));
+                                    const auto replaceNativeBuffer = [&](std::vector<std::uint8_t> next) {
+                                        (void)PS::WorldBuildingSavePreflight::Parse(next);
+                                        if(!RC::Unreal::GMalloc||!*RC::Unreal::GMalloc||!ProbeMemoryWritable(array,0x10)||!ProbeMemoryWritable(static_cast<const std::uint8_t*>(innerArchive)+0xA0,sizeof(limit))
+                                            ||std::memcmp(bytes,original.data(),original.size())!=0)throw std::runtime_error("Native world reader changed or its allocator is unavailable");
+                                        auto* storage=reinterpret_cast<RC::Unreal::TArray<std::uint8_t>*>(const_cast<void*>(array));static_assert(sizeof(*storage)==0x10);
+                                        if(storage->GetData()!=bytes||storage->Num()!=count||storage->Max()!=capacity)throw std::runtime_error("Native world array identity changed");
+                                        RC::Unreal::TArray<std::uint8_t> replacement;replacement.SetNumUninitialized(static_cast<std::int32_t>(next.size()));
+                                        if(replacement.Num()!=next.size()||!ProbeMemoryWritable(replacement.GetData(),next.size()))throw std::runtime_error("Native world restore allocation did not verify");
+                                        std::memcpy(replacement.GetData(),next.data(),next.size());
+                                        if(storage->GetData()!=bytes||storage->Num()!=count||storage->Max()!=capacity||std::memcmp(bytes,original.data(),original.size())!=0)
+                                            throw std::runtime_error("Native world reader changed while allocating its restore");
+                                        *storage=std::move(replacement);
+                                        bytes=storage->GetData();count=storage->Num();capacity=storage->Max();limit=count;
+                                        std::memcpy(static_cast<std::uint8_t*>(const_cast<void*>(innerArchive))+0xA0,&limit,sizeof(limit));original.swap(next);
+                                    };
                                     if(PS::WorldCleanupPolicy::ArchiveEligible(ActiveSpudLoadSlot,loadingListen,position,limit,count)){
                                         try{
                                             const auto runtime=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
@@ -750,27 +983,53 @@ namespace {
                                             const auto view=[&]{return std::string_view(reinterpret_cast<const char*>(original.data()),original.size());};
                                             if(PS::WorldBackups::Enabled(directory)){
                                             if(PS::WorldBackups::ApplyQueued(directory,slot,view(),[&](const std::string& restored){
-                                                std::vector<std::uint8_t> next(restored.begin(),restored.end());(void)PS::WorldBuildingSavePreflight::Parse(next);
-                                                if(!RC::Unreal::GMalloc||!*RC::Unreal::GMalloc||!ProbeMemoryWritable(array,0x10)||!ProbeMemoryWritable(static_cast<const std::uint8_t*>(innerArchive)+0xA0,sizeof(limit))
-                                                    ||std::memcmp(bytes,original.data(),original.size())!=0)throw std::runtime_error("Native world reader changed or its allocator is unavailable");
-                                                auto* storage=reinterpret_cast<RC::Unreal::TArray<std::uint8_t>*>(const_cast<void*>(array));static_assert(sizeof(*storage)==0x10);
-                                                if(storage->GetData()!=bytes||storage->Num()!=count||storage->Max()!=capacity)throw std::runtime_error("Native world array identity changed");
-                                                RC::Unreal::TArray<std::uint8_t> replacement;replacement.SetNumUninitialized(static_cast<std::int32_t>(next.size()));
-                                                if(replacement.Num()!=next.size()||!ProbeMemoryWritable(replacement.GetData(),next.size()))throw std::runtime_error("Native world restore allocation did not verify");
-                                                std::memcpy(replacement.GetData(),next.data(),next.size());
-                                                if(storage->GetData()!=bytes||storage->Num()!=count||storage->Max()!=capacity||std::memcmp(bytes,original.data(),original.size())!=0)
-                                                    throw std::runtime_error("Native world reader changed while allocating its restore");
-                                                *storage=std::move(replacement);
-                                                bytes=storage->GetData();count=storage->Num();capacity=storage->Max();limit=count;
-                                                std::memcpy(static_cast<std::uint8_t*>(const_cast<void*>(innerArchive))+0xA0,&limit,sizeof(limit));original.swap(next);
+                                                replaceNativeBuffer(std::vector<std::uint8_t>(restored.begin(),restored.end()));
                                             }))PS::Log<LogLevel::Normal>(STR("[RS-SAVE-004] Selected world snapshot loaded once through the native archive. Its prior payload was backed up; normal world saving remains game-owned.\n"));
                                             if(PS::SaveBackups::Automatic(PS::SaveBackups::Directory(root,runtime)))PS::WorldBackups::Store(directory,slot,view(),"Automatic",{{"Mods",PS::SaveBackups::ActiveMods()},{"LastPlayedUtc",PS::SaveBackups::Now()}});
                                             }
+                                            // Always-on RSSaves portable world import + load mirror (independent of Helpy's experimental world toggle).
+                                            const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
+                                            if (!worldsRoot.empty()) {
+                                                const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(ActiveSpudLoadSlot));
+                                                if (PS::RSSavesWorldStore::ApplyQueuedWorldImport(worldsRoot, slotUtf8, view(),
+                                                        [&](const std::string& imported) {
+                                                            replaceNativeBuffer(std::vector<std::uint8_t>(imported.begin(), imported.end()));
+                                                        })) {
+                                                    PS::Log<LogLevel::Normal>(STR("[RS-SAVE-004] Queued portable world import loaded once into Game Pass world '{}'. Its prior payload was backed up.\n"), ActiveSpudLoadSlot);
+                                                }
+                                            }
+                                            (void)RSSavesWorldMirror(ActiveSpudLoadSlot, original, "Load");
                                         }catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] World snapshot/recovery needs review: {}. Native loading continues.\n"),PS::ToWideSafe(error.what()));}
                                     }
-                                    const auto parsed = PS::WorldBuildingSavePreflight::Parse(
+                                    auto parsed = PS::WorldBuildingSavePreflight::Parse(
                                         original);
                                     try {
+                                        // Restore previously removed building pieces if their mods are back.
+                                        if (NativeWorldBuildingLoader && PS::WorldCleanupPolicy::ArchiveEligible(ActiveSpudLoadSlot, loadingListen, position, limit, count)) {
+                                            const auto kept = RSSavesWorldReadKeptBuildings(ActiveSpudLoadSlot);
+                                            if (!kept.empty()) {
+                                                try {
+                                                    std::unordered_set<std::string> presentKept;
+                                                    for (const auto& piece : kept) presentKept.insert(piece.persistenceId);
+                                                    const auto liveKept = ReadValidatedLiveBuildingIds(NativeWorldBuildingLoader->CleanupExpectations(&presentKept));
+                                                    const auto restored = PS::WorldBuildingSavePreflight::RestorePieces(original, kept, liveKept);
+                                                    if (!restored.restoredIds.empty()) {
+                                                        (void)RSSavesWorldMirror(ActiveSpudLoadSlot, original, "Before restore");
+                                                        replaceNativeBuffer(restored.bytes);
+                                                        RSSavesWorldWriteKeptBuildings(ActiveSpudLoadSlot, restored.remaining);
+                                                        parsed = PS::WorldBuildingSavePreflight::Parse(original);
+                                                        PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                                                            "[RuneSchema] [summary] Save restore | world='{}' | restored kept buildings={} | remaining={}.\n"),
+                                                            ActiveSpudLoadSlot, restored.restoredIds.size(), restored.remaining.size());
+                                                    } else if (restored.remaining.size() != kept.size()) {
+                                                        RSSavesWorldWriteKeptBuildings(ActiveSpudLoadSlot, restored.remaining);
+                                                    }
+                                                } catch (const std::exception& error) {
+                                                    PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Kept-building restore skipped for '{}': {}.\n"),
+                                                        ActiveSpudLoadSlot, PS::ToWideSafe(error.what()));
+                                                }
+                                            }
+                                        }
                                         const auto repair=[&]{
                                             if(parsed.pieces.empty())return PS::WorldBuildingSavePreflight::Repair{};
                                             if(!NativeWorldBuildingLoader)throw std::runtime_error("building loader is unavailable for Game Pass world cleanup");
@@ -819,6 +1078,7 @@ namespace {
                                                 && retainedIndex == verified.pieces.size();
                                             const bool writable = retainedMatch
                                                 && ProbeMemoryWritable(array, 0x10)
+                                                && ProbeMemoryWritable(static_cast<const std::uint8_t*>(innerArchive) + 0xA0, sizeof(limit))
                                                 && ProbeMemoryWritable(bytes,
                                                     static_cast<std::size_t>(count));
                                             const std::uint8_t* currentBytes{};
@@ -839,20 +1099,29 @@ namespace {
                                                 && currentCapacity == capacity
                                                 && std::memcmp(bytes, original.data(),
                                                     original.size()) == 0) {
+                                                const bool rssavesBackedUp = RSSavesWorldMirror(ActiveSpudLoadSlot, original, "Before cleanup");
                                                 const auto backup=BackupWorldBuildingPayload(ActiveSpudLoadSlot,original);
                                                 std::memcpy(const_cast<std::uint8_t*>(bytes),
                                                     repair.bytes.data(), repair.bytes.size());
                                                 const auto repairedCount = static_cast<std::int32_t>(
                                                     repair.bytes.size());
+                                                const auto repairedLimit = static_cast<std::int64_t>(
+                                                    repairedCount);
                                                 std::memcpy(static_cast<std::uint8_t*>(
                                                     const_cast<void*>(array)) + 0x08,
                                                     &repairedCount, sizeof(repairedCount));
+                                                std::memcpy(static_cast<std::uint8_t*>(
+                                                    const_cast<void*>(innerArchive)) + 0xA0,
+                                                    &repairedLimit, sizeof(repairedLimit));
+                                                RSSavesWorldKeepBuildings(ActiveSpudLoadSlot, repair.removedPieces);
                                                 WorldCleanupReceipt.Record(ActiveSpudLoadSlot,removed.size());
+                                                const auto backupLabel = !backup.empty() ? backup.filename().wstring()
+                                                    : (rssavesBackedUp ? L"RSSaves rolling backup" : L"not created");
                                                 PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
-                                                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | backup='{}'.\n"),
+                                                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | kept={} | backup='{}'.\n"),
                                                     ActiveSpudLoadSlot, removed.size(),
-                                                    verified.pieces.size(),
-                                                    backup.empty() ? L"not created" : backup.filename().wstring());
+                                                    verified.pieces.size(), repair.removedPieces.size(),
+                                                    backupLabel);
                                             } else {
                                                 PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupBufferChanged,STR(
                                                     "[SAVE-CLEANUP][BUILDINGS][SKIPPED] Native buffer changed during validation; world unchanged.\n"));
@@ -1300,7 +1569,7 @@ namespace DragonWilds {
         m_sessionBlanketCleanup=cleanup.blanketCleanup;m_cleanupThread=GetCurrentThreadId();
         PrepareNativeWorldCleanup=[this](std::wstring_view slot,bool listen){
             if(GetCurrentThreadId()!=m_cleanupThread)return;
-            m_cleanupPrepared=false;PrepareWorldSaveCleanup(slot,listen,true);
+            PrepareWorldSaveCleanup(slot,listen,true);
         };
         FinishNativeWorldCleanup=[this]{if(GetCurrentThreadId()==m_cleanupThread)m_cleanupPrepared=false;};
         if(PS::Storefront::Current()!=PS::Storefront::Kind::GamePass) {
@@ -1361,8 +1630,13 @@ namespace DragonWilds {
         m_selectedWorldLoadFunction=function;m_selectedWorldLoadHookId=id;
         m_selectedWorldLoadPostHookId=PS::RegisterNativePostHook(function,
             [this,thread=GetCurrentThreadId()](auto&,void*){if(GetCurrentThreadId()==thread)m_cleanupPrepared=false;});
+        // UPersistenceSubsystem::LoadGameFromSaveGame invokes USpudSubsystem::LoadGame directly in C++,
+        // bypassing the UnrealScript thunk. Attach the verified native C++ entry hook as well so Steam
+        // and dedicated-server world loads always run preflight before SPUD opens the .sav file.
+        InstallNativeSpudLoadGameProbe(PS::NativeHookPatterns::SteamSpudLoad);
         PS::Log<LogLevel::Normal>(STR(
-            "[SAVE-CLEANUP][ON-DEMAND][READY] Selected-world preflight attached to native LoadGame; character preflight and backups remain active.\n"));
+            "[SAVE-CLEANUP][ON-DEMAND][READY] Selected-world preflight attached to native LoadGame (script=true, native={}); character preflight and backups remain active.\n"),
+            NativeSpudLoadSlotReady ? TEXT("true") : TEXT("false"));
     }
 
     void DragonWildsMainLoader::PrepareWorldSaveCleanup(std::wstring_view slot,bool clientLoadingListen,bool beforeWorldRead)
@@ -1637,7 +1911,16 @@ namespace DragonWilds {
             if(controller&&world&&WorldCleanupReceipt.Pending(controller,controller->GetWorld())&&controller->GetWorld()==world
                 &&m_registryBridge.PublishCleanupNotice(controller,WorldCleanupReceipt.Removed,{}))WorldCleanupReceipt.Acknowledge(controller);
         };
-        m_dataRegistrar.SetCharacterRegistryPreparation([npcService](RC::Unreal::UObject* context){npcService->PrepareQuests(context);});
+        m_dataRegistrar.SetCharacterRegistryPreparation([this,npcService](RC::Unreal::UObject* context){
+            npcService->PrepareQuests(context);
+            if(m_buildingLoader){
+                try{
+                    for(const auto& expected:m_buildingLoader->CleanupExpectations())
+                        if(!expected.id.empty())
+                            PS::SaveCleanup::IncludeVerifiedBuilding(expected.id);
+                }catch(...){}
+            }
+        });
         m_registryBridge.QuestControl=[npcService](RC::Unreal::UObject* player,const std::string& quest,
             const std::string& action,const std::string& payload){
             return npcService->HandleNetworkQuestControl(player,quest,action,payload);

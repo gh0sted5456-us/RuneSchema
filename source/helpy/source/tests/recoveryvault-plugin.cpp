@@ -1,0 +1,431 @@
+// Tests RuneSchema.RecoveryVault.dll lifecycle + RecoveryVaultStore SQLite & sidecar retirement + HoldItemsInVault settings.
+#include "RecoveryVaultStore.h"
+#include "RecoveryVaultFile.h"
+#include "RSSavesVaultSettings.h"
+#include "Runtime/RuneSchemaPluginApi.h"
+#include <Windows.h>
+#include <cassert>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace fs = std::filesystem;
+using namespace PS::RecoveryVault;
+using Json = nlohmann::json;
+
+namespace {
+int checks = 0;
+void Need(bool ok, const char* msg) {
+    ++checks;
+    if (!ok) throw std::runtime_error(msg);
+}
+
+std::string registeredCap;
+std::string registeredRoute;
+std::string registeredTitle;
+std::string registeredIconImage;
+uint32_t registeredIconFlags = 0;
+
+void RS_PLUGIN_CALL FakeLog(uint32_t, const char*, const char*) {}
+int32_t RS_PLUGIN_CALL FakeRegisterCap(const char*, const char* cap) {
+    registeredCap = cap ? cap : "";
+    return RS_PLUGIN_OK;
+}
+int32_t RS_PLUGIN_CALL FakeRegisterService(const char*, const char*, RuneSchemaServiceFn, void*) {
+    return RS_PLUGIN_OK;
+}
+int32_t RS_PLUGIN_CALL FakeCallService(const char*, const char* service, const char*,
+    char* out, uint32_t cap, uint32_t* size) {
+    if (!size) return RS_PLUGIN_INVALID_ARGUMENT;
+    if (std::string_view(service) == "helpy.host") {
+        const std::string reply = R"({"Process":"Helpy","ApiVersion":1})";
+        *size = static_cast<uint32_t>(reply.size() + 1);
+        if (!out || cap < *size) return RS_PLUGIN_BUFFER_TOO_SMALL;
+        std::memcpy(out, reply.c_str(), *size);
+        return RS_PLUGIN_OK;
+    }
+    return RS_PLUGIN_NOT_FOUND;
+}
+int32_t RS_PLUGIN_CALL FakeRegisterNavTab(const char*, const RuneSchemaNavTabV1* tab) {
+    if (!tab || !tab->Route || !tab->Title || !tab->Draw) return RS_PLUGIN_INVALID_ARGUMENT;
+    registeredRoute = tab->Route;
+    registeredTitle = tab->Title;
+    registeredIconImage = tab->IconImage ? tab->IconImage : "";
+    registeredIconFlags = tab->IconFlags;
+    return RS_PLUGIN_OK;
+}
+
+void SeedDatabase(const fs::path& dbPath, const std::string& guid) {
+    fs::create_directories(dbPath.parent_path());
+    const auto utf8 = PS::RSSavesWorldStore::WideToUtf8(dbPath.wstring());
+    sqlite3* db = nullptr;
+    Need(sqlite3_open_v2(utf8.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK, "sqlite open failed");
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+    Need(sqlite3_exec(db,
+        "CREATE TABLE sections("
+        "character TEXT NOT NULL, owner TEXT NOT NULL,"
+        "schema INTEGER NOT NULL, revision INTEGER NOT NULL, payload BLOB NOT NULL,"
+        "PRIMARY KEY(character, owner)) WITHOUT ROWID;"
+        "PRAGMA application_id = 1244943187; PRAGMA user_version = 1;",
+        nullptr, nullptr, nullptr) == SQLITE_OK, "schema create failed");
+
+    auto insertRow = [&](const char* owner, int rev, const std::string& payload) {
+        sqlite3_stmt* s = nullptr;
+        Need(sqlite3_prepare_v2(db, "INSERT INTO sections(character, owner, schema, revision, payload) VALUES(?1, ?2, 1, ?3, ?4)", -1, &s, nullptr) == SQLITE_OK, "insert prepare");
+        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> sg(s, sqlite3_finalize);
+        sqlite3_bind_text(s, 1, guid.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(s, 2, owner, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(s, 3, rev);
+        sqlite3_bind_blob(s, 4, payload.data(), static_cast<int>(payload.size()), SQLITE_TRANSIENT);
+        Need(sqlite3_step(s) == SQLITE_DONE, "insert step");
+    };
+
+    const std::string itemsPayload = Json{
+        {"format", 1},
+        {"items", Json::array({
+            {{"Section", "Inventory"}, {"Slot", "3"}, {"Record", {{"ItemData", "Mod_DragonSword"}, {"GUID", "item-guid-1"}, {"Count", 1}, {"Durability", 0.85}}}},
+            {{"Section", "Inventory"}, {"Slot", "4"}, {"Record", {{"ItemData", "Mod_RuneBar"}, {"GUID", "item-guid-2"}, {"Count", 25}}}}
+        })}
+    }.dump();
+    insertRow("rssaves.kept-items", 3, itemsPayload);
+    insertRow("j4ssaves.kept-skills", 1, Json{{"format", 1}, {"skills", {{"Mod_Smithing", 7500}}}}.dump());
+    insertRow("rssaves.kept-progress", 2, Json{{"format", 1}, {"progress", {{"RecipesUnlocked", {"Mod_Rec1"}}, {"BuildingsUnlocked", {"Mod_Bldg1"}}}}}.dump());
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        Need(argc >= 2, "Expected path to RuneSchema.RecoveryVault.dll");
+
+        // 1. Test DLL query/initialize/register-nav-tab/shutdown lifecycle
+        HMODULE mod = LoadLibraryA(argv[1]);
+        Need(mod != nullptr, "Could not load RuneSchema.RecoveryVault.dll");
+        const auto query = reinterpret_cast<RuneSchemaPluginQueryFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RuneSchemaPlugin_Query")));
+        const auto init = reinterpret_cast<RuneSchemaPluginInitializeFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RuneSchemaPlugin_Initialize")));
+        const auto shutdown = reinterpret_cast<RuneSchemaPluginShutdownFn>(reinterpret_cast<void*>(GetProcAddress(mod, "RuneSchemaPlugin_Shutdown")));
+        Need(query && init && shutdown, "Missing required plugin exports");
+        const auto* desc = query();
+        Need(desc && std::string(desc->Id) == "RuneSchema.RecoveryVault", "Descriptor Id mismatch");
+
+        RuneSchemaHostApi host{};
+        host.StructSize = sizeof(RuneSchemaHostApi);
+        host.ApiVersion = RUNESCHEMA_PLUGIN_API_VERSION;
+        host.Log = FakeLog;
+        host.RegisterCapability = FakeRegisterCap;
+        host.RegisterService = FakeRegisterService;
+        host.CallService = FakeCallService;
+        host.RegisterNavTab = FakeRegisterNavTab;
+
+        void* instance = nullptr;
+        Need(init(&host, &instance) == RS_PLUGIN_OK && instance != nullptr, "Plugin Initialize failed");
+        Need(registeredCap == "helpy.nav-tab", "Capability not registered");
+        Need(registeredRoute == "RuneSchema.RecoveryVault.vault" && registeredTitle == "Vault", "Nav tab mismatch");
+        Need(registeredIconImage == "vault.png" && registeredIconFlags == RS_NAV_ICON_FULL_COLOR, "Full-color Vault icon mismatch");
+        shutdown(instance);
+        FreeLibrary(mod);
+
+        // 2. Test VaultStore scanning, unplaced loadout, kept world buildings, retirement & revision safety
+        const fs::path tempRoot = fs::temp_directory_path() / L"rs-recoveryvault-test";
+        std::error_code ec;
+        fs::remove_all(tempRoot, ec);
+        const std::string guid = "0123456789abcdef0123456789abcdef";
+        SeedDatabase(tempRoot / L"J4SSaves.sqlite3", guid);
+
+        // Add Save Bypass rescued unplaced-loadout file
+        PS::RSSavesWorldStore::WriteAtomicVerified(
+            tempRoot / L"unplaced-loadout-0123456789abcdef0123456789abcdef.json",
+            Json::array({{{"Slot", "0"}, {"Record", {{"ItemData", "Mod_DragonHelm"}, {"GUID", "helm-guid-9"}, {"Count", 1}}}}}).dump(2));
+
+        // Add kept world building sidecar
+        PS::RSSavesWorldStore::KeepBuildings(tempRoot / L"worlds", "HomeRealm", {{77, "Mod_Forge", {1, 2, 3, 4}}});
+
+        auto snap = ScanVault(tempRoot);
+        Need(snap.Characters.size() == 1 && snap.Characters[0].Guid == guid, "Vault scan did not find character");
+        Need(snap.Characters[0].Items.size() == 3, "Expected 2 kept items + 1 rescued loadout item");
+        Need(snap.Characters[0].Skills.size() == 1 && snap.Characters[0].Skills[0].second == 7500, "Kept skills mismatch");
+        Need(snap.Characters[0].ProgressTotal() == 2, "Kept progress total mismatch");
+        Need(snap.WorldBuildings.size() == 1 && snap.WorldBuildings[0].Slot == "HomeRealm" && snap.WorldBuildings[0].PieceCount == 1,
+            "Kept world buildings mismatch");
+
+        // Wrong revision must reject retirement
+        bool conflictCaught = false;
+        try {
+            RetireVaultItems(tempRoot, guid, 999, {{ItemSource::KeptItems, 0, "item-guid-1", "Mod_DragonSword"}});
+        } catch (...) {
+            conflictCaught = true;
+        }
+        Need(conflictCaught, "Stale revision did not trigger conflict");
+
+        // Retire first kept item + rescued helm
+        RetireVaultItems(tempRoot, guid, 3, {
+            {ItemSource::KeptItems, 0, "item-guid-1", "Mod_DragonSword"},
+            {ItemSource::UnplacedLoadout, 0, "helm-guid-9", "Mod_DragonHelm"}
+        });
+        snap = ScanVault(tempRoot);
+        Need(snap.Characters[0].Items.size() == 1 && snap.Characters[0].Items[0].ItemData == "Mod_RuneBar"
+            && snap.Characters[0].Items[0].Count == 25 && snap.Characters[0].ItemsRevision == 4,
+            "Partial retirement mismatch");
+
+        // Retire last kept item -> section deleted and tombstone recorded
+        RetireVaultItems(tempRoot, guid, 4, {{ItemSource::KeptItems, 0, "item-guid-2", "Mod_RuneBar"}});
+        snap = ScanVault(tempRoot);
+        Need(snap.Characters[0].Items.empty(), "Final item did not retire cleanly");
+
+        // 3. Test HoldItemsInVault settings toggle
+        Need(!PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "Default HoldItemsInVault must be false");
+        PS::RSSavesVaultSettings::SetHoldItemsInVault(true, tempRoot);
+        Need(PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "HoldItemsInVault did not persist true");
+        PS::RSSavesVaultSettings::SetHoldItemsInVault(false, tempRoot);
+        Need(!PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "HoldItemsInVault did not persist false");
+
+        // 4. Test PC-wide RecoveryVaultFile: Save A -> Vault (provenance preserved) -> Save B (backup + GUID safety)
+        namespace RVF = PS::RecoveryVaultFile;
+        const fs::path saveDir = tempRoot / L"saves";
+        fs::create_directories(saveDir);
+        const fs::path charAPath = saveDir / L"Thorin.json";
+        const fs::path charBPath = saveDir / L"Freya.json";
+        const Json charADoc = {
+            {"meta_data", {{"char_guid", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"char_name", "Thorin"}}},
+            {"GameProgress", {
+                {"Inventory", {{"0", {{"ItemData", "Mod_GreatAxe"}, {"GUID", "SHAREDGUID1111111111111111111111"}, {"Count", 1}, {"Durability", 0.75}}}, {"MaxSlotIndex", 15}}},
+                {"PersonalInventory", {{"MaxSlotIndex", 15}}},
+                {"Loadout", {{"0", {{"PlayerInventoryItemIndex", 0}}}, {"MaxSlotIndex", 7}}}
+            }}
+        };
+        const Json charBDoc = {
+            {"meta_data", {{"char_guid", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, {"char_name", "Freya"}}},
+            {"GameProgress", {
+                {"Inventory", {{"0", {{"ItemData", "Vanilla_Torch"}, {"GUID", "SHAREDGUID1111111111111111111111"}, {"Count", 1}}}, {"MaxSlotIndex", 15}}},
+                {"PersonalInventory", {{"MaxSlotIndex", 15}}},
+                {"Loadout", {{"MaxSlotIndex", 7}}}
+            }}
+        };
+        PS::RSSavesWorldStore::WriteAtomicVerified(charAPath, charADoc.dump(2));
+        PS::RSSavesWorldStore::WriteAtomicVerified(charBPath, charBDoc.dump(2));
+
+        RVF::SaveSource srcA{RVF::SaveSourceKind::SteamEpicFile, "save:Thorin", "[Save] Thorin", "Thorin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", charAPath, true, false, "Save"};
+        RVF::SaveSource srcB{RVF::SaveSourceKind::SteamEpicFile, "save:Freya", "[Save] Freya", "Freya", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", charBPath, true, false, "Save"};
+
+        auto itemsA = RVF::ReadCharacterSaveItems(charAPath);
+        Need(itemsA.size() == 1 && itemsA[0].ItemData == "Mod_GreatAxe", "ReadCharacterSaveItems for Thorin failed");
+
+        // Deposit from Thorin -> PC-wide Vault (must refuse while game running!)
+        bool runningBlocked = false;
+        try { (void)RVF::ExecuteOfflineTransfer(tempRoot, srcA, itemsA, {}, [] { return false; }); }
+        catch (...) { runningBlocked = true; }
+        Need(runningBlocked, "Offline transfer allowed while game running");
+
+        const auto depRes = RVF::ExecuteOfflineTransfer(tempRoot, srcA, itemsA, {}, [] { return true; });
+        Need(depRes.Deposited == 1 && depRes.Withdrawn == 0, "Deposit from Thorin failed");
+        Need(RVF::ReadCharacterSaveItems(charAPath).empty(), "Deposited item was not removed from Thorin");
+        // Verify Loadout pointer to removed Inventory slot 0 was also cleaned!
+        const auto afterA = Json::parse(PS::RSSavesWorldStore::ReadBinary(charAPath));
+        Need(!afterA["GameProgress"]["Loadout"].contains("0"), "Stale Loadout reference was not cleaned on deposit");
+
+        // Verify provenance in shared recovery-vault.json
+        auto unified = RVF::LoadUnifiedVault(tempRoot);
+        Need(unified.Items.size() == 1
+            && unified.Items[0].OriginCharacterName == "Thorin"
+            && unified.Items[0].OriginCharacterGuid == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            && unified.Items[0].ItemData == "Mod_GreatAxe",
+            "Vault provenance metadata mismatch");
+
+        // Withdraw from Vault -> Freya (who already has an item with SHAREDGUID111111... -> must mint fresh GUID!)
+        const auto witRes = RVF::ExecuteOfflineTransfer(tempRoot, srcB, {}, unified.Items, [] { return true; });
+        Need(witRes.Deposited == 0 && witRes.Withdrawn == 1, "Withdraw to Freya failed");
+        Need(RVF::LoadUnifiedVault(tempRoot).Items.empty(), "Withdrawn item was not removed from Vault");
+        const auto itemsB = RVF::ReadCharacterSaveItems(charBPath);
+        Need(itemsB.size() == 2 && itemsB[1].ItemData == "Mod_GreatAxe"
+            && itemsB[1].ItemGuid != "SHAREDGUID1111111111111111111111",
+            "Freya did not receive GreatAxe with a unique non-colliding GUID");
+
+        // 5. Test Xbox / Game Pass saved character (WinGdkNative.sqlite3 -> queued one-shot apply preserving live generation)
+        const std::string xboxGuid = "cccccccccccccccccccccccccccccccc";
+        const fs::path gpDb = tempRoot / L"WinGdkNative.sqlite3";
+        {
+            const auto utf8 = PS::RSSavesWorldStore::WideToUtf8(gpDb.wstring());
+            sqlite3* db = nullptr;
+            Need(sqlite3_open_v2(utf8.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK, "gp db open");
+            std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+            Need(sqlite3_exec(db,
+                "CREATE TABLE native_characters(character TEXT PRIMARY KEY, schema INTEGER NOT NULL, revision INTEGER NOT NULL, payload BLOB NOT NULL) WITHOUT ROWID;"
+                "PRAGMA application_id = 1244943187; PRAGMA user_version = 1;", nullptr, nullptr, nullptr) == SQLITE_OK, "gp schema");
+            const std::string xboxDoc = Json{
+                {"meta_data", {{"char_guid", xboxGuid}, {"char_name", "XboxHero"}, {"save_generation", 10}}},
+                {"GameProgress", {
+                    {"Inventory", {{"0", {{"ItemData", "Xbox_Shield"}, {"GUID", "XBOXGUID000000000000000000000001"}, {"Count", 1}}}, {"MaxSlotIndex", 15}}},
+                    {"PersonalInventory", {{"MaxSlotIndex", 15}}},
+                    {"Loadout", {{"MaxSlotIndex", 7}}}
+                }}
+            }.dump();
+            sqlite3_stmt* s = nullptr;
+            Need(sqlite3_prepare_v2(db, "INSERT INTO native_characters(character, schema, revision, payload) VALUES(?1, 1, 1, ?2)", -1, &s, nullptr) == SQLITE_OK, "gp insert prep");
+            std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> sg(s, sqlite3_finalize);
+            sqlite3_bind_text(s, 1, xboxGuid.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_blob(s, 2, xboxDoc.data(), static_cast<int>(xboxDoc.size()), SQLITE_TRANSIENT);
+            Need(sqlite3_step(s) == SQLITE_DONE, "gp insert step");
+        }
+
+        const auto discovered = RVF::DiscoverSaveSources(tempRoot);
+        const auto gpIt = std::find_if(discovered.begin(), discovered.end(),
+            [&](const RVF::SaveSource& s) { return s.Kind == RVF::SaveSourceKind::GamePassJournal && s.CharacterGuid == xboxGuid; });
+        Need(gpIt != discovered.end() && gpIt->CharacterName == "XboxHero" && gpIt->Writable, "Xbox character not discovered from WinGdkNative.sqlite3");
+
+        // Deposit Xbox_Shield -> Vault, and withdraw Steam's GreatAxe (put into Vault first) -> XboxHero!
+        RVF::VaultEntry steamGift;
+        steamGift.ItemData = "Steam_RunePlate";
+        steamGift.DisplayName = "Rune Platebody";
+        steamGift.Count = 1;
+        steamGift.OriginCharacterName = "Thorin";
+        steamGift.OriginCharacterGuid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const auto depositedGift = RVF::DepositToSharedVault(tempRoot, steamGift);
+
+        const auto xboxItems = RVF::ReadCharacterSaveItems(tempRoot, *gpIt);
+        Need(xboxItems.size() == 1 && xboxItems[0].ItemData == "Xbox_Shield", "ReadCharacterSaveItems for XboxHero failed");
+
+        const auto gpTransfer = RVF::ExecuteOfflineTransfer(tempRoot, *gpIt, xboxItems, {depositedGift}, [] { return true; });
+        Need(gpTransfer.Deposited == 1 && gpTransfer.Withdrawn == 1 && gpTransfer.QueuedForGamePass, "Xbox queued transfer failed");
+        Need(PS::RSSavesVaultSettings::HasQueuedGamePassTransfers(tempRoot), "Queued Xbox transfer not detected");
+
+        // Apply queued transfer on next Game Pass load against a NEWER live Xbox payload (generation 14 + J4SSaves section)
+        const std::string newerLiveXbox = Json{
+            {"meta_data", {{"char_guid", xboxGuid}, {"char_name", "XboxHero"}, {"save_generation", 14}}},
+            {"J4SSaves", {{"format", 1}, {"mods", {{"example", 1}}}}},
+            {"GameProgress", {
+                {"Inventory", {{"0", {{"ItemData", "Xbox_Shield"}, {"GUID", "XBOXGUID000000000000000000000001"}, {"Count", 1}}}, {"MaxSlotIndex", 15}}},
+                {"PersonalInventory", {{"MaxSlotIndex", 15}}},
+                {"Loadout", {{"MaxSlotIndex", 7}}},
+                {"Skills", {{"Skills", Json::array({{{"Id", "Mining"}, {"Xp", 9999}}})}}}
+            }}
+        }.dump();
+
+        std::string appliedXboxJson;
+        const bool appliedOnce = PS::RSSavesVaultSettings::ApplyQueuedGamePassCharacter(tempRoot, xboxGuid, newerLiveXbox,
+            [&](const std::string& merged) { appliedXboxJson = merged; });
+        Need(appliedOnce && !appliedXboxJson.empty(), "ApplyQueuedGamePassCharacter did not apply");
+        const auto appliedDoc = Json::parse(appliedXboxJson);
+        Need(appliedDoc["meta_data"]["save_generation"] == 14, "Live Xbox save_generation was overwritten");
+        Need(appliedDoc.contains("J4SSaves"), "Live J4SSaves envelope was lost");
+        Need(appliedDoc["GameProgress"]["Skills"]["Skills"][0]["Xp"] == 9999, "Live Skills were overwritten");
+        Need(appliedDoc["GameProgress"]["Inventory"]["0"]["ItemData"] == "Steam_RunePlate", "Transferred Steam item did not land in Xbox inventory");
+        // Strict one-shot: second load must NOT replay
+        const bool appliedTwice = PS::RSSavesVaultSettings::ApplyQueuedGamePassCharacter(tempRoot, xboxGuid, appliedXboxJson,
+            [](const std::string&) { throw std::runtime_error("should not replay"); });
+        Need(!appliedTwice, "Queued Xbox vault transfer replayed twice");
+
+        // 6. Test 60-slot paginated boxes, v1->v2 migration, slot move/swap, Helpy batch delivery, and Recovery->Vault move
+        const fs::path boxRoot = tempRoot / L"box-test";
+        fs::create_directories(boxRoot);
+        // Write a legacy v1 recovery-vault.json without box/slot fields
+        PS::RSSavesWorldStore::WriteAtomicVerified(RVF::VaultFilePath(boxRoot), Json{
+            {"format", 1},
+            {"items", Json::array({
+                {{"vaultId", "v1-a"}, {"itemData", "Legacy_Sword"}, {"count", 1}, {"originCharacterName", "OldHero"}},
+                {{"vaultId", "v1-b"}, {"itemData", "Legacy_Shield"}, {"count", 1}, {"originCharacterName", "OldHero"}}
+            })}
+        }.dump(2));
+        auto migrated = RVF::ReadSharedVault(boxRoot);
+        Need(migrated.BoxCount == 1 && migrated.Items.size() == 2
+            && migrated.Items[0].Box == 0 && migrated.Items[0].Slot == 0
+            && migrated.Items[1].Box == 0 && migrated.Items[1].Slot == 1,
+            "v1->v2 migration did not assign Box 0 slots 0 & 1");
+
+        // Create Box 2 (+ New 60-Slot Box)
+        const int box2 = RVF::AddVaultBox(boxRoot);
+        Need(box2 == 1 && RVF::ReadSharedVault(boxRoot).BoxCount == 2, "AddVaultBox did not add Box 2");
+
+        // Move v1-a into Box 2 slot 5, then swap with v1-b
+        Need(RVF::MoveVaultItemSlot(boxRoot, "v1-a", 1, 5), "MoveVaultItemSlot to empty slot failed");
+        Need(RVF::MoveVaultItemSlot(boxRoot, "v1-b", 1, 5), "MoveVaultItemSlot swap failed");
+        migrated = RVF::ReadSharedVault(boxRoot);
+        auto findById = [&](const std::string& id) -> const RVF::VaultEntry& {
+            for (const auto& e : migrated.Items) if (e.VaultId == id) return e;
+            throw std::runtime_error("missing entry " + id);
+        };
+        Need(findById("v1-b").Box == 1 && findById("v1-b").Slot == 5
+            && findById("v1-a").Box == 0 && findById("v1-a").Slot == 1,
+            "Slot swap did not exchange box/slot positions");
+
+        // Batch deposit 120 items via Helpy Delivery -> fills Box 1 & Box 2 and auto-creates Box 3 (60 slots each)!
+        std::vector<RVF::VaultEntry> helpyBatch;
+        for (int i = 0; i < 120; ++i) {
+            RVF::VaultEntry e;
+            e.ItemData = "Helpy_Item_" + std::to_string(i);
+            e.DisplayName = "Helpy Item " + std::to_string(i);
+            e.AssetPath = "/Game/Items/DA_" + std::to_string(i) + ".DA_" + std::to_string(i);
+            e.Count = 5;
+            e.OriginCharacterName = "Helpy Delivery";
+            e.OriginSection = "Helpy Cart";
+            helpyBatch.push_back(std::move(e));
+        }
+        const auto batchRes = RVF::DepositBatchToVault(boxRoot, std::move(helpyBatch), 0, true);
+        Need(batchRes.Deposited == 120 && batchRes.CreatedNewBox && batchRes.LastBox == 2,
+            "Helpy batch deposit did not overflow into auto-created Box 3");
+        migrated = RVF::ReadSharedVault(boxRoot);
+        Need(migrated.BoxCount == 3 && migrated.Items.size() == 122, "Box count / item count mismatch after 122 items");
+
+        // Move a recovered RSSaves item from Recovery tab -> Vault Box 3
+        SeedDatabase(boxRoot / L"RSSaves.sqlite3", guid);
+        auto unifiedBox = RVF::LoadUnifiedVault(boxRoot);
+        Need(unifiedBox.RecoveryItems.size() == 2 && unifiedBox.Shared.Items.size() == 122,
+            "UnifiedVault did not separate Shared vs RecoveryItems");
+        const auto movedRec = RVF::MoveRecoveryToVaultBox(boxRoot, unifiedBox.RecoveryItems[0], 2, -1);
+        Need(movedRec.Box == 2 && movedRec.Slot >= 0 && movedRec.ItemData == "Mod_DragonSword",
+            "MoveRecoveryToVaultBox did not place item into Box 3");
+        unifiedBox = RVF::LoadUnifiedVault(boxRoot);
+        Need(unifiedBox.RecoveryItems.size() == 1 && unifiedBox.Shared.Items.size() == 123,
+            "MoveRecoveryToVaultBox did not retire item from Recovery and persist in Vault");
+
+        // 7. Test PersistenceID Recovery Catalog (remembers display name, mod name, path, icon after mod removal) + Delete
+        RVF::CatalogRecord catRec;
+        catRec.PersistenceId = "Mod_DragonHelm";
+        catRec.Name = "Dragonplate Full Helm";
+        catRec.ModName = "DragonArmory";
+        catRec.AssetPath = "/DragonArmory/Items/DA_DragonHelm.DA_DragonHelm";
+        catRec.IconPath = "/DragonArmory/Icons/T_DragonHelm.T_DragonHelm";
+        catRec.Category = "Armor";
+        Need(RVF::MergePersistenceCatalog(boxRoot, {catRec}) == 1, "MergePersistenceCatalog did not record new PID");
+        Need(RVF::MergePersistenceCatalog(boxRoot, {catRec}) == 0, "MergePersistenceCatalog was not idempotent");
+        const auto loadedCat = RVF::LoadPersistenceCatalog(boxRoot);
+        Need(loadedCat.contains("Mod_DragonHelm")
+            && loadedCat.at("Mod_DragonHelm").Name == "Dragonplate Full Helm"
+            && loadedCat.at("Mod_DragonHelm").ModName == "DragonArmory",
+            "LoadPersistenceCatalog did not preserve name and modName");
+        // Permanently delete the remaining Recovery item
+        RVF::RetireUnifiedEntries(boxRoot, {unifiedBox.RecoveryItems[0]});
+        Need(RVF::LoadUnifiedVault(boxRoot).RecoveryItems.empty(), "Permanent Delete did not remove Recovery item");
+
+        // 8. Test RSSavesRoot::EnsureLayout migration (J4SSaves -> RSDragonwilds\RuneSchema\RSSaves + NTFS junction)
+        const fs::path fakeLocalApp = tempRoot / L"fake-localappdata";
+        const fs::path fakeLegacy = fakeLocalApp / L"J4SSaves";
+        fs::create_directories(fakeLegacy / L"saves");
+        PS::RSSavesWorldStore::WriteAtomicVerified(fakeLegacy / L"J4SSaves.sqlite3", "legacy-db-marker");
+        PS::RSSavesWorldStore::WriteAtomicVerified(fakeLegacy / L"saves" / L"hero.json", "{\"ok\":true}");
+        const fs::path migratedRoot = PS::RSSavesRoot::EnsureLayout(fakeLocalApp);
+        Need(migratedRoot == fakeLocalApp / L"RSDragonwilds" / L"RuneSchema" / L"RSSaves",
+            "RSSavesRoot::EnsureLayout returned unexpected canonical path");
+        Need(fs::is_regular_file(migratedRoot / L"RSSaves.sqlite3"),
+            "Legacy J4SSaves.sqlite3 was not migrated to RSSaves.sqlite3");
+        Need(fs::is_regular_file(migratedRoot / L"saves" / L"hero.json"),
+            "Legacy saves/hero.json was not migrated into RSSaves");
+        Need(PS::RSSavesRoot::IsReparsePoint(fakeLegacy),
+            "Legacy J4SSaves was not converted into an NTFS junction");
+        // Reading through the legacy junction must transparently see the migrated canonical file!
+        Need(PS::RSSavesWorldStore::ReadBinary(fakeLegacy / L"saves" / L"hero.json") == "{\"ok\":true}",
+            "Legacy J4SSaves junction did not redirect to RSSaves");
+        // Second call must be idempotent
+        Need(PS::RSSavesRoot::EnsureLayout(fakeLocalApp) == migratedRoot,
+            "RSSavesRoot::EnsureLayout was not idempotent");
+        // Clean up junction before remove_all
+        RemoveDirectoryW(fakeLegacy.c_str());
+
+        fs::remove_all(tempRoot, ec);
+        std::cout << checks << " Vault plugin & store checks passed.\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << '\n';
+        return 1;
+    }
+}

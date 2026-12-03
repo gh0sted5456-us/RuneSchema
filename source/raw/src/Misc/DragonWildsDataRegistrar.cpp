@@ -1215,6 +1215,11 @@ namespace DragonWilds {
         m_networkSyncLanes.clear();
         (void)PS::CharacterLoadAudit::End(m_nativePolicyAttempt);
         m_nativePolicyContext=nullptr;m_nativePolicyFunction=nullptr;m_nativePolicyParameters=nullptr;
+        if(m_nativePlayerLoadFunction){
+            if(m_nativePlayerLoadPreHookId)m_nativePlayerLoadFunction->UnregisterHook(m_nativePlayerLoadPreHookId);
+            if(m_nativePlayerLoadPostHookId)m_nativePlayerLoadFunction->UnregisterHook(m_nativePlayerLoadPostHookId);
+            m_nativePlayerLoadFunction=nullptr;m_nativePlayerLoadPreHookId=0;m_nativePlayerLoadPostHookId=0;
+        }
         if(m_characterJsonPostHook!=Hook::ERROR_ID)Hook::UnregisterCallback(m_characterJsonPostHook);
         m_characterJsonPostHook=Hook::ERROR_ID;
         m_prepareCharacterRegistries={};
@@ -1296,6 +1301,58 @@ namespace DragonWilds {
         else
             PS::Log<LogLevel::Warning>(STR(
                 "[PERSISTENCE-PRUNER][REFLECTED-BOUNDARY-UNAVAILABLE] Character save preflight could not be installed.\n"));
+
+        // On WinGDK / native C++ invocations, OnPersistentStoreLoadPlayerResult can enter its
+        // UFunction thunk directly without traversing UObject::ProcessEvent. Attach native pre/post
+        // UFunction hooks on that exact boundary so character cleanup runs reliably on every storefront.
+        if (auto* loadResult = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+                nullptr, nullptr, TEXT("/Script/Dominion.PersistenceSubsystem:OnPersistentStoreLoadPlayerResult")))
+        {
+            const auto preId = PS::RegisterNativePreHook(loadResult,
+                [this, loadResult](UnrealScriptFunctionCallableContext& context, void*) {
+                    auto* parameters = context.TheStack.Locals();
+                    if (!parameters || m_preflightingCharacterJson
+                        || (m_nativePolicyContext == context.Context && m_nativePolicyFunction == loadResult && m_nativePolicyParameters == parameters))
+                        return;
+                    m_preflightingCharacterJson = true;
+                    try { ScrubCharacterJsonBeforeLoad(context.Context, loadResult, parameters); }
+                    catch (const std::exception& error) {
+                        PS::Log<LogLevel::Error>(STR(
+                            "[PERSISTENCE-PRUNER][PREFLIGHT][UNCHANGED] Character JSON was not modified: {}.\n"),
+                            PS::ToWideSafe(error.what()));
+                    }
+                    catch (...) {}
+                    m_preflightingCharacterJson = false;
+                });
+            const auto postId = preId ? PS::RegisterNativePostHook(loadResult,
+                [this, loadResult](UnrealScriptFunctionCallableContext& context, void*) {
+                    auto* parameters = context.TheStack.Locals();
+                    if (!m_nativePolicyContext || context.Context != m_nativePolicyContext
+                        || loadResult != m_nativePolicyFunction || parameters != m_nativePolicyParameters
+                        || GetCurrentThreadId() != m_registrationThread)
+                        return;
+                    m_nativePolicyContext = nullptr; m_nativePolicyFunction = nullptr; m_nativePolicyParameters = nullptr;
+                    PS::NativePersistenceRecovery::EnsureSessionPolicy(context.Context);
+                    if (const auto receipt = PS::CharacterLoadAudit::End(m_nativePolicyAttempt)) {
+                        const auto report = [&]<auto Level>() {
+                            PS::Log<Level>(STR("[CHARACTER-LOAD][HANDLER-RETURNED] load={} registry_pruned={} validation_bypasses={} player_state_bypasses={} attribution_ambiguous={}; world entry and persisted save are not yet verified.\n"),
+                                receipt->Token, receipt->RegistryPruned, receipt->ValidationBypasses, receipt->PlayerStateBypasses, receipt->Ambiguous);
+                        };
+                        if (receipt->RegistryPruned || receipt->ValidationBypasses || receipt->PlayerStateBypasses || receipt->Ambiguous)
+                            report.template operator()<LogLevel::Normal>();
+                        else report.template operator()<LogLevel::Verbose>();
+                    }
+                }) : 0;
+            if (preId && postId) {
+                m_nativePlayerLoadFunction = loadResult;
+                m_nativePlayerLoadPreHookId = preId;
+                m_nativePlayerLoadPostHookId = postId;
+                PS::Log<LogLevel::Normal>(STR(
+                    "[PERSISTENCE-PRUNER][NATIVE-BOUNDARY-READY] Native character load preflight attached to OnPersistentStoreLoadPlayerResult.\n"));
+            } else if (preId) {
+                loadResult->UnregisterHook(preId);
+            }
+        }
 
         // The verified melee attack collection is component state, not a
         // persistence registry. Apply its already-resolved ordered classes
@@ -2179,18 +2236,21 @@ namespace DragonWilds {
                     idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
                 idMap.ForEachPair([&](void* keyPtr, void* valuePtr) {
                     auto* key = static_cast<FString*>(keyPtr);
+                    std::string persistenceId;
                     if (key && key->GetCharArray().Num() > 1)
                     {
                         ++persistenceIds;
+                        persistenceId = RC::to_string(RC::StringType(**key));
                         if (target)
-                            target->insert(RC::to_string(
-                                RC::StringType(**key)));
+                            target->insert(persistenceId);
                     }
-                    if (!itemBinding || !valuePtr || !combat.enabled
-                        || !combat.rangedEquipment) return;
+                    if (!itemBinding || !valuePtr) return;
                     UObject* item = nullptr;
                     std::memcpy(&item, valuePtr, sizeof(item));
                     if (!item || !item->GetClassPrivate()) return;
+                    if (!persistenceId.empty())
+                        snapshot.ItemAssets.try_emplace(persistenceId, RC::to_string(item->GetPathName()));
+                    if (!combat.enabled || !combat.rangedEquipment) return;
                     auto* rangedField = CastField<FObjectPropertyBase>(
                         PropertyHelper::GetPropertyByName(item->GetClassPrivate(),
                             TEXT("RangedAttackCollection")));
@@ -2343,6 +2403,35 @@ namespace DragonWilds {
                 UECustom::FScriptMapHelper view(skillMap,skillMap->ContainerPtrToValuePtr<void>(skillSubsystem));
                 view.ForEachPair([&](void* keyPtr,void*){auto* key=static_cast<FString*>(keyPtr);if(key&&key->GetCharArray().Num()>1)snapshot.Skills.insert(RC::to_string(RC::StringType(**key)));});
                 snapshot.SkillsComplete=!snapshot.Skills.empty();
+            }
+        }
+        // Building piece PersistenceIDs for kept building-unlock preservation/restoration (never pruning authority).
+        if (auto* buildingClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                nullptr, nullptr, TEXT("/Script/Dominion.BuildingPieceSubsystem"), false)) {
+            const auto buildingSubsystems = BootClassSnapshot::Objects(buildingClass);
+            for (auto* buildingSubsystem : buildingSubsystems) {
+                if (!buildingSubsystem || buildingSubsystem->HasAnyFlags(static_cast<EObjectFlags>(
+                        RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                    continue;
+                auto* buildingMap = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
+                    buildingSubsystem->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
+                if (!buildingMap) continue;
+                auto* keyProp = buildingMap->GetKeyProp();
+                UECustom::FScriptMapHelper view(buildingMap, buildingMap->ContainerPtrToValuePtr<void>(buildingSubsystem));
+                if (CastField<FStrProperty>(keyProp)) {
+                    view.ForEachPair([&](void* keyPtr, void*) {
+                        auto* key = static_cast<FString*>(keyPtr);
+                        if (key && key->GetCharArray().Num() > 1)
+                            snapshot.Buildings.insert(RC::to_string(RC::StringType(**key)));
+                    });
+                } else if (auto* nameProp = CastField<FNameProperty>(keyProp)) {
+                    view.ForEachPair([&](void* keyPtr, void*) {
+                        const auto val = nameProp->GetPropertyValue(keyPtr);
+                        if (val != FName(NAME_None))
+                            snapshot.Buildings.insert(RC::to_string(val.ToString()));
+                    });
+                }
+                snapshot.BuildingsComplete = snapshot.Buildings.size() >= 10;
             }
         }
         if (snapshot.AnyCleanable())

@@ -44,6 +44,7 @@
 #include "Generator/NavigationOrder.h"
 #include "Core/HelpyEnvironment.h"
 #include "Core/RuneSchemaDataRoot.h"
+#include "Core/HelpyPresentationCache.h"
 #include "Core/HelpyBranding.h"
 #include "Core/HelpySplash.h"
 #include "Runtime/HelpyDownloads.h"
@@ -85,6 +86,7 @@
 #include <cstring>
 #include <algorithm>
 #include "Generator/SaveRecoveryPanel.h"
+#include "Generator/RecoveryVaultPanel.h"
 #include "Core/HelpyWindowPlacement.h"
 #include <string>
 #include <vector>
@@ -200,6 +202,20 @@ std::array<SplashSprite,3> SplashSprites;
 ID3D11ShaderResourceView* SteamTexture=nullptr;
 ID3D11ShaderResourceView* EpicTexture=nullptr;
 ID3D11ShaderResourceView* XboxTexture=nullptr;
+ID3D11ShaderResourceView* NavModsTexture=nullptr;
+ID3D11ShaderResourceView* NavNotificationsTexture=nullptr;
+ID3D11ShaderResourceView* NavToolsTexture=nullptr;
+ID3D11ShaderResourceView* NavDiagnosticsTexture=nullptr;
+ID3D11ShaderResourceView* NavWorldTexture=nullptr;
+ID3D11ShaderResourceView* NavBugReportTexture=nullptr;
+ID3D11ShaderResourceView* NavItemsTexture=nullptr;
+ID3D11ShaderResourceView* NavSaveRecoveryTexture=nullptr;
+ID3D11ShaderResourceView* NavSettingsTexture=nullptr;
+ID3D11ShaderResourceView* NavServerTexture=nullptr;
+ID3D11ShaderResourceView* WorldModeStandardTexture=nullptr;
+ID3D11ShaderResourceView* WorldModeCreativeTexture=nullptr;
+ID3D11ShaderResourceView* WorldModeCustomTexture=nullptr;
+ID3D11ShaderResourceView* WorldModeHardcoreTexture=nullptr;
 #if defined(HELPY_PREVIEW)
 bool PreviewSelectSections=false;
 HelpyNavigation::SpawnSection PreviewWantedSpawn=HelpyNavigation::SpawnSection::Resources;
@@ -518,6 +534,29 @@ constexpr HelpyImGuiTheme::Icon PageIcon(Page page) {
     case Page::Creation:case Page::Recipes:return I::Lab;case Page::Map:return I::Map;case Page::Mods:return I::Package;case Page::ModMenu2:return I::Code;
     case Page::Notifications:return I::Bell;case Page::Profile:return I::Appearance;case Page::SaveRecovery:return I::Export;case Page::Authoring:case Page::SaveEditor:return I::Authoring;case Page::Tools:return I::Tools;case Page::Settings:return I::Settings;case Page::LiveLog:return I::LiveLog;case Page::DedicatedServer:return I::Server;default:return I::Info;}
 }
+ID3D11ShaderResourceView* PageColorTexture(Page page) {
+    switch (page) {
+        case Page::Mods: return NavModsTexture;
+        case Page::Notifications: return NavNotificationsTexture;
+        case Page::Tools: return NavToolsTexture;
+        case Page::LiveLog: return NavDiagnosticsTexture;
+        case Page::Map: return NavWorldTexture;
+        case Page::BugReport: return NavBugReportTexture;
+        case Page::Items: return NavItemsTexture;
+        case Page::SaveRecovery: return NavSaveRecoveryTexture;
+        case Page::Settings: return NavSettingsTexture;
+        case Page::DedicatedServer: return NavServerTexture;
+        default: return nullptr;
+    }
+}
+void DrawPageIcon(ImDrawList* draw, Page page, ImVec2 center, float size, const ImVec4& fallbackColor) {
+    if (auto* tex = PageColorTexture(page)) {
+        const float half = size * 0.56f;
+        draw->AddImage(ImTextureRef(tex), {center.x - half, center.y - half}, {center.x + half, center.y + half}, {0, 0}, {1, 1}, IM_COL32_WHITE);
+        return;
+    }
+    HelpyImGuiTheme::DrawIcon(PageIcon(page), center, size, fallbackColor);
+}
 static_assert([]{
     const auto& pages=HelpyNavigation::SidebarPages;
     for(size_t i=0;i<pages.size();++i){
@@ -560,7 +599,7 @@ bool NavItem(Page page,const HelpyImGuiTheme::Theme& t,const std::vector<int>& s
     const ImVec2 iconAt{compact?(a.x+b.x)*.5f:a.x+t.X(18),(a.y+b.y)*.5f};
     bool portrait=false;if(page==Page::Profile){const auto id=RuneSchemaProfile::Id();portrait=PlayerPortraitPicker::DrawCached(PlayerPortraitPicker::Choices.Get(id),{iconAt.x-icon*.5f,iconAt.y-icon*.5f},{iconAt.x+icon*.5f,iconAt.y+icon*.5f});}
     if(!portrait&&page==Page::Profile){ImGui::GetWindowDrawList()->AddCircle(iconAt,icon*.48f,ImGui::GetColorU32(t.accent),0,t.X(1));PortraitArt::Draw(0,{iconAt.x-icon*.32f,iconAt.y-icon*.32f},{iconAt.x+icon*.32f,iconAt.y+icon*.32f},ImGui::GetColorU32(t.accent));portrait=true;}
-    if(!portrait)HelpyImGuiTheme::DrawIcon(PageIcon(page),iconAt,icon,active?t.accentHover:t.icon);
+    if(!portrait)DrawPageIcon(ImGui::GetWindowDrawList(),page,iconAt,icon,active?t.accentHover:t.icon);
     const auto unread=page==Page::Notifications?NotificationsPanel::Inbox.Unread():size_t{};
     if(unread){const ImVec2 dot{b.x-t.X(8),a.y+t.Y(8)};ImGui::GetWindowDrawList()->AddCircleFilled(dot,t.X(3),ImGui::GetColorU32(t.accent));}
     if(!compact)ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(a.x+t.X(36.0f),a.y+(h-textSize.y)*.5f),ImGui::GetColorU32(active?t.text:t.textDisabled),PageTitle(page),nullptr,textWidth);
@@ -655,7 +694,7 @@ void RenderWorkspaceTabs(const HelpyImGuiTheme::Theme& t,bool arriving){
     HelpyPreviewHooks::WorkspaceTabs.clear();
 #endif
     const auto parent=HelpyNavigation::Parent(CurrentPage);
-    if(parent!=Page::Items&&parent!=Page::Map&&parent!=Page::Tools&&parent!=Page::Profile&&parent!=Page::Mods)return;
+    if(parent!=Page::Items&&parent!=Page::Map&&parent!=Page::Tools&&parent!=Page::Mods)return;
     // Route-backed tabs change immediately and wrap on narrow windows. There
     // is no second, deferred ImGui selection that can dispatch an old editor.
     const float width=ImGui::GetContentRegionAvail().x;
@@ -702,7 +741,21 @@ bool ReadBrandPixels(const char* asset,UINT& width,UINT& height,std::vector<unsi
     ComPtr<IWICStream> bundled;
     auto opened=factory->CreateDecoderFromFilename(HelpyPaths::Asset(asset).c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder);
     const auto bundledId=std::string_view(asset)=="nexus.png"?IDR_NEXUS_ICON:std::string_view(asset)=="loading-ring.png"?IDR_LOADING_WHEEL:
-        std::string_view(asset)=="Scorned-Art.png"?IDR_SCORNED_ART:0;
+        std::string_view(asset)=="Scorned-Art.png"?IDR_SCORNED_ART:
+        std::string_view(asset)=="nav-mods.png"?IDR_NAV_MODS:
+        std::string_view(asset)=="nav-notifications.png"?IDR_NAV_NOTIFICATIONS:
+        std::string_view(asset)=="nav-tools.png"?IDR_NAV_TOOLS:
+        std::string_view(asset)=="nav-diagnostics.png"?IDR_NAV_DIAGNOSTICS:
+        std::string_view(asset)=="nav-world.png"?IDR_NAV_WORLD:
+        std::string_view(asset)=="nav-bugreport.png"?IDR_NAV_BUGREPORT:
+        std::string_view(asset)=="nav-items.png"?IDR_NAV_ITEMS:
+        std::string_view(asset)=="nav-saverecovery.png"?IDR_NAV_SAVERECOVERY:
+        std::string_view(asset)=="nav-settings.png"?IDR_NAV_SETTINGS:
+        std::string_view(asset)=="nav-server.png"?IDR_NAV_SERVER:
+        std::string_view(asset)=="world-mode-standard.png"?IDR_WORLD_MODE_STANDARD:
+        std::string_view(asset)=="world-mode-creative.png"?IDR_WORLD_MODE_CREATIVE:
+        std::string_view(asset)=="world-mode-custom.png"?IDR_WORLD_MODE_CUSTOM:
+        std::string_view(asset)=="world-mode-hardcore.png"?IDR_WORLD_MODE_HARDCORE:0;
     if(FAILED(opened)&&bundledId){
         const auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(bundledId),RT_RCDATA);
         const auto loaded=resource?LoadResource(nullptr,resource):nullptr;const auto size=resource?SizeofResource(nullptr,resource):0;
@@ -752,6 +805,7 @@ HelpyDiagnosticOverlay::StartupPng ReadStartupPng(const char* asset,bool game=fa
 }
 
 void LoadBrandTextures(ID3D11Device* device) {
+    (void)PS::RSSavesRoot::Root(true);
     if(!StartupOverlay.HasStartupLogos())StartupOverlay.StartupLogos(ReadStartupPng("RuneSchema.png"),ReadStartupPng("dragonwilds.png",true),ReadStartupPng("loading-ring.png"));
     const auto vortex=HelpyModManager::FindVortex();RuntimeDetailsPanel::VortexInstalled=!vortex.empty();
     if(!vortex.empty()){
@@ -824,6 +878,21 @@ void LoadBrandTextures(ID3D11Device* device) {
     // mask, not a white rectangle. The original PNG is kept byte-for-byte.
     EpicTexture=LoadBrand(device,"epic.png",true,0,true);
     XboxTexture=LoadBrand(device,"xbox.png",true);
+    NavModsTexture=LoadBrand(device,"nav-mods.png");
+    NavNotificationsTexture=LoadBrand(device,"nav-notifications.png");
+    NavToolsTexture=LoadBrand(device,"nav-tools.png");
+    NavDiagnosticsTexture=LoadBrand(device,"nav-diagnostics.png");
+    NavWorldTexture=LoadBrand(device,"nav-world.png");
+    NavBugReportTexture=LoadBrand(device,"nav-bugreport.png");
+    NavItemsTexture=LoadBrand(device,"nav-items.png");
+    NavSaveRecoveryTexture=LoadBrand(device,"nav-saverecovery.png");
+    NavSettingsTexture=LoadBrand(device,"nav-settings.png");
+    NavServerTexture=LoadBrand(device,"nav-server.png");
+    WorldModeStandardTexture=LoadBrand(device,"world-mode-standard.png");
+    WorldModeCreativeTexture=LoadBrand(device,"world-mode-creative.png");
+    WorldModeCustomTexture=LoadBrand(device,"world-mode-custom.png");
+    WorldModeHardcoreTexture=LoadBrand(device,"world-mode-hardcore.png");
+    SaveRecoveryPanel::ModeIcons={ImTextureRef(WorldModeStandardTexture),ImTextureRef(WorldModeCreativeTexture),ImTextureRef(WorldModeCustomTexture),ImTextureRef(WorldModeHardcoreTexture)};
     SaveEditorPanel::SteamIcon=ImTextureRef(SteamTexture);SaveEditorPanel::EpicIcon=ImTextureRef(EpicTexture);SaveEditorPanel::XboxIcon=ImTextureRef(XboxTexture);
     PartyMemberView::SteamIcon=ImTextureRef(SteamTexture);PartyMemberView::EpicIcon=ImTextureRef(EpicTexture);PartyMemberView::XboxIcon=ImTextureRef(XboxTexture);
     ItemGridPicker::ModLogo=ImTextureRef(BrandTexture);ItemGridPicker::ModLogoAccent=ImTextureRef(BrandAccentTexture);
@@ -840,7 +909,8 @@ void ReleaseBrandTextures(bool shutdownBackgrounds=true) {
     if(HomeNexusAccentTexture){HomeNexusAccentTexture->Release();HomeNexusAccentTexture=nullptr;}
     for(auto& part:SplashSprites){if(part.Texture)part.Texture->Release();part={};}
     ItemGridPicker::ModLogo={};ItemGridPicker::ModLogoAccent={};HelpyLoadingIndicator::Texture={};RuntimeDetailsPanel::GameLogo={};
-    for(auto** view:{&BrandTexture,&BrandAccentTexture,&GameBrandTexture,&LoadingRingTexture,&HomeBannerTexture,&SteamTexture,&EpicTexture,&XboxTexture})if(*view){(*view)->Release();*view=nullptr;}
+    SaveRecoveryPanel::ModeIcons={};
+    for(auto** view:{&BrandTexture,&BrandAccentTexture,&GameBrandTexture,&LoadingRingTexture,&HomeBannerTexture,&SteamTexture,&EpicTexture,&XboxTexture,&NavModsTexture,&NavNotificationsTexture,&NavToolsTexture,&NavDiagnosticsTexture,&NavWorldTexture,&NavBugReportTexture,&NavItemsTexture,&NavSaveRecoveryTexture,&NavSettingsTexture,&NavServerTexture,&WorldModeStandardTexture,&WorldModeCreativeTexture,&WorldModeCustomTexture,&WorldModeHardcoreTexture})if(*view){(*view)->Release();*view=nullptr;}
 }
 void DrawThemedLogo(ImDrawList* draw,ImVec2 a,ImVec2 b,const HelpyImGuiTheme::Theme& theme,float opacity=1){
     if(!BrandTexture){
@@ -952,7 +1022,6 @@ void DrawRuneExit(ImDrawList* draw,ImVec2 a,ImVec2 b,const HelpyImGuiTheme::Them
     if(BrandAccentTexture){auto tint=theme.accent;tint.w=opacity*exit.Fade;draw->AddImage(ImTextureRef(BrandAccentTexture),a,b,{0,0},{1,1},ImGui::GetColorU32(tint));}
 }
 constexpr std::array HomeDestinations{
-    HomeDestination{Page::SaveRecovery,"Save Recovery",HelpyNavigation::Description(Page::SaveRecovery)},
     HomeDestination{Page::Mods,"Mods",HelpyNavigation::Description(Page::Mods)},
     HomeDestination{Page::Items,"Items","Browse items, build carts and inspect gear."},
     HomeDestination{Page::Map,"World","Ashenfall map, party, spawning and journal."},
@@ -1070,7 +1139,7 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
                 HomeFocused=index;
                 PS::HelpyImGuiTheme::BeginDetailsTooltip(200);ImGui::PushTextWrapPos(-1);
                 const auto iconAt=ImGui::GetCursorScreenPos();const float iconWidth=ImGui::GetContentRegionAvail().x;
-                HelpyImGuiTheme::DrawIcon(PageIcon(destination.Target),{iconAt.x+iconWidth*.5f,iconAt.y+theme.Y(16)},theme.Y(26),theme.accent);ImGui::Dummy({iconWidth,theme.Y(32)});
+                DrawPageIcon(ImGui::GetWindowDrawList(),destination.Target,{iconAt.x+iconWidth*.5f,iconAt.y+theme.Y(16)},theme.Y(26),theme.accent);ImGui::Dummy({iconWidth,theme.Y(32)});
                 ImGui::PushStyleColor(ImGuiCol_Text,theme.accent);CenterHomeLines(destination.Label);ImGui::PopStyleColor();
                 ImGui::Separator();CenterHomeLines(destination.Description);ImGui::Dummy({0,0});
 #if defined(HELPY_PREVIEW)
@@ -1086,7 +1155,7 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
             const auto tint=selected?theme.accent:theme.text;
             if(selected)HelpyFocusHighlight::Draw(draw,origin,{origin.x+tile,origin.y+tile},ImGui::GetColorU32(theme.accent),theme.X(5),false);
             const bool labels=tile>=theme.Y(100);
-            HelpyImGuiTheme::DrawIcon(PageIcon(destination.Target),{origin.x+tile*.5f,origin.y+tile*(labels?.38f:.5f)},theme.Y(33),tint);
+            DrawPageIcon(draw,destination.Target,{origin.x+tile*.5f,origin.y+tile*(labels?.38f:.5f)},theme.Y(33),tint);
             const std::string label=destination.Label;const auto split=label.find(' ');
             const auto line=[&](const std::string& text,float y){const auto size=ImGui::CalcTextSize(text.c_str());draw->AddText({origin.x+(tile-size.x)*.5f,y},ImGui::GetColorU32(tint),text.c_str());};
             const float labelY=origin.y+tile*.66f;
@@ -1231,7 +1300,8 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
 // World mods: while you're in a world whose host sent its RuneSchema mod list, Helpy keeps comparing it with yours.
 // Runs once a second from the frame loop, so the status and banner don't depend on opening the Mods page.
 void PollWorldMods(){
-    static std::chrono::steady_clock::time_point next{};const auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::seconds(1);
+    if(PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load()&&CurrentPage!=Page::Mods)return;
+    static std::chrono::steady_clock::time_point next{};const auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::seconds(3);
     try{ModsPanel::UpdateServerComparison();}catch(...){}
 }
 bool InModdedWorld(){return ModsPanel::ServerSnapshot.contains("ServerMods")&&ModsPanel::ServerSnapshot["ServerMods"].is_array();}
@@ -1732,6 +1802,52 @@ void RenderAuthorToolsDownload(){
     if(!HelpyDownloads::Current().AuthorTools.empty())ImGui::TextDisabled("Saved: RuneSchema-Authoring-Tools.zip");
     ImGui::Spacing();
 }
+ItemIconCache::DiskStats IconCacheDiskStats{};
+PS::ProcessExitFuture<ItemIconCache::DiskStats> IconCacheStatsWorker;
+bool IconCacheMeasured=false;
+std::filesystem::path IconCacheMeasuredFolder;
+std::string CachePurgeLastStatus;
+bool CachePurgeBusy(){return HelpyIconPacks::Busy()||HelpyIconPacks::Building()||HelpyCachedCatalog::PruneBusy();}
+std::string CachePurgeStatusText(){
+    if(!HelpyCachedCatalog::PruneStatus.empty())return HelpyCachedCatalog::PruneStatus;
+    return CachePurgeLastStatus;
+}
+void PurgeStaleHelpyCache(){
+    CachePurgeLastStatus.clear();
+    (void)HelpyModCacheBuilder::PruneStorage(2,2,64ull*1024*1024);
+    HelpyCachedCatalog::PruneStaleNow();
+    PushToast("Scanning for stale cache items and orphaned files...",2.5);
+}
+void PurgeIconHelpyCache(){
+    const bool ok=ItemIconCache::CleanDiskCache();
+    IconCacheDiskStats={};IconCacheMeasured=false;IconCacheMeasuredFolder.clear();
+    HelpyCachedCatalog::PruneStatus.clear();
+    CachePurgeLastStatus=ok?"Icon cache cleaned. Visible icons can be cached again.":"Some icon cache files could not be removed.";
+    PushToast(CachePurgeLastStatus,3.0);
+}
+void PurgeAllHelpyCache(){
+    bool ok=ItemIconCache::CleanDiskCache();
+    const auto cacheDir=HostServices::CacheDirectory();
+    ok=HelpyPresentationCache::Clean(cacheDir/"item-icons")&&ok;
+    for(const auto* sub:{"content-bundles","item-catalogues","cache-builder"}){
+        std::error_code ec;const auto p=cacheDir/sub;
+        if(std::filesystem::exists(p,ec)){RuneSchemaData::Safe(p);std::filesystem::remove_all(p,ec);if(ec)ok=false;}
+    }
+    {
+        std::error_code ec;const auto sourcesFile=cacheDir/"sources.json";
+        if(std::filesystem::exists(sourcesFile,ec)){RuneSchemaData::Safe(sourcesFile);std::filesystem::remove(sourcesFile,ec);if(ec)ok=false;}
+    }
+    {
+        std::error_code ec;const auto legacy=RuneSchemaData::Directory()/"core/HELPY/runtime/saved/cache";
+        if(std::filesystem::exists(legacy,ec)){RuneSchemaData::Safe(legacy);std::filesystem::remove_all(legacy,ec);if(ec)ok=false;}
+    }
+    (void)HelpyModCacheBuilder::PruneStorage(0,0,0);
+    HelpyCachedCatalog::InvalidateAll();
+    IconCacheDiskStats={};IconCacheMeasured=false;IconCacheMeasuredFolder.clear();
+    HelpyCachedCatalog::PruneStatus.clear();
+    CachePurgeLastStatus=ok?"All Helpy caches purged. Items and icons will rebuild on demand.":"Some cache files could not be removed while in use.";
+    PushToast(CachePurgeLastStatus,3.5);
+}
 void RenderIconCacheSettings(bool advanced,bool expanded=false) {
     if(!expanded&&!ImGui::CollapsingHeader("Item cache"))return;
     CatalogProgressView::Render(SpawnToolsPanel::UiSnapshot);
@@ -1745,22 +1861,40 @@ void RenderIconCacheSettings(bool advanced,bool expanded=false) {
     ImGui::TextWrapped("Full scan discovers catalogue entries. Use Build & export game icons below for a portable, pre-mapped thumbnail pack, or import a shared pack to avoid recapturing its icons.");
     }
     // Storage: what is kept on disk, how much it uses, and cleaning it, in one card above the cache actions.
-    static ItemIconCache::DiskStats stats{};static PS::ProcessExitFuture<ItemIconCache::DiskStats> statsWorker;static bool measured=false;static std::filesystem::path measuredFolder;
-    const auto folder=ItemIconCache::ActiveDiskFolder();if(folder!=measuredFolder){measured=false;stats={};}
-    if(statsWorker.valid()&&statsWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){try{stats=statsWorker.get();measured=folder==measuredFolder;}catch(...){measured=false;}}
-    if(HelpyImGuiTheme::BeginCard("##icon-storage","Icon storage","Icons are kept on disk so items show pictures straight away next time.")){
+    const auto folder=ItemIconCache::ActiveDiskFolder();if(folder!=IconCacheMeasuredFolder){IconCacheMeasured=false;IconCacheDiskStats={};}
+    if(IconCacheStatsWorker.valid()&&IconCacheStatsWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){try{IconCacheDiskStats=IconCacheStatsWorker.get();IconCacheMeasured=folder==IconCacheMeasuredFolder;}catch(...){IconCacheMeasured=false;}}
+    if(HelpyImGuiTheme::BeginCard("##icon-storage","Icon storage & cache purge","Icons are kept on disk so items show pictures straight away next time.")){
         bool persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
-        ImGui::BeginDisabled(HelpyIconPacks::Building()||HelpyIconPacks::Busy());
+        ImGui::BeginDisabled(CachePurgeBusy());
         if(HelpyImGuiTheme::Toggle("Keep icons between launches",&persistent)){HelpyRuntimePreferences::IconCacheLimitMB.store(persistent?200:0);HelpyImGuiTheme::SaveCurrent();}
         if(advanced&&persistent){int megabytes=HelpyRuntimePreferences::IconCacheLimitMB.load();ImGui::SetNextItemWidth(HelpyImGuiTheme::Current.X(160));
             if(ImGui::InputInt("Cache limit (MB)",&megabytes,16,128)){HelpyRuntimePreferences::IconCacheLimitMB.store(std::clamp(megabytes,1,16384));HelpyImGuiTheme::SaveCurrent();}}
         ImGui::EndDisabled();
-        if(measured)ImGui::Text("%.2f MB · %zu icons",static_cast<double>(stats.Bytes)/(1024.0*1024.0),stats.Files);else ImGui::TextDisabled(statsWorker.valid()?"Measuring…":"Usage not measured yet");
-        ImGui::SameLine();ImGui::BeginDisabled(statsWorker.valid());
-        if(ImGui::SmallButton("Measure")){measuredFolder=folder;statsWorker=std::async(std::launch::async,[folder]{return ItemIconCache::ScanDiskStats(folder);});}ImGui::EndDisabled();
-        ImGui::SameLine();ImGui::BeginDisabled(HelpyIconPacks::Busy()||HelpyIconPacks::Building());
-        if(ImGui::SmallButton("Clean icon cache")){const bool ok=ItemIconCache::CleanDiskCache();stats={};measured=false;measuredFolder.clear();PushToast(ok?"Icon cache cleaned. Visible icons can be cached again.":"Some cache files could not be removed.",3.0);}
+        if(IconCacheMeasured)ImGui::Text("%.2f MB · %zu icons",static_cast<double>(IconCacheDiskStats.Bytes)/(1024.0*1024.0),IconCacheDiskStats.Files);else ImGui::TextDisabled(IconCacheStatsWorker.valid()?"Measuring…":"Usage not measured yet");
+        ImGui::SameLine();ImGui::BeginDisabled(IconCacheStatsWorker.valid());
+        if(ImGui::SmallButton("Measure")){IconCacheMeasuredFolder=folder;IconCacheStatsWorker=std::async(std::launch::async,[folder]{return ItemIconCache::ScanDiskStats(folder);});}ImGui::EndDisabled();
+        ImGui::SameLine();ImGui::BeginDisabled(CachePurgeBusy());
+        if(ImGui::SmallButton("Purge stale items"))PurgeStaleHelpyCache();
+        ImGui::SameLine();
+        if(ImGui::SmallButton("Clean icon cache"))PurgeIconHelpyCache();
+        ImGui::SameLine();
+        if(ImGui::SmallButton("Purge all caches..."))ImGui::OpenPopup("Confirm purge all caches");
         ImGui::EndDisabled();
+        if(HelpyImGuiTheme::BeginCenteredModal("Confirm purge all caches",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+HelpyImGuiTheme::Current.X(420));
+            ImGui::TextWrapped("Delete all Helpy item catalogues, mod content libraries, bundles, source snapshots, and icon thumbnails for this runtime?");
+            ImGui::Spacing();
+            ImGui::TextDisabled("Your saves, worlds, Vault, and settings are never touched.");
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button,HelpyImGuiTheme::Current.error);
+            if(HelpyImGuiTheme::SoftButton("Purge all caches")){PurgeAllHelpyCache();ImGui::CloseCurrentPopup();}
+            ImGui::PopStyleColor();ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Cancel"))ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        const auto purgeStatus=CachePurgeStatusText();
+        if(!purgeStatus.empty())ImGui::TextDisabled("%s",purgeStatus.c_str());
     }HelpyImGuiTheme::EndCard();
     HelpyIconPacks::Render(SpawnToolsPanel::UiSnapshot.value("_CatalogIndexing",false));
 }
@@ -1827,8 +1961,9 @@ void RenderUpdatesAndRuntime(const HelpyImGuiTheme::Theme& t) {
     ImGui::TextWrapped("No build-number ceiling: newer hosts are not rejected by version. They must retain RuneSchema's required C++ exports and ABI. Missing optional capabilities use fallbacks; future breaking ABI changes may require a new RuneSchema build. UE4SS.dll is never replaced by this updater.");
     }HelpyMenu::EndBody();
 }
+int DiagnosticsSettingsSection=0;
 void RenderDiagnosticsSettings(const HelpyImGuiTheme::Theme& t) {
-    static int section=0;constexpr std::array labels{"Alerts","History","Muted","Performance"};
+    auto& section=DiagnosticsSettingsSection;constexpr std::array labels{"Alerts","History","Muted","Performance"};
     HelpyMenu::Tabs("diagnostic-settings",labels,section);if(!HelpyMenu::BeginBody("Diagnostic settings body",section)){HelpyMenu::EndBody();return;}
     static bool pendingSave=false;bool changed=false;
     auto& theme=HelpyImGuiTheme::Current;
@@ -2226,9 +2361,14 @@ void RenderServerAccessPrompt(){
     }
 }
 int SettingsCategory=0;
+void OpenVaultWorkspace(int section){
+    RecoveryVaultPanel::OpenSection(section);
+    CurrentPage=Page::Home;
+    CurrentPluginRoute="RuneSchema.RecoveryVault.vault";
+}
 void RenderHelpyTopics(){
     static int topic=0;
-    constexpr std::array labels{"Items","World Tools","Diagnostics","Mods","Save Recovery"};
+    constexpr std::array labels{"Items","World Tools","Diagnostics","Mods","Vault & Saves"};
     HelpyMenu::Tabs("helpy-topics",labels,topic,false);
     auto& theme=HelpyImGuiTheme::Current;
     bool changed=false;
@@ -2237,19 +2377,18 @@ void RenderHelpyTopics(){
     };
     switch(topic){
     case 0:
-        changed|=HelpyImGuiTheme::Toggle("Show Clone tab",&theme.workspaces.Clone);
-        changed|=HelpyImGuiTheme::Toggle("Show Recipes tab",&theme.workspaces.Recipes);
-        if(HelpyImGuiTheme::SoftButton("Item cache settings"))RuneSchemaSettingsPanel::QuickSection=2;
+        if(HelpyImGuiTheme::SoftButton("Item cache & purge settings"))RuneSchemaSettingsPanel::QuickSection=2;
+        if(HelpyImGuiTheme::SoftButton("Configure Clone & Recipes workspaces"))SettingsCategory=7;
+        open("Open Items",Page::Items);
         break;
     case 1:
-        changed|=HelpyImGuiTheme::Toggle("Show Journal tab",&theme.workspaces.Journal);
-        changed|=HelpyImGuiTheme::Toggle("Show session tools",&theme.workspaces.Tools);
         if(HelpyImGuiTheme::SoftButton("Map HUD settings"))RuneSchemaSettingsPanel::QuickSection=5;
+        if(HelpyImGuiTheme::SoftButton("Configure Journal & Tools workspaces"))SettingsCategory=7;
         open("Open World",Page::Map);
         break;
     case 2:
-        changed|=HelpyImGuiTheme::Toggle("Show Diagnostics in navigation",&theme.workspaces.LiveLog);
         if(HelpyImGuiTheme::SoftButton("Diagnostics settings"))SettingsCategory=4;
+        if(HelpyImGuiTheme::SoftButton("Configure Diagnostics workspace"))SettingsCategory=7;
         break;
     case 3:
         changed|=HelpyImGuiTheme::Toggle("Compact mod list",&theme.modsCompact);
@@ -2257,16 +2396,20 @@ void RenderHelpyTopics(){
         break;
     case 4:
         if(HelpyImGuiTheme::SoftButton("Save and backup settings"))RuneSchemaSettingsPanel::QuickSection=4;
-        open("Open Save Recovery",Page::SaveRecovery);
+        if(HelpyImGuiTheme::SoftButton("Open Vault — Worlds & Backups"))OpenVaultWorkspace(1);
+        if(HelpyImGuiTheme::SoftButton("Open Vault — Character & Saves"))OpenVaultWorkspace(2);
         break;
     }
-    if(changed){
-        if(!theme.workspaces.Recipes){DetachedWorkspaces[1]=false;HelpyTaskbar::Current.Restore(HelpyTaskbar::Window::Recipes);}
-        HelpyImGuiTheme::SaveCurrent();
-    }
+    if(changed)HelpyImGuiTheme::SaveCurrent();
 }
 void RenderSettingsPage(const HelpyImGuiTheme::Theme& t){
     RuneSchemaSettingsPanel::TopicSettings=RenderHelpyTopics;
+    RuneSchemaSettingsPanel::PurgeStaleCacheAction=PurgeStaleHelpyCache;
+    RuneSchemaSettingsPanel::PurgeIconCacheAction=PurgeIconHelpyCache;
+    RuneSchemaSettingsPanel::PurgeAllCacheAction=PurgeAllHelpyCache;
+    RuneSchemaSettingsPanel::CacheMaintenanceBusy=CachePurgeBusy;
+    RuneSchemaSettingsPanel::CacheMaintenanceStatus=CachePurgeStatusText;
+    RuneSchemaSettingsPanel::OpenDiagnosticsPerformance=[]{SettingsCategory=4;DiagnosticsSettingsSection=3;};
     auto& selected=SettingsCategory;
     constexpr std::array labels{"Helpy","Server access","RuneSchema","Appearance","Diagnostics","Backgrounds","Updates & runtime","Workspaces","Deliveries"};
 #if defined(HELPY_PREVIEW)
@@ -2291,18 +2434,119 @@ void RenderSettingsPage(const HelpyImGuiTheme::Theme& t){
         case 7:{
             if(!HelpyMenu::BeginBody("Workspace settings body",0)){HelpyMenu::EndBody();break;}
             auto& options=HelpyImGuiTheme::Current.workspaces;bool changed=false;
-            ImGui::TextWrapped("Choose the workspaces shown in navigation. Hidden workspaces keep their drafts.");
+            ImGui::TextWrapped("Choose the workspaces and tabs shown in navigation. Hidden workspaces keep their drafts.");
+            changed|=HelpyImGuiTheme::Toggle("Clone tab (inside Items)",&options.Clone);
+            changed|=HelpyImGuiTheme::Toggle("Recipes tab (inside Items)",&options.Recipes);
+            changed|=HelpyImGuiTheme::Toggle("Journal tab (inside World)",&options.Journal);
             changed|=HelpyImGuiTheme::Toggle("Authoring (inside Tools)",&options.Authoring);
             changed|=HelpyImGuiTheme::Toggle("Session tools (inside Tools)",&options.Tools);
             changed|=HelpyImGuiTheme::Toggle("Diagnostics",&options.LiveLog);
             changed|=HelpyImGuiTheme::Toggle("Server / Co-op",&options.ServerTools);
-            changed|=HelpyImGuiTheme::Toggle("Journal",&options.Journal);
-            if(changed)HelpyImGuiTheme::SaveCurrent();HelpyMenu::EndBody();break;
+            if(changed){
+                if(!options.Recipes){DetachedWorkspaces[1]=false;HelpyTaskbar::Current.Restore(HelpyTaskbar::Window::Recipes);}
+                HelpyImGuiTheme::SaveCurrent();
+            }HelpyMenu::EndBody();break;
         }
         case 8:DeliveryFlagsPanel::Render();break;
         }
     }
     PS::HelpyImGuiTheme::EndPanel();ImGui::PopID();ImGui::PopStyleColor();
+}
+void RenderVaultLivePlayers(){
+    const auto& t=HelpyImGuiTheme::Current;
+    const auto& snap=SpawnToolsPanel::UiSnapshot;
+    const bool hasPlayers=snap.contains("Players")&&snap["Players"].is_array()&&!snap["Players"].empty();
+    if(HelpyImGuiTheme::SoftButton("Refresh players"))QueuePlayerRefresh(false);
+    ImGui::SameLine();
+    if(HelpyImGuiTheme::SoftButton("Open Map & Party"))OpenSidebarPage(Page::Map,t);
+    ImGui::TextDisabled("Inspect live player inventories, repair or swap equipped gear, destroy stacks safely, or open an offline copy in Character & Saves.");
+    if(!hasPlayers){
+        ImGui::Spacing();
+        ImGui::TextWrapped("No live players detected. Join or load a world in Dragonwilds and click Refresh players.");
+        return;
+    }
+    static std::string selectedPath;
+    const nlohmann::json* chosen=nullptr;
+    for(const auto& row:snap["Players"]){
+        if(!row.is_object())continue;
+        const auto p=row.value("Path",std::string{});
+        if(selectedPath.empty()&&row.value("Local",false))selectedPath=p;
+        if(p==selectedPath)chosen=&row;
+    }
+    if(!chosen&&!snap["Players"].empty()&&snap["Players"][0].is_object()){
+        chosen=&snap["Players"][0];
+        selectedPath=chosen->value("Path",std::string{});
+    }
+    const bool wide=ImGui::GetContentRegionAvail().x>=t.X(620);
+    const bool table=wide&&ImGui::BeginTable("##vault-live-players",2,ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp);
+    if(table){ImGui::TableSetupColumn("Connected Players",ImGuiTableColumnFlags_WidthStretch,.40f);ImGui::TableSetupColumn("Player Actions & Vitals",ImGuiTableColumnFlags_WidthStretch,.60f);ImGui::TableNextColumn();}
+    if(HelpyImGuiTheme::BeginPanel("##vault-player-list",{0,wide?0:t.Y(180)},true,0,true)){
+        for(const auto& row:snap["Players"]){
+            if(!row.is_object())continue;
+            const auto path=row.value("Path",std::string{});
+            const auto name=row.value("Name",std::string("Player"));
+            const bool isLocal=row.value("Local",false);
+            const auto platform=row.value("Platform",std::string{});
+            ImGui::PushID(path.c_str());
+            const std::string label=name+(isLocal?" (You)":"")+(platform.empty()?"":"  ·  "+platform);
+            if(ImGui::Selectable(label.c_str(),selectedPath==path)){selectedPath=path;chosen=&row;}
+            ImGui::PopID();
+        }
+    }
+    PS::HelpyImGuiTheme::EndPanel();
+    if(table)ImGui::TableNextColumn();
+    if(HelpyImGuiTheme::BeginPanel("##vault-player-detail",{0,0},true,0,true)){
+        if(chosen){
+            const auto& row=*chosen;
+            const auto name=row.value("Name",std::string("Player"));
+            const auto guid=row.value("Guid",std::string{});
+            const auto platform=row.value("Platform",std::string{});
+            ImGui::TextUnformatted(name.c_str());
+            if(row.value("Local",false)){ImGui::SameLine();ImGui::TextColored(t.accent,"(Local player)");}
+            if(!platform.empty())ImGui::TextDisabled("Platform: %s",platform.c_str());
+            if(!guid.empty())ImGui::TextDisabled("Character GUID: %s",guid.c_str());
+            if(row.contains("Health")&&row["Health"].is_number()){
+                const double hp=row["Health"].get<double>();
+                const double maxHp=row.value("MaxHealth",0.0);
+                if(maxHp>0)ImGui::Text("Health: %.0f / %.0f",hp,maxHp);
+                else ImGui::Text("Health: %.0f",hp);
+            }
+            if(row.contains("Position")&&row["Position"].is_object()){
+                const auto& pos=row["Position"];
+                ImGui::TextDisabled("Position: %.0f, %.0f, %.0f",pos.value("X",0.0),pos.value("Y",0.0),pos.value("Z",0.0));
+            }
+            ImGui::Spacing();
+            ImGui::SeparatorText("Actions");
+            if(HelpyImGuiTheme::SoftButton("Inspect Inventory & Gear")){
+                PlayerInventoryPanel::Request(row);
+            }
+            ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Move Items to Vault")){
+                RecoveryVaultPanel::SelectedLeftSourceId="live:"+row.value("Path",std::string{});
+                RecoveryVaultPanel::OpenSection(0);
+                RecoveryVaultPanel::StartLiveInventoryRead();
+            }
+            if(!guid.empty()){
+                if(HelpyImGuiTheme::SoftButton("Edit Character & Save Copy")){
+                    SaveEditorPanel::RequestProfileCharacter(guid,platform);
+                    RecoveryVaultPanel::OpenSection(2);
+                }
+                ImGui::SameLine();
+            }
+            if(HelpyImGuiTheme::SoftButton("Open Delivery Cart")){
+                SpawnToolsPanel::SelectedPlayer=row.value("Path",std::string{});
+                SharedCartVisible=true;
+            }
+            if(PlayerInventoryPanel::Open&&PlayerInventoryPanel::Target.value("Path",std::string{})==row.value("Path",std::string{})){
+                ImGui::Spacing();
+                ImGui::TextDisabled("Live inventory & gear window is open for this player.");
+            }
+        }else{
+            ImGui::TextDisabled("Select a connected player on the left.");
+        }
+    }
+    PS::HelpyImGuiTheme::EndPanel();
+    if(table)ImGui::EndTable();
 }
 void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     if(auto requested=HelpyPluginNavigation::TakePendingRoute();!requested.empty()){CurrentPage=Page::Home;CurrentPluginRoute=std::move(requested);}
@@ -2334,6 +2578,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
         SpawnToolsPanel::UiSnapshot.erase("Players");SpawnToolsPanel::ReconcileCartRecipients(SpawnToolsPanel::UiSnapshot);
     }
     SpawnToolsPanel::PollCartDelivery();
+    if(RecoveryVaultPanel::LiveTransfer.Active)RecoveryVaultPanel::AdvanceLiveTransfer();
     if(MapPanel::Data.PartyDetached)MapPanel::Poll();
     PlayerInventoryPanel::Poll();ItemDetails::Poll();
 #if defined(HELPY_PREVIEW)
@@ -2347,6 +2592,14 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     }
     if(!CurrentPluginRoute.empty()) {
         RenderPluginTopNavigation(t,pluginTabs);
+        if(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"){
+            SaveEditorPanel::OpenDeliveriesSettings=[]{CurrentPluginRoute.clear();CurrentPage=Page::Settings;SettingsCategory=8;};
+            RecoveryVaultPanel::RenderWorldsBackups=[]{SaveRecoveryPanel::Render(true);};
+            RecoveryVaultPanel::RenderCharacterSaves=[]{SpawnToolsPanel::RefreshSnapshot(0);SaveEditorPanel::Render(SpawnToolsPanel::UiSnapshot,SpawnToolsPanel::UiRevision);};
+            RecoveryVaultPanel::RenderLivePlayers=RenderVaultLivePlayers;
+            RecoveryVaultPanel::Render();
+            return;
+        }
         HelpyCompanionSurface::ActiveRoute=CurrentPluginRoute;
         const RuneSchemaNavUiV1 ui{sizeof(RuneSchemaNavUiV1),nullptr,
             [](void*,const char* text){if(text&&strnlen_s(text,16385)<=16384)ImGui::TextWrapped("%s",text);},
@@ -2543,7 +2796,10 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
             try {
                 switch(CurrentPage) {
                 case Page::Home:RenderHome(t,pluginTabs);break;
-                case Page::Profile:if(ProfilePanel::Render(SpawnToolsPanel::UiSnapshot))CurrentPage=Page::SaveEditor;break;
+                case Page::Profile:if(ProfilePanel::Render(SpawnToolsPanel::UiSnapshot)){
+                    const bool hasVault=std::any_of(pluginTabs.begin(),pluginTabs.end(),[](const auto& tab){return tab.Route=="RuneSchema.RecoveryVault.vault";});
+                    if(hasVault)OpenVaultWorkspace(2);else CurrentPage=Page::SaveEditor;
+                }break;
                 case Page::Items:SpawnToolsPanel::Render(SpawnToolsPanel::View::Items);break;
                 case Page::Creation:SpawnToolsPanel::Render(SpawnToolsPanel::View::ItemLab);break;
                 case Page::Recipes:if(!DetachedWorkspaces[1])SpawnToolsPanel::Render(SpawnToolsPanel::View::Recipes);else ImGui::TextWrapped("Recipes is open in a separate window. The shared Item Bay remains available below or detached.");break;
@@ -2610,13 +2866,11 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                     case Tool::Repair:RuneSchemaRepairPanel::Render();break;
                     case Tool::Extensions:HudExtensionsPanel::Render();break;
                     case Tool::Maintenance:{
-                        ImGui::TextWrapped("Refresh catalogs and players when installed content changes.");
+                        ImGui::TextWrapped("Refresh live players or jump to Item cache for full catalog scans and cache purging.");
                         if(HelpyImGuiTheme::SoftButton("Refresh players"))QueuePlayerRefresh(false);
-                        static bool acknowledged=false;
-                        HelpyImGuiTheme::Toggle("Allow a full scan to load additional candidate assets",&acknowledged);
-                        ImGui::BeginDisabled(!acknowledged||SpawnToolRequests::IsWaiting());
-                        if(HelpyImGuiTheme::SoftButton("Rebuild live catalog")){SpawnToolRequests::Submit({{"Action","IndexQuickCatalog"}});acknowledged=false;}
-                        ImGui::EndDisabled();ImGui::TextWrapped("%s",SpawnToolsPanel::UiSnapshot.value("Status",std::string{}).c_str());break;
+                        ImGui::SameLine();
+                        if(HelpyImGuiTheme::SoftButton("Open Item cache & Purge"))CurrentTool=Tool::ItemCache;
+                        ImGui::TextWrapped("%s",SpawnToolsPanel::UiSnapshot.value("Status",std::string{}).c_str());break;
                     }
                     case Tool::Cleanup:SpawnToolsPanel::RenderSessionCleanup();break;
                     case Tool::Buildings:SpawnToolsPanel::Render(SpawnToolsPanel::View::Buildings);break;
@@ -3099,7 +3353,6 @@ void HelpyStandaloneWindow::ThreadMain() {
         AchievementOverlay.Update(m_module,foreground,performance,gameAward&&m_nativeOverlay.NotificationsVisible(),
             gameAward&&(!nativeAward||m_nativeOverlay.NotificationsUnavailable()),ClientAreaAnimations,HelpyAchievements::Popups);
         if(DiagnosticOverlay.TakeModsRequest()){SplashEntered=true;CurrentPage=Page::Mods;ModsPanel::Tab=1;OpenPopup();}
-        if(renderable&&std::chrono::steady_clock::now()>=NextPlayerRefresh)QueuePlayerRefresh(true);
         const bool presenting=renderable||m_nativeOverlay.NotificationsVisible();
         const int hudFps=AchievementOverlay.Animating()?60:starting?LoadingIndicator::StartupFps(ClientAreaAnimations):minimap||award||notices?15:2;
         if(pacing.Due(std::chrono::steady_clock::now(),presenting,m_nativeOverlay.Presenting()||OwnsWindow(GetForegroundWindow()),m_nativeOverlay.NotificationsVisible()?hudFps:performance.helpyFpsLimit))RenderFrame();

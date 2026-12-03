@@ -121,7 +121,7 @@ template<> struct ToolRequest<SpawnToolTag> {
                 "RecipeExportResult","ItemOverrideExportResult","KitMetadata","NativeContracts","DeveloperContracts",
                 "CartValidation","ServerControl","RecipeWorkspaceCatalog","RecipeWorkspaceSource","JournalCatalog",
                 "InventorySnapshot","InventoryAction","EquipmentAction","StorageResult","SpawnDefinition",
-                "MapSnapshot","MapBuildings","MapPoint","MapTravel"})
+                "MapSnapshot","MapBuildings","MapPoint","MapTravel","DestroyResult","VaultTakeResult"})
             if(auto field=Result.extract(key);!field.empty())retired.insert(std::move(field));
         Result["Status"]=status;return true;
     }
@@ -161,7 +161,8 @@ template<> struct ToolRequest<SpawnToolTag> {
         for(const auto* key:{"GrantResults","KitMetadata","NativeContracts","ServerControl","SpawnResult","CloneResult",
                 "CloneSource","CloneAppearance","ItemDetails","MapSnapshot","MapBuildings","MapPoint","RecipeExportResult",
                 "RecipeWorkspaceCatalog","JournalCatalog","InventorySnapshot","EquipmentAction","InventoryAction",
-                "StorageResult","RecipeWorkspaceSource","SpawnDefinition","ItemOverrideExportResult","SkillEdit"})
+                "StorageResult","RecipeWorkspaceSource","SpawnDefinition","ItemOverrideExportResult","SkillEdit",
+                "DestroyResult","VaultTakeResult"})
             if(const auto it=fields.find(key);it!=fields.end())receipt[key]=*it->second;
         CatalogMap pushedFields;uint64_t revision=0;
         std::map<uint64_t,nlohmann::json>::node_type oldReceipt;

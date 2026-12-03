@@ -30,6 +30,25 @@ inline bool IntegralFits(const nlohmann::json& value,int bytes,bool isSigned){
     const double low=isSigned?-std::ldexp(1.0,bits-1):0.0,high=std::ldexp(1.0,isSigned?bits-1:bits);
     return number>=low&&number<high;
 }
+// Unreal FGuid stores 4x uint32 words in C++, but reflects A/B/C/D as signed
+// 32-bit FIntProperty fields. Accept whole numbers fitting signed or unsigned
+// 32-bit integers and preserve the exact 32-bit bit pattern as int32_t.
+inline bool GuidWordToInt32(const nlohmann::json& value,std::int32_t& out){
+    if(IntegralFits(value,4,true)){
+        out=value.is_number_float()
+            ?static_cast<std::int32_t>(value.get<double>())
+            :static_cast<std::int32_t>(value.get<std::int64_t>());
+        return true;
+    }
+    if(IntegralFits(value,4,false)){
+        const auto bits=value.is_number_float()
+            ?static_cast<std::uint32_t>(value.get<double>())
+            :static_cast<std::uint32_t>(value.get<std::uint64_t>());
+        out=static_cast<std::int32_t>(bits);
+        return true;
+    }
+    return false;
+}
 // Object keys that name none of the reflected members, in document order.
 inline std::vector<std::string> UnusedKeys(const nlohmann::json& object,const std::set<std::string>& reflected){
     std::vector<std::string> unused;

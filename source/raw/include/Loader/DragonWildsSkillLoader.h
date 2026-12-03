@@ -74,6 +74,8 @@ private:
     PS::ProcessEventDispatch::Route m_indexRoute{};
     // Moves CharacterSelect AchievementWarning to top-left so modded skill rows never collide with it.
     PS::ProcessEventDispatch::Route m_charSelectLayoutRoute{};
+    // Ensures all spell-bearing skills sort ahead of 0-spell mod skills in DA_SkillOrderData (vanilla Spellbook cutoff workaround).
+    PS::ProcessEventDispatch::Route m_spellBookOrderRoute{};
     // SpellXP rules: before each spell cast, point the caster's spell-damage XP event at the mod's row while a listed
     // item is worn, and back at the game's own row otherwise.
     void ApplySpellXP(RC::Unreal::UObject* magic);

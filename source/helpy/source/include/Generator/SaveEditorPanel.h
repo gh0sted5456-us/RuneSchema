@@ -27,6 +27,7 @@ inline bool FollowCurrentCharacter=true;
 inline std::string LiveCharacterGuid;
 inline std::string LiveCharacterPlatform;
 inline std::string ViewedCurrentGuid;
+inline std::function<void()> OpenDeliveriesSettings;
 inline std::string ProfileCharacterGuid,ProfileCharacterPlatform;
 inline bool ProfileListRequested=false;
 inline bool RequestProfileCharacter(const std::string& guid,const std::string& platform){
@@ -282,7 +283,6 @@ inline void Render(const Json& catalog=Json::object(),uint64_t catalogRevision=0
         if(HelpyImGuiTheme::Current.advancedMode&&ImGui::CollapsingHeader("Advanced save tools")){
             if(ImGui::BeginTabBar("Save editor advanced")){
                 if(ImGui::BeginTabItem("Raw JSON / export")){Edit();ImGui::EndTabItem();}
-                if(ImGui::BeginTabItem("Clean copy")){AuthoringPanel::ApplyResult();AuthoringPanel::Cleanup();ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("Mod roots / compatibility")){
                     Button("Refresh roots and runtime","SaveEditorList");const auto& list=AuthoringClient::Result("SaveEditorList");
                     ImGui::TextWrapped("Runtime: %s",list.value("Runtime",std::string("Waiting for host")).c_str());

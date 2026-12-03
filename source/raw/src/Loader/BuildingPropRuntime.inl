@@ -127,25 +127,36 @@ void DragonWildsSpawnLoader::MarkManagedBuilding(AActor* actor,const SpawnInfo& 
 }
 void DragonWildsSpawnLoader::ReconcileBuildingOwnership(float deltaSeconds){
     if(!m_buildingOwnershipReady||!m_readyWorld)return;
-    m_buildingOwnershipElapsed+=deltaSeconds;if(m_buildingOwnershipElapsed<5.0)return;m_buildingOwnershipElapsed=0;
+    static UWorld* s_lastWorld=nullptr;
+    static size_t s_lastSpawnCount=0,s_lastOwnerCount=0;
+    static float s_interval=5.0f;
+    if(m_readyWorld!=s_lastWorld||m_spawns.size()!=s_lastSpawnCount||m_buildingOwnership.size()!=s_lastOwnerCount){
+        s_lastWorld=m_readyWorld;s_lastSpawnCount=m_spawns.size();s_lastOwnerCount=m_buildingOwnership.size();
+        s_interval=5.0f;
+    }
+    m_buildingOwnershipElapsed+=deltaSeconds;if(m_buildingOwnershipElapsed<s_interval)return;m_buildingOwnershipElapsed=0;
     if(!GetGameMode(m_readyWorld))return;
     try{
         if(!PS::RegistryEnrollment::Healthy()||PS::RegistryEnrollment::PendingCount()!=0
             ||!BuildingOwnershipRegistryReady||!BuildingOwnershipRegistryReady())return;
-        RememberBuildingOwnership();if(m_buildingOwnership.empty())return;
+        RememberBuildingOwnership();if(m_buildingOwnership.empty()){s_interval=30.0f;return;}
         std::map<BuildingOwnership::Guid,std::vector<const BuildingOwnership::Record*>> identities;
         for(const auto& record:m_buildingOwnership)for(bool legacy:{false,true})identities[BuildingOwnership::ActorGuid(record.Identity(),legacy)].push_back(&record);
         std::vector<BuildingOwnership::Record> active;for(const auto& spawn:m_spawns)if(spawn.bBuildingProp)active.push_back(BuildingOwnershipRecord(spawn));
         auto* type=ResolveClass(TEXT("/Script/Engine.Actor"));if(!type)throw std::runtime_error("Managed building actor class unavailable");
         TArray<UObject*> actors;UECustom::UObjectGlobals::GetObjectsOfClass(type,actors,true);
         if(actors.Num()<0||actors.Num()>262144)throw std::runtime_error("Managed building actor roster exceeds its bound");
+        std::unordered_map<UClass*,FProperty*> spudGuidCache;
         std::set<std::string> kept;size_t retired=0;
         for(auto* object:actors){
             if(!object||object->GetWorld()!=m_readyWorld||object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization)))continue;
-            auto* property=PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("SpudGuid"));if(!property||property->GetSize()!=16)continue;
+            auto* cls=object->GetClassPrivate();
+            auto cached=spudGuidCache.find(cls);
+            if(cached==spudGuidCache.end())cached=spudGuidCache.emplace(cls,PropertyHelper::GetPropertyByName(cls,TEXT("SpudGuid"))).first;
+            auto* property=cached->second;if(!property||property->GetSize()!=16)continue;
             const auto guid=ManagedBuildingGuid(object);const auto found=identities.find(guid);if(found==identities.end()||ManagedBuildingDestroying(object))continue;
             const BuildingOwnership::Record* matched=nullptr;bool enabled=false;
-            for(const auto* record:found->second)if(RC::to_string(object->GetClassPrivate()->GetPathName())==record->Class&&ManagedBuildingBinding(object,*record)){
+            for(const auto* record:found->second)if(RC::to_string(cls->GetPathName())==record->Class&&ManagedBuildingBinding(object,*record)){
                 if(matched&&matched->Identity()!=record->Identity())throw std::runtime_error("Ambiguous managed building owner; cleanup refused");matched=record;
                 enabled=enabled||std::find(active.begin(),active.end(),*record)!=active.end();
             }
@@ -155,7 +166,8 @@ void DragonWildsSpawnLoader::ReconcileBuildingOwnership(float deltaSeconds){
             if(action==BuildingOwnership::Action::Retire){RetireTimedActor(static_cast<AActor*>(object));if(!ManagedBuildingDestroying(object))throw std::runtime_error("Owned building retirement was not confirmed; recreation deferred");++retired;}
             else if(action==BuildingOwnership::Action::Keep)kept.insert(identity);
         }
-        if(retired)PS::Log<LogLevel::Normal>(STR("[BUILDING-PROPS][OWNERSHIP][RETIRED] {} verified legacy/duplicate/inactive instances in the current world. Player-built buildings were not swept.\n"),retired);
+        if(retired){s_interval=5.0f;PS::Log<LogLevel::Normal>(STR("[BUILDING-PROPS][OWNERSHIP][RETIRED] {} verified legacy/duplicate/inactive instances in the current world. Player-built buildings were not swept.\n"),retired);}
+        else s_interval=30.0f;
     }catch(const std::exception& error){if(m_buildingOwnershipNotices.size()<32&&m_buildingOwnershipNotices.insert(error.what()).second)
         PS::Log<LogLevel::Warning>(STR("[BUILDING-PROPS][OWNERSHIP][DEFERRED] {}\n"),PS::ToWideSafe(error.what()));}
 }

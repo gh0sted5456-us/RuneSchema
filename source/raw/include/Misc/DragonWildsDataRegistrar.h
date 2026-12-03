@@ -72,6 +72,9 @@ namespace DragonWilds {
         std::vector<RegistryBinding> m_bindings;
         RC::Unreal::Hook::GlobalCallbackId m_characterJsonHook = RC::Unreal::Hook::ERROR_ID;
         RC::Unreal::Hook::GlobalCallbackId m_characterJsonPostHook = RC::Unreal::Hook::ERROR_ID;
+        RC::Unreal::UFunction* m_nativePlayerLoadFunction = nullptr;
+        int32_t m_nativePlayerLoadPreHookId = 0;
+        int32_t m_nativePlayerLoadPostHookId = 0;
         RC::Unreal::UObject* m_nativePolicyContext=nullptr;
         RC::Unreal::UFunction* m_nativePolicyFunction=nullptr;
         void* m_nativePolicyParameters=nullptr;

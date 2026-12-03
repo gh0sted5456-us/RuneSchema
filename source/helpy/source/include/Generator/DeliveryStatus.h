@@ -21,6 +21,8 @@ namespace F = PS::HelpyDeliveryFlags;
 
 inline F::Snapshot Snapshot;
 inline std::chrono::steady_clock::time_point NextRead{};
+inline uint64_t LastFolderStamp = ~uint64_t{};
+inline int64_t EarliestExpiryUnix = INT64_MAX;
 // Tests only: a flags folder and a clock other than the shared folder and the system time.
 inline std::filesystem::path FolderOverride;
 inline int64_t TimeOverride = 0;
@@ -30,13 +32,49 @@ inline int64_t Now() {
     if (TimeOverride) return TimeOverride;
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
-// Display reads are throttled; a decision about a click re-reads first (force).
+inline uint64_t FolderStamp(const std::filesystem::path& folder) {
+    uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&](uint64_t v) { hash ^= v; hash *= 1099511628211ull; };
+    std::error_code ec;
+    if (!std::filesystem::is_directory(folder, ec)) return 0;
+    mix(static_cast<uint64_t>(std::filesystem::last_write_time(folder, ec).time_since_epoch().count()));
+    size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+        if (++count > 256) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const auto name = entry.path().filename().wstring();
+        for (wchar_t c : name) mix(static_cast<uint64_t>(c));
+        mix(static_cast<uint64_t>(entry.file_size(ec)));
+        mix(static_cast<uint64_t>(entry.last_write_time(ec).time_since_epoch().count()));
+    }
+    mix(count);
+    return hash;
+}
+inline int64_t NextExpiry(const F::Snapshot& snap) {
+    int64_t earliest = INT64_MAX;
+    for (const auto& f : snap.Lifted) if (f.Until > 0 && f.Until < earliest) earliest = f.Until;
+    for (const auto& f : snap.Excepted) if (f.Until > 0 && f.Until < earliest) earliest = f.Until;
+    return earliest;
+}
+// Display reads are throttled and skip disk+signature verification when the flags folder and
+// temporary-lift deadlines haven't changed; a decision about a click re-reads first (force).
 inline void Refresh(bool force = false) {
     const auto now = std::chrono::steady_clock::now();
     if (!force && now < NextRead) return;
     NextRead = now + std::chrono::seconds(3);
-    try { Snapshot = F::Read(Folder(), F::Signature::DefaultVerifier(), Now(), false); }
-    catch (...) { Snapshot = {}; }
+    const auto folder = Folder();
+    const auto nowUnix = Now();
+    const auto stamp = FolderStamp(folder);
+    if (!force && stamp == LastFolderStamp && nowUnix < EarliestExpiryUnix) return;
+    try {
+        Snapshot = F::Read(folder, F::Signature::DefaultVerifier(), nowUnix, false);
+        LastFolderStamp = stamp;
+        EarliestExpiryUnix = NextExpiry(Snapshot);
+    } catch (...) {
+        Snapshot = {};
+        LastFolderStamp = ~uint64_t{};
+        EarliestExpiryUnix = INT64_MAX;
+    }
 }
 
 struct Status {

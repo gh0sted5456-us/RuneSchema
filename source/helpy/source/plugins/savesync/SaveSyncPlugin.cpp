@@ -271,7 +271,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
         if (host->RegisterCapability(Descriptor.Id, "helpy.nav-tab") != RS_PLUGIN_OK || host->RegisterCapability(Descriptor.Id, "helpy.save-sync") != RS_PLUGIN_OK) { S = nullptr; return RS_PLUGIN_DUPLICATE; }
         if (host->RegisterService(Descriptor.Id, "helpy.save-sync", Service, nullptr) != RS_PLUGIN_OK) { S = nullptr; return RS_PLUGIN_DUPLICATE; }
         static const RuneSchemaNavTabV1 tab{sizeof(RuneSchemaNavTabV1), Route, "Save Sync", "S", Draw, nullptr,
-            "Sync saves between your PCs and phones over Wi-Fi or Bluetooth.", nullptr, 0, nullptr};
+            "Sync saves between your PCs and phones over Wi-Fi or Bluetooth.", "savesync.png", RS_NAV_ICON_FULL_COLOR, nullptr};
         if (host->RegisterNavTab(Descriptor.Id, &tab) != RS_PLUGIN_OK) { S = nullptr; return RS_PLUGIN_FAILED; }
         const auto settings = S->Local->Root() / "settings.json";
         if (fs::exists(settings) && Json::parse(ReadFile(settings, 64 * 1024)).value("On", false)) TurnOn(false);

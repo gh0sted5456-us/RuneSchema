@@ -14,13 +14,16 @@ struct FakeRSSaves {
     bool installed = true;
     Json items = Json::array();
     std::int64_t revision = 0;
+    Json progress = Json::object();
+    std::int64_t progressRevision = 0;
     std::map<std::string, std::int64_t> skills;
     int writes = 0;
     std::string operator()(const std::string& service, const std::string& requestText) {
         if (!installed) throw std::runtime_error("Plugin service unavailable: " + service);
         const auto request = Json::parse(requestText);
         if (service == "rssaves.kept.read")
-            return Json{{"Available", true}, {"Skills", skills}, {"Items", items}, {"ItemsRevision", revision}}.dump();
+            return Json{{"Available", true}, {"Skills", skills}, {"Items", items}, {"ItemsRevision", revision},
+                        {"Progress", progress}, {"ProgressRevision", progressRevision}}.dump();
         Need(service == "rssaves.kept.write", "unexpected service");
         ++writes;
         if (request.contains("Items")) {
@@ -28,11 +31,19 @@ struct FakeRSSaves {
             items = request["Items"];
             revision = items.empty() ? 0 : revision + 1;
         }
+        if (request.contains("Progress")) {
+            if (request.value("ProgressRevision", std::int64_t{0}) != progressRevision) return Json{{"Ok", false}, {"Problem", "conflict"}}.dump();
+            progress = request["Progress"];
+            progressRevision = progress.empty() ? 0 : progressRevision + 1;
+        }
         if (request.contains("KeepSkills"))
             for (const auto& row : request["KeepSkills"]) {
                 auto& xp = skills[row["Id"].get<std::string>()];
                 xp = std::max(xp, row["Xp"].get<std::int64_t>());
             }
+        if (request.contains("RetireSkills"))
+            for (const auto& id : request["RetireSkills"])
+                if (id.is_string()) skills.erase(id.get<std::string>());
         return Json{{"Ok", true}}.dump();
     }
 };
@@ -138,6 +149,134 @@ int main() try {
     session = RSSavesKept::Begin(call, "c0ffee", document, registry);
     Need(!session.Available && document == character, "no RSSaves: no restore");
     Need(RSSavesKept::Commit(call, session, SaveCleanup::PlanAvailable(document, registry).Removed).empty(), "no RSSaves: no write");
+
+    // 9. All character save systems: recipes, building unlocks, journals, spells (incl. wheel),
+    //    item pickups/milestones, quests/locations/tracked, and skill XP restore + retire.
+    rssaves = FakeRSSaves{};
+    SaveCleanup::RegistrySnapshot fullReg;
+    for (int i = 0; i < 500; ++i) fullReg.Items.insert("item" + std::to_string(i));
+    for (int i = 0; i < 300; ++i) fullReg.Recipes.insert("recipe" + std::to_string(i));
+    for (int i = 0; i < 12; ++i) fullReg.Skills.insert("skill" + std::to_string(i));
+    for (int i = 0; i < 12; ++i) fullReg.Spells.insert("spell" + std::to_string(i));
+    for (int i = 0; i < 12; ++i) fullReg.Buildings.insert("bldg" + std::to_string(i));
+    fullReg.Journals.insert("journal0");
+    fullReg.Quests.insert("quest0");
+    fullReg.QuestCompletedState = 4;
+    fullReg.ItemsComplete = fullReg.RecipesComplete = fullReg.SkillsComplete = fullReg.SpellsComplete = true;
+    fullReg.JournalsComplete = fullReg.QuestsComplete = fullReg.BuildingsComplete = true;
+
+    const Json moddedChar = {
+        {"meta_data", {{"char_guid", "beef01"}}},
+        {"GameProgress", {
+            {"Skills", {{"Skills", Json::array({{{"Id", "skill0"}, {"Xp", 10}}, {{"Id", "mod-skill"}, {"Xp", 9500}}})}}},
+            {"Progress", {
+                {"RecipesUnlocked", {"recipe0", "mod-recipe"}},
+                {"RecipesNew", {"mod-recipe"}},
+                {"BuildingsUnlocked", {"bldg0", "mod-bldg"}},
+                {"BuildingPiecesNew", {"mod-bldg"}},
+                {"BuildingsFavourited", {"mod-bldg"}},
+                {"ItemsPickedUp", {"item0", "mod-item"}},
+                {"MilestoneMaterialsPickedUp", {"mod-item"}},
+                {"SpellsUnlocked", {"spell0", "mod-spell"}},
+                {"SpellsNew", {"mod-spell"}}
+            }},
+            {"Spellcasting", {{"SelectedSpells", {"spell0", "mod-spell", ""}}}},
+            {"Journal", {{"UnlockedEntries", {"journal0", "mod-journal"}}, {"UnreadEntries", {"mod-journal"}}}},
+            {"QuestProgress", {
+                {"Quests", Json::array({
+                    {{"QuestId", "quest0"}, {"QuestState", 1}, {"QuestInts", Json::array()}},
+                    {{"QuestId", "mod-quest"}, {"QuestState", 2}, {"QuestInts", Json::array({
+                        {{"QuestVariableName", "RuneSchema.Location:mod-loc"}, {"QuestVariableValue", DragonWilds::Quests::OwnershipVersion}}
+                    })}}
+                })},
+                {"QuestTracked", "mod-quest"},
+                {"QuestLocations", Json::array({{{"QuestLocationId", "mod-loc"}, {"Discovered", true}}})}
+            }}
+        }}
+    };
+
+    // 9a. Mods uninstalled: cleanup strips orphans, RSSaves keeps ALL systems (including unregistered building unlocks).
+    auto doc9 = moddedChar;
+    auto sess9 = RSSavesKept::Begin(call, "beef01", doc9, fullReg);
+    auto plan9 = SaveCleanup::PlanAvailable(doc9, fullReg);
+    Need(RSSavesKept::Commit(call, sess9, plan9.Removed).empty(), "full-system kept commit failed");
+    Need(rssaves.skills.at("mod-skill") == 9500, "mod-skill XP not kept");
+    Need(rssaves.progress["RecipesUnlocked"] == Json::array({"mod-recipe"}), "RecipesUnlocked not kept");
+    Need(rssaves.progress["RecipesNew"] == Json::array({"mod-recipe"}), "RecipesNew not kept");
+    Need(rssaves.progress["BuildingsUnlocked"] == Json::array({"mod-bldg"}), "BuildingsUnlocked not proactively kept");
+    Need(rssaves.progress["BuildingPiecesNew"] == Json::array({"mod-bldg"}), "BuildingPiecesNew not proactively kept");
+    Need(rssaves.progress["BuildingsFavourited"] == Json::array({"mod-bldg"}), "BuildingsFavourited not proactively kept");
+    Need(rssaves.progress["ItemsPickedUp"] == Json::array({"mod-item"}), "ItemsPickedUp not kept");
+    Need(rssaves.progress["MilestoneMaterialsPickedUp"] == Json::array({"mod-item"}), "MilestoneMaterialsPickedUp not kept");
+    Need(rssaves.progress["SpellsUnlocked"] == Json::array({"mod-spell"}), "SpellsUnlocked not kept");
+    Need(rssaves.progress["SpellsNew"] == Json::array({"mod-spell"}), "SpellsNew not kept");
+    Need(rssaves.progress["SelectedSpells"].size() == 1 && rssaves.progress["SelectedSpells"][0]["Slot"] == 1
+         && rssaves.progress["SelectedSpells"][0]["Id"] == "mod-spell", "SelectedSpells slot not kept");
+    Need(rssaves.progress["JournalUnlocked"] == Json::array({"mod-journal"}), "JournalUnlocked not kept");
+    Need(rssaves.progress["JournalUnread"] == Json::array({"mod-journal"}), "JournalUnread not kept");
+    Need(rssaves.progress["Quests"].size() == 1 && rssaves.progress["Quests"][0]["QuestId"] == "mod-quest", "Quest record not kept");
+    Need(rssaves.progress["QuestLocations"].size() == 1 && rssaves.progress["QuestLocations"][0]["QuestLocationId"] == "mod-loc", "QuestLocation not kept");
+
+    // 9b. Simulate Dragonwilds saving after playing without the mods (Dragonwilds also drops mod-bldg from BuildingsUnlocked).
+    Json afterPlayWithoutMods = plan9.Save;
+    afterPlayWithoutMods["GameProgress"]["Progress"]["BuildingsUnlocked"] = Json::array({"bldg0"});
+    afterPlayWithoutMods["GameProgress"]["Progress"]["BuildingPiecesNew"] = Json::array();
+    afterPlayWithoutMods["GameProgress"]["Progress"]["BuildingsFavourited"] = Json::array();
+    const int writesBeforeWait = rssaves.writes;
+    auto waitingDoc = afterPlayWithoutMods;
+    auto waitSess = RSSavesKept::Begin(call, "beef01", waitingDoc, fullReg);
+    Need(!waitSess.ChangedDocument() && waitingDoc == afterPlayWithoutMods, "kept progress restored prematurely");
+    Need(RSSavesKept::Commit(call, waitSess, SaveCleanup::PlanAvailable(waitingDoc, fullReg).Removed).empty()
+         && rssaves.writes == writesBeforeWait, "redundant write while waiting for mods");
+
+    // 9c. Mods reinstalled: EVERY system auto-restores cleanly before Dragonwilds loads!
+    auto restoredReg = fullReg;
+    restoredReg.Skills.insert("mod-skill");
+    restoredReg.Recipes.insert("mod-recipe");
+    restoredReg.Buildings.insert("mod-bldg");
+    restoredReg.Items.insert("mod-item");
+    restoredReg.Spells.insert("mod-spell");
+    restoredReg.Journals.insert("mod-journal");
+    restoredReg.Quests.insert("mod-quest");
+    auto restoredDoc = afterPlayWithoutMods;
+    auto restoreSess = RSSavesKept::Begin(call, "beef01", restoredDoc, restoredReg);
+    Need(restoreSess.ChangedDocument(), "full-system restore did not modify document");
+    Need(restoredDoc["GameProgress"]["Progress"]["RecipesUnlocked"] == Json::array({"recipe0", "mod-recipe"}), "recipe not restored");
+    Need(restoredDoc["GameProgress"]["Progress"]["BuildingsUnlocked"] == Json::array({"bldg0", "mod-bldg"}), "building unlock not restored");
+    Need(restoredDoc["GameProgress"]["Progress"]["BuildingPiecesNew"] == Json::array({"mod-bldg"}), "BuildingPiecesNew not restored");
+    Need(restoredDoc["GameProgress"]["Progress"]["BuildingsFavourited"] == Json::array({"mod-bldg"}), "BuildingsFavourited not restored");
+    Need(restoredDoc["GameProgress"]["Progress"]["ItemsPickedUp"] == Json::array({"item0", "mod-item"}), "ItemsPickedUp not restored");
+    Need(restoredDoc["GameProgress"]["Progress"]["SpellsUnlocked"] == Json::array({"spell0", "mod-spell"}), "SpellsUnlocked not restored");
+    Need(restoredDoc["GameProgress"]["Spellcasting"]["SelectedSpells"][1] == "mod-spell", "SelectedSpells wheel slot not restored");
+    Need(restoredDoc["GameProgress"]["Journal"]["UnlockedEntries"] == Json::array({"journal0", "mod-journal"}), "JournalUnlocked not restored");
+    Need(restoredDoc["GameProgress"]["QuestProgress"]["Quests"].size() == 2, "Quest not restored");
+    Need(restoredDoc["GameProgress"]["QuestProgress"]["QuestLocations"].size() == 1, "QuestLocation not restored");
+    bool skillRestored = false;
+    for (const auto& s : restoredDoc["GameProgress"]["Skills"]["Skills"])
+        if (s["Id"] == "mod-skill" && s["Xp"] == 9500) skillRestored = true;
+    Need(skillRestored, "mod-skill XP not restored");
+    Need(RSSavesKept::Commit(call, restoreSess, SaveCleanup::PlanAvailable(restoredDoc, restoredReg).Removed).empty(), "retire progress failed");
+    Need(rssaves.progress.empty(), "restored progress records did not retire");
+
+    // 9d. Next load after character saved with restored skill retires kept skill cleanly.
+    auto retireSess = RSSavesKept::Begin(call, "beef01", restoredDoc, restoredReg);
+    Need(!retireSess.ChangedDocument() && retireSess.RetiredSkills == Json::array({"mod-skill"}), "skill did not mark retired");
+    Need(RSSavesKept::Commit(call, retireSess, {}).empty() && rssaves.skills.empty(), "retired skill not removed from store");
+
+    // 10. GE-style Recovery Vault mode (holdItemsInVault = true): kept items wait in Vault even when
+    //     their mod is installed and bag has room, while kept progress still auto-restores.
+    rssaves = FakeRSSaves{};
+    rssaves.items = Json::array({{{"Section", "Inventory"}, {"Slot", "1"}, {"Record", {{"GUID", "g-vault"}, {"ItemData", "mod-item"}}}}});
+    rssaves.revision = 1;
+    rssaves.progress = Json{{"RecipesUnlocked", Json::array({"mod-recipe"})}};
+    rssaves.progressRevision = 1;
+    auto vaultDoc = afterPlayWithoutMods;
+    vaultDoc["GameProgress"]["Inventory"] = {{"MaxSlotIndex", 5}};
+    auto vaultSess = RSSavesKept::Begin(call, "beef01", vaultDoc, restoredReg, /*holdItemsInVault=*/true);
+    Need(!vaultDoc["GameProgress"]["Inventory"].contains("1") && vaultSess.Remaining.size() == 1,
+        "GE-style Vault mode auto-restored item instead of holding it in Vault");
+    Need(vaultDoc["GameProgress"]["Progress"]["RecipesUnlocked"] == Json::array({"recipe0", "mod-recipe"}),
+        "GE-style Vault mode should still auto-restore kept recipes");
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "rssaves-kept-records: %s\n", error.what());

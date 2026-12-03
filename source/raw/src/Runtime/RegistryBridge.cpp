@@ -1583,6 +1583,7 @@ void RegistryBridge::PublishHelpyResult(UObject* player,int64_t revision,const n
     if(result.contains("ServerControl"))compact["ServerControl"]=result["ServerControl"];
     if(result.contains("SkillEdit"))compact["SkillEdit"]=result["SkillEdit"];
     if(result.contains("DestroyResult"))compact["DestroyResult"]=result["DestroyResult"]; // Bounded; never the item snapshot.
+    if(result.contains("VaultTakeResult"))compact["VaultTakeResult"]=result["VaultTakeResult"];
     std::vector<nlohmann::json> parts;
     try{parts=PS::HelpyRemoteResult::Split(std::move(compact));}
     catch(...){parts=PS::HelpyRemoteResult::Split({{"Status","Server completed the operation but its receipt exceeded the transport limit. Inspect inventory/position before retrying; no automatic retry was made."}});}

@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <string>
 #include <map>
@@ -10,8 +11,9 @@ namespace PS::SaveCleanup {
 struct RegistrySnapshot {
     struct Binding {std::string Asset,Class,Owner;bool operator==(const Binding&)const=default;};
     std::map<std::string,Binding> Bindings; // Exact live kind:ID -> asset/class/provider; recovery only, never pruning authority.
-    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells;
-    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false;
+    std::unordered_map<std::string,std::string> ItemAssets; // Live item PersistenceID -> UObject path (Recovery Vault claim lookup).
+    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells,Buildings;
+    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false,BuildingsComplete=false;
     bool ItemsComplete=true,RecipesComplete=true;
     std::optional<int64_t> QuestCompletedState;
     bool Ready()const{return RegistryEnrollment::Healthy()&&ItemsComplete&&RecipesComplete&&Items.size()>=500 && Recipes.size()>=300;}
@@ -49,5 +51,16 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
         if(!ids.insert(id).second)return true;
         CurrentRegistry=std::move(next);return true;
     }catch(...){CurrentRegistry.reset();return false;} // Fail closed for deletion, never fail a committed native registration.
+}
+// Additive building-piece identity registration used for kept building-unlock preservation/restoration.
+inline bool IncludeVerifiedBuilding(const std::string& id) noexcept {
+    std::lock_guard lock(RegistryMutex);
+    if(!CurrentRegistry||id.empty()||id.size()>1024)return false;
+    try{
+        if(CurrentRegistry->Buildings.contains(id))return true;
+        auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
+        next->Buildings.insert(id);
+        CurrentRegistry=std::move(next);return true;
+    }catch(...){return false;}
 }
 }

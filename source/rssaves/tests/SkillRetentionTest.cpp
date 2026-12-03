@@ -107,6 +107,12 @@ int main(int argc, char** argv) { try {
     Require(!RetainSkills(mods.c_str(), roster, {}, base).changed, "a roster entry was changed");
     Require(!RetainSkills(mods.c_str(), "broken", {}, base).changed, "an unreadable document was changed");
 
+    // Fractional XP on an unregistered skill is also removed cleanly and preserved as integer XP.
+    const auto withFloatXp = Save(6, Skill("base.attack", 15) + R"(,{"Id":"mod.floatcraft","Xp":420.75})");
+    pass = RetainSkills(mods.c_str(), withFloatXp, {}, base);
+    Require(pass.changed && pass.kept.size() == 1 && pass.kept[0].id == "mod.floatcraft" && pass.kept[0].xp == 420 &&
+            XpOf(pass.document, "mod.floatcraft") == -1, "fractional XP skill was not removed/kept");
+
     // Optional: a read-only copy of a real character save with only the 12 base skills registered.
     if (argc >= 3) {
         std::ifstream file(argv[2], std::ios::binary);

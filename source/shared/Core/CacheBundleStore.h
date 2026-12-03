@@ -27,6 +27,29 @@ inline HelpyCacheSources::Plan Plan(const HelpySourceCache::Snapshot& snapshot){
 inline bool ActiveOwner(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot,const HelpyCacheSources::Plan& plan){return snapshot.SourceKeys.contains(row.Source)&&CacheBundle::Owned(row,plan,snapshot.NativePlugins);}
 inline bool ActiveOwner(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot){return ActiveOwner(row,snapshot,Plan(snapshot));}
 // Cached presentation never proves that a mod is enabled in this runtime.
+inline bool ModAssetRemovedFromIndexedContainers(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot){
+    if(!snapshot.Authoritative||snapshot.Provisional||snapshot.PresentationOnly||row.Kind!="items"
+        ||!snapshot.ContainerAssets||snapshot.ContainerAssets->empty()||!snapshot.Containers.is_object()||snapshot.Containers.empty())
+        return false;
+    std::set<std::string> owners;
+    if(row.Owner.starts_with("mods/"))owners.insert(row.Owner);
+    if(const auto found=row.Data.find("CacheOwners");found!=row.Data.end()&&found->is_array()){
+        for(const auto& o:*found)if(o.is_string()&&o.get_ref<const std::string&>().starts_with("mods/"))owners.insert(o.get<std::string>());
+    }
+    if(owners.empty())return false;
+    bool hasIndexedPak=false;
+    for(const auto& [file,entry]:snapshot.Containers.items()){
+        if(!entry.is_object()||entry.value("Status",std::string{})!="Indexed"||entry.value("Packages",uint64_t{})==0)continue;
+        if(owners.contains(entry.value("Owner",std::string{}))){hasIndexedPak=true;break;}
+    }
+    if(!hasIndexedPak)return false;
+    const auto key=HelpyCacheSources::AssetKey(row.Path);
+    if(key.empty())return false;
+    if(snapshot.ContainerAssets->contains(key))return false;
+    if(snapshot.AuthoredAssets&&snapshot.AuthoredAssets->contains(key))return false;
+    if(snapshot.AssetOwners&&snapshot.AssetOwners->contains(key))return false;
+    return true;
+}
 inline bool Browsable(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot){
     if(row.Owner=="core")return true;
     if(row.Owner.starts_with("plugins/"))return !snapshot.Authoritative||snapshot.NativePlugins.contains(row.Source);
@@ -39,11 +62,13 @@ inline bool Browsable(const CacheBundle::Record& row,const HelpySourceCache::Sna
         }
         return false;
     };
-    if(checkOwner(row.Owner))return true;
-    if(const auto found=row.Data.find("CacheOwners");found!=row.Data.end()&&found->is_array()){
-        for(const auto& owner:*found)if(owner.is_string()&&checkOwner(owner.get_ref<const std::string&>()))return true;
+    bool matched=checkOwner(row.Owner);
+    if(!matched)if(const auto found=row.Data.find("CacheOwners");found!=row.Data.end()&&found->is_array()){
+        for(const auto& owner:*found)if(owner.is_string()&&checkOwner(owner.get_ref<const std::string&>()))matched=true;
     }
-    return false;
+    if(!matched)return false;
+    if(ModAssetRemovedFromIndexedContainers(row,snapshot))return false;
+    return true;
 }
 inline bool Browsable(const Json& value,const HelpySourceCache::Snapshot& snapshot){
     return Browsable(CacheBundle::Parse(value),snapshot);
@@ -108,6 +133,8 @@ inline Json Read(const fs::path& cache,const fs::path& root,const HelpySourceCac
 }
 inline size_t Commit(const fs::path& cache,const fs::path& root,const HelpySourceCache::Snapshot& snapshot,const std::string& locale,const std::vector<CacheBundle::Record>& records,const std::function<void()>& check={}){
     std::lock_guard lock(CommitMutex);const auto folder=Directory(cache,root);auto index=Index(folder);const auto plan=Plan(snapshot);
+    std::set<std::string> previousDigests;
+    for(const auto& [route,entry]:index["Routes"].items())if(entry.is_object()){const auto d=entry.value("SHA256",std::string{});if(CacheBundleIO::Digest(d))previousDigests.insert(d);}
     std::map<std::string,std::vector<CacheBundle::Record>> routes;
     for(const auto& row:records){if(!ActiveOwner(row,snapshot,plan))throw std::runtime_error("[RS-CACHE-008] Record owner is not active or cannot be proven.");routes[CacheBundle::Route(row)].push_back(row);}
     if(routes.size()+index["Routes"].size()>2048)throw std::runtime_error("[RS-CACHE-005] Too many bundle routes.");
@@ -147,8 +174,68 @@ inline size_t Commit(const fs::path& cache,const fs::path& root,const HelpySourc
         const auto text=index.dump();
         if(text.size()>1024*1024)throw std::runtime_error("[RS-CACHE-005] Bundle index exceeds its limit.");
         CacheBundleIO::Publish(folder/"index.json",text);
+        std::set<std::string> activeDigests;
+        for(const auto& [route,entry]:index["Routes"].items())if(entry.is_object()){const auto d=entry.value("SHA256",std::string{});if(CacheBundleIO::Digest(d))activeDigests.insert(d);}
+        for(const auto& oldDigest:previousDigests)if(!activeDigests.contains(oldDigest)){std::error_code ec;fs::remove(folder/(oldDigest+".json"),ec);}
     }
     return changed;
+}
+// Removes stale learned/cached bundle routes whose source changed or disappeared and deletes unreferenced payload files.
+inline size_t PruneStale(const fs::path& cache,const fs::path& root,const HelpySourceCache::Snapshot& snapshot){
+    if(!snapshot.Authoritative||!snapshot.Complete||snapshot.Provisional||snapshot.PresentationOnly||snapshot.SourceKeys.empty())return 0;
+    std::lock_guard lock(CommitMutex);
+    size_t removed=0;
+    const auto learned=Directory(cache,cache.parent_path());
+    for(const auto& folder:std::set<fs::path>{Directory(cache,root),learned}){
+        std::error_code ec;
+        if(!fs::is_directory(folder,ec))continue;
+        try{
+            auto index=Index(folder);
+            bool indexChanged=false;
+            std::set<std::string> activeDigests;
+            auto& routes=index["Routes"];
+            for(auto it=routes.begin();it!=routes.end();){
+                const auto& entry=*it;
+                bool keep=entry.is_object();
+                if(keep){
+                    const auto source=entry.value("Source",std::string{});
+                    const auto digest=entry.value("SHA256",std::string{});
+                    const auto keyIt=snapshot.SourceKeys.find(source);
+                    if(keyIt==snapshot.SourceKeys.end()||!CacheBundleIO::Digest(digest)||entry.value("SourceKey",std::string{})!=keyIt->second){
+                        keep=false;
+                    }
+                    if(keep){
+                        const auto owner=entry.value("Owner",std::string{});
+                        if(owner.starts_with("mods/")){
+                            const auto mod=owner.substr(5);
+                            bool ownerActive=false;
+                            for(const auto* table:{&snapshot.Owners,&snapshot.DeclaredOwners}){
+                                const auto grp=table->find(source);
+                                if(grp!=table->end()&&grp->second.contains(mod)){ownerActive=true;break;}
+                            }
+                            if(!ownerActive)keep=false;
+                        }
+                    }
+                }
+                if(!keep){it=routes.erase(it);indexChanged=true;++removed;}
+                else{activeDigests.insert(entry.value("SHA256",std::string{}));++it;}
+            }
+            if(indexChanged){
+                const auto text=index.dump();
+                if(text.size()<=1024*1024)CacheBundleIO::Publish(folder/"index.json",text);
+            }
+            for(const auto& file:fs::directory_iterator(folder,ec)){
+                if(!file.is_regular_file()||file.path().extension()!=L".json")continue;
+                const auto name=file.path().filename().string();
+                if(name=="index.json")continue;
+                const auto stem=file.path().stem().string();
+                if(CacheBundleIO::Digest(stem)&&!activeDigests.contains(stem)){
+                    std::error_code rm;if(fs::remove(file.path(),rm)&&!rm)++removed;
+                }
+            }
+        }catch(...){}
+    }
+    return removed;
 }
 inline Json Collect(const fs::path& cache,const fs::path& root,const fs::path& journal,const HelpySourceCache::Snapshot& snapshot,bool savedPresentation=false){
     std::map<std::string,Json> unique;const auto plan=Plan(snapshot);
