@@ -33,14 +33,16 @@ saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
 #include "PortableExport.h"
 #include <cstdio>
 
+#include "LaneStatus.h"
+
 #ifdef J4S_STEAM_CLOUD_PREVIEW
 void RegisterSteamCloudPreview(const RC::LuaMadeSimple::Lua&, std::string);
-void StartSteamNativeLoad(std::string);
+j4s::LaneStatus StartSteamNativeLoad(std::string);
 void StopSteamNativeLoad();
 #endif
 
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
-void StartGamePassCloudPreview(const std::string&);
+j4s::LaneStatus StartGamePassCloudPreview(const std::string&);
 void StopGamePassCloudPreview();
 std::string GamePassPreviewDatabase(std::string_view);
 bool GamePassImportPending();
@@ -304,6 +306,8 @@ constexpr RuneSchemaPluginDescriptor descriptor{
 std::atomic<bool> ownScriptStarted = false;
 std::once_flag decided;
 std::atomic<bool> standingDown = false;
+// The lane's character-load hook is armed (LaneStatus::characterLoad); see RSSavesCharacterLoadActiveV1.
+std::atomic<bool> characterLoadActive = false;
 
 void HostLog(std::uint32_t level, const std::string& message) {
     if (host && host->Log) host->Log(level, descriptor.Id, message.c_str());
@@ -636,15 +640,19 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
     if (!enabled) return RS_PLUGIN_OK;
     Decide();
     if (standingDown) return RS_PLUGIN_OK;
+    // Both lanes report the same capabilities (LaneStatus.h), so an update that breaks one hook shows here, in
+    // RuneSchema.log, instead of only in a lane's private log.
+    j4s::LaneStatus status;
+    status.reason = "this game executable has no RSSaves save lane";
 #ifdef J4S_GAMEPASS_CLOUD_PREVIEW
-    if (SaveLane() == j4s::SaveRuntime::GamePass) StartGamePassCloudPreview(DatabasePath(false));
+    if (SaveLane() == j4s::SaveRuntime::GamePass) status = StartGamePassCloudPreview(DatabasePath(false));
 #endif
 #ifdef J4S_STEAM_CLOUD_PREVIEW
-    if (SaveLane() == j4s::SaveRuntime::Steam) StartSteamNativeLoad(DatabasePath(false));
+    if (SaveLane() == j4s::SaveRuntime::Steam) status = StartSteamNativeLoad(DatabasePath(false));
 #endif
-    HostLog(RS_LOG_INFO, std::string("RSSaves ") + descriptor.Version + " is active on the " +
-        (SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported") +
-        " lane. Data: %LOCALAPPDATA%\\RSDragonwilds\\RuneSchema\\RSSaves");
+    characterLoadActive = status.characterLoad;
+    const auto lane = SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported";
+    HostLog(status.Complete() ? RS_LOG_INFO : RS_LOG_WARNING, j4s::DescribeLane(descriptor.Version, lane, status));
     return RS_PLUGIN_OK;
 }
 
@@ -722,6 +730,13 @@ extern "C" __declspec(dllexport) int J4SSavesWriteV1(const char* character, cons
     } catch (...) {
         return J4S_STORAGE_ERROR;
     }
+}
+
+// 1 when this session's lane can supply characters and so recover refused ones, 0 when its character-load hook is
+// off (an update changed the game's load function, or RSSaves stood down). RuneSchema uses it to say why a refused
+// character was kept out, instead of treating "RSSaves supplied nothing" as a plain refusal.
+extern "C" __declspec(dllexport) int RSSavesCharacterLoadActiveV1() {
+    return enabled && !standingDown && characterLoadActive ? 1 : 0;
 }
 
 // RuneSchema calls this when the game refused the character RSSaves last supplied (its native

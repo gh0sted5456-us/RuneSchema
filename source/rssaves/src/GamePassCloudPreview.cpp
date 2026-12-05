@@ -11,6 +11,7 @@
 #include "Store.h"
 #include "RSSavesWorldStore.h"
 #include "GamePassXavCodec.h"
+#include "LaneStatus.h"
 #include <unordered_set>
 #include <Unreal/UFunctionStructs.hpp>
 #include <Unreal/UObjectGlobals.hpp>
@@ -37,8 +38,10 @@ constexpr DWORD gameTimestamp = 0x315b2d33;
 constexpr DWORD gameImageSize = 0x0dbc7000;
 j4s::xbox::SubmitBlobWrite originalWrite = nullptr;
 j4s::xbox::CloseUpdate originalClose = nullptr;
-std::atomic<bool> active{false};
-std::mutex bufferMutex, journalMutex;
+std::atomic<bool> active{false}, loadActive{false}, receiptsActive{false};
+std::mutex bufferMutex, journalMutex, armMutex;
+fs::path laneFolder, traceRequest;
+bool ArmSaveHooks(bool retry);
 std::unordered_map<void*, std::shared_ptr<const std::string>> updates;
 std::string allowedGuid, journal, modDatabase;
 fs::path configuration, logPath, evidenceDirectory;
@@ -81,9 +84,14 @@ void Trace(std::string_view event, const void* update, const void* async, HRESUL
     } catch (...) {}
 }
 
-bool Enabled() {
-    return active && (configuration.empty() || GetFileAttributesW(configuration.c_str()) != INVALID_FILE_ATTRIBUTES);
+bool Configured() {
+    return configuration.empty() || GetFileAttributesW(configuration.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
+// Save protection (the XGameSave write and commit hooks) is armed.
+bool Enabled() { return active && Configured(); }
+// Character loading (the OnLoadingComplete hook) is armed. It needs nothing from the Xbox save API, so it stays on
+// when the save hooks cannot be installed, exactly like the Steam lane keeps loading when its file hooks fail.
+bool LoadEnabled() { return loadActive && Configured(); }
 
 bool Selected(std::string_view guid) {
     return allowedGuid.empty() || guid == allowedGuid;
@@ -490,7 +498,9 @@ bool RegisterLoad() {
         UnrealScriptFunctionCallableContext& context, void*) {
         try {
             const auto frame = context.TheStack.Locals();
-            if (!Enabled() || !frame) return;
+            if (!LoadEnabled() || !frame) return;
+            // The Xbox save object may not exist yet at start-up; try the save hooks again before each load.
+            if (!active) ArmSaveHooks(/*retry=*/true);
             const auto primary = j4s::ApplyPrimaryLoad(frame, text, success, journal, modDatabase,
                                                        ReadPortableSettings().companionSections, allowedGuid,
                                                        [](const std::string& message) { Log(message); });
@@ -552,8 +562,46 @@ bool KnownRosterImage() {
 }
 }
 
+namespace {
+// Installs the XGameSave write and commit hooks. Returns whether save protection is on. On failure character loading
+// stays on and the next character load tries again; only the first failure is logged.
+bool ArmSaveHooks(bool retry) {
+    std::lock_guard lock(armMutex);
+    if (active) return true;
+    if (!j4s::xbox::Install(Submit, Close, originalWrite, originalClose)) {
+        // The runtime is missing, its save object is unavailable, or a save slot no longer points to runtime
+        // code (usually another hook). The build is logged for diagnosis only; RSSaves accepts any build.
+        if (!retry)
+            Log(std::format("Game Pass Xbox save API unavailable (Gaming Runtime build 0x{:08x}); save protection is off"
+                            " and retried at each character load. Character loading stays on.", j4s::xbox::RuntimeTimestamp()));
+        return false;
+    }
+    // Observe-only commit hooks are always on: without them no RSSaves write is ever confirmed on Game Pass.
+    // gamepass-commit-trace.txt beside gamepass-preview.txt only adds the per-event trace lines.
+    if (j4s::xbox::InstallCommitObservers({Commit, CommitAsync, CommitResult}, originalCommits)) {
+        { std::lock_guard receiptLock(receiptMutex); receipts.ObserveCommits(); }
+        receiptsActive = true;
+        commitTrace = GetFileAttributesW(traceRequest.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (commitTrace)
+            Log(std::format("Game Pass commit trace on: SubmitUpdate 0x{:x}, SubmitUpdateAsync 0x{:x}, SubmitUpdateResult 0x{:x}",
+                            originalCommits.rva[0], originalCommits.rva[1], originalCommits.rva[2]));
+    } else Log("Game Pass commit hooks unavailable; saving continues and Game Pass records no receipts");
+    if (!transfer) {
+        importRequest = laneFolder / L"import-character.json";
+        if (GetFileAttributesW(importRequest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            inspectImportLoads = true;
+            importPending = true;
+        }
+    }
+    active = true;
+    Log(std::format("Game Pass save lane active in process {}{}", GetCurrentProcessId(), retry ? " (save hooks armed at a later load)" : ""));
+    return true;
+}
+}
+
 void StopGamePassCloudPreview() {
     active = false;
+    loadActive = false;
 
     if (loadFunction) {
         try { UObjectGlobals::UnregisterHook(loadFunction, loadHook); } catch (...) {}
@@ -561,15 +609,20 @@ void StopGamePassCloudPreview() {
     }
 }
 
-void StartGamePassCloudPreview(const std::string& localDatabase) {
+j4s::LaneStatus StartGamePassCloudPreview(const std::string& localDatabase) {
+    j4s::LaneStatus status;
     try {
-        if (active || localDatabase.empty()) return;
+        if (loadActive || active) {
+            status.characterLoad = loadActive;status.saveProtection = active;status.receipts = receiptsActive;
+            return status;
+        }
+        if (localDatabase.empty()) { status.reason = "no RSSaves database"; return status; }
         HMODULE self = nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                                reinterpret_cast<LPCWSTR>(&StartGamePassCloudPreview), &self)) return;
+                                reinterpret_cast<LPCWSTR>(&StartGamePassCloudPreview), &self)) return status;
         wchar_t path[32768]{};
         const auto length = GetModuleFileNameW(self, path, _countof(path));
-        if (!length || length >= _countof(path)) return;
+        if (!length || length >= _countof(path)) return status;
         const auto config = fs::path(path).parent_path().parent_path() / L"gamepass-preview.txt";
         std::string evidence;
         if (fs::exists(config)) {
@@ -605,42 +658,29 @@ void StartGamePassCloudPreview(const std::string& localDatabase) {
         try { ReadPortableTransfer(); }
         catch (const std::exception& e) { Log(e.what()); }
 #endif
-        if (!RegisterLoad()) {
-            Log("Game Pass load signature unavailable; preview disabled");
-            return;
+        laneFolder = folder;
+        traceRequest = fs::path(path).parent_path().parent_path() / L"gamepass-commit-trace.txt";
+        // Character loading and save protection are armed independently (see LaneStatus.h).
+        if (RegisterLoad()) loadActive = true;
+        else {
+            Log("Game Pass load signature unavailable; character loading is off");
+            status.reason = "the game's OnLoadingComplete function no longer has the expected parameters";
         }
-        if (!j4s::xbox::Install(Submit, Close, originalWrite, originalClose)) {
-            StopGamePassCloudPreview();
-            // The runtime is missing, its save object is unavailable, or a save slot no longer points to runtime
-            // code (usually another hook). The build is logged for diagnosis only; RSSaves accepts any build.
-            Log(std::format("Game Pass Xbox save API unavailable (Gaming Runtime build 0x{:08x}); preview disabled",
-                            j4s::xbox::RuntimeTimestamp()));
-            return;
-        }
-        // Observe-only commit hooks are always on: without them no RSSaves write is ever confirmed on Game Pass.
-        // gamepass-commit-trace.txt beside gamepass-preview.txt only adds the per-event trace lines.
-        const auto traceRequest = fs::path(path).parent_path().parent_path() / L"gamepass-commit-trace.txt";
-        if (j4s::xbox::InstallCommitObservers({Commit, CommitAsync, CommitResult}, originalCommits)) {
-            { std::lock_guard lock(receiptMutex); receipts.ObserveCommits(); }
-            commitTrace = GetFileAttributesW(traceRequest.c_str()) != INVALID_FILE_ATTRIBUTES;
-            if (commitTrace)
-                Log(std::format("Game Pass commit trace on: SubmitUpdate 0x{:x}, SubmitUpdateAsync 0x{:x}, SubmitUpdateResult 0x{:x}",
-                                originalCommits.rva[0], originalCommits.rva[1], originalCommits.rva[2]));
-        } else Log("Game Pass commit hooks unavailable; saving continues and Game Pass records no receipts");
-        if (!transfer) {
-            importRequest = folder / L"import-character.json";
-            if (GetFileAttributesW(importRequest.c_str()) != INVALID_FILE_ATTRIBUTES) {
-
-                inspectImportLoads = true;
-                importPending = true;
-            }
-        }
-        active = true;
-        Log(std::format("Game Pass save lane active in process {}", GetCurrentProcessId()));
+        status.characterLoad = loadActive;
+        status.saveProtection = ArmSaveHooks(/*retry=*/false);
+        status.receipts = receiptsActive;
+        if (!status.saveProtection) {
+            const auto build = std::format("the Xbox save API could not be hooked (Gaming Runtime build 0x{:08x}); retried at each "
+                                           "character load", j4s::xbox::RuntimeTimestamp());
+            status.reason += (status.reason.empty() ? "" : "; ") + build;
+        } else if (!status.receipts) status.reason += std::string(status.reason.empty() ? "" : "; ") + "the Xbox commit calls could not be observed";
     } catch (const std::exception& e) {
         StopGamePassCloudPreview();
         Log(e.what());
+        status = {};
+        status.reason = e.what();
     }
+    return status;
 }
 
 bool GamePassImportPending() {
