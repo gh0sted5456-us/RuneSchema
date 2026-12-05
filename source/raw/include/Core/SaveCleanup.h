@@ -858,8 +858,13 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
             if(kept.size()!=section["Skills"].size())result.Save["GameProgress"]["Skills"]["Skills"]=std::move(kept);
         }
     }
-    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"},std::pair{RegistryEnrollment::IdentityKind::UtilitySpell,"Spells"}})
-        if(!registry.CanClean(kind))result.Skipped.push_back({{"Section",name},{"Reason","Applicable registry is incomplete; other sections continue"}});
+    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"},std::pair{RegistryEnrollment::IdentityKind::UtilitySpell,"Spells"},std::pair{RegistryEnrollment::IdentityKind::Mount,"Mounts"}})
+        if(!registry.CanClean(kind)){
+            const bool unlockers=kind==RegistryEnrollment::IdentityKind::Item&&!registry.MountUnlockersKnown;
+            result.Skipped.push_back({{"Section",name},{"Reason",unlockers
+                ?"Mount unlocker items cannot be identified while the mounts loader is off, failed or unfinished; no item is removed and other sections continue"
+                :"Applicable registry is incomplete; other sections continue"}});
+        }
     return result;
 }
 

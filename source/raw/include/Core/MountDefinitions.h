@@ -49,6 +49,7 @@
 #include <cmath>
 #include <fstream>
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -861,6 +862,9 @@ class CookedMountRegistry {
 public:
     static CookedMountRegistry& Get() { static CookedMountRegistry value; return value; }
     void Add(const std::vector<CookedMount>& mounts) {
+        // The other registry is read before this one is locked: each registry's Add takes the other's snapshot,
+        // so holding one lock while taking the other could deadlock two concurrent Adds.
+        const auto newMounts = NewMountRegistry::Get().Snapshot();
         std::lock_guard lock(m_mutex);
         std::set<std::string> paths, primaryIds, unlockerIds, unlockerNames;
         for (const auto& existing : m_mounts) {
@@ -871,7 +875,7 @@ public:
                 unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existing.Config.UnlockerItem->InternalName));
             }
         }
-        for (const auto& existingNew : NewMountRegistry::Get().Snapshot()) {
+        for (const auto& existingNew : newMounts) {
             paths.insert(CookedPakRegistryManifest::Detail::Fold(existingNew.Path));
             primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existingNew.PrimaryAssetId));
             if (existingNew.Config.UnlockerItem && existingNew.Config.UnlockerItem->BuildGenerated) {
@@ -904,6 +908,7 @@ private:
 };
 
 inline void NewMountRegistry::Add(const std::vector<NewMount>& mounts) {
+    const auto cookedMounts = CookedMountRegistry::Get().Snapshot(); // before locking this registry (see CookedMountRegistry::Add)
     std::lock_guard lock(m_mutex);
     std::set<std::string> paths, primaryIds, unlockerIds, unlockerNames;
     for (const auto& existing : m_mounts) {
@@ -914,7 +919,7 @@ inline void NewMountRegistry::Add(const std::vector<NewMount>& mounts) {
             unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existing.Config.UnlockerItem->InternalName));
         }
     }
-    for (const auto& existingCooked : CookedMountRegistry::Get().Snapshot()) {
+    for (const auto& existingCooked : cookedMounts) {
         paths.insert(CookedPakRegistryManifest::Detail::Fold(existingCooked.Path));
         primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existingCooked.PrimaryAssetId));
         if (existingCooked.Config.UnlockerItem && existingCooked.Config.UnlockerItem->BuildGenerated) {
@@ -1307,7 +1312,48 @@ private:
     std::vector<MountBridgeProfile> m_profiles;
 };
 
+// Applies one parsed mounts file all-or-nothing. NewMounts and CookedMounts are checked together against both
+// registries (paths, PrimaryAssetIds, generated unlocker ids and names) before anything is added; only those two
+// registries can refuse a declaration, so after the check every registry accepts its part. Declarations are
+// serialized, so the check still holds when the parts are added.
+inline std::mutex& DeclarationMutex() { static std::mutex value; return value; }
+inline void Declare(const ParsedMountDocument& parsed) {
+    std::lock_guard declaring(DeclarationMutex());
+    {
+        std::set<std::string> paths, primaryIds, unlockerIds, unlockerNames;
+        const auto claim = [&](const std::string& path, const std::string& primaryId, const std::optional<MountUnlockerItemSpec>& unlocker,
+                               bool existing, const char* kind) {
+            const auto foldedPath = CookedPakRegistryManifest::Detail::Fold(path);
+            const auto foldedId = CookedPakRegistryManifest::Detail::Fold(primaryId);
+            if (!paths.insert(foldedPath).second && !existing) throw std::runtime_error(std::string(kind) + " already declared: " + path);
+            if (!primaryIds.insert(foldedId).second && !existing)
+                throw std::runtime_error(std::string(kind) + " PrimaryAssetId collision ('" + primaryId + "'); each mount needs a unique asset name");
+            if (unlocker && unlocker->BuildGenerated) {
+                if (!unlockerIds.insert(unlocker->PersistenceID).second && !existing)
+                    throw std::runtime_error(std::string(kind) + " UnlockerItem PersistenceID already declared: " + unlocker->PersistenceID);
+                if (!unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(unlocker->InternalName)).second && !existing)
+                    throw std::runtime_error(std::string(kind) + " UnlockerItem InternalName already declared: " + unlocker->InternalName);
+            }
+        };
+        for (const auto& m : NewMountRegistry::Get().Snapshot()) claim(m.Path, m.PrimaryAssetId, m.Config.UnlockerItem, true, "NewMount");
+        for (const auto& m : CookedMountRegistry::Get().Snapshot()) claim(m.Path, m.PrimaryAssetId, m.Config.UnlockerItem, true, "Mount");
+        for (const auto& m : parsed.NewMounts) claim(m.Path, m.PrimaryAssetId, m.Config.UnlockerItem, false, "NewMount");
+        for (const auto& m : parsed.CookedMounts) claim(m.Path, m.PrimaryAssetId, m.Config.UnlockerItem, false, "Mount");
+    }
+    NewMountRegistry::Get().Add(parsed.NewMounts);
+    CookedMountRegistry::Get().Add(parsed.CookedMounts);
+    MountCategoryRegistry::Get().Add(parsed.Categories);
+    MountPlayerComponentRegistry::Get().Add(parsed.PlayerComponents);
+    MountBridgeProfileRegistry::Get().Add(parsed.BridgeProfiles);
+}
+
+// Set when the mounts loader has finished this session's declarations (every file read, generated unlockers built).
+// Until then, and whenever the mounts loader is off or failed, save cleanup cannot tell which items are generated
+// mount unlockers (their ids are hashed from the declarations), so it keeps every item.
+inline std::atomic<bool> DeclarationsFinalized{false};
+
 inline void ClearAllRegistries() {
+    DeclarationsFinalized = false;
     NewMountRegistry::Get().Clear();
     CookedMountRegistry::Get().Clear();
     MountCategoryRegistry::Get().Clear();

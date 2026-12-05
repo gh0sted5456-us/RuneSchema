@@ -560,6 +560,7 @@ namespace DragonWilds {
         result += snapshot.SkillsComplete ? "S1" : "S0";
         result += snapshot.SpellsComplete ? "U1" : "U0";
         result += snapshot.MountsComplete ? "M1" : "M0";
+        result += snapshot.MountUnlockersKnown ? "K1" : "K0";
         return result;
     }
 
@@ -2486,9 +2487,13 @@ namespace DragonWilds {
         }
         // Registered MountDataAsset primary asset IDs ("MountDataAsset:<AssetName>") for character mount cleanup & RSSaves kept-progress restoration.
         try {
-            const bool mountsLoaderEnabled = !PS::PSConfig::Get() || PS::PSConfig::Get()->IsLoaderEnabled("mounts");
+            // Fail closed: without settings, or before the mounts loader finished, mod mounts and their generated
+            // unlocker items may be missing from this view, so neither may be pruned.
+            const bool mountsLoaderEnabled = PS::PSConfig::Get() && PS::PSConfig::Get()->IsLoaderEnabled("mounts");
+            const bool mountsFinished = mountsLoaderEnabled && PS::MountDefinitions::DeclarationsFinalized.load();
             snapshot.Mounts = MountRuntime::QueryRegisteredMountPrimaryAssetIds();
-            snapshot.MountsComplete = mountsLoaderEnabled && snapshot.Mounts.size() >= 5;
+            snapshot.MountsComplete = mountsFinished && snapshot.Mounts.size() >= 5;
+            snapshot.MountUnlockersKnown = mountsFinished && PS::RegistryEnrollment::Healthy(PS::RegistryEnrollment::IdentityKind::Mount);
             for (const auto& nm : PS::MountDefinitions::NewMountRegistry::Get().Snapshot()) {
                 if (!nm.Owner.empty()) {
                     const std::string rName = nm.Config.Name ? *nm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(nm.Path);
@@ -2509,6 +2514,7 @@ namespace DragonWilds {
             }
         } catch (...) {
             snapshot.MountsComplete = false;
+            snapshot.MountUnlockersKnown = false;
         }
         if (snapshot.AnyCleanable())
         {

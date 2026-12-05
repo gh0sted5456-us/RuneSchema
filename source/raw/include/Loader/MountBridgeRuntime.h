@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace DragonWilds::MountBridgeRuntime {
 
@@ -157,6 +158,7 @@ public:
         m_actorToCharacter.clear();
         m_actorVisuals.clear();
         m_dismountHiddenMountComps.clear();
+        m_riderRestorePending.clear();
     }
 
     static bool IsForegroundGameProcess() noexcept {
@@ -879,6 +881,10 @@ public:
         auto* capComp = ActorHelper::GetObjectRef(character, STR("CapsuleComponent"));
         auto* attachParent = GetSceneAttachParent(charMesh);
 
+        // A mesh whose parent is gone (RuneSchema's RiderAnchor, destroyed with the mount actor) goes back to the
+        // capsule like a forced restore. A mesh the game parented elsewhere (its own mount component, with its seat
+        // offset and yaw) is the game's: it is never moved or zeroed here.
+        if (!MountRuntime::Detail::Usable(attachParent)) forceReattachToCapsule = true;
         if (forceReattachToCapsule && MountRuntime::Detail::Usable(capComp) && attachParent != capComp) {
             AttachSceneComponent(charMesh, capComp, FName(NAME_None), /*KeepRelative=*/0, /*KeepRelative=*/0, /*KeepWorld=*/1);
             attachParent = capComp;
@@ -908,8 +914,6 @@ public:
                 ActorHelper::FunctionCall setScale(charMesh, TEXT("/Script/Engine.SceneComponent:SetRelativeScale3D"));
                 setScale.Arg(TEXT("NewScale3D"), unitScale).Invoke();
             } catch (...) {}
-        } else {
-            SetComponentRelativeLocationAndRotation(charMesh, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0));
         }
     }
 
@@ -1051,6 +1055,8 @@ private:
     std::unordered_map<RC::Unreal::AActor*, RC::Unreal::AActor*> m_actorToCharacter;
     std::unordered_map<RC::Unreal::AActor*, ActorVisualState> m_actorVisuals;
     std::unordered_map<RC::Unreal::AActor*, PS::WeakObjectHandle> m_dismountHiddenMountComps;
+    // Characters whose rider mesh RuneSchema moved and still has to return to the capsule at Dismounted.
+    std::unordered_set<RC::Unreal::AActor*> m_riderRestorePending;
 
     static RC::Unreal::UObject* FindPlayerBridgeComponent(RC::Unreal::AActor* character) {
         using namespace RC::Unreal;
@@ -1262,7 +1268,10 @@ private:
                     }
                     m_dismountHiddenMountComps.erase(hidIt);
                 }
-                RestoreCharacterMeshTransform(character, /*forceReattachToCapsule=*/false);
+                // Only a rider RuneSchema attached to its RiderAnchor and left there through Dismounting is restored
+                // here; an unmanaged mount's rider belongs to the game.
+                if (m_riderRestorePending.erase(character))
+                    RestoreCharacterMeshTransform(character, /*forceReattachToCapsule=*/false);
             }
             return;
         }
@@ -1911,6 +1920,7 @@ private:
 
     void OnActorEndPlay(RC::Unreal::AActor* actor) {
         m_dismountHiddenMountComps.erase(actor);
+        m_riderRestorePending.erase(actor);
         auto sessIt = m_sessions.find(actor);
         if (sessIt != m_sessions.end()) {
             TeardownSession(sessIt->second, /*destroyActor=*/true, /*keepMountHiddenForDismount=*/false);
@@ -1920,12 +1930,15 @@ private:
         m_actorVisuals.erase(actor);
         auto mapIt = m_actorToCharacter.find(actor);
         if (mapIt != m_actorToCharacter.end()) {
-            auto charIt = m_sessions.find(mapIt->second);
+            // TeardownSession erases this mount actor's entry itself, which invalidates mapIt: keep the character
+            // key and erase by key afterwards (erasing a missing key is a no-op).
+            const auto character = mapIt->second;
+            auto charIt = m_sessions.find(character);
             if (charIt != m_sessions.end()) {
                 TeardownSession(charIt->second, /*destroyActor=*/false, /*keepMountHiddenForDismount=*/false);
                 m_sessions.erase(charIt);
             }
-            m_actorToCharacter.erase(mapIt);
+            m_actorToCharacter.erase(actor);
         }
     }
 
@@ -1958,6 +1971,9 @@ private:
 
         if (sess.RiderAttached && MountRuntime::Detail::Usable(character)) {
             RestoreCharacterMeshTransform(character, /*forceReattachToCapsule=*/!keepMountHiddenForDismount);
+            // During Dismounting the game may still play its dismount on the mesh, so it is finished at Dismounted.
+            if (keepMountHiddenForDismount) m_riderRestorePending.insert(character);
+            else m_riderRestorePending.erase(character);
             sess.RiderAttached = false;
         }
 

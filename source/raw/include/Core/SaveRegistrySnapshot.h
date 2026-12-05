@@ -15,11 +15,14 @@ struct RegistrySnapshot {
     std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells,Buildings,Mounts;
     bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false,BuildingsComplete=false,MountsComplete=false;
     bool ItemsComplete=true,RecipesComplete=true;
+    // Generated mount unlocker items carry ids hashed from the mounts declarations, so they are only recognisable
+    // when the mounts loader ran, stayed healthy and finished this session. Otherwise no item is pruned.
+    bool MountUnlockersKnown=true;
     std::optional<int64_t> QuestCompletedState;
     bool Ready()const{return RegistryEnrollment::Healthy()&&ItemsComplete&&RecipesComplete&&Items.size()>=500 && Recipes.size()>=300;}
     bool CanClean(RegistryEnrollment::IdentityKind kind)const{
         if(!RegistryEnrollment::Healthy(kind))return false;
-        switch(kind){case RegistryEnrollment::IdentityKind::Item:return ItemsComplete&&Items.size()>=500;
+        switch(kind){case RegistryEnrollment::IdentityKind::Item:return ItemsComplete&&MountUnlockersKnown&&Items.size()>=500;
         case RegistryEnrollment::IdentityKind::Recipe:return RecipesComplete&&Recipes.size()>=300;
         case RegistryEnrollment::IdentityKind::Quest:return QuestsComplete&&QuestCompletedState.has_value();
         case RegistryEnrollment::IdentityKind::Journal:return JournalsComplete;

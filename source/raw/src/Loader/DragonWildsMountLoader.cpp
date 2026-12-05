@@ -159,16 +159,13 @@ void DragonWildsMountLoader::OnAutoReload(const StringType& owner, const std::fi
 void DragonWildsMountLoader::OnLoad(const std::filesystem::path& path, const StringType& owner, const EEngineLifecyclePhase& phase) {
     if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
     const auto mod = to_string(owner);
+    try {
     PS::JsonHelpers::ParseJsonFilesInPathWithSource(path, [&](const nlohmann::json& data, const std::filesystem::path& relative) {
         const auto source = to_string(relative.generic_wstring());
         try {
             const auto parsed = PS::MountDefinitions::ParseDocument(data, mod, source);
-
-            PS::MountDefinitions::NewMountRegistry::Get().Add(parsed.NewMounts);
-            PS::MountDefinitions::CookedMountRegistry::Get().Add(parsed.CookedMounts);
-            PS::MountDefinitions::MountCategoryRegistry::Get().Add(parsed.Categories);
-            PS::MountDefinitions::MountPlayerComponentRegistry::Get().Add(parsed.PlayerComponents);
-            PS::MountDefinitions::MountBridgeProfileRegistry::Get().Add(parsed.BridgeProfiles);
+            // All-or-nothing: nothing from this file is registered unless every declaration in it is accepted.
+            PS::MountDefinitions::Declare(parsed);
 
             if (MountDetail()) {
                 PS::ConsolidatedLog<LogLevel::Normal>(
@@ -184,10 +181,20 @@ void DragonWildsMountLoader::OnLoad(const std::filesystem::path& path, const Str
             throw;
         }
     });
+    } catch (const std::exception& error) {
+        // Files that could not be read or parsed (and an unreadable mounts folder) never reach the callback above.
+        // Their mounts are missing from this session's registry, so save cleanup must not treat saved mount records
+        // as orphaned: rejecting the Mount identity lane keeps them.
+        PS::RegistryEnrollment::Reject(mod + "/mounts", error.what(), PS::RegistryEnrollment::IdentityKind::Mount);
+        throw;
+    }
 }
 
 void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
     if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
+    // Every return below means this session's declarations are complete; an exception leaves them unfinished, so
+    // save cleanup keeps generated unlocker items (MountDefinitions::DeclarationsFinalized).
+    struct Finalized { ~Finalized() { if (!std::uncaught_exceptions()) PS::MountDefinitions::DeclarationsFinalized = true; } } finalized;
 
     const auto newMounts = PS::MountDefinitions::NewMountRegistry::Get().Snapshot();
     const auto cookedMounts = PS::MountDefinitions::CookedMountRegistry::Get().Snapshot();
