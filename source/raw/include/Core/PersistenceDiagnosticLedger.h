@@ -22,7 +22,8 @@ inline std::string KindFromSource(const std::filesystem::path& source) {
         std::pair{"recipes/","Recipe"},std::pair{"quests/","Quest"},
         std::pair{"journal/","Journal"},std::pair{"lore/","Lore"},
         std::pair{"buildings/","Building"},std::pair{"assets/","Asset"},
-        std::pair{"vendors/","Vendor"},std::pair{"equipment/","Equipment"}})
+        std::pair{"vendors/","Vendor"},std::pair{"equipment/","Equipment"},
+        std::pair{"mounts/","Mount"}})
         if(value.find(needle)!=std::string::npos)return kind;
     return "Unclassified";
 }

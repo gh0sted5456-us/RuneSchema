@@ -98,7 +98,7 @@ Write-Host '=== 1. Build MountBridgeCookEditor commandlet ===' -ForegroundColor 
 if ($LASTEXITCODE -ne 0) { throw "Build.bat failed with exit code $LASTEXITCODE" }
 
 Write-Host '=== 2. Author BP_RuneSchemaMountActor & BPC_RuneSchemaMountBridge ===' -ForegroundColor Cyan
-$workBpDir = Join-Path $WorkRoot 'Plugins\RuneSchemaMountBridge\Content\Blueprints'
+$workBpDir = Join-Path $WorkRoot 'Content\RuneSchema\MountBridge\Blueprints'
 if (Test-Path -LiteralPath $workBpDir) {
     Remove-Item -LiteralPath $workBpDir -Recurse -Force
 }
@@ -112,19 +112,19 @@ $editableDest = Join-Path $editablePluginRoot 'Content\Blueprints'
 New-Item -ItemType Directory -Path $editableDest -Force | Out-Null
 Copy-Item -LiteralPath $upluginPath -Destination (Join-Path $editablePluginRoot 'RuneSchemaMountBridge.uplugin') -Force
 foreach ($bpName in @('BP_RuneSchemaMountActor', 'BPC_RuneSchemaMountBridge')) {
-    $authoredAsset = Join-Path $WorkRoot ("Plugins\RuneSchemaMountBridge\Content\Blueprints\$bpName.uasset")
+    $authoredAsset = Join-Path $workBpDir "$bpName.uasset"
     if (-not (Test-Path -LiteralPath $authoredAsset -PathType Leaf)) {
         throw "Expected authored asset missing: $authoredAsset"
     }
     Copy-Item -LiteralPath $authoredAsset -Destination (Join-Path $editableDest "$bpName.uasset") -Force
 }
 
-Write-Host '=== 3. Cook /RuneSchemaMountBridge/Blueprints/* ===' -ForegroundColor Cyan
+Write-Host '=== 3. Cook /Game/RuneSchema/MountBridge/Blueprints/* ===' -ForegroundColor Cyan
 $cookOut = Join-Path $WorkRoot 'Cooked'
 if (Test-Path $cookOut) { Remove-Item -Recurse -Force $cookOut }
 $packages = @(
-    '/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor',
-    '/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge'
+    '/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor',
+    '/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge'
 )
 & $editorCmd $uproject -run=Cook -TargetPlatform=Windows `
     "-PACKAGE=$($packages -join '+')" `
@@ -138,21 +138,20 @@ $stage = Join-Path $WorkRoot 'Stage'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-$cookedPluginRoot = Join-Path $cookOut 'Windows\MountBridgeCook\Plugins\RuneSchemaMountBridge\Content\Blueprints'
+$cookedBpRoot = Join-Path $cookOut 'Windows\MountBridgeCook\Content\RuneSchema\MountBridge\Blueprints'
 foreach ($bpName in @('BP_RuneSchemaMountActor', 'BPC_RuneSchemaMountBridge')) {
-    if (@(Get-ChildItem -LiteralPath $cookedPluginRoot -Filter "$bpName.*" -ErrorAction SilentlyContinue).Count -eq 0) {
-        throw "Cooked files missing for $bpName under $cookedPluginRoot"
+    if (@(Get-ChildItem -LiteralPath $cookedBpRoot -Filter "$bpName.*" -ErrorAction SilentlyContinue).Count -eq 0) {
+        throw "Cooked files missing for $bpName under $cookedBpRoot"
     }
 }
-$cookedFiles = Get-ChildItem -LiteralPath $cookedPluginRoot -File |
+$cookedFiles = Get-ChildItem -LiteralPath $cookedBpRoot -File |
     Where-Object { $_.BaseName -in @('BP_RuneSchemaMountActor', 'BPC_RuneSchemaMountBridge') } |
     Sort-Object Name
 
 $lines = [System.Collections.Generic.List[string]]::new()
 foreach ($f in $cookedFiles) {
-    $lines.Add('"' + $f.FullName + '" "../../../RSDragonwilds/Plugins/RuneSchemaMountBridge/Content/Blueprints/' + $f.Name + '"')
+    $lines.Add('"' + $f.FullName + '" "../../../RSDragonwilds/Content/RuneSchema/MountBridge/Blueprints/' + $f.Name + '"')
 }
-$lines.Add('"' + $upluginPath + '" "../../../RSDragonwilds/Plugins/RuneSchemaMountBridge/RuneSchemaMountBridge.uplugin"')
 
 $receiptStage = Join-Path $stage 'SharedPackageReceipt.json'
 @{
@@ -190,10 +189,10 @@ foreach ($ext in @('.pak', '.ucas', '.utoc')) {
 $receipt = [ordered]@{
     SchemaVersion = 1
     Plugin = 'RuneSchema.RegistryBridge'
-    ContentMount = '/RuneSchemaMountBridge'
+    ContentMount = '/Game/RuneSchema/MountBridge'
     Packages = $packages
-    MountActorClass = '/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C'
-    MountBridgeComponentClass = '/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C'
+    MountActorClass = '/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C'
+    MountBridgeComponentClass = '/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C'
     RpcEvents = @(
         'ServerUpdateMountFlightInput',
         'ServerSetMountFlightAction'
@@ -203,10 +202,10 @@ $receipt = [ordered]@{
         'OnRep_MountStatePayload',
         'RS_OnServerFlightTimer',
         'RS_OnClientVisualTimer',
+        'RS_OnMountActorEndPlay',
         'OnRep_ActiveMountActor',
         'OnRep_ActiveMountId',
         'RS_OnMountStateChanged',
-        'RS_OnMountWatchTimer',
         'RS_OnClientInputTimer'
     )
     Containers = $containers

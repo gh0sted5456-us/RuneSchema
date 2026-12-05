@@ -128,6 +128,10 @@ void DragonWildsNpcLoader::ApplyHumanVisuals(AActor* actor, VendorDefinition& de
     RegisterComponent(actor,child,definition);
     try {
         HumanAttach(child,anchor,FName());
+        ActorHelper::FunctionCall(child,TEXT("/Script/Engine.SceneComponent:SetVisibility"))
+            .Arg(TEXT("bNewVisibility"),true).Arg(TEXT("bPropagateToChildren"),false).Invoke();
+        ActorHelper::FunctionCall(child,TEXT("/Script/Engine.SceneComponent:SetHiddenInGame"))
+            .Arg(TEXT("NewHidden"),false).Arg(TEXT("bPropagateToChildren"),false).Invoke();
         auto* preview=ActorHelper::GetObjectRef(child,TEXT("ChildActor"));
         if(preview && !preview->IsA(previewClass))throw std::runtime_error("Human child component belongs to a different actor class");
         if(!preview) {
@@ -140,6 +144,10 @@ void DragonWildsNpcLoader::ApplyHumanVisuals(AActor* actor, VendorDefinition& de
         ActorHelper::FunctionCall(preview,TEXT("/Script/Engine.Actor:SetReplicates")).Arg(TEXT("bInReplicates"),false).Invoke();
         ActorHelper::FunctionCall collision(preview,TEXT("/Script/Engine.Actor:SetActorEnableCollision"));
         collision.Arg(TEXT("bNewActorEnableCollision"),false).Invoke();
+        // BP_PlayerCharacterPreview_C is a frontend preview actor class whose CDO may start hidden (bHidden=true).
+        // SetVendorVisible only unhides the outer NPC proxy actor, so explicitly unhide the child preview actor.
+        ActorHelper::FunctionCall(preview,TEXT("/Script/Engine.Actor:SetActorHiddenInGame"))
+            .Arg(TEXT("bNewHidden"),false).Invoke();
         auto* rotating=ActorHelper::GetObjectRef(preview,TEXT("Rotating"));
         if(rotating) {
             ActorHelper::FunctionCall tick(rotating,TEXT("/Script/Engine.ActorComponent:SetComponentTickEnabled"));
@@ -387,6 +395,8 @@ void DragonWildsNpcLoader::ApplyHumanVisuals(AActor* actor, VendorDefinition& de
                 RC::to_generic_string(std::format("NPC '{}' preview box could not be hidden: {}",definition.Id,error.what())));
         }
         ApplyNpcVisualEffect(preview,definition);
+        ActorHelper::FunctionCall(preview,TEXT("/Script/Engine.Actor:SetActorHiddenInGame"))
+            .Arg(TEXT("bNewHidden"),false).Invoke();
         ActorHelper::FunctionCall hide(anchor,TEXT("/Script/Engine.SceneComponent:SetVisibility"));
         hide.Arg(TEXT("bNewVisibility"),false).Arg(TEXT("bPropagateToChildren"),false).Invoke();
         NpcSetCollisionEnabled(anchor,false);

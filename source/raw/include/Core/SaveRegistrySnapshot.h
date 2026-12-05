@@ -26,9 +26,11 @@ struct RegistrySnapshot {
         // The game registers 12 skills; fewer means SkillSubsystem was not read completely.
         case RegistryEnrollment::IdentityKind::Skill:return SkillsComplete&&Skills.size()>=12;
         // The base game registers 30+ utility spells; fewer than 10 means UtilitySpellDataSubsystem was incomplete.
-        case RegistryEnrollment::IdentityKind::UtilitySpell:return SpellsComplete&&Spells.size()>=10;}return false;
+        case RegistryEnrollment::IdentityKind::UtilitySpell:return SpellsComplete&&Spells.size()>=10;
+        // The base game registers 5+ MountDataAssets; require loader health and completeness before pruning.
+        case RegistryEnrollment::IdentityKind::Mount:return MountsComplete&&Mounts.size()>=5;}return false;
     }
-    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)||(MountsComplete&&Mounts.size()>=5);}
+    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)||CanClean(RegistryEnrollment::IdentityKind::Mount);}
 };
 inline std::mutex RegistryMutex;
 inline std::shared_ptr<const RegistrySnapshot> CurrentRegistry;

@@ -1,13 +1,13 @@
 ﻿{
     "SchemaVersion":  1,
     "Plugin":  "RuneSchema.RegistryBridge",
-    "ContentMount":  "/RuneSchemaMountBridge",
+    "ContentMount":  "/Game/RuneSchema/MountBridge",
     "Packages":  [
-                     "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor",
-                     "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge"
+                     "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor",
+                     "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge"
                  ],
-    "MountActorClass":  "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C",
-    "MountBridgeComponentClass":  "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C",
+    "MountActorClass":  "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C",
+    "MountBridgeComponentClass":  "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C",
     "RpcEvents":  [
                       "ServerUpdateMountFlightInput",
                       "ServerSetMountFlightAction"
@@ -17,10 +17,10 @@
                       "OnRep_MountStatePayload",
                       "RS_OnServerFlightTimer",
                       "RS_OnClientVisualTimer",
+                      "RS_OnMountActorEndPlay",
                       "OnRep_ActiveMountActor",
                       "OnRep_ActiveMountId",
                       "RS_OnMountStateChanged",
-                      "RS_OnMountWatchTimer",
                       "RS_OnClientInputTimer"
                   ],
     "Containers":  [
@@ -31,13 +31,13 @@
                        },
                        {
                            "Name":  "RuneSchemaMountBridge_P.ucas",
-                           "Bytes":  12423,
-                           "SHA256":  "BA111FA86186FA0550F03A96C597B857A03371CE99E23A149D75D0CFC35A192A"
+                           "Bytes":  13668,
+                           "SHA256":  "A260358DF9CF35DEA08E37D7B1907C925AD24766C35C969AFA08A7745959BA30"
                        },
                        {
                            "Name":  "RuneSchemaMountBridge_P.utoc",
-                           "Bytes":  585,
-                           "SHA256":  "022E4A03163EDE5943675652E054CD9938020161AFA3CDFAF606EC0F639A3E0A"
+                           "Bytes":  550,
+                           "SHA256":  "A4A6A1559C0C6415EDB86D27FFB32BEF08C02A91CE409690009FDFC6BA2AFCFB"
                        }
                    ]
 }

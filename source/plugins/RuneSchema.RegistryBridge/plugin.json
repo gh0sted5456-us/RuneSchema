@@ -15,7 +15,7 @@
   ],
   "CookedObjects": [
     "/RuneSchema/Registry/PDA_RuneSchemaRegistryBridgeBase",
-    "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor",
-    "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge"
+    "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor",
+    "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge"
   ]
 }

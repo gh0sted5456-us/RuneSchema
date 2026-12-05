@@ -1,8 +1,13 @@
 #include "Core/MountDefinitions.h"
 #include "Core/SaveCleanup.h"
+#include "../../shared/SaveCleanupAttribution.h"
 #include <cassert>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #undef assert
 #define assert(expr) do { if (!(expr)) throw std::runtime_error("Assertion failed at line " + std::to_string(__LINE__) + ": " #expr); } while (false)
@@ -10,6 +15,7 @@
 using namespace PS::MountDefinitions;
 using nlohmann::json;
 
+namespace {
 template <class F>
 void Rejects(F fn, const char* label) {
     try {
@@ -20,9 +26,64 @@ void Rejects(F fn, const char* label) {
     throw std::runtime_error(std::string("Expected rejection: ") + label);
 }
 
+std::string ReadFileText(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    assert(in.is_open());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+struct Quat4 {
+    double X = 0.0, Y = 0.0, Z = 0.0, W = 1.0;
+};
+
+Quat4 EulerToQuat(double pitchDeg, double yawDeg, double rollDeg) {
+    constexpr double kDegToHalfRad = 3.14159265358979323846 / 360.0;
+    const double p = std::fmod(pitchDeg, 360.0) * kDegToHalfRad;
+    const double y = std::fmod(yawDeg, 360.0) * kDegToHalfRad;
+    const double r = std::fmod(rollDeg, 360.0) * kDegToHalfRad;
+    const double sp = std::sin(p), cp = std::cos(p);
+    const double sy = std::sin(y), cy = std::cos(y);
+    const double sr = std::sin(r), cr = std::cos(r);
+    return Quat4{
+        cr * sp * sy - sr * cp * cy,
+        -cr * sp * cy - sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy
+    };
+}
+
+Quat4 MulQuat(const Quat4& a, const Quat4& b) {
+    return Quat4{
+        a.W * b.X + a.X * b.W + a.Y * b.Z - a.Z * b.Y,
+        a.W * b.Y - a.X * b.Z + a.Y * b.W + a.Z * b.X,
+        a.W * b.Z + a.X * b.Y - a.Y * b.X + a.Z * b.W,
+        a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z
+    };
+}
+
+std::array<double, 3> RotateVecByQuat(const Quat4& q, std::array<double, 3> v) {
+    // v' = q * v * q^-1
+    const double tx = 2.0 * (q.Y * v[2] - q.Z * v[1]);
+    const double ty = 2.0 * (q.Z * v[0] - q.X * v[2]);
+    const double tz = 2.0 * (q.X * v[1] - q.Y * v[0]);
+    return {
+        v[0] + q.W * tx + (q.Y * tz - q.Z * ty),
+        v[1] + q.W * ty + (q.Z * tx - q.X * tz),
+        v[2] + q.W * tz + (q.X * ty - q.Y * tx)
+    };
+}
+} // namespace
+
 int main() {
     try {
         ClearAllRegistries();
+        PS::RegistryEnrollment::Reset();
+
+        // 0. Shared MountBridge package paths MUST reside under /Game/RuneSchema/MountBridge (always mounted in UE 5.6 Shipping).
+        assert(std::string(SharedMountActorClassPath) == "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C");
+        assert(std::string(SharedMountBridgeComponentClassPath) == "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C");
 
         // 1. Full mounts document covering NewMounts, Mounts, Categories, PlayerComponents, UnlockerItem, and tags
         const json doc = {
@@ -31,7 +92,7 @@ int main() {
                 {"ShadowTerrorbird", {
                     {"Name", "Shadow Terrorbird"},
                     {"Description", "Nocturnal terrorbird of the Umbral Sands."},
-                    {"Template", "TerrorBird"},
+                    {"Template", "terrorbird"},
                     {"Icon", "/MyMod/UI/T_Mount_ShadowBird.T_Mount_ShadowBird"},
                     {"MountType", "Mount.Type.ShadowBird"},
                     {"CategoryHeader", "Shadow Bird"},
@@ -66,16 +127,16 @@ int main() {
                 }}
             }},
             {"Mounts", {
-                {"/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon", {
-                    {"MountType", "Mount.Type.GreenDragon"},
-                    {"CategoryHeader", "Green Dragon"},
-                    {"LockedIcon", "/DragonMounts/T_Mount_GreenDragon_Locked.T_Mount_GreenDragon_Locked"},
-                    {"UnlockOnQuest", "Quest_Hannibus_Promise"}
+                {"/ExampleMounts/DA_Mount_EmeraldDrake.DA_Mount_EmeraldDrake", {
+                    {"MountType", "Mount.Type.EmeraldDrake"},
+                    {"CategoryHeader", "Emerald Drake"},
+                    {"LockedIcon", "/ExampleMounts/T_Mount_EmeraldDrake_Locked.T_Mount_EmeraldDrake_Locked"},
+                    {"UnlockOnQuest", "Quest_SkyDrake_Trial"}
                 }},
-                {"/DragonMounts/DA_Mount_BlueDragon.DA_Mount_BlueDragon", {
-                    {"UnlockerItem", "/DragonMounts/Items/ITEM_MountUnlock_BlueDragon.ITEM_MountUnlock_BlueDragon"},
+                {"/ExampleMounts/DA_Mount_AzureDrake.DA_Mount_AzureDrake", {
+                    {"UnlockerItem", "/ExampleMounts/Items/ITEM_MountUnlock_AzureDrake.ITEM_MountUnlock_AzureDrake"},
                     {"RuntimeComponents", json::array({
-                        "/DragonMountRuntime/BP_DragonMountRuntime.BP_DragonMountRuntime_C"
+                        "/ExampleMountRuntime/BP_ExampleMountRuntime.BP_ExampleMountRuntime_C"
                     })}
                 }}
             }},
@@ -87,8 +148,8 @@ int main() {
                 }}
             }},
             {"PlayerComponents", json::array({
-                {{"Class", "/DragonMountRuntime/BP_DragonMountRuntime.BP_DragonMountRuntime_C"}, {"Client", true}, {"Server", true}},
-                {{"Class", "/DragonMountRuntime/BP_DragonFlightWind.BP_DragonFlightWind_C"}, {"Client", true}, {"Server", false}}
+                {{"Class", "/ExampleMountRuntime/BP_ExampleMountRuntime.BP_ExampleMountRuntime_C"}, {"Client", true}, {"Server", true}},
+                {{"Class", "/ExampleMountRuntime/BP_ExampleFlightFX.BP_ExampleFlightFX_C"}, {"Client", true}, {"Server", false}}
             })},
             {"GameplayTags", json::array({"Mount.Custom.ExtraTag"})}
         };
@@ -131,19 +192,26 @@ int main() {
         }
         assert(foundOverriddenShadowCat);
 
-        // Registries deduplicate PlayerComponents and reject duplicate NewMounts
+        // Registries deduplicate PlayerComponents and reject duplicate NewMounts & CookedMounts (including PrimaryAssetId collisions)
         NewMountRegistry::Get().Add(parsed.NewMounts);
         CookedMountRegistry::Get().Add(parsed.CookedMounts);
         MountCategoryRegistry::Get().Add(parsed.Categories);
         MountPlayerComponentRegistry::Get().Add(parsed.PlayerComponents);
         assert(MountPlayerComponentRegistry::Get().Snapshot().size() == 2);
         Rejects([&] { NewMountRegistry::Get().Add(parsed.NewMounts); }, "duplicate NewMount path");
+        Rejects([&] { CookedMountRegistry::Get().Add(parsed.CookedMounts); }, "duplicate CookedMount path");
+
+        // Cross-file DefaultMount resolution for a NewMounts key declared in an earlier file of the same mod
+        const auto crossFileCat = ParseDocument(json{
+            {"Categories", {{"Mount.Type.CrossFile", {{"HeaderText", "Cross File"}, {"DefaultMount", "ShadowTerrorbird"}}}}}
+        }, "MyMod", "mounts/20-categories.jsonc");
+        assert(crossFileCat.Categories.size() == 1 && crossFileCat.Categories[0].DefaultMount == shadow.Path);
 
         // 2. GameplayTag harvesting from mounts JSON
         std::map<std::string, std::string> harvestedTags;
         CollectMountGameplayTagsFromJson(doc, "MyMod", harvestedTags);
         assert(harvestedTags.contains("Mount.Type.ShadowBird"));
-        assert(harvestedTags.contains("Mount.Type.GreenDragon"));
+        assert(harvestedTags.contains("Mount.Type.EmeraldDrake"));
         assert(harvestedTags.contains("State.Mounted.ShadowBird"));
         assert(harvestedTags.contains("State.Mounted.Custom"));
         assert(harvestedTags.contains("State.Mounted.Fast"));
@@ -154,22 +222,37 @@ int main() {
         Rejects([&] { ParseDocument(json{{"UnknownTop", 1}}, "MyMod", "m"); }, "unknown top-level key");
         Rejects([&] { ParseDocument(json{{"NewMounts", {{"Bad-Name", {{"Name", "X"}}}}}}, "MyMod", "m"); }, "hyphen in NewMounts Id");
         Rejects([&] { ParseDocument(json{{"NewMounts", {{"X", {{"Description", "NoName"}}}}}}, "MyMod", "m"); }, "missing Name on NewMount");
+        Rejects([&] { ParseDocument(json{{"NewMounts", {{"Wolf", {{"Name", "W"}}}, {"da_mount_wolf", {{"Name", "W2"}}}}}}, "MyMod", "m"); }, "case-folded DA_Mount_ collision");
+        Rejects([&] { ParseDocument(json{{"NewMounts", {{"X", {{"Name", "X"}, {"Camera", {{"SocketOffset", {{"X", 1.0}, {"Yaw", 2.0}}}}}}}}}}, "MyMod", "m"); }, "mixed XYZ and PYR vec3 keys");
         Rejects([&] { ParseDocument(json{{"NewMounts", {{"X", {{"Name", "X"}, {"Template", shadow.Path}}}}}}, "MyMod", "m"); }, "NewMount as Template");
         Rejects([&] { ParseDocument(json{{"NewMounts", {{"X", {{"Name", "X"}, {"AnimBP", "/MyMod/ABP_Test.ABP_Test"}}}}}}, "MyMod", "m"); }, "AnimBP missing _C");
         Rejects([&] { ParseDocument(json{{"NewMounts", {{"X", {{"Name", "X"}, {"MountType", "Bad..Tag"}}}}}}, "MyMod", "m"); }, "bad MountType tag");
         Rejects([&] { ParseDocument(json{{"PlayerComponents", json::array({{{"Class", "/MyMod/BP_Comp.BP_Comp_C"}, {"Client", false}, {"Server", false}}})}}, "MyMod", "m"); }, "Client=false and Server=false");
 
-        // 3b. Shared RuneSchema.RegistryBridge VisualRig + Flight single-dragon template contract
-        const json dragonDoc = {
+        // 3b. Shared RuneSchema.RegistryBridge VisualRig + Flight single-mount contract
+        const json skyscaleDoc = {
             {"NewMounts", {
-                {"SkyscaleDragon", {
-                    {"Name", "Skyscale Dragon"},
-                    {"MountType", "Mount.Type.Dragon"},
-                    {"CategoryHeader", "Dragons"},
+                {"SkyscaleMount", {
+                    {"Name", "Skyscale Mount"},
+                    {"MountType", "Mount.Type.Skyscale"},
+                    {"CategoryHeader", "Skyscales"},
                     {"VisualRig", {
-                        {"SkeletalMesh", "/ForgottenSkills/Mounts/Dragon/SK_Dragon.SK_Dragon"},
-                        {"AnimBP", "/ForgottenSkills/Mounts/Dragon/ABP_DragonFlight.ABP_DragonFlight_C"},
-                        {"RiderSocket", "Socket_Rider"},
+                        {"SkeletalMesh", "/MyMod/Mounts/Skyscale/SK_Skyscale.SK_Skyscale"},
+                        {"Animations", {
+                            {"Idle", "/MyMod/Mounts/Skyscale/A_Skyscale_Idle.A_Skyscale_Idle"},
+                            {"Walk", "/MyMod/Mounts/Skyscale/A_Skyscale_Walk.A_Skyscale_Walk"},
+                            {"Run", "/MyMod/Mounts/Skyscale/A_Skyscale_Run.A_Skyscale_Run"},
+                            {"Fly", "/MyMod/Mounts/Skyscale/A_Skyscale_Fly.A_Skyscale_Fly"},
+                            {"Hover", "/MyMod/Mounts/Skyscale/A_Skyscale_Hover.A_Skyscale_Hover"}
+                        }},
+                        {"MaterialOverrides", json::array({nullptr, "", "None", "/MyMod/Mounts/Skyscale/MI_Body.MI_Body"})},
+                        {"SaddleMesh", ProxySkeletalMesh},
+                        {"SaddleSocket", "neck_01"},
+                        {"SaddleScale", 1.15},
+                        {"SaddleOffset", json::array({8.0, 0.0, 6.0})},
+                        {"RiderSocket", "neck_01"},
+                        {"RiderAnimBP", "/MyMod/Mounts/Skyscale/ABP_Rider.ABP_Rider_C"},
+                        {"AlignToCapsuleBottom", true},
                         {"Scale", 1.15}
                     }},
                     {"Flight", {
@@ -181,19 +264,81 @@ int main() {
                 }}
             }}
         };
-        const auto dragonParsed = ParseDocument(dragonDoc, "ForgottenSkills", "mounts/dragon.jsonc");
-        assert(dragonParsed.NewMounts.size() == 1);
-        assert(dragonParsed.BridgeProfiles.size() == 1);
-        assert(dragonParsed.PlayerComponents.size() == 1);
-        assert(dragonParsed.PlayerComponents[0].ClassPath == SharedMountBridgeComponentClassPath);
-        assert(dragonParsed.NewMounts[0].Config.ProxyVisuals);
-        assert(dragonParsed.NewMounts[0].Config.SilentFX);
-        assert(dragonParsed.BridgeProfiles[0].VisualRig && dragonParsed.BridgeProfiles[0].VisualRig->RiderSocket == "Socket_Rider");
-        assert(dragonParsed.BridgeProfiles[0].Flight && dragonParsed.BridgeProfiles[0].Flight->MaxFlySpeed == 1950.0);
-        MountBridgeProfileRegistry::Get().Add(dragonParsed.BridgeProfiles);
-        assert(MountBridgeProfileRegistry::Get().Lookup("MountDataAsset:DA_Mount_SkyscaleDragon").has_value());
+        const auto skyscaleParsed = ParseDocument(skyscaleDoc, "MyMod", "mounts/skyscale.jsonc");
+        assert(skyscaleParsed.NewMounts.size() == 1);
+        assert(skyscaleParsed.BridgeProfiles.size() == 1);
+        assert(skyscaleParsed.PlayerComponents.size() == 1);
+        assert(skyscaleParsed.PlayerComponents[0].ClassPath == SharedMountBridgeComponentClassPath);
+        assert(skyscaleParsed.NewMounts[0].Config.ProxyVisuals);
+        assert(skyscaleParsed.NewMounts[0].Config.SilentFX);
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig && skyscaleParsed.BridgeProfiles[0].VisualRig->RiderSocket == "neck_01");
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->RiderAnimBP == "/MyMod/Mounts/Skyscale/ABP_Rider.ABP_Rider_C");
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->MaterialOverrides.size() == 4);
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->SaddleSocket == "neck_01");
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->SaddleScale == 1.15);
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->AlignToCapsuleBottom);
+        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->Animations.has_value());
+        assert(!skyscaleParsed.BridgeProfiles[0].VisualRig->Animations->Fly.empty());
+        assert(skyscaleParsed.BridgeProfiles[0].Flight && skyscaleParsed.BridgeProfiles[0].Flight->MaxFlySpeed == 1950.0);
+        MountBridgeProfileRegistry::Get().Add(skyscaleParsed.BridgeProfiles);
+        assert(MountBridgeProfileRegistry::Get().Lookup("MountDataAsset:DA_Mount_SkyscaleMount").has_value());
 
-        // 4. SaveCleanup + RSSaves kept-progress roundtrip for GameProgress.Character.Mount
+        // 3c. Quaternion rider/saddle composition verification (proving zero Pitch/Roll axis swap at -90 deg Yaw)
+        {
+            // Player mesh forward in mesh-local space is +Y = (0, 1, 0), up is +Z = (0, 0, 1).
+            // Under SceneRoot with +30 deg ClimbPitch (nose up), RiderAnchor has relative Yaw = -90 deg.
+            const Quat4 qClimb = MulQuat(EulerToQuat(30.0, 0.0, 0.0), EulerToQuat(0.0, -90.0, 0.0));
+            const auto fwdClimb = RotateVecByQuat(qClimb, {0.0, 1.0, 0.0});
+            const auto upClimb = RotateVecByQuat(qClimb, {0.0, 0.0, 1.0});
+            // Forward (+Y mesh) must point forward (+X) and UP (+Z = sin(30) = +0.5), with zero sideways Y!
+            assert(std::abs(fwdClimb[0] - std::cos(30.0 * 3.14159265358979323846 / 180.0)) < 1e-6);
+            assert(std::abs(fwdClimb[1]) < 1e-6);
+            assert(std::abs(fwdClimb[2] - 0.5) < 1e-6);
+            assert(std::abs(upClimb[1]) < 1e-6); // Zero sideways shoulder lean!
+
+            // Under SceneRoot with +35 deg BankRoll (right wing down), RiderAnchor has relative Yaw = -90 deg.
+            const Quat4 qBank = MulQuat(EulerToQuat(0.0, 0.0, 35.0), EulerToQuat(0.0, -90.0, 0.0));
+            const auto fwdBank = RotateVecByQuat(qBank, {0.0, 1.0, 0.0});
+            // Forward (+Y mesh) must remain strictly horizontal (+X = 1, Y = 0, Z = 0) with zero forward faceplant!
+            assert(std::abs(fwdBank[0] - 1.0) < 1e-6);
+            assert(std::abs(fwdBank[1]) < 1e-6);
+            assert(std::abs(fwdBank[2]) < 1e-6);
+        }
+
+        // 3d. Static source contract checks on MountBridgeRuntime.h & DragonWildsMountLoader.cpp
+        {
+            const std::filesystem::path thisFile(__FILE__);
+            const auto rawRoot = thisFile.parent_path().parent_path();
+            const std::string bridgeHdr = ReadFileText(rawRoot / "include" / "Loader" / "MountBridgeRuntime.h");
+            const std::string loaderCpp = ReadFileText(rawRoot / "src" / "Loader" / "DragonWildsMountLoader.cpp");
+
+            // Zero perpetual idle polling timer
+            assert(bridgeHdr.find("RS_OnMountWatchTimer") == std::string::npos);
+            assert(loaderCpp.find("RS_OnMountWatchTimer") == std::string::npos);
+
+            // Correct UE 5.6 UHT class paths for skeletal mesh assignment & ground movement check
+            assert(bridgeHdr.find("/Script/Engine.SkeletalMeshComponent:SetSkeletalMeshAsset") != std::string::npos);
+            assert(bridgeHdr.find("/Script/Engine.SkinnedMeshComponent:SetSkeletalMeshAsset") == std::string::npos);
+            assert(bridgeHdr.find("/Script/Engine.NavMovementComponent:IsMovingOnGround") != std::string::npos);
+            assert(bridgeHdr.find("/Script/Engine.CharacterMovementComponent:IsMovingOnGround") == std::string::npos);
+
+            // Scene-hierarchy attachment & RiderAnimBP support
+            assert(bridgeHdr.find("AttachMountActorToCharacter") != std::string::npos);
+            assert(bridgeHdr.find("RiderAnimBP") != std::string::npos);
+            assert(bridgeHdr.find("OnMountStateChanged") != std::string::npos);
+
+            // WinGDK + Steam + Co-op player lifecycle & persistence hydration hooks
+            assert(loaderCpp.find("ReceiveBeginPlay") != std::string::npos);
+            assert(loaderCpp.find("ClientRestart") != std::string::npos);
+            assert(loaderCpp.find("HandlePossessedPawnChanged") != std::string::npos);
+            assert(loaderCpp.find("ProcessPlayerStateLoad") != std::string::npos);
+            assert(loaderCpp.find("InitializePlayerSubject") != std::string::npos);
+        }
+
+        // 4. SaveCleanup + Attribution + Health Gate + RSSaves kept-progress roundtrip for GameProgress.Character.Mount
+        assert(PS::SaveCleanupAttribution::InferModFromPathOrId("MountDataAsset:DA_Mount_EmeraldDrake").empty());
+        assert(PS::SaveCleanupAttribution::InferModFromPathOrId("/ExampleMounts/DA_Mount_EmeraldDrake.DA_Mount_EmeraldDrake") == "ExampleMounts");
+
         PS::SaveCleanup::RegistrySnapshot reg;
         reg.ItemsComplete = false;
         reg.RecipesComplete = false;
@@ -213,16 +358,24 @@ int main() {
                 {"Character", {
                     {"Attributes", {{"Health", 100}}},
                     {"Mount", {
-                        {"MountEquipped", "MountDataAsset:DA_Mount_GreenDragon"},
+                        {"MountEquipped", "MountDataAsset:DA_Mount_EmeraldDrake"},
                         {"MountsUnlockedList", json::array({
                             "MountDataAsset:DA_Mount_Terrorbird_00_00",
-                            "MountDataAsset:DA_Mount_GreenDragon",
+                            "MountDataAsset:DA_Mount_EmeraldDrake",
                             "MountDataAsset:DA_Mount_ShadowTerrorbird"
                         })}
                     }}
                 }}
             }}
         };
+
+        // When a mount declaration fails enrollment, CanClean(Mount) MUST block pruning to protect character saves!
+        PS::RegistryEnrollment::Reject("BrokenMod/mounts/10-bad.jsonc", "syntax error", PS::RegistryEnrollment::IdentityKind::Mount);
+        assert(!reg.CanClean(PS::RegistryEnrollment::IdentityKind::Mount));
+        const auto protectedSave = PS::SaveCleanup::PlanAvailable(charSave, reg);
+        assert(protectedSave.Removed.empty());
+        PS::RegistryEnrollment::Reset();
+        assert(reg.CanClean(PS::RegistryEnrollment::IdentityKind::Mount));
 
         const auto pruned = PS::SaveCleanup::PlanAvailable(charSave, reg);
         assert(pruned.Removed.size() == 3);
@@ -235,21 +388,22 @@ int main() {
         const auto keptProgress = PS::SaveCleanup::MergeKeptProgress(
             json::object(), PS::SaveCleanup::KeptProgressFrom(pruned.Removed));
         assert(keptProgress["MountsUnlockedList"].size() == 2);
-        assert(keptProgress["MountEquipped"] == json::array({"MountDataAsset:DA_Mount_GreenDragon"}));
+        assert(keptProgress["MountEquipped"] == json::array({"MountDataAsset:DA_Mount_EmeraldDrake"}));
 
-        // Re-enable DragonMounts only (ShadowTerrorbird still uninstalled -> stays in Remaining!)
-        reg.Mounts.insert("MountDataAsset:DA_Mount_GreenDragon");
+        // Re-enable ExampleMounts only (ShadowTerrorbird still uninstalled -> stays in Remaining!)
+        reg.Mounts.insert("MountDataAsset:DA_Mount_EmeraldDrake");
         const auto restored = PS::SaveCleanup::RestoreKeptProgress(pruned.Save, keptProgress, reg);
         const auto& restoredMount = restored.Save["GameProgress"]["Character"]["Mount"];
-        assert(restoredMount["MountEquipped"] == "MountDataAsset:DA_Mount_GreenDragon");
+        assert(restoredMount["MountEquipped"] == "MountDataAsset:DA_Mount_EmeraldDrake");
         assert(restoredMount["MountsUnlockedList"] == json::array({
             "MountDataAsset:DA_Mount_Terrorbird_00_00",
-            "MountDataAsset:DA_Mount_GreenDragon"
+            "MountDataAsset:DA_Mount_EmeraldDrake"
         }));
         assert(restored.Remaining["MountsUnlockedList"] == json::array({"MountDataAsset:DA_Mount_ShadowTerrorbird"}));
         assert(!restored.Remaining.contains("MountEquipped"));
 
         ClearAllRegistries();
+        PS::RegistryEnrollment::Reset();
         std::cout << "mounts-loader: all checks passed.\n";
         return 0;
     } catch (const std::exception& error) {

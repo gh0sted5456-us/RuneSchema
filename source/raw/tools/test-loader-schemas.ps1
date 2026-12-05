@@ -20,8 +20,10 @@ Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defen
 Check-Schema skills '{"Perks":{"/RetiredSkills/Perks/P.P":{"Triggers":[{"Id":"t","Function":"/Script/Dominion.A:B","Chance":0.25,"Targets":"Nearby","Radius":15,"Action":{"Type":"ApplyEffect","Effect":"/Game/GE/GE_X.GE_X_C"}}]}}}' $true
 Check-Schema skills '{"Perks":{"/RetiredSkills/Perks/P.P":{"Triggers":[{"Id":"t","Function":"/Script/Dominion.A:B","Action":{"Type":"CastSpell"}}]}}}' $false
 Check-Schema skills '{"Skills":{"/RetiredSkills/Skills/SKILL_Defence.SKILL_Defence":{"XPSources":[{"Id":"block","Function":"OnBlock","XP":12}]}}}' $false
-Check-Schema mounts '{"NewMounts":{"ShadowBird":{"Name":"Shadow Terrorbird","Template":"TerrorBird","CarryWeight":35}}}' $true
-Check-Schema mounts '{"Mounts":{"/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon":{"CategoryHeader":"Green Dragon"}},"PlayerComponents":[{"Class":"/DragonMountRuntime/BP_DragonMountRuntime.BP_DragonMountRuntime_C","Client":true,"Server":true}]}' $true
+Check-Schema mounts '{"NewMounts":{"ShadowBird":{"Name":"Shadow Terrorbird","Template":"terrorbird","CarryWeight":35}}}' $true
+Check-Schema mounts '{"Mounts":{"/ExampleMounts/DA_Mount_SkyDrake.DA_Mount_SkyDrake":{"CategoryHeader":"Sky Drake"}},"PlayerComponents":[{"Class":"/ExampleMountRuntime/BP_ExampleMountRuntime.BP_DragonRuntime_C","Client":true,"Server":true}]}' $true
+Check-Schema mounts '{"PlayerComponents":[{"Class":"/ExampleMountRuntime/BP_ExampleMountRuntime.BP_ExampleMountRuntime_C","Client":false,"Server":false}]}' $false
+Check-Schema mounts '{"NewMounts":{"ShadowBird":{"Name":"Shadow Terrorbird","VisualRig":{"SkeletalMesh":"/Example/SK_Mount.SK_Mount","Animations":{"WalkSpeedThreshold":40}}}}}' $false
 Check-Schema mounts '{}' $false
 Check-Schema mounts '{"NewMounts":{"Bad-Id":{"Name":"Shadow"}}}' $false
 Check-Schema mounts '{"NewMounts":{"ShadowBird":{"CarryWeight":35}}}' $false

@@ -37,6 +37,10 @@
 #include "Unreal/UObjectGlobals.hpp"
 #include "Unreal/World.hpp"
 #include "Helpers/String.hpp"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -264,7 +268,16 @@ inline void ApplyMountOverrides(RC::Unreal::UObject* mountObj, const std::string
     }
     if (cfg.MountType) set(STR("MountType"), nlohmann::json{{"TagName", *cfg.MountType}});
     if (cfg.MountedTag) set(STR("MountedTag"), nlohmann::json{{"TagName", *cfg.MountedTag}});
-    if (cfg.MountedTags) set(STR("MountedTags"), *cfg.MountedTags);
+    if (cfg.MountedTags) {
+        if (auto* tagsStructProp = CastField<FStructProperty>(CheckedField(type, STR("MountedTags")));
+            tagsStructProp && tagsStructProp->GetStruct()) {
+            void* containerPtr = tagsStructProp->ContainerPtrToValuePtr<void>(mountObj);
+            if (auto* parentTagsProp = tagsStructProp->GetStruct()->GetPropertyByNameInChain(TEXT("ParentTags"))) {
+                parentTagsProp->ClearValue(parentTagsProp->ContainerPtrToValuePtr<void>(containerPtr));
+            }
+        }
+        set(STR("MountedTags"), *cfg.MountedTags);
+    }
     if (cfg.CarryWeight) set(STR("CarryWeight"), static_cast<float>(*cfg.CarryWeight));
     if (cfg.SkeletalMesh) {
         if (!ResolveAssetBlocking(*cfg.SkeletalMesh))
@@ -441,9 +454,182 @@ struct NativePrimaryAssetId {
     RC::Unreal::FName PrimaryAssetType;
     RC::Unreal::FName PrimaryAssetName;
 };
+static_assert(sizeof(NativePrimaryAssetId) == 16, "FPrimaryAssetId must match UE 5.6 16-byte FName pair");
 
 struct NativeAssetBundleData {
     RC::Unreal::TArray<std::uint8_t> Bundles;
+};
+
+inline bool IsAccessibleMemory(const void* ptr, std::size_t bytes, bool requireWritable = false) noexcept {
+    if (!ptr || bytes == 0) return false;
+    auto addr = reinterpret_cast<std::uintptr_t>(ptr);
+    if (addr < 0x10000) return false;
+    const std::uintptr_t end = addr + bytes;
+    if (end < addr) return false;
+
+    constexpr DWORD kWritableMask =
+        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    constexpr DWORD kReadableMask = kWritableMask | PAGE_READONLY | PAGE_EXECUTE_READ;
+
+    while (addr < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+        const DWORD mask = requireWritable ? kWritableMask : kReadableMask;
+        if ((mbi.Protect & mask) == 0) return false;
+        const auto regionEnd = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (regionEnd <= addr) return false;
+        addr = regionEnd;
+    }
+    return true;
+}
+
+// Resolves FPrimaryAssetTypeData::Info (offset 0, reflected as /Script/Engine.PrimaryAssetTypeInfo)
+// inside UAssetManager::AssetTypeMap for PrimaryAssetType "MountDataAsset" without hardcoded offsets.
+// UE 5.6 UAssetManager::AddDynamicAsset requires TypeData.Info.bIsDynamicAsset == true during insertion
+// when adding runtime/non-AssetRegistry primary assets to a config-scanned type.
+inline void* FindMountPrimaryAssetTypeInfo(RC::Unreal::UObject* assetManager,
+                                           const void* addDynamicAssetFnPtr,
+                                           std::size_t expectedAssetCount,
+                                           RC::Unreal::FBoolProperty*& outDynamicProp) noexcept {
+    using namespace RC::Unreal;
+    outDynamicProp = nullptr;
+    if (!assetManager) return nullptr;
+
+    auto* infoStruct = UECustom::UObjectGlobals::StaticFindObject<UScriptStruct*>(
+        nullptr, nullptr, TEXT("/Script/Engine.PrimaryAssetTypeInfo"), false);
+    auto* mountBaseClass = FindClass(TEXT("/Script/Dominion.MountDataAsset"));
+    if (!infoStruct || !mountBaseClass) return nullptr;
+
+    auto* typeNameProp = CastField<FNameProperty>(infoStruct->GetPropertyByNameInChain(TEXT("PrimaryAssetType")));
+    auto* baseClassProp = CastField<FObjectPropertyBase>(infoStruct->GetPropertyByNameInChain(TEXT("AssetBaseClassLoaded")));
+    auto* dynamicProp = CastField<FBoolProperty>(infoStruct->GetPropertyByNameInChain(TEXT("bIsDynamicAsset")));
+    auto* numAssetsProp = CastField<FIntProperty>(infoStruct->GetPropertyByNameInChain(TEXT("NumberOfAssets")));
+    if (!typeNameProp || !baseClassProp || !dynamicProp || !numAssetsProp) return nullptr;
+
+    const FName mountTypeName(TEXT("MountDataAsset"), FNAME_Find);
+    if (mountTypeName == FName(NAME_None)) return nullptr;
+    const auto infoSize = static_cast<std::size_t>(std::max<int32>(infoStruct->GetPropertiesSize(), 0x88));
+
+    std::vector<std::size_t> candidateOffsets;
+    candidateOffsets.reserve(160);
+    const auto pushCandidate = [&](std::size_t off) {
+        if (off < 0x100 || off > 0xC00 || (off % 8) != 0) return;
+        if (std::find(candidateOffsets.begin(), candidateOffsets.end(), off) == candidateOffsets.end())
+            candidateOffsets.push_back(off);
+    };
+
+    // Extract `&this->AssetTypeMap` displacement directly from `UAssetManager::AddDynamicAsset` (`lea reg, [rcx/rdi/rbx + disp32]`).
+    if (IsAccessibleMemory(addDynamicAssetFnPtr, 144, false)) {
+        const auto* code = static_cast<const std::uint8_t*>(addDynamicAssetFnPtr);
+        for (std::size_t i = 0; i + 7 <= 144; ++i) {
+            if ((code[i] == 0x48 || code[i] == 0x4C) && code[i + 1] == 0x8D && (code[i + 2] & 0xC0) == 0x80) {
+                const std::uint8_t rm = code[i + 2] & 0x07;
+                if (rm == 1 || rm == 7 || rm == 3) {
+                    std::int32_t disp = 0;
+                    std::memcpy(&disp, code + i + 3, sizeof(disp));
+                    if (disp >= 0x100 && disp <= 0xC00) pushCandidate(static_cast<std::size_t>(disp));
+                }
+            }
+        }
+    }
+
+    const auto reflectedSize = static_cast<std::size_t>(std::max<int32>(
+        assetManager->GetClassPrivate() ? assetManager->GetClassPrivate()->GetPropertiesSize() : 0, 0x380));
+    const std::size_t scanLimit = std::min<std::size_t>(reflectedSize + 0x280, 0xA00);
+    for (std::size_t off = 0x180; off + 0x50 <= scanLimit; off += 8) {
+        pushCandidate(off);
+    }
+
+    const auto* mgrBytes = reinterpret_cast<const std::uint8_t*>(assetManager);
+    for (const std::size_t off : candidateOffsets) {
+        const auto* mapBase = mgrBytes + off;
+        if (!IsAccessibleMemory(mapBase, 0x50, false)) continue;
+
+        const void* dataPtr = nullptr;
+        std::int32_t arrayNum = 0, arrayMax = 0;
+        std::uint32_t inlineBits[4]{};
+        const std::uint32_t* secondaryBits = nullptr;
+        std::int32_t numBits = 0, maxBits = 0, numFree = 0;
+
+        std::memcpy(&dataPtr, mapBase + 0x00, sizeof(dataPtr));
+        std::memcpy(&arrayNum, mapBase + 0x08, sizeof(arrayNum));
+        std::memcpy(&arrayMax, mapBase + 0x0C, sizeof(arrayMax));
+        std::memcpy(inlineBits, mapBase + 0x10, sizeof(inlineBits));
+        std::memcpy(&secondaryBits, mapBase + 0x20, sizeof(secondaryBits));
+        std::memcpy(&numBits, mapBase + 0x28, sizeof(numBits));
+        std::memcpy(&maxBits, mapBase + 0x2C, sizeof(maxBits));
+        std::memcpy(&numFree, mapBase + 0x34, sizeof(numFree));
+
+        if (!dataPtr || (reinterpret_cast<std::uintptr_t>(dataPtr) & 0x7) != 0) continue;
+        if (arrayNum <= 0 || arrayNum > arrayMax || arrayMax > 4096) continue;
+        if (numBits != arrayNum || maxBits < numBits || maxBits > 4096) continue;
+        if (numFree < 0 || numFree >= arrayNum) continue;
+        if (!IsAccessibleMemory(dataPtr, static_cast<std::size_t>(arrayNum) * 32, false)) continue;
+
+        const std::uint32_t* bitsPtr = inlineBits;
+        if (maxBits > 128) {
+            const std::size_t wordBytes = static_cast<std::size_t>((numBits + 31) / 32) * sizeof(std::uint32_t);
+            if (!IsAccessibleMemory(secondaryBits, wordBytes, false)) continue;
+            bitsPtr = secondaryBits;
+        }
+
+        const auto* elems = static_cast<const std::uint8_t*>(dataPtr);
+        for (std::int32_t i = 0; i < arrayNum; ++i) {
+            if ((bitsPtr[i >> 5] & (1u << (i & 31))) == 0) continue;
+            const auto* slot = elems + static_cast<std::size_t>(i) * 32;
+
+            FName keyName{};
+            void* typeDataPtr = nullptr;
+            void* refCtrlPtr = nullptr;
+            std::memcpy(&keyName, slot + 0x00, sizeof(keyName));
+            if (keyName != mountTypeName) continue;
+            std::memcpy(&typeDataPtr, slot + 0x08, sizeof(typeDataPtr));
+            std::memcpy(&refCtrlPtr, slot + 0x10, sizeof(refCtrlPtr));
+
+            if (!typeDataPtr || !refCtrlPtr || (reinterpret_cast<std::uintptr_t>(typeDataPtr) & 0x7) != 0) continue;
+            if (!IsAccessibleMemory(typeDataPtr, infoSize, /*requireWritable=*/true)) continue;
+
+            const FName infoType = typeNameProp->GetPropertyValue(
+                typeNameProp->ContainerPtrToValuePtr<const void>(typeDataPtr));
+            if (infoType != mountTypeName) continue;
+
+            UObject* loadedBase = baseClassProp->GetObjectPropertyValue(
+                baseClassProp->ContainerPtrToValuePtr<const void>(typeDataPtr));
+            if (loadedBase != mountBaseClass) continue;
+
+            const int32 trackedAssets = numAssetsProp->GetPropertyValue(
+                numAssetsProp->ContainerPtrToValuePtr<const void>(typeDataPtr));
+            if (trackedAssets < 0 || (expectedAssetCount > 0 && static_cast<std::size_t>(trackedAssets) != expectedAssetCount))
+                continue;
+
+            outDynamicProp = dynamicProp;
+            return typeDataPtr;
+        }
+    }
+    return nullptr;
+}
+
+struct ScopedDynamicAssetTypeUnlock {
+    void* TypeInfoPtr = nullptr;
+    RC::Unreal::FBoolProperty* DynamicProp = nullptr;
+    bool PreviousValue = false;
+
+    ScopedDynamicAssetTypeUnlock(void* typeInfoPtr, RC::Unreal::FBoolProperty* dynamicProp) noexcept
+        : TypeInfoPtr(typeInfoPtr), DynamicProp(dynamicProp) {
+        if (TypeInfoPtr && DynamicProp) {
+            PreviousValue = DynamicProp->GetPropertyValueInContainer(TypeInfoPtr);
+            if (!PreviousValue) DynamicProp->SetPropertyValueInContainer(TypeInfoPtr, true);
+        }
+    }
+    ~ScopedDynamicAssetTypeUnlock() noexcept {
+        if (TypeInfoPtr && DynamicProp && !PreviousValue) {
+            DynamicProp->SetPropertyValueInContainer(TypeInfoPtr, PreviousValue);
+        }
+    }
+    ScopedDynamicAssetTypeUnlock(const ScopedDynamicAssetTypeUnlock&) = delete;
+    ScopedDynamicAssetTypeUnlock& operator=(const ScopedDynamicAssetTypeUnlock&) = delete;
 };
 
 } // namespace Detail
@@ -511,7 +697,29 @@ inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const s
     }
     const std::string assetNameStr = RC::to_string(mountObj->GetName());
     const std::string primaryIdStr = "MountDataAsset:" + assetNameStr;
-    if (QueryRegisteredMountPrimaryAssetIds().contains(primaryIdStr)) return true;
+    const auto existingIds = QueryRegisteredMountPrimaryAssetIds();
+    if (existingIds.contains(primaryIdStr)) {
+        if (auto* mountBaseClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"))) {
+            TArray<UObject*> loadedMounts;
+            UECustom::UObjectGlobals::GetObjectsOfClass(mountBaseClass, loadedMounts, true);
+            const auto wantedPathFolded = PS::CookedPakRegistryManifest::Detail::Fold(fullObjectPath);
+            const auto wantedNameFolded = PS::CookedPakRegistryManifest::Detail::Fold(assetNameStr);
+            for (auto* other : loadedMounts) {
+                if (!Detail::Usable(other) || other == mountObj) continue;
+                if (other->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+                if (PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(other->GetName())) == wantedNameFolded) {
+                    const auto otherPath = RC::to_string(other->GetPathName());
+                    if (PS::CookedPakRegistryManifest::Detail::Fold(otherPath) != wantedPathFolded) {
+                        if (outProblem) {
+                            *outProblem = "PrimaryAssetId '" + primaryIdStr + "' is already registered by '" + otherPath + "'";
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
 
     auto* engineClass = Detail::FindClass(TEXT("/Script/Engine.Engine"));
     auto* assetMgrClass = Detail::FindClass(TEXT("/Script/Engine.AssetManager"));
@@ -575,11 +783,23 @@ inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const s
     UECustom::FSoftObjectPath softPath(PS::ToWideSafe(fullObjectPath));
     Detail::NativeAssetBundleData emptyBundles{};
 
+    FBoolProperty* dynamicProp = nullptr;
+    void* typeInfoPtr = Detail::FindMountPrimaryAssetTypeInfo(
+        assetManager, liveVTable[kAddDynamicAssetVTableIndex], existingIds.size(), dynamicProp);
+
     auto fn = reinterpret_cast<AddDynamicAssetFn>(liveVTable[kAddDynamicAssetVTableIndex]);
-    (void)fn(assetManager, &nativeId, &softPath, &emptyBundles);
+    bool added = false;
+    {
+        Detail::ScopedDynamicAssetTypeUnlock unlockDynamic(typeInfoPtr, dynamicProp);
+        added = fn(assetManager, &nativeId, &softPath, &emptyBundles);
+    }
 
     if (!QueryRegisteredMountPrimaryAssetIds().contains(primaryIdStr)) {
-        if (outProblem) *outProblem = "GetPrimaryAssetIdList('MountDataAsset') did not confirm registration of " + primaryIdStr;
+        if (outProblem) {
+            *outProblem = std::string("GetPrimaryAssetIdList('MountDataAsset') did not confirm registration of ")
+                + primaryIdStr + " (AddDynamicAsset=" + (added ? "true" : "false")
+                + ", TypeDataResolved=" + (typeInfoPtr ? "true" : "false") + ")";
+        }
         return false;
     }
     return true;
@@ -619,6 +839,8 @@ inline RC::Unreal::UObject* BuildNewMount(const PS::MountDefinitions::NewMount& 
     object->SetRootSet();
     createdObjects.insert(object);
 
+    std::set<UObject*> stagedObjects;
+    stagedObjects.insert(object);
     try {
         // Clear RequiredUnlocks inherited from the template unless explicitly set via Properties.
         if (!mount.Config.Properties.contains("RequiredUnlocks")) {
@@ -627,23 +849,26 @@ inline RC::Unreal::UObject* BuildNewMount(const PS::MountDefinitions::NewMount& 
                 reqProp->ClearValue(reqProp->ContainerPtrToValuePtr<void>(object));
             }
         }
-        Detail::ApplyMountOverrides(object, mount.Owner, mount.Id, mount.Config, createdObjects);
-        if (mount.Config.UnlockerItem) {
-            (void)Detail::BindOrBuildUnlockerItem(object, *mount.Config.UnlockerItem, createdObjects);
-        }
+        Detail::ApplyMountOverrides(object, mount.Owner, mount.Id, mount.Config, stagedObjects);
         std::string regProblem;
         if (!RegisterMountWithAssetManager(object, mount.Path, &regProblem))
             throw std::runtime_error("AssetManager registration failed: " + regProblem);
+        if (mount.Config.UnlockerItem) {
+            (void)Detail::BindOrBuildUnlockerItem(object, *mount.Config.UnlockerItem, stagedObjects);
+        }
+        createdObjects.insert(stagedObjects.begin(), stagedObjects.end());
     } catch (...) {
-        createdObjects.erase(object);
-        object->ClearRootSet();
+        for (auto* staged : stagedObjects) {
+            createdObjects.erase(staged);
+            if (Detail::Usable(staged) && staged->IsRootSet()) staged->ClearRootSet();
+        }
         throw;
     }
     return object;
 }
 
 // Loads a cooked MountDataAsset, applies any optional overrides, preloads MaterialOverrides,
-// binds/builds any declared UnlockerItem, and ensures UAssetManager registration.
+// ensures UAssetManager registration, and binds/builds any declared UnlockerItem.
 inline RC::Unreal::UObject* EnrollCookedMount(const PS::MountDefinitions::CookedMount& mount,
                                               std::set<RC::Unreal::UObject*>& createdObjects) {
     using namespace RC::Unreal;
@@ -657,15 +882,26 @@ inline RC::Unreal::UObject* EnrollCookedMount(const PS::MountDefinitions::Cooked
 
     const auto dot = mount.Path.rfind('.');
     std::string idToken = dot == std::string::npos ? "Mount" : mount.Path.substr(dot + 1);
-    if (idToken.starts_with("DA_Mount_") && idToken.size() > 9) idToken = idToken.substr(9);
+    if (PS::CookedPakRegistryManifest::Detail::Fold(idToken).starts_with("da_mount_") && idToken.size() > 9)
+        idToken = idToken.substr(9);
 
-    Detail::ApplyMountOverrides(object, mount.Owner, idToken, mount.Config, createdObjects);
-    if (mount.Config.UnlockerItem) {
-        (void)Detail::BindOrBuildUnlockerItem(object, *mount.Config.UnlockerItem, createdObjects);
+    std::set<UObject*> stagedObjects;
+    try {
+        Detail::ApplyMountOverrides(object, mount.Owner, idToken, mount.Config, stagedObjects);
+        std::string regProblem;
+        if (!RegisterMountWithAssetManager(object, mount.Path, &regProblem))
+            throw std::runtime_error("AssetManager registration failed: " + regProblem);
+        if (mount.Config.UnlockerItem) {
+            (void)Detail::BindOrBuildUnlockerItem(object, *mount.Config.UnlockerItem, stagedObjects);
+        }
+        createdObjects.insert(stagedObjects.begin(), stagedObjects.end());
+    } catch (...) {
+        for (auto* staged : stagedObjects) {
+            createdObjects.erase(staged);
+            if (Detail::Usable(staged) && staged->IsRootSet()) staged->ClearRootSet();
+        }
+        throw;
     }
-    std::string regProblem;
-    if (!RegisterMountWithAssetManager(object, mount.Path, &regProblem))
-        throw std::runtime_error("AssetManager registration failed: " + regProblem);
     return object;
 }
 
@@ -757,28 +993,54 @@ inline std::size_t SyncSpellBookMountCategories(RC::Unreal::UObject* screenInsta
     return upsertedTotal;
 }
 
-// Unlocks a UMountDataAsset for the given player character or controller on server authority
+// Unlocks a UMountDataAsset for the given player character, controller, or owned component on server authority
 // via UDominionPlayerCharacter::GetMountComponent -> UDominionMountComponent::SetMountUnlocked.
+namespace Detail {
+inline void ResolvePlayerCharacterAndController(RC::Unreal::UObject* subject,
+                                                RC::Unreal::UObject*& outCharacter,
+                                                RC::Unreal::UObject*& outController) {
+    using namespace RC::Unreal;
+    outCharacter = nullptr;
+    outController = nullptr;
+    if (!Usable(subject)) return;
+    auto* charClass = FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+    auto* ctrlClass = FindClass(TEXT("/Script/Engine.Controller"));
+    for (UObject* cur = subject; Usable(cur); cur = cur->GetOuterPrivate()) {
+        if (!outCharacter && charClass && cur->IsA(charClass)) {
+            outCharacter = cur;
+        }
+        if (!outController && ctrlClass && cur->IsA(ctrlClass)) {
+            outController = cur;
+        }
+        if (outCharacter && outController) break;
+    }
+    if (outCharacter && !outController) {
+        if (auto* ctrl = ActorHelper::GetObjectRef(outCharacter, STR("Controller"));
+            Usable(ctrl) && (!ctrlClass || ctrl->IsA(ctrlClass))) {
+            outController = ctrl;
+        }
+    }
+    if (outController && !outCharacter) {
+        if (auto* pawn = ActorHelper::GetObjectRef(outController, STR("Pawn"));
+            Usable(pawn) && (!charClass || pawn->IsA(charClass))) {
+            outCharacter = pawn;
+        }
+    }
+}
+} // namespace Detail
+
 inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::string& mountPath) {
     using namespace RC::Unreal;
     if (!subject || mountPath.empty()) return false;
     auto* charClass = Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
-    auto* ctrlClass = Detail::FindClass(TEXT("/Script/Engine.Controller"));
     auto* mountCompClass = Detail::FindClass(TEXT("/Script/Dominion.DominionMountComponent"));
     auto* mountDataClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"));
     if (!charClass || !mountCompClass || !mountDataClass) return false;
 
     UObject* character = nullptr;
-    if (subject->IsA(charClass)) {
-        character = subject;
-    } else if (ctrlClass && subject->IsA(ctrlClass)) {
-        character = ActorHelper::GetObjectRef(subject, STR("Pawn"));
-    } else {
-        for (int hop = 0; subject && hop < 5; ++hop) {
-            if (subject->IsA(charClass)) { character = subject; break; }
-            subject = subject->GetOuterPrivate();
-        }
-    }
+    UObject* controller = nullptr;
+    Detail::ResolvePlayerCharacterAndController(subject, character, controller);
+    (void)controller;
     if (!Detail::Usable(character) || !character->IsA(charClass)) return false;
 
     // Only unlock on server authority (Standalone, ListenServer, or DedicatedServer).
@@ -793,6 +1055,13 @@ inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::strin
     getComp.Invoke();
     auto* mountComp = getComp.Result<UObject*>();
     if (!Detail::Usable(mountComp) || !mountComp->IsA(mountCompClass)) return false;
+
+    // Skip SetMountUnlocked if already unlocked (prevents redundant replication/events on repeated XP ticks).
+    try {
+        ActorHelper::FunctionCall isUnlocked(mountComp, TEXT("/Script/Dominion.DominionMountComponent:IsMountUnlocked"));
+        isUnlocked.Arg(TEXT("MountData"), mountObj).Invoke();
+        if (isUnlocked.Result<bool>()) return true;
+    } catch (...) {}
 
     auto* setUnlockedFn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
         nullptr, nullptr, TEXT("/Script/Dominion.DominionMountComponent:SetMountUnlocked"), false);

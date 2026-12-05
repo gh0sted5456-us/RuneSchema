@@ -143,13 +143,14 @@ inline bool ValidModToken(std::string_view token) {
 
 inline bool IsStockMountOrNamespace(std::string_view token) {
     const auto low = LowerAscii(token);
-    static constexpr std::array<std::string_view, 40> stock{{
+    static constexpr std::array<std::string_view, 44> stock{{
         "game", "script", "engine", "dominion", "minimapplugin", "niagara", "paper2d", "umg",
         "temp", "audiomodulation", "chaos", "controlrig", "enhancedinput", "gltfexporter",
         "landmass", "metasound", "moviescene", "spud", "water", "runeschema",
-        "runeschemanetworking", "runeschemaquestitems", "runeschemaregionbridge",
+        "runeschemanetworking", "runeschemaquestitems", "runeschemaregionbridge", "runeschemamountbridge",
         "skill", "skills", "item", "items", "location", "quest", "quests", "recipe", "recipes",
-        "spell", "spells", "difficulty", "building", "buildings", "journal", "lore", "equipment"
+        "spell", "spells", "difficulty", "building", "buildings", "journal", "lore", "equipment",
+        "mount", "mounts", "mountdataasset"
     }};
     return std::find(stock.begin(), stock.end(), low) != stock.end();
 }
@@ -163,8 +164,8 @@ inline std::string HumanizeAssetLeaf(std::string_view rawPathOrId) {
         leaf = leaf.substr(0, dot);
     std::string s(leaf);
     for (const char* prefix : {"DA_Item_", "DA_Consumable_", "DA_Weapon_", "DA_Armor_", "DA_Ammo_",
-                               "DA_Build_", "DA_Building_", "DA_Recipe_", "DA_Spell_", "DA_", "BP_",
-                               "ITEM_", "REC_", "BLD_"}) {
+                               "DA_Build_", "DA_Building_", "DA_Recipe_", "DA_Spell_", "DA_Mount_", "DA_", "BP_",
+                               "ITEM_MountUnlock_", "ITEM_", "REC_", "BLD_"}) {
         const std::string_view pv(prefix);
         if (s.size() > pv.size() && LowerAscii(std::string_view(s).substr(0, pv.size())) == LowerAscii(pv)) {
             s.erase(0, pv.size());
@@ -345,6 +346,7 @@ inline std::string ClassifyLoaderFolder(const std::string& relLower) {
     if (relLower.find("quests/") != std::string::npos) return "Quest";
     if (relLower.find("spells/") != std::string::npos) return "Spell";
     if (relLower.find("journal/") != std::string::npos || relLower.find("lore/") != std::string::npos) return "Journal";
+    if (relLower.find("mounts/") != std::string::npos) return "Mount";
     if (relLower.find("equipment/") != std::string::npos || relLower.find("assets/") != std::string::npos) return "Item";
     return "Record";
 }
@@ -381,6 +383,32 @@ inline void CollectFromJsonValue(const Json& val, const std::string& modName,
         } else if (folderKind == "Spell") {
             for (const char* k : {"SpellId", "Id"}) {
                 if (val.contains(k) && val[k].is_string()) addEntry(val[k].get<std::string>(), "Spell");
+            }
+        } else if (folderKind == "Mount") {
+            if (val.contains("NewMounts") && val["NewMounts"].is_object()) {
+                for (const auto& [mk, mv] : val["NewMounts"].items()) {
+                    if (mk.starts_with('$') || !mv.is_object()) continue;
+                    const std::string assetName = (mk.size() >= 9 && LowerAscii(std::string_view(mk).substr(0, 9)) == "da_mount_")
+                        ? ("DA_Mount_" + mk.substr(9))
+                        : ("DA_Mount_" + mk);
+                    const std::string childName = PickReadableName(mv);
+                    out.push_back(CatalogEntry{
+                        "MountDataAsset:" + assetName, modName,
+                        childName.empty() ? HumanizeAssetLeaf(assetName) : childName, "Mount", relSource
+                    });
+                }
+            }
+            if (val.contains("Mounts") && val["Mounts"].is_object()) {
+                for (const auto& [mp, mv] : val["Mounts"].items()) {
+                    if (mp.starts_with('$') || !mv.is_object()) continue;
+                    const auto dot = mp.rfind('.');
+                    const std::string assetName = (dot == std::string::npos) ? mp : mp.substr(dot + 1);
+                    const std::string childName = PickReadableName(mv);
+                    out.push_back(CatalogEntry{
+                        "MountDataAsset:" + assetName, modName,
+                        childName.empty() ? HumanizeAssetLeaf(assetName) : childName, "Mount", relSource
+                    });
+                }
             }
         }
         for (const auto& [k, child] : val.items()) {

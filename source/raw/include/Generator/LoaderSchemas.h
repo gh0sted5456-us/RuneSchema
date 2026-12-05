@@ -1753,22 +1753,33 @@ inline nlohmann::json LoaderSchemas() {
         const json identity={{"type","string"},{"pattern","^[!-~]{1,128}$"}};
         const json gameplayTag={{"type","string"},{"minLength",1},{"maxLength",160},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"}};
         const json mountTemplate={{"anyOf",json::array({
-            json{{"type","string"},{"enum",{"TerrorBird","Terrorbird","MagicCarpet","FlyingCarpet"}}},
+            json{{"type","string"},{"pattern","^(?:[Tt][Ee][Rr][Rr][Oo][Rr][Bb][Ii][Rr][Dd]|[Mm][Aa][Gg][Ii][Cc][Cc][Aa][Rr][Pp][Ee][Tt]|[Ff][Ll][Yy][Ii][Nn][Gg][Cc][Aa][Rr][Pp][Ee][Tt])$"}},
             json{{"allOf",json::array({objectPath,json{{"not",{{"pattern","^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/.*/[Mm][Oo][Uu][Nn][Tt][Ss]/"}}}}})}}
         })}};
-        const json vec3={{"anyOf",json::array({
-            json{{"type","array"},{"minItems",3},{"maxItems",3},{"items",number}},
-            json{{"type","object"},{"additionalProperties",false},{"properties",{{"X",number},{"Y",number},{"Z",number},{"Pitch",number},{"Yaw",number},{"Roll",number},{"$Comment",text}}}}
-        })}};
-        const json cameraSpec={{"type","object"},{"additionalProperties",false},{"minProperties",1},{"properties",{
+        const auto makeVec3=[&](double low,double high){
+            const json boundedNum={{"type","number"},{"minimum",low},{"maximum",high}};
+            return json{{"anyOf",json::array({
+                json{{"type","array"},{"minItems",3},{"maxItems",3},{"items",boundedNum}},
+                json{{"type","object"},{"additionalProperties",false},{"properties",{{"X",boundedNum},{"Y",boundedNum},{"Z",boundedNum},{"$Comment",text}}}},
+                json{{"type","object"},{"additionalProperties",false},{"properties",{{"Pitch",boundedNum},{"Yaw",boundedNum},{"Roll",boundedNum},{"$Comment",text}}}}
+            })}};
+        };
+        const json vec3Offset=makeVec3(-10000,10000);
+        const json vec3Rot=makeVec3(-360,360);
+        const json vec3RotRate=makeVec3(-36000,36000);
+        const json cameraSpec={{"type","object"},{"additionalProperties",false},
+            {"anyOf",json::array({json{{"required",{"ArmLength"}}},json{{"required",{"SocketOffset"}}},json{{"required",{"TargetOffset"}}},json{{"required",{"TransitionSpeed"}}}})},
+            {"properties",{
             {"ArmLength",{{"type","number"},{"minimum",50},{"maximum",20000}}},
-            {"SocketOffset",vec3},
-            {"TargetOffset",vec3},
+            {"SocketOffset",vec3Offset},
+            {"TargetOffset",vec3Offset},
             {"TransitionSpeed",{{"type","number"},{"minimum",0.01},{"maximum",1000}}},
             {"$Comment",text}}}};
         const json playerCompEntry={{"anyOf",json::array({
             classPath,
-            json{{"type","object"},{"additionalProperties",false},{"required",{"Class"}},{"properties",{
+            json{{"type","object"},{"additionalProperties",false},{"required",{"Class"}},
+                {"not",{{"required",{"Client","Server"}},{"properties",{{"Client",{{"const",false}}},{"Server",{{"const",false}}}}}}},
+                {"properties",{
                 {"Class",classPath},
                 {"Client",{{"type","boolean"},{"default",true}}},
                 {"Server",{{"type","boolean"},{"default",true}}},
@@ -1792,19 +1803,48 @@ inline nlohmann::json LoaderSchemas() {
             {"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},
             {"$Comment",text}}}};
         const json materialSlot={{"anyOf",json::array({objectPath,json{{"type","string"},{"maxLength",0}},json{{"type","null"}}})}};
+        const json visualRigMaterialSlot={{"anyOf",json::array({objectPath,json{{"const","None"}},json{{"type","string"},{"maxLength",0}},json{{"type","null"}}})}};
+        const json visualRigAnims={{"type","object"},{"additionalProperties",false},
+            {"anyOf",json::array({json{{"required",{"Idle"}}},json{{"required",{"Walk"}}},json{{"required",{"Run"}}},json{{"required",{"Sprint"}}},json{{"required",{"Jump"}}},json{{"required",{"Fly"}}},json{{"required",{"Hover"}}}})},
+            {"description","Direct runtime locomotion UAnimationAsset clips played on BP_RuneSchemaMountActor.DisplayMount without requiring a custom cooked AnimBlueprint."},
+            {"properties",{
+                {"Idle",objectPath},
+                {"Walk",objectPath},
+                {"Run",objectPath},
+                {"Sprint",objectPath},
+                {"Jump",objectPath},
+                {"Fly",objectPath},
+                {"Hover",objectPath},
+                {"WalkSpeedThreshold",{{"type","number"},{"minimum",1},{"maximum",10000},{"default",35}}},
+                {"RunSpeedThreshold",{{"type","number"},{"minimum",1},{"maximum",20000},{"default",340}}},
+                {"SprintSpeedThreshold",{{"type","number"},{"minimum",1},{"maximum",20000},{"default",780}}},
+                {"ReferenceWalkSpeed",{{"type","number"},{"minimum",10},{"maximum",20000},{"default",240}}},
+                {"ReferenceRunSpeed",{{"type","number"},{"minimum",10},{"maximum",20000},{"default",580}}},
+                {"ReferenceSprintSpeed",{{"type","number"},{"minimum",10},{"maximum",20000},{"default",900}}},
+                {"ReferenceFlySpeed",{{"type","number"},{"minimum",10},{"maximum",20000},{"default",1400}}},
+                {"$Comment",text}}}};
         const json visualRigSpec={{"type","object"},{"additionalProperties",false},{"required",{"SkeletalMesh"}},
-            {"description","Shared RuneSchema.RegistryBridge visual actor rig (/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code."},
+            {"description","Shared RuneSchema.RegistryBridge visual actor rig (/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code."},
             {"properties",{
                 {"SkeletalMesh",objectPath},
                 {"AnimBP",classPath},
-                {"MaterialOverrides",{{"type","array"},{"maxItems",32},{"items",json{{"anyOf",json::array({objectPath,json{{"const","None"}}})}}}}},
+                {"Animations",visualRigAnims},
+                {"MaterialOverrides",{{"type","array"},{"maxItems",32},{"items",visualRigMaterialSlot}}},
                 {"SaddleMesh",objectPath},
                 {"SaddleSocket",identity},
+                {"SaddleSeatSocket",{{"type","string"},{"maxLength",128},{"pattern","^[!-~]{0,128}$"}}},
+                {"SaddleScale",{{"type","number"},{"minimum",0.05},{"maximum",20},{"default",1.0}}},
+                {"SaddleOffset",vec3Offset},
+                {"SaddleRotation",vec3Rot},
                 {"RiderSocket",identity},
                 {"RiderAnimBP",classPath},
                 {"Scale",{{"type","number"},{"minimum",0.05},{"maximum",20},{"default",1.0}}},
-                {"MeshOffset",vec3},
-                {"RiderOffset",vec3},
+                {"MeshOffset",vec3Offset},
+                {"MeshRotation",vec3Rot},
+                {"AlignToCapsuleBottom",{{"type","boolean"},{"default",false}}},
+                {"RiderOffset",vec3Offset},
+                {"RiderRotation",vec3Rot},
+                {"AttachRiderToVisualRig",{{"type","boolean"},{"default",true}}},
                 {"HideStockMountMesh",{{"type","boolean"},{"default",true}}},
                 {"$Comment",text}}}};
         const json flightSpec={{"type","object"},{"additionalProperties",false},
@@ -1853,7 +1893,7 @@ inline nlohmann::json LoaderSchemas() {
             {"CapsuleHalfHeight",{{"type","number"},{"minimum",1},{"maximum",5000}}},
             {"JumpZVelocity",{{"type","number"},{"minimum",0},{"maximum",50000}}},
             {"GroundFriction",{{"type","number"},{"minimum",0},{"maximum",1000}}},
-            {"RotationRate",{{"anyOf",json::array({json{{"type","number"},{"minimum",0},{"maximum",36000}},vec3})}}},
+            {"RotationRate",{{"anyOf",json::array({json{{"type","number"},{"minimum",0},{"maximum",36000}},vec3RotRate})}}},
             {"GravityScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
             {"MaxAccelerationScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
             {"AirControlScale",{{"type","number"},{"minimum",0},{"maximum",100}}},

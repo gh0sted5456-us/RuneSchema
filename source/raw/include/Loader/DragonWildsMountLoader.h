@@ -2,6 +2,7 @@
 #include "Loader/DragonWildsModLoaderBase.h"
 #include "Core/MountDefinitions.h"
 #include "Runtime/ProcessEventDispatch.h"
+#include "SDK/WeakObjectHandle.h"
 #include "Unreal/Hooks.hpp"
 #include <set>
 #include <string>
@@ -23,6 +24,8 @@ public:
         bool ByDefault = false;
         std::string QuestId;
         std::optional<PS::MountDefinitions::MountSkillUnlockSpec> SkillUnlock;
+        mutable PS::WeakObjectHandle CachedQuestObj;
+        mutable PS::WeakObjectHandle CachedSkillObj;
     };
 
 protected:
@@ -36,13 +39,16 @@ protected:
 private:
     void InstallRuntimeHooks();
     void StopRuntimeHooks() noexcept;
+    void InitializePlayerSubject(RC::Unreal::UObject* subject, bool hasPlayerComponents, bool hasBridgeProfiles, bool hasUnlockRules);
     void EvaluateUnlockRulesForSubject(RC::Unreal::UObject* subject);
+    void EvaluateUnlockRulesForAllPlayers();
 
     std::set<RC::Unreal::UObject*> m_createdObjects;
     std::vector<UnlockRule> m_unlockRules;
     RC::Unreal::Hook::GlobalCallbackId m_beginPlayHook = RC::Unreal::Hook::ERROR_ID;
+    RC::Unreal::Hook::GlobalCallbackId m_initGameStateHook = RC::Unreal::Hook::ERROR_ID;
     PS::ProcessEventDispatch::Route m_spellBookUiRoute;
-    PS::ProcessEventDispatch::Route m_unlockEventRoute;
+    PS::ProcessEventDispatch::Route m_playerLifecycleRoute;
     PS::ProcessEventDispatch::Route m_mountBridgeRoute;
 };
 } // namespace DragonWilds

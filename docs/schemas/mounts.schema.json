@@ -192,7 +192,28 @@
           },
           "Camera": {
             "additionalProperties": false,
-            "minProperties": 1,
+            "anyOf": [
+              {
+                "required": [
+                  "ArmLength"
+                ]
+              },
+              {
+                "required": [
+                  "SocketOffset"
+                ]
+              },
+              {
+                "required": [
+                  "TargetOffset"
+                ]
+              },
+              {
+                "required": [
+                  "TransitionSpeed"
+                ]
+              }
+            ],
             "properties": {
               "$Comment": {
                 "type": "string"
@@ -206,6 +227,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -218,22 +241,43 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       }
                     },
@@ -245,6 +289,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -257,22 +303,43 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       }
                     },
@@ -531,6 +598,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 36000.0,
+                      "minimum": -36000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -543,22 +612,43 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
                         "type": "number"
                       }
                     },
@@ -579,6 +669,20 @@
                 },
                 {
                   "additionalProperties": false,
+                  "not": {
+                    "properties": {
+                      "Client": {
+                        "const": false
+                      },
+                      "Server": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "Client",
+                      "Server"
+                    ]
+                  },
                   "properties": {
                     "$Comment": {
                       "type": "string"
@@ -731,16 +835,155 @@
           },
           "VisualRig": {
             "additionalProperties": false,
-            "description": "Shared RuneSchema.RegistryBridge visual actor rig (/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code.",
+            "description": "Shared RuneSchema.RegistryBridge visual actor rig (/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code.",
             "properties": {
               "$Comment": {
                 "type": "string"
+              },
+              "AlignToCapsuleBottom": {
+                "default": false,
+                "type": "boolean"
               },
               "AnimBP": {
                 "maxLength": 1024,
                 "minLength": 4,
                 "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
                 "type": "string"
+              },
+              "Animations": {
+                "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "Idle"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Walk"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Run"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Sprint"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Jump"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Fly"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Hover"
+                    ]
+                  }
+                ],
+                "description": "Direct runtime locomotion UAnimationAsset clips played on BP_RuneSchemaMountActor.DisplayMount without requiring a custom cooked AnimBlueprint.",
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "Fly": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Hover": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Idle": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Jump": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "ReferenceFlySpeed": {
+                    "default": 1400,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "ReferenceRunSpeed": {
+                    "default": 580,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "ReferenceSprintSpeed": {
+                    "default": 900,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "ReferenceWalkSpeed": {
+                    "default": 240,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "Run": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "RunSpeedThreshold": {
+                    "default": 340,
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "type": "number"
+                  },
+                  "Sprint": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "SprintSpeedThreshold": {
+                    "default": 780,
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "type": "number"
+                  },
+                  "Walk": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "WalkSpeedThreshold": {
+                    "default": 35,
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "AttachRiderToVisualRig": {
+                "default": true,
+                "type": "boolean"
               },
               "HideStockMountMesh": {
                 "default": true,
@@ -757,6 +1000,13 @@
                     },
                     {
                       "const": "None"
+                    },
+                    {
+                      "maxLength": 0,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -767,6 +1017,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -779,22 +1031,105 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "MeshRotation": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 360.0,
+                      "minimum": -360.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
                         "type": "number"
                       }
                     },
@@ -812,6 +1147,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -824,22 +1161,105 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "RiderRotation": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 360.0,
+                      "minimum": -360.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
                         "type": "number"
                       }
                     },
@@ -855,6 +1275,141 @@
                 "maxLength": 1024,
                 "minLength": 4,
                 "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "SaddleOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "SaddleRotation": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 360.0,
+                      "minimum": -360.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "SaddleScale": {
+                "default": 1.0,
+                "maximum": 20,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "SaddleSeatSocket": {
+                "maxLength": 128,
+                "pattern": "^[!-~]{0,128}$",
                 "type": "string"
               },
               "SaddleSocket": {
@@ -950,7 +1505,28 @@
           },
           "Camera": {
             "additionalProperties": false,
-            "minProperties": 1,
+            "anyOf": [
+              {
+                "required": [
+                  "ArmLength"
+                ]
+              },
+              {
+                "required": [
+                  "SocketOffset"
+                ]
+              },
+              {
+                "required": [
+                  "TargetOffset"
+                ]
+              },
+              {
+                "required": [
+                  "TransitionSpeed"
+                ]
+              }
+            ],
             "properties": {
               "$Comment": {
                 "type": "string"
@@ -964,6 +1540,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -976,22 +1554,43 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       }
                     },
@@ -1003,6 +1602,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -1015,22 +1616,43 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       }
                     },
@@ -1289,6 +1911,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 36000.0,
+                      "minimum": -36000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -1301,22 +1925,43 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 36000.0,
+                        "minimum": -36000.0,
                         "type": "number"
                       }
                     },
@@ -1337,6 +1982,20 @@
                 },
                 {
                   "additionalProperties": false,
+                  "not": {
+                    "properties": {
+                      "Client": {
+                        "const": false
+                      },
+                      "Server": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "Client",
+                      "Server"
+                    ]
+                  },
                   "properties": {
                     "$Comment": {
                       "type": "string"
@@ -1387,12 +2046,7 @@
           "Template": {
             "anyOf": [
               {
-                "enum": [
-                  "TerrorBird",
-                  "Terrorbird",
-                  "MagicCarpet",
-                  "FlyingCarpet"
-                ],
+                "pattern": "^(?:[Tt][Ee][Rr][Rr][Oo][Rr][Bb][Ii][Rr][Dd]|[Mm][Aa][Gg][Ii][Cc][Cc][Aa][Rr][Pp][Ee][Tt]|[Ff][Ll][Yy][Ii][Nn][Gg][Cc][Aa][Rr][Pp][Ee][Tt])$",
                 "type": "string"
               },
               {
@@ -1517,16 +2171,155 @@
           },
           "VisualRig": {
             "additionalProperties": false,
-            "description": "Shared RuneSchema.RegistryBridge visual actor rig (/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code.",
+            "description": "Shared RuneSchema.RegistryBridge visual actor rig (/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code.",
             "properties": {
               "$Comment": {
                 "type": "string"
+              },
+              "AlignToCapsuleBottom": {
+                "default": false,
+                "type": "boolean"
               },
               "AnimBP": {
                 "maxLength": 1024,
                 "minLength": 4,
                 "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
                 "type": "string"
+              },
+              "Animations": {
+                "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "Idle"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Walk"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Run"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Sprint"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Jump"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Fly"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Hover"
+                    ]
+                  }
+                ],
+                "description": "Direct runtime locomotion UAnimationAsset clips played on BP_RuneSchemaMountActor.DisplayMount without requiring a custom cooked AnimBlueprint.",
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "Fly": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Hover": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Idle": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Jump": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "ReferenceFlySpeed": {
+                    "default": 1400,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "ReferenceRunSpeed": {
+                    "default": 580,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "ReferenceSprintSpeed": {
+                    "default": 900,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "ReferenceWalkSpeed": {
+                    "default": 240,
+                    "maximum": 20000,
+                    "minimum": 10,
+                    "type": "number"
+                  },
+                  "Run": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "RunSpeedThreshold": {
+                    "default": 340,
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "type": "number"
+                  },
+                  "Sprint": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "SprintSpeedThreshold": {
+                    "default": 780,
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "type": "number"
+                  },
+                  "Walk": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "WalkSpeedThreshold": {
+                    "default": 35,
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "AttachRiderToVisualRig": {
+                "default": true,
+                "type": "boolean"
               },
               "HideStockMountMesh": {
                 "default": true,
@@ -1543,6 +2336,13 @@
                     },
                     {
                       "const": "None"
+                    },
+                    {
+                      "maxLength": 0,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -1553,6 +2353,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -1565,22 +2367,105 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "MeshRotation": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 360.0,
+                      "minimum": -360.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
                         "type": "number"
                       }
                     },
@@ -1598,6 +2483,8 @@
                 "anyOf": [
                   {
                     "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
                       "type": "number"
                     },
                     "maxItems": 3,
@@ -1610,22 +2497,105 @@
                       "$Comment": {
                         "type": "string"
                       },
-                      "Pitch": {
-                        "type": "number"
-                      },
-                      "Roll": {
-                        "type": "number"
-                      },
                       "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Y": {
-                        "type": "number"
-                      },
-                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
                         "type": "number"
                       },
                       "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "RiderRotation": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 360.0,
+                      "minimum": -360.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
                         "type": "number"
                       }
                     },
@@ -1641,6 +2611,141 @@
                 "maxLength": 1024,
                 "minLength": 4,
                 "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "SaddleOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 10000.0,
+                      "minimum": -10000.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 10000.0,
+                        "minimum": -10000.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "SaddleRotation": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 360.0,
+                      "minimum": -360.0,
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "X": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Y": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Z": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "maximum": 360.0,
+                        "minimum": -360.0,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "SaddleScale": {
+                "default": 1.0,
+                "maximum": 20,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "SaddleSeatSocket": {
+                "maxLength": 128,
+                "pattern": "^[!-~]{0,128}$",
                 "type": "string"
               },
               "SaddleSocket": {
@@ -1700,6 +2805,20 @@
           },
           {
             "additionalProperties": false,
+            "not": {
+              "properties": {
+                "Client": {
+                  "const": false
+                },
+                "Server": {
+                  "const": false
+                }
+              },
+              "required": [
+                "Client",
+                "Server"
+              ]
+            },
             "properties": {
               "$Comment": {
                 "type": "string"

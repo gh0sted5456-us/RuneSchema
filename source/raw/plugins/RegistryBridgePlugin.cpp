@@ -32,9 +32,9 @@ constexpr const char* Capabilities[]{
 };
 
 constexpr const char* MountActorClassPath =
-    "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C";
+    "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C";
 constexpr const char* MountBridgeComponentClassPath =
-    "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C";
+    "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C";
 
 struct RegistryBridgePluginInstance {
     const RuneSchemaHostApi* Host = nullptr;
@@ -178,9 +178,9 @@ int32_t RS_PLUGIN_CALL MountBridgeService(
     try {
         if (state && state->Host && state->Host->FindObject && PS::GameplayTagAutoEnroll::IsOnGameThread()) {
             actorLoaded = state->Host->FindObject(
-                nullptr, nullptr, L"/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C", 0) != nullptr;
+                nullptr, nullptr, L"/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C", 0) != nullptr;
             componentLoaded = state->Host->FindObject(
-                nullptr, nullptr, L"/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C", 0) != nullptr;
+                nullptr, nullptr, L"/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C", 0) != nullptr;
         }
     } catch (...) {}
     return Reply({

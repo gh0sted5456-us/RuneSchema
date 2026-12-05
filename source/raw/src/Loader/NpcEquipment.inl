@@ -89,6 +89,8 @@ void DragonWildsNpcLoader::RefreshNpcEquipment(AActor* actor,const VendorDefinit
     }
     HumanCall(preview,TEXT("/Script/Dominion.PlayerCharacterPreview:HandleCharacterLoadoutChanged"),
         {{"CustomizationLoadout",loadout},{"bInIsNewCharacter",false}});
+    ActorHelper::FunctionCall(preview,TEXT("/Script/Engine.Actor:SetActorHiddenInGame"))
+        .Arg(TEXT("bNewHidden"),false).Invoke();
     m_appliedNpcEquipment[key]=equipment.dump();
 }
 

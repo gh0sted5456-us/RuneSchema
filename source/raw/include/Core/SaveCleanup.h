@@ -176,7 +176,7 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             }
         }
     }
-    if(registry && registry->MountsComplete && registry->Mounts.size()>=5 && game.contains("Character")) {
+    if(registry && registry->CanClean(RegistryEnrollment::IdentityKind::Mount) && game.contains("Character")) {
         auto& character=game.at("Character");
         if(!character.is_object())throw std::runtime_error("Unsupported character save layout");
         if(character.contains("Mount")) {

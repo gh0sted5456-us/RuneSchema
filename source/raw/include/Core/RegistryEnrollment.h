@@ -8,7 +8,7 @@
 namespace PS::RegistryEnrollment {
 inline std::mutex Mutex;
 inline std::set<std::string> Failures;
-enum class IdentityKind { Item,Recipe,Quest,Journal,Skill,UtilitySpell };
+enum class IdentityKind { Item,Recipe,Quest,Journal,Skill,UtilitySpell,Mount };
 inline std::set<std::string> UnscopedFailures;
 inline std::map<IdentityKind,std::set<std::string>> KindFailures;
 struct Declaration {std::string Owner,Source,Reason;};
@@ -20,7 +20,7 @@ inline void Reset(){std::scoped_lock lock(Mutex);Failures.clear();UnscopedFailur
 inline void Reject(const std::string& source,const std::string& reason,std::optional<IdentityKind> kind={}){std::scoped_lock lock(Mutex);const auto failure=source+": "+reason;Failures.insert(failure);if(kind)KindFailures[*kind].insert(failure);else UnscopedFailures.insert(failure);}
 inline bool Healthy(){std::scoped_lock lock(Mutex);return Failures.empty();}
 inline bool Healthy(IdentityKind kind){std::scoped_lock lock(Mutex);const auto found=KindFailures.find(kind);return UnscopedFailures.empty()&&(found==KindFailures.end()||found->second.empty());}
-inline std::optional<IdentityKind> KindForLane(const std::string& lane){if(lane=="Items")return IdentityKind::Item;if(lane=="Recipes")return IdentityKind::Recipe;if(lane=="Quests")return IdentityKind::Quest;if(lane=="Journals"||lane=="Lore")return IdentityKind::Journal;if(lane=="Skills")return IdentityKind::Skill;if(lane=="UtilitySpells")return IdentityKind::UtilitySpell;return {};}
+inline std::optional<IdentityKind> KindForLane(const std::string& lane){if(lane=="Items")return IdentityKind::Item;if(lane=="Recipes")return IdentityKind::Recipe;if(lane=="Quests")return IdentityKind::Quest;if(lane=="Journals"||lane=="Lore")return IdentityKind::Journal;if(lane=="Skills")return IdentityKind::Skill;if(lane=="UtilitySpells")return IdentityKind::UtilitySpell;if(lane=="Mounts")return IdentityKind::Mount;return {};}
 // Queued definitions are not orphans. Only their owning registrar may complete
 // a token, after native identity verification, never merely after parsing.
 inline void Await(const std::string& source,IdentityKind kind,const std::string& id){std::scoped_lock lock(Mutex);Pending.insert_or_assign(source,std::pair{kind,id});}

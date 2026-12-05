@@ -110,17 +110,17 @@ unlocker items, and unlock rules:
 ```jsonc
 {
   "Mounts": {
-    "/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon": {
-      "MountType": "Mount.Type.GreenDragon",
-      "CategoryHeader": "Green Dragon",
-      "LockedIcon": "/DragonMounts/T_Mount_GreenDragon_Locked.T_Mount_GreenDragon_Locked",
-      "UnlockOnQuest": "Quest_Hannibus_Promise"
+    "/ExampleMounts/DA_Mount_EmeraldDrake.DA_Mount_EmeraldDrake": {
+      "MountType": "Mount.Type.EmeraldDrake",
+      "CategoryHeader": "Emerald Drake",
+      "LockedIcon": "/ExampleMounts/T_Mount_EmeraldDrake_Locked.T_Mount_EmeraldDrake_Locked",
+      "UnlockOnQuest": "Quest_SkyDrake_Trial"
     },
-    "/DragonMounts/DA_Mount_BlueDragon.DA_Mount_BlueDragon": {
-      "MountType": "Mount.Type.BlueDragon",
-      "CategoryHeader": "Blue Dragon",
-      "LockedIcon": "/DragonMounts/T_Mount_BlueDragon_Locked.T_Mount_BlueDragon_Locked",
-      "UnlockerItem": "/DragonMounts/Items/ITEM_MountUnlock_BlueDragon.ITEM_MountUnlock_BlueDragon"
+    "/ExampleMounts/DA_Mount_AzureDrake.DA_Mount_AzureDrake": {
+      "MountType": "Mount.Type.AzureDrake",
+      "CategoryHeader": "Azure Drake",
+      "LockedIcon": "/ExampleMounts/T_Mount_AzureDrake_Locked.T_Mount_AzureDrake_Locked",
+      "UnlockerItem": "/ExampleMounts/Items/ITEM_MountUnlock_AzureDrake.ITEM_MountUnlock_AzureDrake"
     }
   }
 }
@@ -173,17 +173,17 @@ your mount):
 ```jsonc
 {
   "Categories": {
-    "Mount.Type.GreenDragon": {
-      "HeaderText": "Green Dragon",
-      "DefaultMount": "/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon",
-      "LockedIcon": "/DragonMounts/T_Mount_GreenDragon_Locked.T_Mount_GreenDragon_Locked"
+    "Mount.Type.EmeraldDrake": {
+      "HeaderText": "Emerald Drake",
+      "DefaultMount": "/ExampleMounts/DA_Mount_EmeraldDrake.DA_Mount_EmeraldDrake",
+      "LockedIcon": "/ExampleMounts/T_Mount_EmeraldDrake_Locked.T_Mount_EmeraldDrake_Locked"
     }
   }
 }
 ```
 
 `DefaultMount` accepts either a full `UMountDataAsset` object path or the short key of a `NewMounts`
-entry in the same file.
+entry declared by the same mod.
 
 ---
 
@@ -211,12 +211,12 @@ can declare `PlayerComponents` (top-level or per-mount `RuntimeComponents`) inst
 {
   "PlayerComponents": [
     {
-      "Class": "/DragonMountRuntime/BP_DragonMountRuntime.BP_DragonMountRuntime_C",
+      "Class": "/ExampleMountRuntime/BP_ExampleMountRuntime.BP_ExampleMountRuntime_C",
       "Client": true,
       "Server": true
     },
     {
-      "Class": "/DragonMountRuntime/BP_DragonFlightWind.BP_DragonFlightWind_C",
+      "Class": "/ExampleMountRuntime/BP_ExampleFlightFX.BP_ExampleFlightFX_C",
       "Client": true,
       "Server": false
     }
@@ -244,8 +244,8 @@ render a custom creature/dragon mesh and run server-authoritative co-op 3D fligh
       "MountType": "Mount.Type.Dragon",
       "CategoryHeader": "Dragons",
       "VisualRig": {
-        "SkeletalMesh": "/MyMod/Mounts/Dragon/SK_Dragon.SK_Dragon",
-        "AnimBP": "/MyMod/Mounts/Dragon/ABP_DragonFlight.ABP_DragonFlight_C",
+        "SkeletalMesh": "/MyMod/Mounts/SkyDrake/SK_SkyDrake.SK_SkyDrake",
+        "AnimBP": "/MyMod/Mounts/SkyDrake/ABP_SkyDrake.ABP_SkyDrake_C",
         "RiderSocket": "Socket_Rider",
         "Scale": 1.0,
         "MeshOffset": [0.0, 0.0, -90.0]

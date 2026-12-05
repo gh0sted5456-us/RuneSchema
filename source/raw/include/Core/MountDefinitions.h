@@ -21,22 +21,22 @@
 //     }
 //   },
 //   "Mounts": {
-//     "/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon": {
-//       "CategoryHeader": "Green Dragon",
-//       "LockedIcon": "/DragonMounts/T_Mount_GreenDragon_Locked.T_Mount_GreenDragon_Locked",
-//       "UnlockOnQuest": "Quest_Hannibus_Promise"
+//     "/ExampleMounts/DA_Mount_SkyDrake.DA_Mount_SkyDrake": {
+//       "CategoryHeader": "Sky Drake",
+//       "LockedIcon": "/ExampleMounts/T_Mount_SkyDrake_Locked.T_Mount_SkyDrake_Locked",
+//       "UnlockOnQuest": "Quest_SkyDrake_Trial"
 //     }
 //   },
 //   "Categories": {
-//     "Mount.Type.GreenDragon": {
-//       "HeaderText": "Green Dragon",
-//       "DefaultMount": "/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon",
-//       "LockedIcon": "/DragonMounts/T_Mount_GreenDragon_Locked.T_Mount_GreenDragon_Locked"
+//     "Mount.Type.SkyDrake": {
+//       "HeaderText": "Sky Drake",
+//       "DefaultMount": "/ExampleMounts/DA_Mount_SkyDrake.DA_Mount_SkyDrake",
+//       "LockedIcon": "/ExampleMounts/T_Mount_SkyDrake_Locked.T_Mount_SkyDrake_Locked"
 //     }
 //   },
 //   "PlayerComponents": [
-//     { "Class": "/DragonMountRuntime/BP_DragonMountRuntime.BP_DragonMountRuntime_C", "Client": true, "Server": true },
-//     { "Class": "/DragonMountRuntime/BP_DragonFlightWind.BP_DragonFlightWind_C", "Client": true, "Server": false }
+//     { "Class": "/ExampleMountRuntime/BP_ExampleMountRuntime.BP_ExampleMountRuntime_C", "Client": true, "Server": true },
+//     { "Class": "/ExampleMountRuntime/BP_ExampleFlightFX.BP_ExampleFlightFX_C", "Client": true, "Server": false }
 //   ]
 // }
 #include "Core/CookedPakRegistryManifest.h"
@@ -88,21 +88,47 @@ inline constexpr const char* ProxyAnimBP =
 inline constexpr const char* DefaultFallbackMountId =
     "MountDataAsset:DA_Mount_Terrorbird_00_00";
 inline constexpr const char* SharedMountActorClassPath =
-    "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C";
+    "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C";
 inline constexpr const char* SharedMountBridgeComponentClassPath =
-    "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C";
+    "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C";
+
+struct MountAnimationsSpec {
+    std::string Idle;
+    std::string Walk;
+    std::string Run;
+    std::string Sprint;
+    std::string Jump;
+    std::string Fly;
+    std::string Hover;
+    double WalkSpeedThreshold = 35.0;
+    double RunSpeedThreshold = 340.0;
+    double SprintSpeedThreshold = 780.0;
+    double ReferenceWalkSpeed = 240.0;
+    double ReferenceRunSpeed = 580.0;
+    double ReferenceSprintSpeed = 900.0;
+    double ReferenceFlySpeed = 1400.0;
+};
 
 struct MountVisualRigSpec {
     std::string SkeletalMesh;
     std::string AnimBP;
+    std::optional<MountAnimationsSpec> Animations;
     std::vector<std::string> MaterialOverrides;
     std::string SaddleMesh;
     std::string SaddleSocket = "Root";
+    std::string SaddleSeatSocket = "Socket_Mount_Player";
+    double SaddleScale = 1.0;
+    std::array<double, 3> SaddleOffset{0.0, 0.0, 0.0};
+    std::array<double, 3> SaddleRotation{0.0, 0.0, 0.0};
     std::string RiderSocket = "Socket_Mount_Player";
     std::string RiderAnimBP;
     double Scale = 1.0;
     std::array<double, 3> MeshOffset{0.0, 0.0, 0.0};
+    std::array<double, 3> MeshRotation{0.0, -90.0, 0.0};
+    bool AlignToCapsuleBottom = false;
     std::array<double, 3> RiderOffset{0.0, 0.0, 0.0};
+    std::array<double, 3> RiderRotation{0.0, 0.0, 0.0};
+    bool AttachRiderToVisualRig = true;
     bool HideStockMountMesh = true;
 };
 
@@ -233,7 +259,11 @@ struct CookedMount {
 };
 
 inline std::string NewMountAssetName(const std::string& id) {
-    return id.starts_with("DA_Mount_") ? id : ("DA_Mount_" + id);
+    const auto folded = CookedPakRegistryManifest::Detail::Fold(id);
+    if (folded.starts_with("da_mount_") && id.size() > 9) {
+        return "DA_Mount_" + id.substr(9);
+    }
+    return "DA_Mount_" + id;
 }
 
 inline std::string NewMountPath(const std::string& owner, const std::string& id) {
@@ -306,7 +336,12 @@ inline std::array<double, 3> ParseVec3(const nlohmann::json& value, double low, 
     }
     if (value.is_object()) {
         SkillDefinitions::Detail::Keys(value, {"X", "Y", "Z", "Pitch", "Yaw", "Roll"}, what);
-        if (value.contains("X") || value.contains("Y") || value.contains("Z")) {
+        const bool hasXyz = value.contains("X") || value.contains("Y") || value.contains("Z");
+        const bool hasPyr = value.contains("Pitch") || value.contains("Yaw") || value.contains("Roll");
+        if (hasXyz && hasPyr) {
+            throw std::runtime_error(what + " cannot mix {X, Y, Z} and {Pitch, Yaw, Roll} keys in the same object");
+        }
+        if (hasXyz) {
             return {
                 value.contains("X") ? SpellDefinitions::Detail::Number(value["X"], low, high, what + ".X") : 0.0,
                 value.contains("Y") ? SpellDefinitions::Detail::Number(value["Y"], low, high, what + ".Y") : 0.0,
@@ -503,8 +538,10 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
         if (!vr.is_object() || vr.empty())
             throw std::runtime_error(where + " must be a non-empty object");
         SkillDefinitions::Detail::Keys(vr, {
-            "SkeletalMesh", "AnimBP", "MaterialOverrides", "SaddleMesh", "SaddleSocket",
-            "RiderSocket", "RiderAnimBP", "Scale", "MeshOffset", "RiderOffset", "HideStockMountMesh"
+            "SkeletalMesh", "AnimBP", "Animations", "MaterialOverrides",
+            "SaddleMesh", "SaddleSocket", "SaddleSeatSocket", "SaddleScale", "SaddleOffset", "SaddleRotation",
+            "RiderSocket", "RiderAnimBP", "Scale", "MeshOffset", "MeshRotation", "AlignToCapsuleBottom",
+            "RiderOffset", "RiderRotation", "AttachRiderToVisualRig", "HideStockMountMesh"
         }, where);
         if (!vr.contains("SkeletalMesh") || !vr["SkeletalMesh"].is_string()
             || !SkillDefinitions::Detail::ObjectPath(vr["SkeletalMesh"].get<std::string>()))
@@ -516,16 +553,63 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
                 throw std::runtime_error(where + ": AnimBP must be an AnimBlueprint generated class path (..._C)");
             spec.AnimBP = vr["AnimBP"].get<std::string>();
         }
+        if (vr.contains("Animations")) {
+            const auto& anims = vr["Animations"];
+            const auto animWhere = where + " Animations";
+            if (!anims.is_object() || anims.empty())
+                throw std::runtime_error(animWhere + " must be a non-empty object");
+            SkillDefinitions::Detail::Keys(anims, {
+                "Idle", "Walk", "Run", "Sprint", "Jump", "Fly", "Hover",
+                "WalkSpeedThreshold", "RunSpeedThreshold", "SprintSpeedThreshold",
+                "ReferenceWalkSpeed", "ReferenceRunSpeed", "ReferenceSprintSpeed", "ReferenceFlySpeed"
+            }, animWhere);
+            MountAnimationsSpec animSpec;
+            const auto animPath = [&](const char* k, std::string& dst) {
+                if (!anims.contains(k)) return;
+                if (!anims[k].is_string() || !SkillDefinitions::Detail::ObjectPath(anims[k].get<std::string>()))
+                    throw std::runtime_error(animWhere + ": " + k + " must be an AnimationAsset object path (/Mount/Path/Anim.Anim)");
+                dst = anims[k].get<std::string>();
+            };
+            animPath("Idle", animSpec.Idle);
+            animPath("Walk", animSpec.Walk);
+            animPath("Run", animSpec.Run);
+            animPath("Sprint", animSpec.Sprint);
+            animPath("Jump", animSpec.Jump);
+            animPath("Fly", animSpec.Fly);
+            animPath("Hover", animSpec.Hover);
+            if (animSpec.Idle.empty() && animSpec.Walk.empty() && animSpec.Run.empty()
+                && animSpec.Sprint.empty() && animSpec.Jump.empty() && animSpec.Fly.empty() && animSpec.Hover.empty())
+                throw std::runtime_error(animWhere + " must specify at least one animation clip (Idle, Walk, Run, Sprint, Jump, Fly, or Hover)");
+            if (anims.contains("WalkSpeedThreshold"))
+                animSpec.WalkSpeedThreshold = SpellDefinitions::Detail::Number(anims["WalkSpeedThreshold"], 1.0, 10000.0, animWhere + ": WalkSpeedThreshold");
+            if (anims.contains("RunSpeedThreshold"))
+                animSpec.RunSpeedThreshold = SpellDefinitions::Detail::Number(anims["RunSpeedThreshold"], 1.0, 20000.0, animWhere + ": RunSpeedThreshold");
+            if (anims.contains("SprintSpeedThreshold"))
+                animSpec.SprintSpeedThreshold = SpellDefinitions::Detail::Number(anims["SprintSpeedThreshold"], 1.0, 20000.0, animWhere + ": SprintSpeedThreshold");
+            if (anims.contains("ReferenceWalkSpeed"))
+                animSpec.ReferenceWalkSpeed = SpellDefinitions::Detail::Number(anims["ReferenceWalkSpeed"], 10.0, 20000.0, animWhere + ": ReferenceWalkSpeed");
+            if (anims.contains("ReferenceRunSpeed"))
+                animSpec.ReferenceRunSpeed = SpellDefinitions::Detail::Number(anims["ReferenceRunSpeed"], 10.0, 20000.0, animWhere + ": ReferenceRunSpeed");
+            if (anims.contains("ReferenceSprintSpeed"))
+                animSpec.ReferenceSprintSpeed = SpellDefinitions::Detail::Number(anims["ReferenceSprintSpeed"], 10.0, 20000.0, animWhere + ": ReferenceSprintSpeed");
+            if (anims.contains("ReferenceFlySpeed"))
+                animSpec.ReferenceFlySpeed = SpellDefinitions::Detail::Number(anims["ReferenceFlySpeed"], 10.0, 20000.0, animWhere + ": ReferenceFlySpeed");
+            spec.Animations = std::move(animSpec);
+        }
         if (vr.contains("MaterialOverrides")) {
             const auto& mats = vr["MaterialOverrides"];
             if (!mats.is_array() || mats.size() > MaxMaterialOverrides)
                 throw std::runtime_error(where + ": MaterialOverrides must be an array of at most 32 material object paths");
             for (std::size_t i = 0; i < mats.size(); ++i) {
+                if (mats[i].is_null()) {
+                    spec.MaterialOverrides.emplace_back();
+                    continue;
+                }
                 if (!mats[i].is_string())
-                    throw std::runtime_error(where + ": MaterialOverrides[" + std::to_string(i) + "] must be a string");
+                    throw std::runtime_error(where + ": MaterialOverrides[" + std::to_string(i) + "] must be a string or null");
                 const auto m = mats[i].get<std::string>();
                 if (!m.empty() && m != "None" && !SkillDefinitions::Detail::ObjectPath(m))
-                    throw std::runtime_error(where + ": MaterialOverrides[" + std::to_string(i) + "] must be an object path or 'None'");
+                    throw std::runtime_error(where + ": MaterialOverrides[" + std::to_string(i) + "] must be an object path, empty string, or 'None'");
                 spec.MaterialOverrides.push_back(m);
             }
         }
@@ -539,6 +623,17 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
                 throw std::runtime_error(where + ": SaddleSocket must be a valid socket name");
             spec.SaddleSocket = vr["SaddleSocket"].get<std::string>();
         }
+        if (vr.contains("SaddleSeatSocket")) {
+            if (!vr["SaddleSeatSocket"].is_string())
+                throw std::runtime_error(where + ": SaddleSeatSocket must be a socket name string");
+            const auto s = vr["SaddleSeatSocket"].get<std::string>();
+            if (!s.empty() && !SkillDefinitions::Detail::Identity(s))
+                throw std::runtime_error(where + ": SaddleSeatSocket must be empty or a valid socket name");
+            spec.SaddleSeatSocket = s;
+        }
+        if (vr.contains("SaddleScale")) spec.SaddleScale = SpellDefinitions::Detail::Number(vr["SaddleScale"], 0.05, 20.0, where + ": SaddleScale");
+        if (vr.contains("SaddleOffset")) spec.SaddleOffset = ParseVec3(vr["SaddleOffset"], -10000.0, 10000.0, where + ": SaddleOffset");
+        if (vr.contains("SaddleRotation")) spec.SaddleRotation = ParseVec3(vr["SaddleRotation"], -360.0, 360.0, where + ": SaddleRotation");
         if (vr.contains("RiderSocket")) {
             if (!vr["RiderSocket"].is_string() || !SkillDefinitions::Detail::Identity(vr["RiderSocket"].get<std::string>()))
                 throw std::runtime_error(where + ": RiderSocket must be a valid socket name");
@@ -551,7 +646,13 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
         }
         if (vr.contains("Scale")) spec.Scale = SpellDefinitions::Detail::Number(vr["Scale"], 0.05, 20.0, where + ": Scale");
         if (vr.contains("MeshOffset")) spec.MeshOffset = ParseVec3(vr["MeshOffset"], -10000.0, 10000.0, where + ": MeshOffset");
+        if (vr.contains("MeshRotation")) spec.MeshRotation = ParseVec3(vr["MeshRotation"], -360.0, 360.0, where + ": MeshRotation");
+        if (vr.contains("AlignToCapsuleBottom"))
+            spec.AlignToCapsuleBottom = SpellDefinitions::Detail::Boolean(vr["AlignToCapsuleBottom"], where + ": AlignToCapsuleBottom");
         if (vr.contains("RiderOffset")) spec.RiderOffset = ParseVec3(vr["RiderOffset"], -10000.0, 10000.0, where + ": RiderOffset");
+        if (vr.contains("RiderRotation")) spec.RiderRotation = ParseVec3(vr["RiderRotation"], -360.0, 360.0, where + ": RiderRotation");
+        if (vr.contains("AttachRiderToVisualRig"))
+            spec.AttachRiderToVisualRig = SpellDefinitions::Detail::Boolean(vr["AttachRiderToVisualRig"], where + ": AttachRiderToVisualRig");
         if (vr.contains("HideStockMountMesh"))
             spec.HideStockMountMesh = SpellDefinitions::Detail::Boolean(vr["HideStockMountMesh"], where + ": HideStockMountMesh");
         out.VisualRig = std::move(spec);
@@ -735,6 +836,107 @@ inline void ValidateTopLevel(const nlohmann::json& document) {
 
 } // namespace Detail
 
+class CookedMountRegistry;
+
+class NewMountRegistry {
+public:
+    static NewMountRegistry& Get() { static NewMountRegistry value; return value; }
+    inline void Add(const std::vector<NewMount>& mounts);
+    std::vector<NewMount> Snapshot() const {
+        std::lock_guard lock(m_mutex);
+        auto copy = m_mounts;
+        std::sort(copy.begin(), copy.end(), [](const NewMount& a, const NewMount& b) {
+            return std::make_pair(CookedPakRegistryManifest::Detail::Fold(a.Owner), CookedPakRegistryManifest::Detail::Fold(a.Id))
+                 < std::make_pair(CookedPakRegistryManifest::Detail::Fold(b.Owner), CookedPakRegistryManifest::Detail::Fold(b.Id));
+        });
+        return copy;
+    }
+    void Clear() { std::lock_guard lock(m_mutex); m_mounts.clear(); }
+private:
+    mutable std::mutex m_mutex;
+    std::vector<NewMount> m_mounts;
+};
+
+class CookedMountRegistry {
+public:
+    static CookedMountRegistry& Get() { static CookedMountRegistry value; return value; }
+    void Add(const std::vector<CookedMount>& mounts) {
+        std::lock_guard lock(m_mutex);
+        std::set<std::string> paths, primaryIds, unlockerIds, unlockerNames;
+        for (const auto& existing : m_mounts) {
+            paths.insert(CookedPakRegistryManifest::Detail::Fold(existing.Path));
+            primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existing.PrimaryAssetId));
+            if (existing.Config.UnlockerItem && existing.Config.UnlockerItem->BuildGenerated) {
+                unlockerIds.insert(existing.Config.UnlockerItem->PersistenceID);
+                unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existing.Config.UnlockerItem->InternalName));
+            }
+        }
+        for (const auto& existingNew : NewMountRegistry::Get().Snapshot()) {
+            paths.insert(CookedPakRegistryManifest::Detail::Fold(existingNew.Path));
+            primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existingNew.PrimaryAssetId));
+            if (existingNew.Config.UnlockerItem && existingNew.Config.UnlockerItem->BuildGenerated) {
+                unlockerIds.insert(existingNew.Config.UnlockerItem->PersistenceID);
+                unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existingNew.Config.UnlockerItem->InternalName));
+            }
+        }
+        for (const auto& m : mounts) {
+            if (!paths.insert(CookedPakRegistryManifest::Detail::Fold(m.Path)).second)
+                throw std::runtime_error("Mount already declared: " + m.Path);
+            if (!primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(m.PrimaryAssetId)).second)
+                throw std::runtime_error("Mount PrimaryAssetId collision ('" + m.PrimaryAssetId + "'); each MountDataAsset must have a unique asset name");
+            if (m.Config.UnlockerItem && m.Config.UnlockerItem->BuildGenerated) {
+                if (!unlockerIds.insert(m.Config.UnlockerItem->PersistenceID).second)
+                    throw std::runtime_error("Mount UnlockerItem PersistenceID already declared: " + m.Config.UnlockerItem->PersistenceID);
+                if (!unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(m.Config.UnlockerItem->InternalName)).second)
+                    throw std::runtime_error("Mount UnlockerItem InternalName already declared: " + m.Config.UnlockerItem->InternalName);
+            }
+        }
+        m_mounts.insert(m_mounts.end(), mounts.begin(), mounts.end());
+    }
+    std::vector<CookedMount> Snapshot() const {
+        std::lock_guard lock(m_mutex);
+        return m_mounts;
+    }
+    void Clear() { std::lock_guard lock(m_mutex); m_mounts.clear(); }
+private:
+    mutable std::mutex m_mutex;
+    std::vector<CookedMount> m_mounts;
+};
+
+inline void NewMountRegistry::Add(const std::vector<NewMount>& mounts) {
+    std::lock_guard lock(m_mutex);
+    std::set<std::string> paths, primaryIds, unlockerIds, unlockerNames;
+    for (const auto& existing : m_mounts) {
+        paths.insert(CookedPakRegistryManifest::Detail::Fold(existing.Path));
+        primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existing.PrimaryAssetId));
+        if (existing.Config.UnlockerItem && existing.Config.UnlockerItem->BuildGenerated) {
+            unlockerIds.insert(existing.Config.UnlockerItem->PersistenceID);
+            unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existing.Config.UnlockerItem->InternalName));
+        }
+    }
+    for (const auto& existingCooked : CookedMountRegistry::Get().Snapshot()) {
+        paths.insert(CookedPakRegistryManifest::Detail::Fold(existingCooked.Path));
+        primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existingCooked.PrimaryAssetId));
+        if (existingCooked.Config.UnlockerItem && existingCooked.Config.UnlockerItem->BuildGenerated) {
+            unlockerIds.insert(existingCooked.Config.UnlockerItem->PersistenceID);
+            unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existingCooked.Config.UnlockerItem->InternalName));
+        }
+    }
+    for (const auto& m : mounts) {
+        if (!paths.insert(CookedPakRegistryManifest::Detail::Fold(m.Path)).second)
+            throw std::runtime_error("NewMount already declared: " + m.Path);
+        if (!primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(m.PrimaryAssetId)).second)
+            throw std::runtime_error("NewMount PrimaryAssetId collision ('" + m.PrimaryAssetId + "'); choose a globally unique mount Id");
+        if (m.Config.UnlockerItem && m.Config.UnlockerItem->BuildGenerated) {
+            if (!unlockerIds.insert(m.Config.UnlockerItem->PersistenceID).second)
+                throw std::runtime_error("NewMount UnlockerItem PersistenceID already declared: " + m.Config.UnlockerItem->PersistenceID);
+            if (!unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(m.Config.UnlockerItem->InternalName)).second)
+                throw std::runtime_error("NewMount UnlockerItem InternalName already declared: " + m.Config.UnlockerItem->InternalName);
+        }
+    }
+    m_mounts.insert(m_mounts.end(), mounts.begin(), mounts.end());
+}
+
 struct ParsedMountDocument {
     std::vector<NewMount> NewMounts;
     std::vector<CookedMount> CookedMounts;
@@ -760,7 +962,8 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
             if (!SkillDefinitions::Detail::Token(id, 48) || id.find('-') != std::string::npos)
                 throw std::runtime_error(label + ": the name must be 1-48 letters, digits or '_'");
             const auto foldedId = CookedPakRegistryManifest::Detail::Fold(id);
-            if (!seen.insert(foldedId).second)
+            const auto foldedAssetName = CookedPakRegistryManifest::Detail::Fold(NewMountAssetName(id));
+            if (!seen.insert(foldedAssetName).second)
                 throw std::runtime_error("Duplicate new mount: " + id);
             if (!body.is_object()) throw std::runtime_error(label + " must map to an object");
             SkillDefinitions::Detail::Keys(body, {
@@ -807,6 +1010,7 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
                 result.Categories.push_back(std::move(cat));
             }
             localNewMountPaths.emplace(foldedId, m.Path);
+            localNewMountPaths.emplace(foldedAssetName, m.Path);
             result.NewMounts.push_back(std::move(m));
         }
     }
@@ -838,7 +1042,8 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
             }, label);
             const auto dot = path.rfind('.');
             std::string assetToken = dot == std::string::npos ? "Mount" : path.substr(dot + 1);
-            if (assetToken.starts_with("DA_Mount_") && assetToken.size() > 9) assetToken = assetToken.substr(9);
+            if (CookedPakRegistryManifest::Detail::Fold(assetToken).starts_with("da_mount_") && assetToken.size() > 9)
+                assetToken = assetToken.substr(9);
             CookedMount m;
             m.Owner = owner;
             m.Source = source;
@@ -896,7 +1101,19 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
                 } else if (SkillDefinitions::Detail::ObjectPath(rawRef)) {
                     cat.DefaultMount = rawRef;
                 } else {
-                    throw std::runtime_error(where + ": DefaultMount '" + rawRef + "' must be a MountDataAsset object path or a local NewMounts key");
+                    const auto foldedRef = CookedPakRegistryManifest::Detail::Fold(rawRef);
+                    const auto foldedPrefixed = CookedPakRegistryManifest::Detail::Fold(NewMountAssetName(rawRef));
+                    for (const auto& existingNew : NewMountRegistry::Get().Snapshot()) {
+                        if (CookedPakRegistryManifest::Detail::Fold(existingNew.Owner) == CookedPakRegistryManifest::Detail::Fold(owner)
+                            && (CookedPakRegistryManifest::Detail::Fold(existingNew.Id) == foldedRef
+                                || CookedPakRegistryManifest::Detail::Fold(NewMountAssetName(existingNew.Id)) == foldedPrefixed)) {
+                            cat.DefaultMount = existingNew.Path;
+                            break;
+                        }
+                    }
+                    if (cat.DefaultMount.empty()) {
+                        throw std::runtime_error(where + ": DefaultMount '" + rawRef + "' must be a MountDataAsset object path or a NewMounts key");
+                    }
                 }
             }
             if (body.contains("LockedIcon")) {
@@ -1002,66 +1219,6 @@ inline void CollectMountGameplayTagsFromFolder(const std::filesystem::path& moun
         }
     }
 }
-
-class NewMountRegistry {
-public:
-    static NewMountRegistry& Get() { static NewMountRegistry value; return value; }
-    void Add(const std::vector<NewMount>& mounts) {
-        std::lock_guard lock(m_mutex);
-        std::set<std::string> paths, primaryIds, unlockerIds, unlockerNames;
-        for (const auto& existing : m_mounts) {
-            paths.insert(CookedPakRegistryManifest::Detail::Fold(existing.Path));
-            primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(existing.PrimaryAssetId));
-            if (existing.Config.UnlockerItem && existing.Config.UnlockerItem->BuildGenerated) {
-                unlockerIds.insert(existing.Config.UnlockerItem->PersistenceID);
-                unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(existing.Config.UnlockerItem->InternalName));
-            }
-        }
-        for (const auto& m : mounts) {
-            if (!paths.insert(CookedPakRegistryManifest::Detail::Fold(m.Path)).second)
-                throw std::runtime_error("NewMount already declared: " + m.Path);
-            if (!primaryIds.insert(CookedPakRegistryManifest::Detail::Fold(m.PrimaryAssetId)).second)
-                throw std::runtime_error("NewMount PrimaryAssetId collision ('" + m.PrimaryAssetId + "'); choose a globally unique mount Id");
-            if (m.Config.UnlockerItem && m.Config.UnlockerItem->BuildGenerated) {
-                if (!unlockerIds.insert(m.Config.UnlockerItem->PersistenceID).second)
-                    throw std::runtime_error("NewMount UnlockerItem PersistenceID already declared: " + m.Config.UnlockerItem->PersistenceID);
-                if (!unlockerNames.insert(CookedPakRegistryManifest::Detail::Fold(m.Config.UnlockerItem->InternalName)).second)
-                    throw std::runtime_error("NewMount UnlockerItem InternalName already declared: " + m.Config.UnlockerItem->InternalName);
-            }
-        }
-        m_mounts.insert(m_mounts.end(), mounts.begin(), mounts.end());
-    }
-    std::vector<NewMount> Snapshot() const {
-        std::lock_guard lock(m_mutex);
-        auto copy = m_mounts;
-        std::sort(copy.begin(), copy.end(), [](const NewMount& a, const NewMount& b) {
-            return std::make_pair(CookedPakRegistryManifest::Detail::Fold(a.Owner), CookedPakRegistryManifest::Detail::Fold(a.Id))
-                 < std::make_pair(CookedPakRegistryManifest::Detail::Fold(b.Owner), CookedPakRegistryManifest::Detail::Fold(b.Id));
-        });
-        return copy;
-    }
-    void Clear() { std::lock_guard lock(m_mutex); m_mounts.clear(); }
-private:
-    mutable std::mutex m_mutex;
-    std::vector<NewMount> m_mounts;
-};
-
-class CookedMountRegistry {
-public:
-    static CookedMountRegistry& Get() { static CookedMountRegistry value; return value; }
-    void Add(const std::vector<CookedMount>& mounts) {
-        std::lock_guard lock(m_mutex);
-        m_mounts.insert(m_mounts.end(), mounts.begin(), mounts.end());
-    }
-    std::vector<CookedMount> Snapshot() const {
-        std::lock_guard lock(m_mutex);
-        return m_mounts;
-    }
-    void Clear() { std::lock_guard lock(m_mutex); m_mounts.clear(); }
-private:
-    mutable std::mutex m_mutex;
-    std::vector<CookedMount> m_mounts;
-};
 
 class MountCategoryRegistry {
 public:

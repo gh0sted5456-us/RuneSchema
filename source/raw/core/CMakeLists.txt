@@ -510,6 +510,10 @@ if(PROJECT_IS_TOP_LEVEL)
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsMainLoader.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../include/Generator/LoaderSchemas.h")
     add_test(NAME npc-cleanup-contract COMMAND npc-cleanup-contract "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsNpcLoader.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/NpcCleanup.inl")
+    add_executable(human-npc-visibility-contract ../tests/human-npc-visibility-contract.cpp)
+    add_test(NAME human-npc-visibility-contract COMMAND human-npc-visibility-contract
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/HumanNpc.inl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/NpcEquipment.inl")
     add_test(NAME journal-failure-isolation COMMAND journal-failure-isolation "${CMAKE_CURRENT_SOURCE_DIR}/../src/Loader/DragonWildsJournalModLoader.cpp")
     add_executable(resource-additional-drops ../tests/resource-additional-drops.cpp)
     add_test(NAME resource-additional-drops COMMAND resource-additional-drops

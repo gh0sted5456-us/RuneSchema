@@ -10,7 +10,9 @@
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "GameFramework/Actor.h"
+#include "K2Node_CallFunction.h"
 #include "K2Node_CustomEvent.h"
+#include "K2Node_Event.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_FunctionResult.h"
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -117,7 +119,7 @@ bool AddCustomRpcEvent(UEdGraph* EventGraph, const TCHAR* EventName, EFunctionFl
 
 bool AuthorMountActorBlueprint()
 {
-    constexpr const TCHAR* PackagePath = TEXT("/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor");
+    constexpr const TCHAR* PackagePath = TEXT("/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor");
     UPackage* Package = CreatePackage(PackagePath);
     if (!Package)
     {
@@ -151,10 +153,11 @@ bool AuthorMountActorBlueprint()
         return false;
     }
 
+    // Sibling layout under SceneRoot prevents DisplayMount's Scale or raw bone axes from distorting DisplaySaddle or RiderAnchor.
     SCS->AddNode(SceneRootNode);
     SceneRootNode->AddChildNode(DisplayMountNode);
-    DisplayMountNode->AddChildNode(DisplaySaddleNode);
-    DisplayMountNode->AddChildNode(RiderAnchorNode);
+    SceneRootNode->AddChildNode(DisplaySaddleNode);
+    SceneRootNode->AddChildNode(RiderAnchorNode);
 
     for (USCS_Node* MeshNode : { DisplayMountNode, DisplaySaddleNode })
     {
@@ -162,16 +165,17 @@ bool AuthorMountActorBlueprint()
         {
             SkelComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             SkelComp->SetGenerateOverlapEvents(false);
-            SkelComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+            SkelComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered;
         }
     }
 
-    // Create RepNotify and timer callback functions first so RepNotifyFunc references resolve cleanly.
+    // Create RepNotify, lifecycle, and active-session timer callback functions first so references resolve cleanly.
     const TCHAR* ActorFunctions[] = {
         TEXT("OnRep_MountConfigPayload"),
         TEXT("OnRep_MountStatePayload"),
         TEXT("RS_OnServerFlightTimer"),
         TEXT("RS_OnClientVisualTimer"),
+        TEXT("RS_OnMountActorEndPlay"),
     };
     for (const TCHAR* FnName : ActorFunctions)
     {
@@ -230,14 +234,54 @@ bool AuthorMountActorBlueprint()
         return false;
     }
 
+    // Wire AActor::ReceiveEndPlay -> RS_OnMountActorEndPlay so EndPlay fires reliably via ProcessEvent.
+    UEdGraph* ActorEventGraph = FBlueprintEditorUtils::FindEventGraph(Blueprint);
+    if (!ActorEventGraph)
+    {
+        UE_LOG(LogTemp, Error, TEXT("EventGraph missing on BP_RuneSchemaMountActor"));
+        return false;
+    }
+    {
+        UK2Node_Event* EndPlayNode = NewObject<UK2Node_Event>(ActorEventGraph);
+        EndPlayNode->EventReference.SetExternalMember(TEXT("ReceiveEndPlay"), AActor::StaticClass());
+        EndPlayNode->bOverrideFunction = true;
+        EndPlayNode->NodePosX = 0;
+        EndPlayNode->NodePosY = 0;
+        ActorEventGraph->AddNode(EndPlayNode, false, false);
+        EndPlayNode->AllocateDefaultPins();
+
+        UK2Node_CallFunction* CallEndPlayNode = NewObject<UK2Node_CallFunction>(ActorEventGraph);
+        CallEndPlayNode->FunctionReference.SetSelfMember(TEXT("RS_OnMountActorEndPlay"));
+        CallEndPlayNode->NodePosX = 360;
+        CallEndPlayNode->NodePosY = 0;
+        ActorEventGraph->AddNode(CallEndPlayNode, false, false);
+        CallEndPlayNode->AllocateDefaultPins();
+
+        UEdGraphPin* EventExec = EndPlayNode->FindPin(UEdGraphSchema_K2::PN_Then);
+        UEdGraphPin* CallExec = CallEndPlayNode->FindPin(UEdGraphSchema_K2::PN_Execute);
+        if (!EventExec || !CallExec || !ActorEventGraph->GetSchema()->TryCreateConnection(EventExec, CallExec))
+        {
+            UE_LOG(LogTemp, Error, TEXT("Failed to wire ReceiveEndPlay on BP_RuneSchemaMountActor"));
+            return false;
+        }
+    }
+
+    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+    FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
+    if (Blueprint->Status == BS_Error || !Blueprint->GeneratedClass)
+    {
+        UE_LOG(LogTemp, Error, TEXT("BP_RuneSchemaMountActor event compilation failed"));
+        return false;
+    }
+
     if (AActor* CDO = Cast<AActor>(Blueprint->GeneratedClass->GetDefaultObject()))
     {
         CDO->PrimaryActorTick.bCanEverTick = false;
         CDO->PrimaryActorTick.bStartWithTickEnabled = false;
         CDO->SetReplicates(true);
-        CDO->SetReplicateMovement(true);
-        CDO->SetNetUpdateFrequency(60.0f);
-        CDO->SetMinNetUpdateFrequency(30.0f);
+        CDO->SetReplicateMovement(false);
+        CDO->SetNetUpdateFrequency(30.0f);
+        CDO->SetMinNetUpdateFrequency(10.0f);
         CDO->SetNetCullDistanceSquared(225000000.0f); // 150m co-op visibility radius
         CDO->SetActorEnableCollision(false);
     }
@@ -258,10 +302,12 @@ bool AuthorMountActorBlueprint()
     FObjectProperty* RiderAnchorProp = FindFProperty<FObjectProperty>(GenClass, TEXT("RiderAnchor"));
     FArrayProperty* ManagedProp = FindFProperty<FArrayProperty>(GenClass, TEXT("ManagedObjects"));
     UFunction* ServerTimerFn = GenClass->FindFunctionByName(TEXT("RS_OnServerFlightTimer"));
+    UFunction* EndPlayCallbackFn = GenClass->FindFunctionByName(TEXT("RS_OnMountActorEndPlay"));
     if (!ConfigProp || !ConfigProp->HasAllPropertyFlags(CPF_Net | CPF_RepNotify)
         || !StateProp || !StateProp->HasAllPropertyFlags(CPF_Net | CPF_RepNotify)
         || !SpeedProp || !BankProp || !DisplayMountProp || !RiderAnchorProp || !ManagedProp
-        || !ServerTimerFn || ServerTimerFn->NumParms != 0)
+        || !ServerTimerFn || ServerTimerFn->NumParms != 0
+        || !EndPlayCallbackFn || EndPlayCallbackFn->NumParms != 0)
     {
         UE_LOG(LogTemp, Error, TEXT("BP_RuneSchemaMountActor contract verification failed"));
         return false;
@@ -283,7 +329,7 @@ bool AuthorMountActorBlueprint()
 
 bool AuthorMountBridgeComponentBlueprint()
 {
-    constexpr const TCHAR* PackagePath = TEXT("/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge");
+    constexpr const TCHAR* PackagePath = TEXT("/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge");
     UPackage* Package = CreatePackage(PackagePath);
     if (!Package)
     {
@@ -310,7 +356,6 @@ bool AuthorMountBridgeComponentBlueprint()
         TEXT("OnRep_ActiveMountActor"),
         TEXT("OnRep_ActiveMountId"),
         TEXT("RS_OnMountStateChanged"),
-        TEXT("RS_OnMountWatchTimer"),
         TEXT("RS_OnClientInputTimer"),
     };
     for (const TCHAR* FnName : ComponentFunctions)

@@ -2486,8 +2486,27 @@ namespace DragonWilds {
         }
         // Registered MountDataAsset primary asset IDs ("MountDataAsset:<AssetName>") for character mount cleanup & RSSaves kept-progress restoration.
         try {
+            const bool mountsLoaderEnabled = !PS::PSConfig::Get() || PS::PSConfig::Get()->IsLoaderEnabled("mounts");
             snapshot.Mounts = MountRuntime::QueryRegisteredMountPrimaryAssetIds();
-            snapshot.MountsComplete = snapshot.Mounts.size() >= 5;
+            snapshot.MountsComplete = mountsLoaderEnabled && snapshot.Mounts.size() >= 5;
+            for (const auto& nm : PS::MountDefinitions::NewMountRegistry::Get().Snapshot()) {
+                if (!nm.Owner.empty()) {
+                    const std::string rName = nm.Config.Name ? *nm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(nm.Path);
+                    liveModdedAttribution.push_back({nm.PrimaryAssetId, nm.Owner, rName, "Mount", nm.Path});
+                    if (nm.Config.UnlockerItem && nm.Config.UnlockerItem->BuildGenerated && !nm.Config.UnlockerItem->PersistenceID.empty()) {
+                        liveModdedAttribution.push_back({nm.Config.UnlockerItem->PersistenceID, nm.Owner, nm.Config.UnlockerItem->Name, "Item", nm.Config.UnlockerItem->GeneratedPath});
+                    }
+                }
+            }
+            for (const auto& cm : PS::MountDefinitions::CookedMountRegistry::Get().Snapshot()) {
+                if (!cm.Owner.empty()) {
+                    const std::string rName = cm.Config.Name ? *cm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(cm.Path);
+                    liveModdedAttribution.push_back({cm.PrimaryAssetId, cm.Owner, rName, "Mount", cm.Path});
+                    if (cm.Config.UnlockerItem && cm.Config.UnlockerItem->BuildGenerated && !cm.Config.UnlockerItem->PersistenceID.empty()) {
+                        liveModdedAttribution.push_back({cm.Config.UnlockerItem->PersistenceID, cm.Owner, cm.Config.UnlockerItem->Name, "Item", cm.Config.UnlockerItem->GeneratedPath});
+                    }
+                }
+            }
         } catch (...) {
             snapshot.MountsComplete = false;
         }

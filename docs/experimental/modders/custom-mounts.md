@@ -36,7 +36,7 @@ Understanding four engine facts prevents every common custom-mount pitfall:
 | --- | --- | --- | --- |
 | **Tier 1: Variant / Reskin** | New skin, material swap, carry weight, speed/jump tuning, or water-walking variant of a Terrorbird or Magic Carpet | Optional (only if shipping custom textures/materials) | Shadow Terrorbird, Frost Carpet |
 | **Tier 2: Custom Ground or Hover Creature** | Brand-new creature `USkeletalMesh` + custom animations driven by native ground/hover movement | **Yes** (SkeletalMesh, `UNativeMountAnimInstance` AnimBP, icons, `UMountDataAsset`) | Dire Wolf, Unicorn, Hover Disc |
-| **Tier 3: Custom Flight / Vehicle Mount** | Full 3D flight, custom physics, multi-mesh saddle/rider rigs, custom input (ascend/descend/boost) | **Yes** (`ActorComponent` runtime + proxy `UMountDataAsset`) | Flying Dragons (`DragonMounts`), Airships |
+| **Tier 3: Custom Flight / Vehicle Mount** | Full 3D flight, custom physics, multi-mesh saddle/rider rigs, custom input (ascend/descend/boost) | **Optional** (`VisualRig` + `Flight` in JSON, or custom `ActorComponent` runtime + proxy `UMountDataAsset`) | Flying Sky Drakes, Airships |
 
 ---
 
@@ -73,10 +73,9 @@ Create `RuneSchema/mods/MyMountMod/mounts/10-mounts.jsonc`:
 
 ### Giving the player your generated unlocker item
 
-Because `mounts` runs before `recipes` and `raw`, your auto-generated item
+Because `mounts` runs before `recipes` at `GameInstanceInit`, your auto-generated item
 `/Game/RuneSchema/MyMountMod/Mounts/ITEM_MountUnlock_AbyssalCarpet.ITEM_MountUnlock_AbyssalCarpet`
-can be added directly to a crafting recipe (`recipes/10-carpet.jsonc`) or appended to a boss loot
-table (`raw/10-loot.jsonc`) using `$Append` — without overwriting a single vanilla DataTable row!
+can be added directly to a crafting recipe (`recipes/10-carpet.jsonc`), or referenced via soft path in loot tables (`raw/10-loot.jsonc`) using `$Append` — without overwriting a single vanilla DataTable row!
 
 ---
 
@@ -139,16 +138,16 @@ That single JSON file replaces `GameFeatureData`, `AssetRegistry.bin`, `DefaultG
 
 ---
 
-## Tier 3 Walkthrough: Custom 3D Flight &amp; Vehicle Mounts (Dissecting `DragonMounts`)
+## Tier 3 Walkthrough: Custom 3D Flight &amp; Vehicle Mounts
 
-Native `UDominionMountComponent` uses standard character ground/falling movement (`MOVE_Walking` / `MOVE_Falling`). To build true 3D flying mounts (ascend, descend, hover, banking turns, stamina burn, and landing shockwaves) that work in co-op multiplayer, use the **Proxy Mount + Replicated Player `ActorComponent` pattern** pioneered by `DragonMounts`:
+Native `UDominionMountComponent` uses standard character ground/falling movement (`MOVE_Walking` / `MOVE_Falling`). To build true 3D flying mounts (ascend, descend, hover, banking turns, stamina burn, and landing shockwaves) that work in co-op multiplayer, either declare built-in `VisualRig` + `Flight` on your mount entry or use the **Proxy Mount + Replicated Player `ActorComponent` pattern**:
 
 ```mermaid
 flowchart LR
-    A["DA_Mount_GreenDragon (Proxy MountDataAsset)"] -->|"Equipped in Spellbook"| B["BP_MountComponent (Native Summon/Save/Net Sync)"]
-    B -->|"Active mount detected"| C["BP_DragonMountRuntime_C (Player ActorComponent)"]
-    C -->|"Hides stock saddle mesh"| D["Transient DisplayDragon + DisplaySaddle + DisplayRider"]
-    C -->|"Server TG_PrePhysics"| E["BP_DragonMotion_C + Replicated ST_DragonRideState"]
+    A["DA_Mount_SkyDrake (Proxy MountDataAsset)"] -->|"Equipped in Spellbook"| B["BP_MountComponent (Native Summon/Save/Net Sync)"]
+    B -->|"Active mount event"| C["BPC_RuneSchemaMountBridge / Custom ActorComponent"]
+    C -->|"Hides stock saddle mesh"| D["Transient DisplayMount + DisplaySaddle + RiderAnchor"]
+    C -->|"Server + Co-op Prediction"| E["3D Flight Velocity + Replicated Flight Telemetry"]
 ```
 
 ### How the Proxy + Runtime Component pattern works
@@ -158,63 +157,51 @@ flowchart LR
    - Uses stock dummy visuals (`SK_Mount_Terrorbird_Saddle_01`, `ABP_Terrorbird_Mount_C`, `AttachSocketName = "Root"`, `bAttachImmediately = true`, silent `UPlayerMountFXData`) so the base mount component never plays unwanted footsteps or crashes on null meshes.
 2. **Replicated Player Runtime `ActorComponent` (`PlayerComponents`):**
    - Attached to `ADominionPlayerCharacter` via `"PlayerComponents"` (`Client: true, Server: true`, `bReplicates = true` on CDO).
-   - Observes `GetMountComponent()->EquippedMountData` and mount active state. When one of your custom mounts is active:
-     - Hides the stock `BP_MountComponent` skeletal mesh (`SetVisibility(false)` / `SetHiddenInGame(true)`).
-     - Spawns transient visual actors/components (`DisplayDragon` driven by your custom flight `UAnimInstance`, `DisplaySaddle`, and a pose-driven `DisplayRider` mesh while hiding the base player mesh, or attaches the player directly to your flight mesh socket).
+   - Observes `UDominionMountComponent.OnMountStateChanged` and `EquippedMountData`. When one of your custom mounts is active:
+     - Hides the stock `BP_MountComponent` skeletal mesh (`SetVisibility(false, false)`).
+     - Spawns transient visual actors/components (`DisplayMount` driven by your custom flight `UAnimInstance` or direct `Animations`, `DisplaySaddle`, and `RiderAnchor` scene-attached to the rider).
 3. **Server-Authoritative 3D Flight &amp; Co-Op Replication:**
    - Client reads local flight inputs (pitch/yaw camera aim, `Space` ascend, `LCtrl` descend, `LShift` boost) and sends compact input RPCs to your replicated `ActorComponent`.
-   - Server ticks in `TG_PrePhysics`, drains stamina via `BP_Components_Stamina`, clamps XY against active `AMapRegion::BoundarySpline` world bounds, sweeps capsule collisions, moves the owning `ADominionPlayerCharacter`, and replicates a compact state struct (`Location`, `Velocity`, `Yaw`, `Pitch`, `Bank`, `FlightMode`, `BoostAlpha`) via `RepNotify` so remote co-op players interpolate smoothly.
-   - On dismount or `EndPlay`, restores player mesh visibility, movement mode (`MOVE_Falling` / `MOVE_Walking`), camera profile, and destroys transient visual actors cleanly.
+   - Server updates movement velocity and replicates compact flight telemetry via `RepNotify` so remote co-op players interpolate smoothly.
+   - On dismount or `EndPlay`, restores player mesh attachment, movement mode (`MOVE_Falling` / `MOVE_Walking`), camera profile, and destroys transient visual actors cleanly.
 
-### Case Study: Making `DragonMounts` 100% Conflict-Free with RuneSchema
+### Migrating Standalone Mount PAKs to Conflict-Free RuneSchema Declarations
 
-Standalone `DragonMounts_0.8.5` had to override **four** vanilla game packages in its `.pak`/`.utoc` because it ran without a runtime loader:
+Standalone PAK mods without a runtime loader often had to override vanilla game packages:
 
-| Hard override in standalone `DragonMounts_0.8.5` | Why it broke compatibility | Conflict-free RuneSchema replacement |
+| Hard override in standalone PAKs | Why it broke compatibility | Conflict-free RuneSchema replacement |
 | --- | --- | --- |
-| `/Game/UI/InGameMenus/TopNavScreens/WBP_SpellBookScreen` | Overwrote the entire Spellbook widget Blueprint; breaks on UI updates and conflicts with any other UI or mount mod. | **`mounts/` (`Categories` / `CategoryHeader`)** injects all 4 dragon `MountListsData` rows at runtime into `WBP_SpellBookScreen_C`. **Delete the override from the PAK.** |
-| `/Game/Gameplay/Items/LootDropTables/DT_LootDropTable` | Overwrote all 137 vanilla loot tables just to add 1% Red &amp; Black Dragon drops. | **`raw/` (`$Append`)** appends `ITEM_MountUnlock_RedDragon` and `ITEM_MountUnlock_BlackDragon` to `Dragon_Lesser_Red`, `Dragon_Lesser_Red_UmS_MQ`, and `SW_Raid_Dragon_Lesser_Black` non-destructively. |
-| `/DowdunReach/Gameplay/Items/LootDropTables/DT_LootDropTable_DowdunReach` | Overwrote all 27 Dowdun Reach loot tables just to add a 1% Blue Dragon drop. | **`raw/` (`$Append`)** appends `ITEM_MountUnlock_BlueDragon` to `Dragon_Lesser_Blue` non-destructively. |
-| `/Game/UI/JournalData/JOURNAL_SC_Know_People` | Overwrote the People journal subcategory asset just to append Hannibus. | **`journal/`** registers `JOURNAL_Know_People_Hannibus` into the People subcategory at runtime. |
+| `/Game/UI/InGameMenus/TopNavScreens/WBP_SpellBookScreen` | Overwrote the entire Spellbook widget Blueprint; breaks on UI updates and conflicts with any other UI or mount mod. | **`mounts/` (`Categories` / `CategoryHeader`)** injects custom `MountListsData` rows at runtime into `WBP_SpellBookScreen_C`. **Delete the override from the PAK.** |
+| `/Game/Gameplay/Items/LootDropTables/DT_LootDropTable` | Overwrote all vanilla loot tables just to add custom unlocker drops. | **`raw/` (`$Append`)** appends custom `ITEM_MountUnlock_*` entries to target loot rows non-destructively. |
+| `/DowdunReach/Gameplay/Items/LootDropTables/DT_LootDropTable_DowdunReach` | Overwrote regional loot tables just to add custom drops. | **`raw/` (`$Append`)** appends custom `ITEM_MountUnlock_*` entries non-destructively. |
+| `/Game/UI/JournalData/JOURNAL_SC_Know_People` | Overwrote the People journal subcategory asset just to append a custom NPC entry. | **`journal/`** registers custom journal entries into the People subcategory at runtime. |
 
-#### Complete conflict-free `mounts/10-dragon-mounts.jsonc`
+#### Complete conflict-free `mounts/10-sky-drakes.jsonc`
 
 ```jsonc
 {
   "$schema": "https://gh0sted5456-us.github.io/RuneSchema/schemas/mounts.schema.json",
   "Mounts": {
-    "/DragonMounts/DA_Mount_GreenDragon.DA_Mount_GreenDragon": {
-      "MountType": "Mount.Type.GreenDragon",
-      "CategoryHeader": "Green Dragon",
-      "LockedIcon": "/DragonMounts/T_Mount_GreenDragon_Locked.T_Mount_GreenDragon_Locked"
+    "/ExampleMounts/DA_Mount_EmeraldDrake.DA_Mount_EmeraldDrake": {
+      "MountType": "Mount.Type.EmeraldDrake",
+      "CategoryHeader": "Emerald Drake",
+      "LockedIcon": "/ExampleMounts/T_Mount_EmeraldDrake_Locked.T_Mount_EmeraldDrake_Locked"
     },
-    "/DragonMounts/DA_Mount_BlueDragon.DA_Mount_BlueDragon": {
-      "MountType": "Mount.Type.BlueDragon",
-      "CategoryHeader": "Blue Dragon",
-      "LockedIcon": "/DragonMounts/T_Mount_BlueDragon_Locked.T_Mount_BlueDragon_Locked",
-      "UnlockerItem": "/DragonMounts/Items/ITEM_MountUnlock_BlueDragon.ITEM_MountUnlock_BlueDragon"
-    },
-    "/DragonMounts/DA_Mount_RedDragon.DA_Mount_RedDragon": {
-      "MountType": "Mount.Type.RedDragon",
-      "CategoryHeader": "Red Dragon",
-      "LockedIcon": "/DragonMounts/T_Mount_RedDragon_Locked.T_Mount_RedDragon_Locked",
-      "UnlockerItem": "/DragonMounts/Items/ITEM_MountUnlock_RedDragon.ITEM_MountUnlock_RedDragon"
-    },
-    "/DragonMounts/DA_Mount_BlackDragon.DA_Mount_BlackDragon": {
-      "MountType": "Mount.Type.BlackDragon",
-      "CategoryHeader": "Black Dragon",
-      "LockedIcon": "/DragonMounts/T_Mount_BlackDragon_Locked.T_Mount_BlackDragon_Locked",
-      "UnlockerItem": "/DragonMounts/Items/ITEM_MountUnlock_BlackDragon.ITEM_MountUnlock_BlackDragon"
+    "/ExampleMounts/DA_Mount_AzureDrake.DA_Mount_AzureDrake": {
+      "MountType": "Mount.Type.AzureDrake",
+      "CategoryHeader": "Azure Drake",
+      "LockedIcon": "/ExampleMounts/T_Mount_AzureDrake_Locked.T_Mount_AzureDrake_Locked",
+      "UnlockerItem": "/ExampleMounts/Items/ITEM_MountUnlock_AzureDrake.ITEM_MountUnlock_AzureDrake"
     }
   },
   "PlayerComponents": [
     {
-      "Class": "/DragonMountRuntime/BP_DragonMountRuntime.BP_DragonMountRuntime_C",
+      "Class": "/ExampleMountRuntime/BP_ExampleMountRuntime.BP_ExampleMountRuntime_C",
       "Client": true,
       "Server": true
     },
     {
-      "Class": "/DragonMountRuntime/BP_DragonFlightWind.BP_DragonFlightWind_C",
+      "Class": "/ExampleMountRuntime/BP_ExampleFlightFX.BP_ExampleFlightFX_C",
       "Client": true,
       "Server": false
     }
@@ -222,30 +209,10 @@ Standalone `DragonMounts_0.8.5` had to override **four** vanilla game packages i
 }
 ```
 
-#### Non-destructive dragon loot drops (`raw/10-dragon-loot.jsonc`)
+#### Non-destructive mount loot drops (`raw/10-drake-loot.jsonc`)
 
 ```jsonc
 {
-  "/DowdunReach/Gameplay/Items/LootDropTables/DT_LootDropTable_DowdunReach": {
-    "Dragon_Lesser_Blue": {
-      "$Append": {
-        "TableItemSets": [
-          {
-            "GuaranteedDrop": false,
-            "DropChance": 0.01,
-            "Items": [
-              {
-                "ItemData": "/DragonMounts/Items/ITEM_MountUnlock_BlueDragon.ITEM_MountUnlock_BlueDragon",
-                "Weight": 1,
-                "MinimumDrop": 1,
-                "MaximumDrop": 1
-              }
-            ]
-          }
-        ]
-      }
-    }
-  },
   "/Game/Gameplay/Items/LootDropTables/DT_LootDropTable": {
     "Dragon_Lesser_Red": {
       "$Append": {
@@ -255,25 +222,7 @@ Standalone `DragonMounts_0.8.5` had to override **four** vanilla game packages i
             "DropChance": 0.01,
             "Items": [
               {
-                "ItemData": "/DragonMounts/Items/ITEM_MountUnlock_RedDragon.ITEM_MountUnlock_RedDragon",
-                "Weight": 1,
-                "MinimumDrop": 1,
-                "MaximumDrop": 1
-              }
-            ]
-          }
-        ]
-      }
-    },
-    "SW_Raid_Dragon_Lesser_Black": {
-      "$Append": {
-        "TableItemSets": [
-          {
-            "GuaranteedDrop": false,
-            "DropChance": 0.01,
-            "Items": [
-              {
-                "ItemData": "/DragonMounts/Items/ITEM_MountUnlock_BlackDragon.ITEM_MountUnlock_BlackDragon",
+                "ItemData": "/ExampleMounts/Items/ITEM_MountUnlock_AzureDrake.ITEM_MountUnlock_AzureDrake",
                 "Weight": 1,
                 "MinimumDrop": 1,
                 "MaximumDrop": 1
@@ -291,7 +240,7 @@ Standalone `DragonMounts_0.8.5` had to override **four** vanilla game packages i
 
 ## Built-In `RuneSchema.RegistryBridge` 3D Flight (`VisualRig` + `Flight`)
 
-For most flying or custom-creature mounts (such as adding a single flying dragon without writing custom C++ stubs or Blueprint flight/RPC components), `RuneSchema.RegistryBridge` (`RuneSchemaMountBridge_P.{pak,utoc,ucas}`) ships `BP_RuneSchemaMountActor` and `BPC_RuneSchemaMountBridge` out of the box. Declare `"VisualRig"` (`SkeletalMesh`, optional `AnimBP`, `SaddleMesh`, `RiderSocket`, `Scale`, `MeshOffset`) and `"Flight"` (`MaxFlySpeed`, `BoostMultiplier`, `AscendSpeed`, `DescendSpeed`, `MaxBankRoll`, `HoverAllowed`) on any `NewMounts` or `Mounts` entry; your `AnimBP` can read `FlightSpeed`, `ForwardSpeed`, `VerticalSpeed`, `ClimbPitch`, `BankRoll`, `FlightMode`, `bGrounded`, `bBoosting`, and `bHovering` directly off its owning `BP_RuneSchemaMountActor`.
+For most flying or custom-creature mounts (such as adding a custom ground or flying creature without writing custom C++ stubs or Blueprint flight/RPC components), `RuneSchema.RegistryBridge` (`RuneSchemaMountBridge_P.{pak,utoc,ucas}`) ships `/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor` and `BPC_RuneSchemaMountBridge` out of the box. Declare `"VisualRig"` (`SkeletalMesh`, optional `AnimBP` or direct `Animations`, `SaddleMesh`, `RiderSocket`, `RiderAnimBP`, `Scale`, `MeshOffset`) and `"Flight"` (`MaxFlySpeed`, `BoostMultiplier`, `AscendSpeed`, `DescendSpeed`, `MaxBankRoll`, `HoverAllowed`) on any `NewMounts` or `Mounts` entry; custom `AnimBP` graphs can also read `FlightSpeed`, `ForwardSpeed`, `VerticalSpeed`, `ClimbPitch`, `BankRoll`, `FlightMode`, `bGrounded`, `bBoosting`, and `bHovering` directly off the owning `BP_RuneSchemaMountActor`.
 
 ---
 

@@ -92,7 +92,8 @@ namespace {
             }
         }
 
-        if (classReference && !objectPath.empty() && !objectPath.ends_with(TEXT("_C")))
+        if (classReference && !objectPath.empty() && !objectPath.ends_with(TEXT("_C"))
+            && !objectPath.starts_with(TEXT("/Script/")))
         {
             auto slash = objectPath.find_last_of(TEXT('/'));
             auto dot = objectPath.find_last_of(TEXT('.'));
