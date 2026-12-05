@@ -323,6 +323,10 @@
     "The overlay could not apply or release its local controller movement/look guard. Read the complete reflected-contract error; this is separate from save validation.",
     "Close the overlay and verify matching core, bridge and Helpy builds. The guard releases only its own stacked input blocks and clears on bridge disconnect. If controls do not recover, close Helpy and return to the menu."
   ],
+  "RS-UI-004": [
+    "Something held Helpy's window thread (a request to the game that never returned, or stuck cleanup) so the window, tray icon and Exit could no longer respond.",
+    "Reopen Helpy. A second launch while it is frozen also closes the frozen copy. If freezes repeat, report the log lines just before RS-UI-004 and what Helpy was doing."
+  ],
   "RS-CACHE-015": [
     "A creation/conversion input includes a native UE4SS DLL mod. Its byte content and native ue4ss/Mods placement are preserved; this is not a DLL compatibility failure.",
     "Review the job warnings and packaged native companion. Do not assume its relative file lookups or native bridge can reach inside RuneSchema. Verify that integration with the DLL author. Helpy does not execute or rewrite the DLL."

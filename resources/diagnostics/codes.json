@@ -812,6 +812,16 @@
       "action": "Close the overlay, keep the complete reason and confirm matching core, bridge and Helpy builds. If controls remain unavailable, close Helpy and return to the menu. Report the platform and controller/input method."
     },
     {
+      "id": "HelpyStalledExit",
+      "code": "RS-UI-004",
+      "title": "Helpy stopped responding and exited",
+      "severity": "warning",
+      "subsystem": "Helpy UI",
+      "summary": "Helpy's window stopped responding for 30 seconds, was reopened while frozen, or did not finish closing within 10 seconds.",
+      "impact": "Helpy.exe ends itself so it can be opened again. The game keeps running and releases Helpy's overlay and input capture when the connection closes. Unsaved Helpy panel edits are lost.",
+      "action": "Open Helpy again. If it happens repeatedly, keep Helpy-Desktop.log and RuneSchema.log from that session and note what Helpy was doing when it froze."
+    },
+    {
       "title": "Native UE4SS companion retained",
       "impact": "The native mod is packaged under ue4ss/Mods instead of being silently subloaded through RuneSchema. Other convertible payloads continue.",
       "severity": "warning",

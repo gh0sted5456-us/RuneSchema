@@ -36,5 +36,24 @@ int main()try{
     assert(client.Exchange({{"Op","Poll"}},reply)&&reply["Events"].empty()&&mutations==1);
     client.Disconnect();server.Stop();std::filesystem::remove(root);
     bool rejectedDepth=false;try{Parse(std::string(66,'[')+"0"+std::string(66,']'));}catch(...){rejectedDepth=true;}assert(rejectedDepth);
-    std::cout<<"Desktop routing, version metadata, one-shot mutation, push, reconnect and bounds passed.\n";
+    {
+        // A slow reply ends the exchange at the client's deadline instead of holding the caller (Helpy's window thread).
+        const auto slowRoot=root/"slow";std::filesystem::create_directories(slowRoot);
+        const auto release=CreateEventW(nullptr,TRUE,FALSE,nullptr);assert(release);std::atomic<bool> handlerReturned=false;
+        auto stuck=std::make_unique<Server>();assert(stuck->Start(slowRoot,[&](const Json&){WaitForSingleObject(release,INFINITE);handlerReturned=true;return Json{{"Code",0}};},{}));
+        Client slow;for(int i=0;i<100&&!slow.Connect(slowRoot,false);++i)Sleep(10);assert(slow.Pid==GetCurrentProcessId());
+        slow.DeadlineMs=300;Json slowReply;auto began=std::chrono::steady_clock::now();
+        assert(!slow.Exchange({{"Op","Poll"}},slowReply));
+        const auto waited=std::chrono::steady_clock::now()-began;assert(waited>=std::chrono::milliseconds(250)&&waited<std::chrono::seconds(3));
+        assert(!slow.Exchange({{"Op","Poll"}},slowReply)); // The timed-out connection was closed.
+        // The game's shutdown leaves a handler that never returns behind instead of hanging on it.
+        began=std::chrono::steady_clock::now();assert(!stuck->Stop());
+        assert(std::chrono::steady_clock::now()-began<std::chrono::milliseconds(StopWaitMs+1500));
+        stuck.reset();SetEvent(release); // The left-behind thread finishes against its own state, not the destroyed Server.
+        for(int i=0;i<200&&!handlerReturned;++i)Sleep(10);assert(handlerReturned);Sleep(50);CloseHandle(release);
+        Server idle;assert(idle.Start(root/"idle",[](const Json&){return Json{{"Code",0}};},{}));assert(idle.IdleMs()==0);
+        began=std::chrono::steady_clock::now();assert(idle.Stop()&&std::chrono::steady_clock::now()-began<std::chrono::seconds(1));
+        std::filesystem::remove(slowRoot);std::filesystem::remove(root);
+    }
+    std::cout<<"Desktop routing, version metadata, one-shot mutation, push, reconnect, exchange deadline, bounded stop and bounds passed.\n";
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

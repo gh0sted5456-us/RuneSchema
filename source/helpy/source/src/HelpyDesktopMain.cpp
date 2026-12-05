@@ -16,6 +16,7 @@
 #include "HelpyDesktopLaunch.h"
 #include "HelpyDesktopShortcut.h"
 #include "Core/HelpyTrayIcon.h"
+#include "Core/HelpyStallWatch.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <map>
@@ -199,6 +200,21 @@ Json DesktopStatus(){
     char output[256]{};uint32_t size=0;if(target.Callback(target.Context,"{}",output,sizeof(output),&size)!=RS_PLUGIN_OK)return {{"Ready",false}};return Json::parse(output);
 }
 bool Ready(){return DesktopStatus().value("Ready",false);}
+// Helpy's main window, looked up again only when the cached handle is gone.
+HWND WatchedWindow(){static HWND window{};if(!window||!IsWindow(window))window=HelpyWindow();return window;}
+bool WindowHung(){const auto window=WatchedWindow();return window&&IsHungAppWindow(window);}
+// The clean way out of a frozen Helpy. Normal shutdown, static destructors and DLL detach can all wait on locks
+// held by the stuck window thread, so none of them run. The tray icon is removed so no dead icon is left behind,
+// and ending the process closes the game pipe: the game releases Helpy's overlay and input capture on disconnect.
+[[noreturn]] void LeaveStalled(const std::string& reason){
+    // The log file lock could be the thing that is stuck: give the line a second, then leave regardless.
+    const auto logged=std::make_shared<std::atomic<bool>>(false);
+    std::thread([reason,logged]{Log(RS_LOG_WARNING,"RuneSchema.Helpy",("[RS-UI-004] "+reason+" Helpy is exiting so it can be opened again; the game keeps running.").c_str());*logged=true;}).detach();
+    for(int i=0;i<20&&!logged->load();++i)Sleep(50);
+    if(const auto window=WatchedWindow()){NOTIFYICONDATAW icon{};icon.cbSize=sizeof(icon);icon.hWnd=window;icon.uID=1;Shell_NotifyIconW(NIM_DELETE,&icon);}
+    TerminateProcess(GetCurrentProcess(),3);
+    ExitProcess(3);
+}
 
 }
 #if !defined(HELPY_DESKTOP_HOST_TEST)
@@ -296,15 +312,29 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         });
         const auto requestQuit=[](){EnumWindows([](HWND window,LPARAM){DWORD pid=0;const auto thread=GetWindowThreadProcessId(window,&pid);wchar_t name[128]{};GetClassNameW(window,name,128);if(pid==GetCurrentProcessId()&&std::wstring_view(name)==L"RuneSchema.Helpy.Window")PostThreadMessageW(thread,WM_QUIT,0,0);return TRUE;},0);};
         if(smoke){Sleep(1500);std::ofstream(root/"desktop-smoke.json")<<Json{{"Ready",Ready()},{"TrayReady",DesktopStatus().value("TrayReady",false)},{"WindowVisible",DesktopStatus().value("WindowVisible",false)},{"DesktopPid",GetCurrentProcessId()},{"GamePid",Bridge.Pid.load()},{"RuntimeRoot",root.string()},{"StartHidden",startHidden}}.dump(2);requestQuit();}
+        // This thread never waits on Helpy's window thread, so it can still close Helpy when that thread is stuck.
+        PS::HelpyStallWatch stall;
         while(Ready()){
             game.Observe(Bridge.Pid.load());
             if(game.Exited()&&PS::HelpySettings::ExitWhenGameCloses()){Log(RS_LOG_INFO,"RuneSchema.Helpy","Attached game process ended; exiting Helpy by preference.");requestQuit();}
             const HANDLE wake[]{activate,game.WaitHandle()};
-            if(WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250)==WAIT_OBJECT_0)OpenQueued=true;
+            const DWORD woke=WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250);
+            const bool hung=!smoke&&WindowHung();
+            if(woke==WAIT_OBJECT_0&&PS::HelpyStallWatch::ExitOnReopen(hung))LeaveStalled("Helpy was opened again while its window was not responding.");
+            if(woke==WAIT_OBJECT_0)OpenQueued=true;
+            if(stall.Update(hung,GetTickCount64())==PS::HelpyStallWatch::Verdict::Exit)
+                LeaveStalled("Helpy's window stopped responding for "+std::to_string(PS::HelpyStallWatch::StallMs/1000)+" seconds.");
             // A request made before the window existed (or while it was being created) is retried every pass.
             DeliverQueuedOpen();
         }
-        worker.request_stop();worker.join();shutdown(instance);instance=nullptr;FrontendPlugins.Shutdown();Bridge.Disconnect();ActivateEvent.store(nullptr);CloseHandle(activate);CloseHandle(singleton);return 0;
+        // Closing waits for the bridge poll, plugins and the window's own cleanup; any of them can be the stuck part.
+        std::atomic<bool> closed=false;
+        std::thread([&closed]{
+            const auto deadline=GetTickCount64()+PS::HelpyStallWatch::ShutdownMs;
+            while(!closed.load()&&GetTickCount64()<deadline)Sleep(100);
+            if(!closed.load())LeaveStalled("Helpy did not finish closing within "+std::to_string(PS::HelpyStallWatch::ShutdownMs/1000)+" seconds.");
+        }).detach();
+        worker.request_stop();worker.join();shutdown(instance);instance=nullptr;FrontendPlugins.Shutdown();Bridge.Disconnect();closed=true;ActivateEvent.store(nullptr);CloseHandle(activate);CloseHandle(singleton);return 0;
     }catch(const std::exception& error){
         worker.request_stop();if(worker.joinable())worker.join();
         if(instance&&shutdown)shutdown(instance);FrontendPlugins.Shutdown();Bridge.Disconnect();if(activate){ActivateEvent.store(nullptr);CloseHandle(activate);};if(singleton)CloseHandle(singleton);

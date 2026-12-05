@@ -1055,6 +1055,19 @@
       "url": "https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-ui-003"
     },
     {
+      "id": "HelpyStalledExit",
+      "code": "RS-UI-004",
+      "title": "Helpy stopped responding and exited",
+      "severity": "warning",
+      "subsystem": "Helpy UI",
+      "summary": "Helpy's window stopped responding for 30 seconds, was reopened while frozen, or did not finish closing within 10 seconds.",
+      "impact": "Helpy.exe ends itself so it can be opened again. The game keeps running and releases Helpy's overlay and input capture when the connection closes. Unsaved Helpy panel edits are lost.",
+      "action": "Open Helpy again. If it happens repeatedly, keep Helpy-Desktop.log and RuneSchema.log from that session and note what Helpy was doing when it froze.",
+      "causes": "Something held Helpy's window thread (a request to the game that never returned, or stuck cleanup) so the window, tray icon and Exit could no longer respond.",
+      "troubleshooting": "Reopen Helpy. A second launch while it is frozen also closes the frozen copy. If freezes repeat, report the log lines just before RS-UI-004 and what Helpy was doing.",
+      "url": "https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-ui-004"
+    },
+    {
       "title": "Native UE4SS companion retained",
       "impact": "The native mod is packaged under ue4ss/Mods instead of being silently subloaded through RuneSchema. Other convertible payloads continue.",
       "severity": "warning",

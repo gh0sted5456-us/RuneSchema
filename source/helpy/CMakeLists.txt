@@ -337,8 +337,8 @@ foreach(test diagnostic-toasts diagnostic-center-model diagnostic-center-history
   add_test(NAME ${test} COMMAND ${test})
   set_tests_properties(${test} PROPERTIES ENVIRONMENT "TEMP=${CMAKE_CURRENT_BINARY_DIR}/test-temp;TMP=${CMAKE_CURRENT_BINARY_DIR}/test-temp")
 endforeach()
-# Header-only logic: mod content badges, settings defaults, mod achievements and their popup timeline.
-foreach(test mod-content-badges settings-field-state mod-achievements achievement-toast-timeline helpy-core-link)
+# Header-only logic: mod content badges, settings defaults, mod achievements, their popup timeline and the desktop stall watch.
+foreach(test mod-content-badges settings-field-state mod-achievements achievement-toast-timeline helpy-core-link helpy-stall-watch)
   add_executable(${test} source/tests/${test}.cpp)
   target_compile_options(${test} PRIVATE /UNDEBUG)
   add_test(NAME ${test} COMMAND ${test})

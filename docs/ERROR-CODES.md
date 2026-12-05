@@ -4,7 +4,7 @@ Find a code from your log to see what happened and what to try next. Use the mes
 
 Open Helpy's **Diagnostics** for an overview, grouped issues and Live Log. You can copy an entry or follow its reference link here. The viewer leaves the original logs unchanged; recent activity includes normal messages, while notifications focus on warnings and errors.
 
-This page contains **101 legacy reference entries**, **229 structured diagnostic entries** and **19 bridge reason codes**. RS-JRN-001, RS-JRN-002 and RS-SPAWN-001 each have an older and a structured meaning. Follow the link from your message, or check its source and namespace to choose the matching entry. Links between the two meanings are included.
+This page contains **102 legacy reference entries**, **229 structured diagnostic entries** and **19 bridge reason codes**. RS-JRN-001, RS-JRN-002 and RS-SPAWN-001 each have an older and a structured meaning. Follow the link from your message, or check its source and namespace to choose the matching entry. Links between the two meanings are included.
 
 Structured reports in `RSDiagLog.jsonl` include their source, context and outcome. Not every operation emits every code. `Unknown` means the cause has not been identified; use the severity in the actual message. `Partial` means some changes may have occurred, and `Deferred` points to later or restart handling. `Skipped` or `Blocked` can describe one step while the rest of the mod continues.
 
@@ -2769,6 +2769,34 @@ Close the overlay, keep the complete reason and confirm matching core, bridge an
 Close the overlay and verify matching core, bridge and Helpy builds. The guard releases only its own stacked input blocks and clears on bridge disconnect. If controls do not recover, close Helpy and return to the menu.
 
 [Direct link to RS-UI-003](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-ui-003)
+
+</section>
+
+<section class="rs-code-card" data-rs-code="RS-UI-004" data-rs-severity="warning" markdown="1">
+
+### RS-UI-004: Helpy stopped responding and exited {#rs-ui-004}
+
+**Helpy UI · Typical level: warning**
+
+Helpy's window stopped responding for 30 seconds, was reopened while frozen, or did not finish closing within 10 seconds.
+
+**Common reasons**
+
+Something held Helpy's window thread (a request to the game that never returned, or stuck cleanup) so the window, tray icon and Exit could no longer respond.
+
+**What RuneSchema does**
+
+Helpy.exe ends itself so it can be opened again. The game keeps running and releases Helpy's overlay and input capture when the connection closes. Unsaved Helpy panel edits are lost.
+
+**What to do next**
+
+Open Helpy again. If it happens repeatedly, keep Helpy-Desktop.log and RuneSchema.log from that session and note what Helpy was doing when it froze.
+
+**Troubleshooting checks**
+
+Reopen Helpy. A second launch while it is frozen also closes the frozen copy. If freezes repeat, report the log lines just before RS-UI-004 and what Helpy was doing.
+
+[Direct link to RS-UI-004](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-ui-004)
 
 </section>
 

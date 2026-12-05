@@ -670,6 +670,7 @@ namespace {
 // One runeschema.tools call from Helpy's desktop window, or from the optional automation channel.
 // Helpy's own window may also reach plugin-owned services; the automation channel may not.
 nlohmann::json DesktopCall(const nlohmann::json& request,bool ownedServices){
+    if(ownedServices)HelpyActivity::NoteDesktopContact(); // Helpy.exe is alive; see HelpyActivity::DesktopSilent.
     if(request.value("Op",std::string{})=="Poll")return nlohmann::json{{"Code",RS_PLUGIN_OK}};
     if(ownedServices&&request.value("Op",std::string{})=="Service")return OwnedServiceCall(request);
     if(request.value("Op",std::string{})!="Call"||!request.contains("Request")||!request["Request"].is_object())return nlohmann::json{{"Code",RS_PLUGIN_INVALID_ARGUMENT}};
@@ -691,7 +692,7 @@ void PluginHost::StartDesktop(){
         HostLog(AutomationReady?RS_LOG_INFO:RS_LOG_WARNING,"RuneSchema.Core",AutomationReady?"Automation channel ready (settings/automation.json); this PC and user only.":"Automation channel could not start.");
     }
     if(HelpyDesktop::Enabled(root)&&std::any_of(m_state->LoadedPlugins.begin(),m_state->LoadedPlugins.end(),[](const auto& plugin){return plugin.Manifest.Id=="RuneSchema.Helpy";})){
-        try{if(!DesktopBridgeReady)DesktopBridgeReady=m_state->Desktop.Start(root,[](const nlohmann::json& request){return DesktopCall(request,true);},[]{HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;});}catch(...){m_state->Desktop.Stop();DesktopBridgeReady=false;}
+        try{if(!DesktopBridgeReady)DesktopBridgeReady=m_state->Desktop.Start(root,[](const nlohmann::json& request){return DesktopCall(request,true);},[]{HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;HelpyActivity::DesktopContactMs=0;});}catch(...){m_state->Desktop.Stop();DesktopBridgeReady=false;}
         if(DesktopBridgeReady){std::scoped_lock lock(EventGate);EventDesktop=&m_state->Desktop;}
         if(!DesktopBridgeReady)HostLog(RS_LOG_WARNING,"RuneSchema.Helpy","[RS-UI-002] Helpy game bridge unavailable; the application can still browse its cache offline.");
         else try{(void)Call("RuneSchema.Core","helpy.desktop.launch","{}");}catch(...){} // Older bridges launch at their normal Unreal-init phase.
@@ -746,7 +747,7 @@ void PluginHost::Shutdown() noexcept {
     {std::scoped_lock lock(EventGate);EventDesktop=nullptr;EventBuckets.clear();}
     {std::scoped_lock lock(Gate);HelpyGameHalves.clear();}
     if(m_state){m_state->Desktop.Stop();m_state->Automation.Stop();}DesktopBridgeReady=false;AutomationReady=false;
-    HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;HelpyActivity::HudCaptureInput=false;HelpySourceCache::Requested=false;HelpySourceCache::Shutdown();
+    HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;HelpyActivity::HudCaptureInput=false;HelpyActivity::DesktopContactMs=0;HelpySourceCache::Requested=false;HelpySourceCache::Shutdown();
     AssetSearch::ShutdownItemCatalog();
     HelpyQueryService::Clear();
     if(!m_state)return;

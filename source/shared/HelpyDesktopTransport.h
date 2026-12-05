@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -54,32 +55,51 @@ inline Json Parse(const std::string& text){
 // A game hitch (loading, saving, a long frame) must not read as a disconnect: that drops queued replies
 // and leaves Helpy requests waiting for their 15-second timeout.
 inline constexpr DWORD PipeWaitMs=5000;
+// A whole request and reply, however many chunks it takes. Each chunk alone may wait PipeWaitMs, so without an
+// overall limit a reply that trickles in could hold Helpy's caller (often its window thread) indefinitely.
+inline constexpr DWORD ExchangeDeadlineMs=20000;
+// How long Server::Stop waits for its pipe thread before leaving it behind (game shutdown must not hang on Helpy).
+inline constexpr DWORD StopWaitMs=2000;
 inline constexpr size_t MaxQueuedEvents=1024;
-inline bool Transfer(HANDLE pipe,void* bytes,uint32_t count,bool write,bool overlapped){
+// deadline: GetTickCount64() value after which an overlapped transfer gives up (0 = only the per-chunk wait).
+inline bool Transfer(HANDLE pipe,void* bytes,uint32_t count,bool write,bool overlapped,ULONGLONG deadline=0){
     auto* cursor=static_cast<char*>(bytes);
     while(count){DWORD done=0;OVERLAPPED operation{};operation.hEvent=overlapped?CreateEventW(nullptr,TRUE,FALSE,nullptr):nullptr;
         if(overlapped&&!operation.hEvent)return false;
         bool ok=(write?WriteFile(pipe,cursor,count,&done,overlapped?&operation:nullptr):ReadFile(pipe,cursor,count,&done,overlapped?&operation:nullptr))!=FALSE;
         if(!ok&&overlapped&&GetLastError()==ERROR_IO_PENDING){
-            if(WaitForSingleObject(operation.hEvent,PipeWaitMs)!=WAIT_OBJECT_0){CancelIoEx(pipe,&operation);WaitForSingleObject(operation.hEvent,INFINITE);}
+            DWORD wait=PipeWaitMs;
+            if(deadline){const auto now=GetTickCount64();wait=now>=deadline?0:static_cast<DWORD>(std::min<ULONGLONG>(wait,deadline-now));}
+            // The buffer belongs to the pending operation until it completes or is cancelled, so the wait after
+            // CancelIoEx must finish; cancellation of pipe IO completes promptly.
+            if(WaitForSingleObject(operation.hEvent,wait)!=WAIT_OBJECT_0){CancelIoEx(pipe,&operation);WaitForSingleObject(operation.hEvent,INFINITE);}
             ok=GetOverlappedResult(pipe,&operation,&done,FALSE)!=FALSE;
         }
         if(operation.hEvent)CloseHandle(operation.hEvent);
         if(!ok||!done)return false;cursor+=done;count-=done;
     }return true;
 }
-inline bool Send(HANDLE pipe,const Json& value,bool overlapped=false){
+inline bool Send(HANDLE pipe,const Json& value,bool overlapped=false,ULONGLONG deadline=0){
     auto text=value.dump();if(text.empty()||text.size()>MaxFrame)return false;uint32_t size=static_cast<uint32_t>(text.size());
-    return Transfer(pipe,&size,sizeof(size),true,overlapped)&&Transfer(pipe,text.data(),size,true,overlapped);
+    return Transfer(pipe,&size,sizeof(size),true,overlapped,deadline)&&Transfer(pipe,text.data(),size,true,overlapped,deadline);
 }
-inline bool Receive(HANDLE pipe,Json& value,bool overlapped=false){
-    uint32_t size=0;if(!Transfer(pipe,&size,sizeof(size),false,overlapped)||!size||size>MaxFrame)return false;
-    std::string text(size,'\0');if(!Transfer(pipe,text.data(),size,false,overlapped))return false;
+inline bool Receive(HANDLE pipe,Json& value,bool overlapped=false,ULONGLONG deadline=0){
+    uint32_t size=0;if(!Transfer(pipe,&size,sizeof(size),false,overlapped,deadline)||!size||size>MaxFrame)return false;
+    std::string text(size,'\0');if(!Transfer(pipe,text.data(),size,false,overlapped,deadline))return false;
     try{value=Parse(text);return value.is_object();}catch(...){return false;}
 }
 inline bool SameUserPipeSecurity(PSECURITY_DESCRIPTOR& descriptor){return UserSecurity::SameUserPipeSecurity(descriptor);}
 
 class Server {
+    // Everything the pipe thread touches. The thread holds its own reference, so Stop can leave a thread that is
+    // stuck inside a request handler (not in pipe IO, which CancelSynchronousIo interrupts) without that thread
+    // later touching a destroyed Server. The handles close when the last reference goes.
+    struct Shared {
+        HANDLE Pipe=INVALID_HANDLE_VALUE,Updates=nullptr;std::atomic<bool> Stopping=false;
+        std::mutex Mutex;bool Connected=false,Overflow=false;size_t Bytes=0;std::deque<std::string> Events;
+        std::atomic<ULONGLONG> LastRequestMs=0;
+        ~Shared(){if(Pipe!=INVALID_HANDLE_VALUE)CloseHandle(Pipe);if(Updates)CloseHandle(Updates);}
+    };
 public:
     using Handler=std::function<Json(const Json&)>;
     ~Server(){Stop();}
@@ -89,45 +109,56 @@ public:
     bool StartNamed(const std::wstring& name,Handler handler,std::function<void()> disconnected){
         if(Thread.joinable())return false;PSECURITY_DESCRIPTOR descriptor{};if(!SameUserPipeSecurity(descriptor))return false;
         SECURITY_ATTRIBUTES attributes{sizeof(attributes),descriptor,FALSE};
-        Pipe=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+        auto state=std::make_shared<Shared>();
+        state->Pipe=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,65536,65536,0,&attributes);
-        Updates=CreateEventW(&attributes,TRUE,FALSE,WakeFor(name).c_str());LocalFree(descriptor);
-        if(Pipe==INVALID_HANDLE_VALUE){if(Updates)CloseHandle(Updates);Updates=nullptr;return false;}Stopping=false;
-        Thread=std::thread([this,handler=std::move(handler),disconnected=std::move(disconnected)]{
-            while(!Stopping){
-                if(!ConnectNamedPipe(Pipe,nullptr)&&GetLastError()!=ERROR_PIPE_CONNECTED){if(Stopping)break;DisconnectNamedPipe(Pipe);continue;}
-                {std::lock_guard lock(Mutex);Connected=true;Events.clear();Bytes=0;Overflow=false;if(Updates)ResetEvent(Updates);}
-                while(!Stopping){
-                    Json request;if(!Receive(Pipe,request))break;Json reply;
+        state->Updates=CreateEventW(&attributes,TRUE,FALSE,WakeFor(name).c_str());LocalFree(descriptor);
+        if(state->Pipe==INVALID_HANDLE_VALUE)return false;
+        State=state;
+        Thread=std::thread([state,handler=std::move(handler),disconnected=std::move(disconnected)]{
+            auto& self=*state;
+            while(!self.Stopping){
+                if(!ConnectNamedPipe(self.Pipe,nullptr)&&GetLastError()!=ERROR_PIPE_CONNECTED){if(self.Stopping)break;DisconnectNamedPipe(self.Pipe);continue;}
+                {std::lock_guard lock(self.Mutex);self.Connected=true;self.Events.clear();self.Bytes=0;self.Overflow=false;if(self.Updates)ResetEvent(self.Updates);}
+                while(!self.Stopping){
+                    Json request;if(!Receive(self.Pipe,request))break;self.LastRequestMs=GetTickCount64();Json reply;
                     try{reply=handler(request);}catch(...){reply={{"Code",6}};}
+                    if(self.Stopping)break;
                     reply["Version"]=Version;reply["Pid"]=GetCurrentProcessId();
-                    {std::lock_guard lock(Mutex);reply["Reset"]=Overflow;Overflow=false;reply["Events"]=Json::array();
-                        size_t delivered=0;while(!Events.empty()&&reply["Events"].size()<16&&(!delivered||delivered+Events.front().size()<=1024*1024)){const auto bytes=Events.front().size();try{reply["Events"].push_back(Parse(Events.front()));}catch(...){reply["Reset"]=true;}Bytes-=bytes;delivered+=bytes;Events.pop_front();}if(Updates){if(Events.empty())ResetEvent(Updates);else SetEvent(Updates);}}
-                    if(!Send(Pipe,reply))break;
+                    {std::lock_guard lock(self.Mutex);reply["Reset"]=self.Overflow;self.Overflow=false;reply["Events"]=Json::array();
+                        size_t delivered=0;while(!self.Events.empty()&&reply["Events"].size()<16&&(!delivered||delivered+self.Events.front().size()<=1024*1024)){const auto bytes=self.Events.front().size();try{reply["Events"].push_back(Parse(self.Events.front()));}catch(...){reply["Reset"]=true;}self.Bytes-=bytes;delivered+=bytes;self.Events.pop_front();}if(self.Updates){if(self.Events.empty())ResetEvent(self.Updates);else SetEvent(self.Updates);}}
+                    if(!Send(self.Pipe,reply))break;
                 }
-                {std::lock_guard lock(Mutex);Connected=false;Events.clear();Bytes=0;if(Updates)ResetEvent(Updates);}
-                if(disconnected)disconnected();DisconnectNamedPipe(Pipe);
+                {std::lock_guard lock(self.Mutex);self.Connected=false;self.Events.clear();self.Bytes=0;if(self.Updates)ResetEvent(self.Updates);}
+                if(disconnected)disconnected();DisconnectNamedPipe(self.Pipe);
             }
         });return true;
     }
     // Like Push, but reports whether Helpy.exe is attached and the event was queued.
     bool TryPush(const std::string& event){
-        std::lock_guard lock(Mutex);if(!Connected||event.size()>MaxBody)return false;
-        if(Bytes+event.size()>MaxBody||Events.size()>=MaxQueuedEvents){Events.clear();Bytes=0;Overflow=true;}
-        Events.push_back(event);Bytes+=event.size();if(Updates)SetEvent(Updates);return true;
+        const auto state=State;if(!state)return false;auto& self=*state;
+        std::lock_guard lock(self.Mutex);if(!self.Connected||event.size()>MaxBody)return false;
+        if(self.Bytes+event.size()>MaxBody||self.Events.size()>=MaxQueuedEvents){self.Events.clear();self.Bytes=0;self.Overflow=true;}
+        self.Events.push_back(event);self.Bytes+=event.size();if(self.Updates)SetEvent(self.Updates);return true;
     }
-    void Push(const std::string& event){
-        std::lock_guard lock(Mutex);if(!Connected||event.size()>MaxBody)return;
-        if(Bytes+event.size()>MaxBody||Events.size()>=MaxQueuedEvents){Events.clear();Bytes=0;Overflow=true;}
-        Events.push_back(event);Bytes+=event.size();if(Updates)SetEvent(Updates);
-    }
-    void Stop(){
-        Stopping=true;if(Updates)SetEvent(Updates);if(Thread.joinable()){do{CancelSynchronousIo(Thread.native_handle());}while(WaitForSingleObject(Thread.native_handle(),50)==WAIT_TIMEOUT);Thread.join();}
-        if(Pipe!=INVALID_HANDLE_VALUE){CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;}if(Updates){CloseHandle(Updates);Updates=nullptr;}
+    void Push(const std::string& event){(void)TryPush(event);}
+    // Milliseconds since Helpy.exe last sent a request (0 while none has arrived on this server).
+    ULONGLONG IdleMs()const{const auto state=State;if(!state)return 0;const auto last=state->LastRequestMs.load();return last?GetTickCount64()-last:0;}
+    // Returns false when the pipe thread had to be left behind because a request handler did not return in time.
+    bool Stop(){
+        const auto state=State;if(!state)return true;
+        state->Stopping=true;if(state->Updates)SetEvent(state->Updates);
+        bool stopped=true;
+        if(Thread.joinable()){
+            const auto native=Thread.native_handle();const auto deadline=GetTickCount64()+StopWaitMs;
+            // CancelSynchronousIo interrupts ConnectNamedPipe/ReadFile/WriteFile; a handler busy elsewhere cannot be.
+            do{CancelSynchronousIo(native);}while(WaitForSingleObject(native,50)==WAIT_TIMEOUT&&GetTickCount64()<deadline);
+            if(WaitForSingleObject(native,0)==WAIT_OBJECT_0)Thread.join();else{Thread.detach();stopped=false;}
+        }
+        State.reset();return stopped;
     }
 private:
-    HANDLE Pipe=INVALID_HANDLE_VALUE,Updates=nullptr;std::thread Thread;std::atomic<bool> Stopping=false;
-    std::mutex Mutex;bool Connected=false,Overflow=false;size_t Bytes=0;std::deque<std::string> Events;
+    std::shared_ptr<Shared> State;std::thread Thread;
 };
 class Client {
 public:
@@ -144,7 +175,8 @@ public:
     }
     bool Exchange(const Json& request,Json& reply){
         std::lock_guard lock(Mutex);if(Pipe==INVALID_HANDLE_VALUE)return false;
-        if(Send(Pipe,request,true)&&Receive(Pipe,reply,true)&&reply.value("Pid",uint32_t{})==Pid.load()){LastExchangeMs=GetTickCount64();return true;}
+        const auto deadline=GetTickCount64()+DeadlineMs.load();
+        if(Send(Pipe,request,true,deadline)&&Receive(Pipe,reply,true,deadline)&&reply.value("Pid",uint32_t{})==Pid.load()){LastExchangeMs=GetTickCount64();return true;}
         CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;if(Updates){CloseHandle(Updates);Updates=nullptr;}Pid=0;return false;
     }
     void Disconnect(){std::lock_guard lock(Mutex);if(Pipe!=INVALID_HANDLE_VALUE)CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;if(Updates){CloseHandle(Updates);Updates=nullptr;}Pid=0;}
@@ -155,6 +187,8 @@ public:
         const HANDLE handles[]{update,stopped};const auto result=WaitForMultipleObjects(stopped?2:1,handles,FALSE,timeout);CloseHandle(update);return result==WAIT_OBJECT_0;
     }
     std::atomic<uint32_t> Pid=0;std::atomic<ULONGLONG> LastExchangeMs=0;
+    // Whole-exchange limit; a failed or timed-out exchange closes the connection and the next poll reconnects.
+    std::atomic<DWORD> DeadlineMs=ExchangeDeadlineMs;
 private:
     HANDLE Pipe=INVALID_HANDLE_VALUE,Updates=nullptr;std::mutex Mutex;
 };
