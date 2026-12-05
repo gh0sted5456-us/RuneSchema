@@ -40,6 +40,8 @@ namespace PS::RuntimeJobs {
         bool travelling = false;
         uint64_t sequence = 0;
         std::vector<Hook::GlobalCallbackId> hooks;
+        Hook::GlobalCallbackId tickHook = Hook::ERROR_ID;
+        void EnsureTickLocked();
         std::string Lower(std::string value) {
             std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             return value;
@@ -69,21 +71,23 @@ namespace PS::RuntimeJobs {
                     std::lock_guard lock(mutex);
                     if (pending.size() >= 64) throw std::runtime_error("Pending job limit reached");
                     pending.push_back({job, file.filename().string(), Clock::now() + std::chrono::seconds(job.value("DelaySeconds", 0))});
+                    EnsureTickLocked();
                 } catch (const std::exception& error) { Error(file.filename().string() + ": " + error.what()); }
             } catch (const std::exception& error) { Error(error.what()); }
         }
-        void Tick() {
+        bool Tick() {
             std::lock_guard lock(mutex);
             // One owned report at a time bounds memory even when storage is slow.
             if(writer.valid()){
-                if(writer.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+                if(writer.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return true;
                 try{writer.get();}catch(const std::exception& error){Error(error.what());}
             }
-            if(travelling)return;
+            if(travelling)return !pending.empty()||active.has_value();
             if(!active){
+                if (pending.empty()) return false;
                 auto it = std::find_if(pending.begin(), pending.end(), [](const auto& item) { return item.due <= Clock::now(); });
-                if (it == pending.end()) return;
-                const auto count=FUObjectArray::GetNumElements();if(count<0||count>4000000){Error("Object array exceeds its bound");pending.erase(it);return;}
+                if (it == pending.end()) return true;
+                const auto count=FUObjectArray::GetNumElements();if(count<0||count>4000000){Error("Object array exceeds its bound");pending.erase(it);return !pending.empty();}
                 active.emplace(std::move(*it),static_cast<size_t>(count));pending.erase(it);
             }
             auto& search=*active;auto& report=search.Report;bool done=false;
@@ -101,7 +105,7 @@ namespace PS::RuntimeJobs {
                     report["Matches"].push_back({{"Path", path}, {"Class", type}});
                     if(report["Matches"].size()>=search.Limit){done=true;break;}
                 }
-                if(!done)return;
+                if(!done)return true;
                 report["Visited"] = search.Cursor.Position;
                 report["LimitReached"] = (search.Truncated&&search.Cursor.Position>=500000) || report["Matches"].size() >= search.Limit;
                 report["Scope"] = "Loaded object paths and classes only; case-insensitive substring filters. No asset loading, function execution or property traversal.";
@@ -116,9 +120,26 @@ namespace PS::RuntimeJobs {
                 });
             } catch (const std::exception& error) { Error(error.what()); }
             active.reset();
+            return !pending.empty() || writer.valid();
+        }
+        void EnsureTickLocked() {
+            if (tickHook != Hook::ERROR_ID) return;
+            Hook::FCallbackOptions options{}; options.OwnerModName = TEXT("RuneSchema"); options.HookName = TEXT("RuntimeSearchJobs");
+            tickHook = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+                if (!Tick()) {
+                    std::lock_guard lock(mutex);
+                    if (!active && pending.empty() && !writer.valid()) {
+                        tickHook = Hook::ERROR_ID;
+                        iteration.RemoveSelf();
+                    }
+                }
+            }, options);
         }
     }
     void Shutdown() {
+        Hook::GlobalCallbackId activeTick = Hook::ERROR_ID;
+        { std::lock_guard lock(mutex); activeTick = std::exchange(tickHook, Hook::ERROR_ID); }
+        if (activeTick != Hook::ERROR_ID) Hook::UnregisterCallback(activeTick);
         for (auto id : hooks) if (id != Hook::ERROR_ID) Hook::UnregisterCallback(id);
         hooks.clear();
         std::lock_guard lock(mutex); pending.clear();active.reset();travelling = false;
@@ -139,8 +160,6 @@ namespace PS::RuntimeJobs {
             Queue("world-load");
             Queue("game-state-ready");
         }, options));
-        options.HookName = TEXT("RuntimeSearchJobs");
-        hooks.push_back(Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) { Tick(); }, options));
         if (std::find(hooks.begin(), hooks.end(), Hook::ERROR_ID) != hooks.end()) { Shutdown(); Error("Lifecycle hook unavailable; jobs disabled for this session"); return; }
         Queue("game-load");
     }

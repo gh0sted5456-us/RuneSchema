@@ -101,6 +101,16 @@ void Poll(){
     if(!Busy()&&State.Filters.UpdateAfterGamePatch&&RefreshEligible()&&AttemptedBuild!=Installed())Download();
 #endif
 }
+void TrimMemory()noexcept{
+    if(Worker.valid()){
+        if(Worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        try{(void)Worker.get();}catch(...){}
+    }
+    if(Dirty)try{Commit(Folder()/"filters.json",State.Filters.ToJson().dump());Dirty=false;}catch(...){}
+    State.Data.reset();
+    State.Ready=false;
+    Initialized=false;
+}
 void Shutdown()noexcept{
     Cancelled=true;if(Worker.valid())try{(void)Worker.get();}catch(...){}
     if(Dirty)try{Commit(Folder()/"filters.json",State.Filters.ToJson().dump());}catch(...){}

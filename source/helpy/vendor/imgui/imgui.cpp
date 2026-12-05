@@ -8753,13 +8753,18 @@ void ImGui::RegisterUserTexture(ImTextureData* tex)
 {
     ImGuiContext& g = *GImGui;
     IM_ASSERT(tex->RefCount > 0);
-    g.UserTextures.push_back(tex);
+    for (ImFontAtlas* atlas : g.FontAtlases)
+        if (atlas->TexList.contains(tex))
+            return;
+    if (!g.UserTextures.contains(tex))
+        g.UserTextures.push_back(tex);
 }
 
 void ImGui::UnregisterUserTexture(ImTextureData* tex)
 {
     ImGuiContext& g = *GImGui;
-    g.UserTextures.find_erase(tex);
+    while (g.UserTextures.find_erase(tex)) {}
+    while (g.PlatformIO.Textures.find_erase(tex)) {}
 }
 
 void ImGui::RegisterFontAtlas(ImFontAtlas* atlas)

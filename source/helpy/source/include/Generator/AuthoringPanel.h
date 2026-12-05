@@ -52,12 +52,31 @@ inline bool Button(const char* label,const char* operation,const Json& args=Json
 }
 inline void Editor(const char* label,char* text,size_t size,ImVec2 dimensions){ImGui::TextUnformatted(label);const auto id=std::string("##")+label;HelpyTextInput::InputTextMultiline(id.c_str(),text,size,dimensions);}
 template<class F>inline void Dispatch(const char* op,F arguments){try{AuthoringClient::Submit(op,arguments());}catch(const std::exception& error){AuthoringClient::Error=error.what();}}
-inline const std::string& CachedJson(const Json& value,const char* id){
+inline std::string* CachedJsonStorage(const char* id,bool clearAll=false){
     struct Cached {uint64_t Revision=~uint64_t{};std::string Text;};
     static std::map<std::string,Cached> cache;
-    if(cache.size()>64)cache.clear();auto& cached=cache[id];
-    if(cached.Revision!=AuthoringClient::Revision){cached.Text=value.dump(2);cached.Revision=AuthoringClient::Revision;}
-    return cached.Text;
+    static size_t totalBytes=0;
+    if(clearAll){std::map<std::string,Cached>().swap(cache);totalBytes=0;return nullptr;}
+    if(!id)return nullptr;
+    if(cache.size()>16||totalBytes>2*1024*1024){std::map<std::string,Cached>().swap(cache);totalBytes=0;}
+    auto& cached=cache[id];
+    if(cached.Revision!=AuthoringClient::Revision){
+        if(totalBytes>=cached.Text.capacity())totalBytes-=cached.Text.capacity();else totalBytes=0;
+        std::string().swap(cached.Text);
+        cached.Revision=AuthoringClient::Revision;
+    }
+    return &cached.Text;
+}
+inline const std::string& CachedJson(const Json& value,const char* id){
+    auto* text=CachedJsonStorage(id,false);
+    if(text->empty()){*text=value.dump(2);(void)text->capacity();}
+    return *text;
+}
+inline void TrimMemory(bool hidden)noexcept{
+    (void)CachedJsonStorage(nullptr,true);
+    if(hidden&&!AuthoringClient::Busy()){
+        std::map<std::string,Json>().swap(AuthoringClient::Results);
+    }
 }
 inline void TextJson(const Json& value,const char* id,float height=190){
     const auto& text=CachedJson(value,id);HelpyImGuiTheme::BeginPanel(id,ImVec2(0,height),true,ImGuiWindowFlags_HorizontalScrollbar);ImGui::TextUnformatted(text.c_str());PS::HelpyImGuiTheme::EndPanel();
@@ -259,7 +278,44 @@ inline void Cleanup(){
         if(!inspected.value("RegistryReady",false))ImGui::TextDisabled("Registry cleanup requires a completely loaded native registry.");
         if(Button("Preview removals","CleanupPreview",{{"Owners",Owners},{"EraseProgress",EraseProgress},{"PruneInvalid",PruneInvalid}})){CleanupToken.clear();Confirmed=false;}
     }
-    const auto& preview=AuthoringClient::Result("CleanupPreview");if(!CleanupToken.empty()&&preview.contains("Removed")){TextJson(preview["Removed"],"##cleanup-removals",160);ImGui::Checkbox("I reviewed these removals; installed mods may recreate them",&Confirmed);ImGui::BeginDisabled(!Confirmed||preview["Removed"].empty());Button("Export cleaned copy","CleanupExport",{{"Token",CleanupToken},{"Confirm",Confirmed}});ImGui::EndDisabled();}
+    const auto& preview=AuthoringClient::Result("CleanupPreview");
+    if(!CleanupToken.empty()&&preview.contains("Removed")&&preview["Removed"].is_array()){
+        std::map<std::string,size_t> modBreakdown;
+        for(const auto& r:preview["Removed"])if(r.is_object())++modBreakdown[r.value("Mod",std::string("Unknown mod"))];
+        if(!modBreakdown.empty()){
+            std::string modLine="Mods affected: ";
+            bool firstMod=true;
+            for(const auto& [m,c]:modBreakdown){if(!firstMod)modLine+=" · ";firstMod=false;modLine+=m+" ("+std::to_string(c)+")";}
+            ImGui::TextWrapped("%s",modLine.c_str());
+        }
+        if(ImGui::BeginTable("##cleanup-preview-table",4,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_Resizable|ImGuiTableFlags_ScrollY,{0,170})){
+            ImGui::TableSetupColumn("Owning Mod");
+            ImGui::TableSetupColumn("Section / Slot");
+            ImGui::TableSetupColumn("Item / Record");
+            ImGui::TableSetupColumn("Persistence ID");
+            ImGui::TableHeadersRow();
+            for(const auto& r:preview["Removed"]){
+                if(!r.is_object())continue;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();ImGui::TextUnformatted(r.value("Mod",std::string("Unknown mod")).c_str());
+                ImGui::TableNextColumn();
+                const auto kind=r.value("Kind",std::string{}),slot=r.value("Slot",std::string{});
+                if(!slot.empty())ImGui::Text("%s (#%s)",kind.c_str(),slot.c_str());else ImGui::TextUnformatted(kind.c_str());
+                ImGui::TableNextColumn();
+                const auto id=r.contains("Id")&&r["Id"].is_string()?r["Id"].get<std::string>():std::string{};
+                const auto name=r.value("Name",id);
+                const int cnt=r.value("Count",1);
+                if(cnt>1)ImGui::Text("%s x%d",name.c_str(),cnt);else ImGui::TextUnformatted(name.c_str());
+                ImGui::TableNextColumn();ImGui::TextDisabled("%s",id.c_str());
+            }
+            ImGui::EndTable();
+        }
+        if(ImGui::CollapsingHeader("Raw removal JSON"))TextJson(preview["Removed"],"##cleanup-removals",140);
+        ImGui::Checkbox("I reviewed these removals; installed mods may recreate them",&Confirmed);
+        ImGui::BeginDisabled(!Confirmed||preview["Removed"].empty());
+        Button("Export cleaned copy","CleanupExport",{{"Token",CleanupToken},{"Confirm",Confirmed}});
+        ImGui::EndDisabled();
+    }
 }
 inline void Effects(){
     ImGui::TextWrapped("Temporary native effect tests. Exported definitions remain separate from installed content.");

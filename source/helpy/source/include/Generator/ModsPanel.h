@@ -249,7 +249,7 @@ inline void HealthDetails(const Json& row,const ModHealth::State& state,bool che
     if(state.OptionalProbes)PS::HelpyImGuiTheme::DetailsText("%zu optional conventional-path lookups found no asset. Other declaration paths remain valid; original messages are in Live Log.",state.OptionalProbes);
     for(const auto& detail:state.Details)PS::HelpyImGuiTheme::DetailsText("%s",detail.c_str());
     if(state.Details.empty()&&row.contains("Health"))for(const auto& detail:row["Health"].value("Lifetime",Json::object()).value("LastIssues",std::vector<std::string>{}))PS::HelpyImGuiTheme::DetailsText("Previous session: %s",detail.c_str());
-    const auto storage=Snapshot.value("HealthLedger",Json::object()).value("StorageError",std::string{});if(!storage.empty())PS::HelpyImGuiTheme::DetailsText("History not saved: %s",storage.c_str());
+    const auto storage=Snapshot.is_object()?Snapshot.value("HealthLedger",Json::object()).value("StorageError",std::string{}):std::string{};if(!storage.empty())PS::HelpyImGuiTheme::DetailsText("History not saved: %s",storage.c_str());
     if(!checked)PS::HelpyImGuiTheme::DetailsTextDisabled("Logs not checked yet");HelpyImGuiTheme::EndDetailsTooltip();
 }
 inline void OrderBadge(size_t order,const ModHealth::State& state,bool checked,ImVec2 a,float size){
@@ -534,6 +534,30 @@ const bool missing=std::any_of(Rows.begin(),Rows.end(),[](const auto& row){retur
     ImGui::BeginDisabled(!Dirty);if(HelpyImGuiTheme::SoftButton("Apply for next launch")){Start({{"Action","ModsSave"},{"ExpectedRoot",Snapshot.value("Root",std::string{})},{"ExpectedExists",Snapshot.at("ExpectedExists")},{"ExpectedContents",Snapshot.at("ExpectedContents")},{"Rows",Rows}});}
     ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Discard changes")){Rows=Snapshot.at("Rows");Dirty=false;}ImGui::EndDisabled();ImGui::EndDisabled();
     ImGui::TextDisabled("Drop a ZIP · Right-click for options");
+}
+inline void TrimMemory(bool hidden)noexcept{
+    if(Worker.valid()){
+        if(Worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        Poll();
+    }
+    if(UeWorker.valid()){
+        if(UeWorker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        try{(void)UeWorker.get();}catch(...){}
+    }
+    if(hidden&&!Dirty){
+        Snapshot=Json{};
+        Rows=Json::array();
+        UeSnapshot=Json::object();
+        ServerSnapshot=Json::object();
+        ServerComparison={};
+        ServerRevision=~uint64_t{};
+        ComparedRevision=~uint64_t{};
+        ComparedGeneration=~uint64_t{};
+        RequestedComparison=~uint64_t{};
+        std::map<std::string,ModHealth::State>().swap(Health);
+        SnapshotGeneration=~uint64_t{};
+        UeGeneration=~uint64_t{};
+    }
 }
 inline void Render(){
     ModLicensePanel::Context();if(Tab==3&&ModLicensePanel::Selection.empty())Tab=0;

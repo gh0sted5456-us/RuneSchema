@@ -785,16 +785,18 @@ namespace DragonWilds {
                 ReconcileShownVendorCells(deltaSeconds);
                 ReconcileNpcScales(deltaSeconds);
                 ReconcileNpcEquipment(deltaSeconds);
-                m_legacyNpcSweepElapsed+=deltaSeconds;
-                if(m_legacyNpcSweepElapsed>=0.5f){
-                    m_legacyNpcSweepElapsed=0;
-                    try {
-                        if(auto* world=FindLoadedWorld();world && world!=m_legacyNpcSweepWorld) {
-                            m_legacyNpcSweepWorld=world;
-                            PS::SlowWork::Measure("npcs.legacy",[&]{ScanLegacyPersistentNpcs(world);});
+                if(!m_legacyNpcSweepWorld){
+                    m_legacyNpcSweepElapsed+=deltaSeconds;
+                    if(m_legacyNpcSweepElapsed>=0.5f){
+                        m_legacyNpcSweepElapsed=0;
+                        try {
+                            if(auto* world=FindLoadedWorld();world && world!=m_legacyNpcSweepWorld) {
+                                m_legacyNpcSweepWorld=world;
+                                PS::SlowWork::Measure("npcs.legacy",[&]{ScanLegacyPersistentNpcs(world);});
+                            }
+                        } catch(const std::exception& error) {
+                            WarnOnce("legacy-npc-sweep",PS::ToWideSafe(error.what()));
                         }
-                    } catch(const std::exception& error) {
-                        WarnOnce("legacy-npc-sweep",PS::ToWideSafe(error.what()));
                     }
                 }
                 // The current game build no longer exposes a reflected
@@ -802,15 +804,17 @@ namespace DragonWilds {
                 // fields at a bounded cadence, and only when a definition
                 // actually uses time gating.  This is one check per second,
                 // not an actor/world scan or a permanent background timer.
-                m_npcTimeElapsed+=deltaSeconds;
-                if(m_npcTimeElapsed>=1.0){
-                    m_npcTimeElapsed=0;
-                    m_npcTimeDirty=m_npcTimeDirty||std::ranges::any_of(m_definitions,[](const auto& definition){
-                        return !definition.HelpyTemporary && definition.Enabled
-                            && (definition.Time!=TimeOfDay::Requirement::Any
-                                || std::ranges::any_of(definition.CategoryRules,[](const auto& rule){return rule.Time!=TimeOfDay::Requirement::Any;})
-                                || std::ranges::any_of(definition.Items,[](const auto& item){return item.contains("TimeOfDay");}));
-                    });
+                if(!m_definitions.empty()){
+                    m_npcTimeElapsed+=deltaSeconds;
+                    if(m_npcTimeElapsed>=1.0){
+                        m_npcTimeElapsed=0;
+                        m_npcTimeDirty=m_npcTimeDirty||std::ranges::any_of(m_definitions,[](const auto& definition){
+                            return !definition.HelpyTemporary && definition.Enabled
+                                && (definition.Time!=TimeOfDay::Requirement::Any
+                                    || std::ranges::any_of(definition.CategoryRules,[](const auto& rule){return rule.Time!=TimeOfDay::Requirement::Any;})
+                                    || std::ranges::any_of(definition.Items,[](const auto& item){return item.contains("TimeOfDay");}));
+                        });
+                    }
                 }
                 if(m_npcTimeDirty){
                     const auto now=std::chrono::steady_clock::now();
@@ -1763,7 +1767,7 @@ namespace DragonWilds {
             const auto notice=PS::LoadProtectionNotice::Peek(character);if(!notice)return;
             if(notice->Removed){
                 const auto mod=notice->Owners.size()==1&&notice->Owners.begin()->second==notice->Removed?notice->Owners.begin()->first:std::string{};
-                if(!PublishCleanupNotice||!PublishCleanupNotice(controller,notice->Removed,mod))
+                if(!PublishCleanupNotice||!PublishCleanupNotice(controller,notice->Removed,mod,notice->Summary))
                     m_events.Notify(controller,PS::LoadProtectionNotice::Message(*notice),Events::Scope::Participant);
             }
             PS::LoadProtectionNotice::Acknowledge(character,notice->Version);

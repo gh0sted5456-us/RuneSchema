@@ -159,9 +159,9 @@ int32_t RS_PLUGIN_CALL CoreTools(void*,const char* requestJson,char* response,ui
             {"UE4SS",UE4SSCompatibility::Snapshot()},{"Steam",SteamBuild::Snapshot()},{"UpdateChecksAvailable",true}};
         else if(action=="StartupStats"){
             result=StartupTrace::Snapshot();result["FrontendReady"]=GameFrameRate::StartupReady.load();
-            if(!Storefront::IsDedicatedServer()&&!GameFrameRate::StartupReady.load())GameFrameRate::StartupProbe=true;
+            if(!Storefront::IsDedicatedServer()&&!GameFrameRate::StartupReady.load()){GameFrameRate::StartupProbe=true;QuickLoad::WakeProbe();}
         }
-        else if(action=="FrameRate")result={{"Available",GameFrameRate::Available()},{"Fps",GameFrameRate::Fps.load()}};
+        else if(action=="FrameRate"){GameFrameRate::Request();result={{"Available",GameFrameRate::Available()},{"Fps",GameFrameRate::Fps.load()}};}
         else if(action=="GameplayEvents")result=Storefront::IsDedicatedServer()?nlohmann::json{{"Available",false}}:PS::GameplayEventFeed::Service(request);
         else if(action=="LocalCoordinates")result=Storefront::IsDedicatedServer()?nlohmann::json{{"Available",false}}:PlayerCoordinates::Current.Read(SpawnToolRequests::Generation.load());
         else if(action=="NetworkStatus"){
@@ -725,6 +725,10 @@ void PluginHost::OnUnrealInit(){
     };
     // Mod-owned plugins re-enter OnUnrealInit; the bootstrap push and local services start once per session.
     if(!std::exchange(m_state->BootstrapStarted,true)){
+    MapRegistry::SetChangeListener([]{
+        uint32_t ignored=0;
+        CallService("RuneSchema.Core","regions.bridge",R"({"Op":"Resync"})",nullptr,0,&ignored);
+    });
     SpawnToolRequests::CatalogMap bootstrap;uint64_t bootstrapRevision=0;{
         std::lock_guard lock(SpawnToolRequests::Mutex);
         bootstrap=SpawnToolRequests::Result;
@@ -735,6 +739,7 @@ void PluginHost::OnUnrealInit(){
     m_state->UnrealReady.store(true,std::memory_order_release);
 }
 void PluginHost::Shutdown() noexcept {
+    MapRegistry::SetChangeListener({});
     if(m_state){m_state->UnrealReady.store(false,std::memory_order_release);m_state->BootstrapStarted=false;}
     if(m_state&&m_state->OwnedInit!=RC::Unreal::Hook::ERROR_ID){RC::Unreal::Hook::UnregisterCallback(m_state->OwnedInit);m_state->OwnedInit=RC::Unreal::Hook::ERROR_ID;}
     ModLocalServices::Stop();

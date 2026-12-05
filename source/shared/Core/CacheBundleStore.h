@@ -31,24 +31,22 @@ inline bool ModAssetRemovedFromIndexedContainers(const CacheBundle::Record& row,
     if(!snapshot.Authoritative||snapshot.Provisional||snapshot.PresentationOnly||row.Kind!="items"
         ||!snapshot.ContainerAssets||snapshot.ContainerAssets->empty()||!snapshot.Containers.is_object()||snapshot.Containers.empty())
         return false;
+    const auto key=HelpyCacheSources::AssetKey(row.Path);
+    if(key.empty())return false;
+    if(snapshot.ContainerAssets->contains(key))return false;
+    if(snapshot.AuthoredAssets&&snapshot.AuthoredAssets->contains(key))return false;
+    if(snapshot.AssetOwners&&snapshot.AssetOwners->contains(key))return false;
     std::set<std::string> owners;
     if(row.Owner.starts_with("mods/"))owners.insert(row.Owner);
     if(const auto found=row.Data.find("CacheOwners");found!=row.Data.end()&&found->is_array()){
         for(const auto& o:*found)if(o.is_string()&&o.get_ref<const std::string&>().starts_with("mods/"))owners.insert(o.get<std::string>());
     }
     if(owners.empty())return false;
-    bool hasIndexedPak=false;
     for(const auto& [file,entry]:snapshot.Containers.items()){
         if(!entry.is_object()||entry.value("Status",std::string{})!="Indexed"||entry.value("Packages",uint64_t{})==0)continue;
-        if(owners.contains(entry.value("Owner",std::string{}))){hasIndexedPak=true;break;}
+        if(owners.contains(entry.value("Owner",std::string{})))return true;
     }
-    if(!hasIndexedPak)return false;
-    const auto key=HelpyCacheSources::AssetKey(row.Path);
-    if(key.empty())return false;
-    if(snapshot.ContainerAssets->contains(key))return false;
-    if(snapshot.AuthoredAssets&&snapshot.AuthoredAssets->contains(key))return false;
-    if(snapshot.AssetOwners&&snapshot.AssetOwners->contains(key))return false;
-    return true;
+    return false;
 }
 inline bool Browsable(const CacheBundle::Record& row,const HelpySourceCache::Snapshot& snapshot){
     if(row.Owner=="core")return true;

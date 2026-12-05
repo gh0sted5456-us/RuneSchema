@@ -20,6 +20,8 @@ namespace UECustom {
 
         bool Remove(void* KeyToRemove);
 
+        void Empty();
+
         void InitializePair(UECustom::FManagedValue& PairPtr);
 
         void ForEachPair(const std::function<void(void*, void*)> Callback);

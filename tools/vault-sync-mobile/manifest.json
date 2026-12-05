@@ -1,0 +1,9 @@
+{
+  "name": "RuneSchema Vault Sync",
+  "short_name": "Vault Sync",
+  "description": "Zero-telemetry local LAN save & Vault carrier for RuneSchema.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#12100e",
+  "theme_color": "#141210"
+}

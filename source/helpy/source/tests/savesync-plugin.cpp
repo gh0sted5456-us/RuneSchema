@@ -1,5 +1,5 @@
-// Loads RuneSchema.SaveSync.dll with a fake Helpy host: registration, the helpy.save-sync service
-// and the Save Sync page. Device-to-device sync is covered by save-sync.cpp.
+// Loads RuneSchema.SaveSync.dll ("Vault Sync") with a fake Helpy host: registration, the helpy.save-sync
+// service, default Vault/World/Character collections, portable bundle export/import, and fallback Draw.
 #include "Core/HelpyPluginNavigation.h"
 #include "Runtime/RuneSchemaPluginApi.h"
 #include <nlohmann/json.hpp>
@@ -44,34 +44,56 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     wchar_t temp[MAX_PATH]{}; GetTempPathW(MAX_PATH, temp);
     const auto root = fs::path(temp) / (L"helpy-savesync-plugin-" + std::to_wstring(GetCurrentProcessId()));
-    std::error_code ec; fs::remove_all(root, ec); fs::create_directories(root / "Saved" / "SaveCharacters");
+    std::error_code ec; fs::remove_all(root, ec);
+    fs::create_directories(root / "Saved" / "SaveCharacters");
+    fs::create_directories(root / "Saved" / "SaveGames");
+    fs::create_directories(root / "RuneSchema" / "RSSaves");
     SetEnvironmentVariableW(L"RUNESCHEMA_SAVE_SYNC_ROOT", root.c_str());
     const auto module = LoadLibraryA(argv[1]); assert(module);
     const auto query = reinterpret_cast<RuneSchemaPluginQueryFn>(GetProcAddress(module, "RuneSchemaPlugin_Query"));
     const auto init = reinterpret_cast<RuneSchemaPluginInitializeFn>(GetProcAddress(module, "RuneSchemaPlugin_Initialize"));
     const auto shutdown = reinterpret_cast<RuneSchemaPluginShutdownFn>(GetProcAddress(module, "RuneSchemaPlugin_Shutdown"));
-    assert(query && init && shutdown && std::string(query()->Id) == "RuneSchema.SaveSync");
+    assert(query && init && shutdown && std::string(query()->Id) == "RuneSchema.RecoveryVault");
     RuneSchemaHostApi host{}; host.StructSize = sizeof(host); host.ApiVersion = RUNESCHEMA_PLUGIN_API_VERSION;
     host.RegisterCapability = Capability; host.RegisterService = Register; host.CallService = Call; host.RegisterNavTab = Nav;
     void* instance = nullptr;
-    assert(init(&host, &instance) == RS_PLUGIN_OK && instance && ServiceFn && Tab && std::string(Tab->Title) == "Save Sync");
+    assert(init(&host, &instance) == RS_PLUGIN_OK && instance && ServiceFn && Tab && std::string(Tab->Title) == "Vault");
     assert(fs::exists(root / "RuneSchema" / "helpy" / "save-sync" / "device.json"));
 
-    // Off by default; the page says so and offers to turn it on.
+    // Off by default; registers all 6 Vault, World, and Character collections.
     auto status = Ask({{"Op", "status"}});
-    assert(status["Ok"] == true && status["On"] == false && status["Collections"].size() == 1 && status["Collections"][0]["Id"] == "helpy.characters");
-    DrawPage(); assert(Shows("[Turn Save Sync on]") && Shows("None yet"));
+    assert(status["Ok"] == true && status["On"] == false && status["Collections"].size() == 6);
+    DrawPage(); assert(Shows("[Turn Vault Sync on]") && Shows("None yet"));
 
-    // Another app registers its own folder; ids must carry the owner prefix.
+    // Sister apps register their own folder; ids must carry the owner prefix.
     fs::create_directories(root / "AFK");
     auto reply = Ask({{"Op", "register"}, {"Collection", {{"Id", "afk.ledger"}, {"Owner", "afk"}, {"Title", "AFK Training"}, {"Root", (root / "AFK").string()}, {"Patterns", {"*.json"}}, {"JsonMerge", true}}}});
     assert(reply["Ok"] == true);
     reply = Ask({{"Op", "register"}, {"Collection", {{"Id", "ge.vault"}, {"Owner", "afk"}, {"Title", "Wrong"}, {"Root", (root / "AFK").string()}}}});
     assert(reply["Ok"] == false);
-    assert(Ask({{"Op", "status"}})["Collections"].size() == 2);
+    assert(Ask({{"Op", "status"}})["Collections"].size() == 7);
     DrawPage(); assert(Shows("AFK Training"));
 
-    // (Turning it on opens network ports; that path is exercised by save-sync.cpp on loopback.)
+    // Verify portable bundle export + non-destructive Vault item merge on import.
+    {
+        const auto vaultFile = root / "RuneSchema" / "RSSaves" / "recovery-vault.json";
+        {
+            std::ofstream out(vaultFile, std::ios::binary);
+            out << Json{{"BoxCount", 1}, {"Items", {{{"VaultId", "item-a"}, {"Box", 0}, {"Slot", 0}, {"ItemData", "SwordA"}}}}}.dump(2);
+        }
+        const auto bundlePath = root / "test-bundle.rsvaultsync.json";
+        assert(Ask({{"Op", "export_bundle"}, {"File", bundlePath.string()}}).value("Ok", false));
+        // Simulate PC B having deposited item-b in slot 0 before importing PC A's bundle!
+        {
+            std::ofstream out(vaultFile, std::ios::binary);
+            out << Json{{"BoxCount", 1}, {"Items", {{{"VaultId", "item-b"}, {"Box", 0}, {"Slot", 0}, {"ItemData", "ShieldB"}}}}}.dump(2);
+        }
+        const auto imp = Ask({{"Op", "import_bundle"}, {"File", bundlePath.string()}});
+        assert(imp.value("Ok", false) && imp.value("Merged", 0) == 1);
+        std::ifstream in(vaultFile, std::ios::binary);
+        const auto mergedVault = Json::parse(in);
+        assert(mergedVault["Items"].size() == 2);
+    }
 
     shutdown(instance);
     FreeLibrary(module);

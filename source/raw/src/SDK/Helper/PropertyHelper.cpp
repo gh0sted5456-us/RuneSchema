@@ -13,6 +13,7 @@
 #include "SDK/Structs/Custom/FScriptMapHelper.h"
 #include "SDK/Structs/Custom/FScriptArrayHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
+#include "Runtime/GameplayTagAutoEnroll.h"
 #include "SDK/Helper/ArrayFieldPatch.h"
 #include "SDK/DragonWildsSignatures.h"
 #include "Utility/Logging.h"
@@ -21,6 +22,7 @@
 #include "SDK/WeakObjectHandle.h"
 #include "Core/JsonValueChecks.h"
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <unordered_map>
 
@@ -157,6 +159,288 @@ namespace DragonWilds {
         }
 
         return Written;
+    }
+
+    namespace {
+        FArrayProperty* ResolveInnerGameplayTagArray(FProperty* Property, void*& ContainerInOut)
+        {
+            auto* StructProp = PropertyHelper::CastProperty<FStructProperty>(Property);
+            if (!StructProp) return nullptr;
+            auto StructType = StructProp->GetStruct();
+            if (!StructType) return nullptr;
+            auto* TagsProp = PropertyHelper::GetPropertyByName(StructType.Get(), TEXT("GameplayTags"));
+            auto* ArrayProp = PropertyHelper::CastProperty<FArrayProperty>(TagsProp);
+            if (!ArrayProp) return nullptr;
+            ContainerInOut = StructProp->ContainerPtrToValuePtr<void>(ContainerInOut);
+            return ArrayProp;
+        }
+
+        nlohmann::json NormalizeItemForInnerProperty(FProperty* InnerProperty, const nlohmann::json& Item, bool isGameplayTagArray)
+        {
+            if (isGameplayTagArray && Item.is_string())
+            {
+                return nlohmann::json{ { "TagName", Item } };
+            }
+            return Item;
+        }
+    }
+
+    int PropertyHelper::ClearJsonPropertiesInContainer(void* Container, UClass* Class, const nlohmann::json& ClearList)
+    {
+        if (!ClearList.is_array())
+        {
+            throw std::runtime_error("$Clear must be an array of property names");
+        }
+
+        int Cleared = 0;
+        for (const auto& Entry : ClearList)
+        {
+            if (!Entry.is_string())
+            {
+                throw std::runtime_error("$Clear entries must be property name strings");
+            }
+            const auto Name = Entry.get<std::string>();
+            auto* Property = GetPropertyByName(Class, RC::to_generic_string(Name));
+            if (!Property)
+            {
+                throw std::runtime_error(std::format("$Clear target '{}' was not found", Name));
+            }
+
+            void* TargetContainer = Container;
+            if (auto* ArrayProp = CastProperty<FArrayProperty>(Property))
+            {
+                void* Data = ArrayProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                UECustom::FScriptArrayHelper Helper(Data, ArrayProp);
+                Helper.Empty();
+                ++Cleared;
+            }
+            else if (auto* TagArrayProp = ResolveInnerGameplayTagArray(Property, TargetContainer))
+            {
+                void* Data = TagArrayProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                UECustom::FScriptArrayHelper Helper(Data, TagArrayProp);
+                Helper.Empty();
+                ++Cleared;
+            }
+            else if (auto* MapProp = CastProperty<FMapProperty>(Property))
+            {
+                void* Data = MapProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                UECustom::FScriptMapHelper Helper(MapProp, Data);
+                Helper.Empty();
+                ++Cleared;
+            }
+            else
+            {
+                throw std::runtime_error(std::format("$Clear target '{}' is neither a TArray nor a TMap", Name));
+            }
+        }
+        return Cleared;
+    }
+
+    int PropertyHelper::AppendUniqueJsonValuesToContainer(void* Container, UClass* Class, const nlohmann::json& AppendData)
+    {
+        if (!AppendData.is_object())
+        {
+            throw std::runtime_error("$AppendUnique must be an object");
+        }
+
+        int Written = 0;
+        for (const auto& [PropertyName, Items] : AppendData.items())
+        {
+            if (!Items.is_array())
+            {
+                throw std::runtime_error(std::format("$AppendUnique value for '{}' must be an array", PropertyName));
+            }
+            auto* Property = GetPropertyByName(Class, RC::to_generic_string(PropertyName));
+            if (!Property)
+            {
+                throw std::runtime_error(std::format("$AppendUnique target '{}' was not found", PropertyName));
+            }
+
+            void* TargetContainer = Container;
+            bool isGameplayTagArray = false;
+            auto* ArrayProp = CastProperty<FArrayProperty>(Property);
+            if (!ArrayProp)
+            {
+                ArrayProp = ResolveInnerGameplayTagArray(Property, TargetContainer);
+                isGameplayTagArray = (ArrayProp != nullptr);
+            }
+
+            if (ArrayProp)
+            {
+                void* Data = ArrayProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                UECustom::FScriptArrayHelper Helper(Data, ArrayProp);
+                auto* Inner = ArrayProp->GetInner();
+
+                for (const auto& RawItem : Items)
+                {
+                    const auto Item = NormalizeItemForInnerProperty(Inner, RawItem, isGameplayTagArray);
+                    UECustom::FManagedValue Candidate;
+                    Helper.InitializeValue(Candidate);
+                    CopyJsonValueToContainer(Candidate.GetData(), Inner, Item);
+
+                    bool Exists = false;
+                    Helper.ForEachElement([&](void* ExistingPtr) {
+                        if (!Exists && Inner->Identical(ExistingPtr, Candidate.GetData(), 0))
+                        {
+                            Exists = true;
+                        }
+                    });
+                    if (!Exists)
+                    {
+                        Helper.Add(Candidate);
+                        ++Written;
+                    }
+                }
+            }
+            else if (auto* MapProp = CastProperty<FMapProperty>(Property))
+            {
+                void* Data = MapProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                auto* KeyProp = MapProp->GetKeyProp();
+                auto* ValProp = MapProp->GetValueProp();
+                UECustom::FScriptMapHelper Helper(MapProp, Data);
+                bool AddedAny = false;
+                for (const auto& Entry : Items)
+                {
+                    if (!Entry.is_object() || !Entry.contains("Key") || !Entry.contains("Value"))
+                    {
+                        throw std::runtime_error("Each $AppendUnique TMap entry must have 'Key' and 'Value'");
+                    }
+                    UECustom::FManagedValue ScopedPair;
+                    Helper.InitializePair(ScopedPair);
+                    CopyJsonValueToContainer(ScopedPair.GetData(), KeyProp, Entry.at("Key"));
+                    if (Helper.FindValue(ScopedPair.GetData()) == nullptr)
+                    {
+                        CopyJsonValueToContainer(ScopedPair.GetData(), ValProp, Entry.at("Value"));
+                        Helper.Add(ScopedPair);
+                        AddedAny = true;
+                        ++Written;
+                    }
+                }
+                if (AddedAny)
+                {
+                    Helper.Rehash();
+                }
+            }
+            else
+            {
+                throw std::runtime_error(std::format("$AppendUnique target '{}' must be a TArray, TMap, or GameplayTagContainer", PropertyName));
+            }
+        }
+        return Written;
+    }
+
+    int PropertyHelper::RemoveJsonValuesFromContainer(void* Container, UClass* Class, const nlohmann::json& RemoveData)
+    {
+        if (!RemoveData.is_object())
+        {
+            throw std::runtime_error("$Remove must be an object");
+        }
+
+        int Removed = 0;
+        for (const auto& [PropertyName, Items] : RemoveData.items())
+        {
+            if (!Items.is_array())
+            {
+                throw std::runtime_error(std::format("$Remove value for '{}' must be an array", PropertyName));
+            }
+            auto* Property = GetPropertyByName(Class, RC::to_generic_string(PropertyName));
+            if (!Property)
+            {
+                throw std::runtime_error(std::format("$Remove target '{}' was not found", PropertyName));
+            }
+
+            void* TargetContainer = Container;
+            bool isGameplayTagArray = false;
+            auto* ArrayProp = CastProperty<FArrayProperty>(Property);
+            if (!ArrayProp)
+            {
+                ArrayProp = ResolveInnerGameplayTagArray(Property, TargetContainer);
+                isGameplayTagArray = (ArrayProp != nullptr);
+            }
+
+            if (ArrayProp)
+            {
+                void* Data = ArrayProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                UECustom::FScriptArrayHelper Helper(Data, ArrayProp);
+                auto* Inner = ArrayProp->GetInner();
+
+                std::vector<std::unique_ptr<UECustom::FManagedValue>> Targets;
+                Targets.reserve(Items.size());
+                for (const auto& RawItem : Items)
+                {
+                    const auto Item = NormalizeItemForInnerProperty(Inner, RawItem, isGameplayTagArray);
+                    auto Target = std::make_unique<UECustom::FManagedValue>();
+                    Helper.InitializeValue(*Target);
+                    CopyJsonValueToContainer(Target->GetData(), Inner, Item);
+                    Targets.push_back(std::move(Target));
+                }
+
+                std::vector<std::unique_ptr<UECustom::FManagedValue>> Kept;
+                int LocalRemoved = 0;
+                Helper.ForEachElement([&](void* ExistingPtr) {
+                    bool Match = false;
+                    for (const auto& Target : Targets)
+                    {
+                        if (Inner->Identical(ExistingPtr, Target->GetData(), 0))
+                        {
+                            Match = true;
+                            break;
+                        }
+                    }
+                    if (Match)
+                    {
+                        ++LocalRemoved;
+                    }
+                    else
+                    {
+                        auto Copy = std::make_unique<UECustom::FManagedValue>();
+                        Helper.InitializeValue(*Copy);
+                        Inner->CopyCompleteValue(Copy->GetData(), ExistingPtr);
+                        Kept.push_back(std::move(Copy));
+                    }
+                });
+
+                if (LocalRemoved > 0)
+                {
+                    Helper.Empty();
+                    for (const auto& Item : Kept)
+                    {
+                        Helper.Add(*Item);
+                    }
+                    Removed += LocalRemoved;
+                }
+            }
+            else if (auto* MapProp = CastProperty<FMapProperty>(Property))
+            {
+                void* Data = MapProp->ContainerPtrToValuePtr<void>(TargetContainer);
+                auto* KeyProp = MapProp->GetKeyProp();
+                UECustom::FScriptMapHelper Helper(MapProp, Data);
+                bool RemovedAny = false;
+                for (const auto& Entry : Items)
+                {
+                    const auto& KeyJson = (Entry.is_object() && Entry.contains("Key") && Entry.size() <= 2)
+                        ? Entry.at("Key")
+                        : Entry;
+                    UECustom::FManagedValue ScopedPair;
+                    Helper.InitializePair(ScopedPair);
+                    CopyJsonValueToContainer(ScopedPair.GetData(), KeyProp, KeyJson);
+                    if (Helper.Remove(ScopedPair.GetData()))
+                    {
+                        RemovedAny = true;
+                        ++Removed;
+                    }
+                }
+                if (RemovedAny)
+                {
+                    Helper.Rehash();
+                }
+            }
+            else
+            {
+                throw std::runtime_error(std::format("$Remove target '{}' is neither a TArray nor a TMap", PropertyName));
+            }
+        }
+        return Removed;
     }
 
     void PropertyHelper::CopyJsonValueToContainer(void* Container, FProperty* Property, const nlohmann::json& Value)
@@ -786,6 +1070,16 @@ namespace DragonWilds {
 
         std::set<std::string> Reflected;
         const bool IsGuidStruct = Struct->GetName() == STR("Guid");
+        if (PS::GameplayTagAutoEnroll::IsOnGameThread()
+            && Struct->GetName() == STR("GameplayTag")
+            && ParsedObject.is_object())
+        {
+            if (const auto tagIt = ParsedObject.find("TagName"); tagIt != ParsedObject.end() && tagIt->is_string())
+            {
+                (void)PS::GameplayTagAutoEnroll::EnsureSingleTagRegistered(
+                    tagIt->get<std::string>(), "RuneSchema reflected GameplayTag");
+            }
+        }
         FField* Field = Struct->GetChildProperties();
         while (Field)
         {

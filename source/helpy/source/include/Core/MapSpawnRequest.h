@@ -1,10 +1,18 @@
 #pragma once
 #include "Core/MapProjection.h"
 #include "Core/ItemPresentation.h"
+#include "Core/ShareableCoordinates.h"
 namespace PS::MapSpawnRequest {
 inline nlohmann::json Target(const MapProjection::Projection& projection,MapProjection::Point point,const char* action,const std::string& player,uint64_t id){
     if(!projection.Contains(point)||player.empty())throw std::runtime_error("Choose a player and a point within the map");
     return {{"Action",action},{"_Source","HelpyMap"},{"_RequestId",id},{"Player",player},{"TargetLocation",{{"X",point.X},{"Y",point.Y}}}};
+}
+inline nlohmann::json DirectTeleport(MapProjection::Point point,std::optional<double> z,const std::string& player,uint64_t id){
+    ShareableCoordinates::RequireValid(point.X,point.Y,z);
+    if(player.empty())throw std::runtime_error("Choose a player to teleport");
+    nlohmann::json target={{"X",point.X},{"Y",point.Y}};
+    if(z.has_value())target["Z"]=*z;
+    return {{"Action","MapTeleport"},{"_Source","HelpyMap"},{"_RequestId",id},{"Player",player},{"DirectCoordinates",true},{"NearMarker",false},{"TargetLocation",std::move(target)}};
 }
 inline nlohmann::json Building(const MapProjection::Projection& projection,MapProjection::Point point,const nlohmann::json& piece,const std::string& player,bool permanent,double yaw,uint64_t id){
     const auto path=ItemPresentation::Text(piece,"Path");if(path.empty()||path.front()!='/'||!std::isfinite(yaw))throw std::runtime_error("Choose a native building piece");

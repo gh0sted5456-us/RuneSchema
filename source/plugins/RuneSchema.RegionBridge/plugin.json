@@ -13,10 +13,18 @@
     "regions.weather-enrollment",
     "regions.utility-magic",
     "regions.ground-safety",
-    "regions.far-spell-payload"
+    "regions.far-spell-payload",
+    "regions.mainland-cell-edits",
+    "regions.water-volumes",
+    "regions.boundary-warnings",
+    "regions.ai-patrols",
+    "regions.cave-rivers",
+    "regions.native-coordinator",
+    "regions.fog-of-war"
   ],
   "CookedObjects": [
-    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume"
+    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume",
+    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator"
   ],
   "MountPaks": true
 }

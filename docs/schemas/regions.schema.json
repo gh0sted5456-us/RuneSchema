@@ -5,6 +5,45 @@
   "patternProperties": {
     "^[A-Za-z0-9_.-]{1,64}$": {
       "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          {
+            "properties": {
+              "$MainlandAttachment": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "Atlas"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "Layer"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "MapLayer",
+              "$MainlandAttachment"
+            ]
+          },
+          {
+            "properties": {
+              "$MainlandAttachment": {
+                "required": [
+                  "Atlas",
+                  "Layer"
+                ]
+              }
+            },
+            "required": [
+              "$MainlandAttachment"
+            ]
+          }
+        ]
+      },
       "patternProperties": {
         "^\\$": null
       },
@@ -15,6 +54,7 @@
           "properties": {
             "Atlas": {
               "additionalProperties": false,
+              "description": "Legacy single-mod full-atlas replacement for T_WorldMap_Landmass. Prefer MapLayer or Layer for stackable transparent landmass layers.",
               "properties": {
                 "Max": {
                   "items": {
@@ -47,6 +87,59 @@
                 "Texture",
                 "Min",
                 "Max"
+              ],
+              "type": "object"
+            },
+            "Layer": {
+              "additionalProperties": false,
+              "dependentRequired": {
+                "Max": [
+                  "Min"
+                ],
+                "Min": [
+                  "Max"
+                ]
+              },
+              "description": "Stackable, transparent, coordinate-aligned native map layer owned by this mod. Keeps the stock map texture and projection intact.",
+              "patternProperties": {
+                "^\\$": null
+              },
+              "properties": {
+                "Max": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "Min": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "Order": {
+                  "default": 0,
+                  "description": "Deterministic overlap order among custom map layers (higher draws on top; ties break by Owner/Id).",
+                  "maximum": 1000,
+                  "minimum": -1000,
+                  "type": "integer"
+                },
+                "Texture": {
+                  "maxLength": 256,
+                  "pattern": "^/Game/Mods/[A-Za-z0-9_/]+\\.[A-Za-z0-9_]+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "Texture"
               ],
               "type": "object"
             },
@@ -127,6 +220,59 @@
           "maxItems": 3,
           "minItems": 3,
           "type": "array"
+        },
+        "MapLayer": {
+          "additionalProperties": false,
+          "dependentRequired": {
+            "Max": [
+              "Min"
+            ],
+            "Min": [
+              "Max"
+            ]
+          },
+          "description": "Stackable, transparent, coordinate-aligned native map layer owned by this mod. Keeps the stock map texture and projection intact.",
+          "patternProperties": {
+            "^\\$": null
+          },
+          "properties": {
+            "Max": {
+              "items": {
+                "maximum": 10000000,
+                "minimum": -10000000,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "Min": {
+              "items": {
+                "maximum": 10000000,
+                "minimum": -10000000,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "Order": {
+              "default": 0,
+              "description": "Deterministic overlap order among custom map layers (higher draws on top; ties break by Owner/Id).",
+              "maximum": 1000,
+              "minimum": -1000,
+              "type": "integer"
+            },
+            "Texture": {
+              "maxLength": 256,
+              "pattern": "^/Game/Mods/[A-Za-z0-9_/]+\\.[A-Za-z0-9_]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "Texture"
+          ],
+          "type": "object"
         },
         "MapTexture": {
           "description": "Optional cooked UTexture2D object path for in-game map UI.",

@@ -1356,4 +1356,24 @@ inline Result RenderShared(const json& catalog,uint64_t revision,bool fillSpace=
     if(result.RequestedAction!=ContextAction::None&&ItemAction)ItemAction(result);
     return result;
 }
+inline void TrimMemory(bool hidden)noexcept{
+    std::vector<RowSearch>().swap(Bay.Picker.Search);
+    std::vector<std::pair<SortKey,size_t>>().swap(Bay.Picker.Ordered);
+    std::vector<size_t>().swap(Bay.Picker.Matches);
+    std::vector<std::pair<std::string,std::string>>().swap(Bay.Picker.SourceChoices);
+    std::set<std::string>().swap(Bay.Picker.VisibleProgressIcons);
+    Bay.Picker.IndexedRows=0;
+    Bay.Picker.MatchSignature.clear();
+    Bay.Picker.SearchRevision=~uint64_t{};
+    Bay.Picker.CatalogRevision=0;
+    Bay.Picker.SourceChoicesRevision=~uint64_t{};
+    if(hidden){
+        Bay.Catalog=json::object();
+        Bay.DetailsRow=json::object();
+        Bay.SnapshotRevision=~uint64_t{};
+        Bay.RowsRevision=~uint64_t{};
+        Bay.OverlaidRows=static_cast<size_t>(-1);
+        Bay.DetailsRevision=~uint64_t{};
+    }
+}
 }

@@ -266,19 +266,21 @@ void DragonWildsSkillLoader::InstallXPSources() {
         });
     DragonWilds::CharacterSelectUiFix::RelocateExistingScreens();
     if (!PS::Storefront::IsDedicatedServer()) {
+        const FName possessName(STR("HandlePossessedPawnChanged"), FNAME_Add);
         m_spellBookOrderRoute = PS::ProcessEventDispatch::Add(
             PS::ProcessEventDispatch::Phase::Pre,
             std::vector<FName>{
-                FName(STR("HandlePossessedPawnChanged"), FNAME_Add),
+                possessName,
                 FName(STR("Construct"), FNAME_Add),
                 FName(STR("BP_OnActivated"), FNAME_Add)
             },
             "RuneSchemaSpellBookSkillOrder",
-            [this](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void*) {
+            [this, possessName](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void*) {
                 if (!function) return;
-                const bool onPossess = to_string(function->GetPathName()) == "/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged";
+                const bool onPossess = function->GetFName() == possessName
+                    && to_string(function->GetPathName()) == "/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged";
                 if (!onPossess && !PS::SpellBookSkillOrderFix::IsSpellBookScreen(source)) return;
-                const auto synced = PS::SpellBookSkillOrderFix::Sync();
+                const auto synced = PS::SpellBookSkillOrderFix::Sync(source);
                 if (!synced.Problem.empty()) {
                     Report("spellbook skill order", true, "problem:" + synced.Problem,
                         "could not sync DA_SkillOrderData for Spellbook: " + synced.Problem);

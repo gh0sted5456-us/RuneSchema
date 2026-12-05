@@ -99,6 +99,13 @@ int main(int argc, char** argv) {
     try {
         Need(argc >= 2, "Expected path to RuneSchema.RecoveryVault.dll");
 
+        // Isolate Vault Sync store inside tempRoot before loading RuneSchema.RecoveryVault.dll
+        const fs::path tempRoot = fs::temp_directory_path() / L"rs-recoveryvault-test";
+        std::error_code ec;
+        fs::remove_all(tempRoot, ec);
+        fs::create_directories(tempRoot / L"RuneSchema" / L"RSSaves");
+        SetEnvironmentVariableW(L"RUNESCHEMA_SAVE_SYNC_ROOT", tempRoot.c_str());
+
         // 1. Test DLL query/initialize/register-nav-tab/shutdown lifecycle
         HMODULE mod = LoadLibraryA(argv[1]);
         Need(mod != nullptr, "Could not load RuneSchema.RecoveryVault.dll");
@@ -127,9 +134,6 @@ int main(int argc, char** argv) {
         FreeLibrary(mod);
 
         // 2. Test VaultStore scanning, unplaced loadout, kept world buildings, retirement & revision safety
-        const fs::path tempRoot = fs::temp_directory_path() / L"rs-recoveryvault-test";
-        std::error_code ec;
-        fs::remove_all(tempRoot, ec);
         const std::string guid = "0123456789abcdef0123456789abcdef";
         SeedDatabase(tempRoot / L"J4SSaves.sqlite3", guid);
 
@@ -378,24 +382,126 @@ int main(int argc, char** argv) {
         Need(unifiedBox.RecoveryItems.size() == 1 && unifiedBox.Shared.Items.size() == 123,
             "MoveRecoveryToVaultBox did not retire item from Recovery and persist in Vault");
 
-        // 7. Test PersistenceID Recovery Catalog (remembers display name, mod name, path, icon after mod removal) + Delete
+        // 7. Test Vault Ledger (PersistenceID catalog + description + category + gameTags + retained icon + custom tags + rename box) + Delete
         RVF::CatalogRecord catRec;
         catRec.PersistenceId = "Mod_DragonHelm";
         catRec.Name = "Dragonplate Full Helm";
+        catRec.Description = "Forged from dragon scales; resists fire and heavy blows.";
         catRec.ModName = "DragonArmory";
         catRec.AssetPath = "/DragonArmory/Items/DA_DragonHelm.DA_DragonHelm";
         catRec.IconPath = "/DragonArmory/Icons/T_DragonHelm.T_DragonHelm";
         catRec.Category = "Armor";
+        catRec.GameTags = "Item.Equipment.Armour.Head";
+        // Retain a synthetic 4x4 RGBA icon directly into vault-icons/
+        std::vector<unsigned char> testIconPixels(4 * 4 * 4, 200);
+        catRec.LedgerIconFile = RVF::RetainVaultIcon(boxRoot, catRec.IconPath, 4, 4, testIconPixels);
+        Need(RVF::IsValidVaultIconFilename(catRec.LedgerIconFile), "RetainVaultIcon did not return a valid filename");
+        Need(!RVF::ResolveVaultIconPath(boxRoot, catRec.IconPath, catRec.LedgerIconFile).empty(),
+            "ResolveVaultIconPath did not locate retained icon");
         Need(RVF::MergePersistenceCatalog(boxRoot, {catRec}) == 1, "MergePersistenceCatalog did not record new PID");
         Need(RVF::MergePersistenceCatalog(boxRoot, {catRec}) == 0, "MergePersistenceCatalog was not idempotent");
         const auto loadedCat = RVF::LoadPersistenceCatalog(boxRoot);
         Need(loadedCat.contains("Mod_DragonHelm")
             && loadedCat.at("Mod_DragonHelm").Name == "Dragonplate Full Helm"
+            && loadedCat.at("Mod_DragonHelm").Description == catRec.Description
+            && loadedCat.at("Mod_DragonHelm").Category == "Armor"
+            && loadedCat.at("Mod_DragonHelm").GameTags == "Item.Equipment.Armour.Head"
+            && loadedCat.at("Mod_DragonHelm").LedgerIconFile == catRec.LedgerIconFile
             && loadedCat.at("Mod_DragonHelm").ModName == "DragonArmory",
-            "LoadPersistenceCatalog did not preserve name and modName");
+            "LoadPersistenceCatalog did not preserve full Vault ledger fields");
+
+        // Test Vault ledger backfill + custom tags + box rename
+        RVF::VaultEntry bareEntry;
+        bareEntry.ItemData = "Mod_DragonHelm";
+        bareEntry.DisplayName = "Mod_DragonHelm";
+        bareEntry.OriginCharacterName = "OfflineHero";
+        const auto depositedBare = RVF::DepositToSharedVault(boxRoot, bareEntry, 0, -1, true);
+        Need(RVF::EnrichVaultLedgerFromCatalog(boxRoot, loadedCat) >= 1,
+            "EnrichVaultLedgerFromCatalog did not backfill bare vaulted entry");
+        Need(RVF::AddVaultItemTag(boxRoot, depositedBare.VaultId, " #Boss Loot "), "AddVaultItemTag failed");
+        Need(RVF::AddVaultItemTag(boxRoot, depositedBare.VaultId, "boss loot"), "Duplicate AddVaultItemTag failed");
+        Need(RVF::AddVaultItemTag(boxRoot, depositedBare.VaultId, "FireResist"), "Second AddVaultItemTag failed");
+        Need(RVF::RenameVaultBox(boxRoot, 0, "Boss Gear"), "RenameVaultBox failed");
+        auto taggedVault = RVF::ReadSharedVault(boxRoot);
+        Need(taggedVault.BoxNames[0] == "Boss Gear", "Box rename did not persist");
+        const RVF::VaultEntry* enrichedItem = nullptr;
+        for (const auto& e : taggedVault.Items) if (e.VaultId == depositedBare.VaultId) { enrichedItem = &e; break; }
+        Need(enrichedItem != nullptr
+            && enrichedItem->DisplayName == "Dragonplate Full Helm"
+            && enrichedItem->Description == catRec.Description
+            && enrichedItem->Category == "Armor"
+            && enrichedItem->GameTags == "Item.Equipment.Armour.Head"
+            && enrichedItem->LedgerIconFile == catRec.LedgerIconFile
+            && enrichedItem->CustomTags.size() == 2
+            && enrichedItem->CustomTags[0] == "Boss Loot"
+            && enrichedItem->CustomTags[1] == "FireResist",
+            "Enriched Vault ledger fields or deduplicated custom tags did not persist");
+        Need(RVF::RemoveVaultItemTag(boxRoot, depositedBare.VaultId, "boss loot"), "RemoveVaultItemTag (case-insensitive) failed");
+        taggedVault = RVF::ReadSharedVault(boxRoot);
+        enrichedItem = nullptr;
+        for (const auto& e : taggedVault.Items) if (e.VaultId == depositedBare.VaultId) { enrichedItem = &e; break; }
+        Need(enrichedItem && enrichedItem->CustomTags.size() == 1 && enrichedItem->CustomTags[0] == "FireResist",
+            "RemoveVaultItemTag did not remove target tag cleanly");
         // Permanently delete the remaining Recovery item
         RVF::RetireUnifiedEntries(boxRoot, {unifiedBox.RecoveryItems[0]});
         Need(RVF::LoadUnifiedVault(boxRoot).RecoveryItems.empty(), "Permanent Delete did not remove Recovery item");
+
+        // 7b. Save-file inventory import, multi-select batch MoveVaultItemsToBox, and offline save Trash
+        {
+            const fs::path importRoot = tempRoot / L"import-and-trash";
+            fs::create_directories(importRoot);
+            const std::string saveJson = R"({
+                "meta_data": { "char_name": "VaultImporter", "char_guid": "AABBCCDDEEFF00112233445566778899" },
+                "GameProgress": {
+                    "Inventory": {
+                        "MaxSlotIndex": 31,
+                        "0": { "ItemData": "PID_SWORD_1", "GUID": "11111111111111111111111111111111", "Count": 1 },
+                        "1": { "ItemData": "PID_ORE_2", "GUID": "22222222222222222222222222222222", "Count": 25 }
+                    },
+                    "PersonalInventory": {
+                        "MaxSlotIndex": 15,
+                        "0": { "ItemData": "PID_RUNE_3", "GUID": "33333333333333333333333333333333", "Count": 50 }
+                    },
+                    "Loadout": {
+                        "0": { "PlayerInventoryItemIndex": 0 }
+                    }
+                }
+            })";
+            const fs::path charDir = PS::RSSavesRoot::LocalSaveCharactersDir(importRoot);
+            fs::create_directories(charDir);
+            const fs::path saveFile = charDir / L"VaultImporter.json";
+            PS::RSSavesWorldStore::WriteAtomicVerified(saveFile, saveJson);
+
+            const auto impRes = RVF::ImportSaveFileToVault(importRoot, saveFile, 0);
+            Need(impRes.Imported == 3 && impRes.CharacterName == "VaultImporter", "ImportSaveFileToVault did not import all 3 items");
+            // Source save file must remain untouched on non-destructive import
+            Need(RVF::ReadCharacterSaveItems(saveFile).size() == 3, "ImportSaveFileToVault mutated source save file");
+
+            auto afterImp = RVF::ReadSharedVault(importRoot);
+            Need(afterImp.Items.size() == 3, "SharedVault should hold 3 imported items");
+            std::vector<std::string> batchIds{afterImp.Items[0].VaultId, afterImp.Items[1].VaultId};
+            // Batch move into Box 2 (auto-creating boxes up to Box 2!)
+            const auto movedCnt = RVF::MoveVaultItemsToBox(importRoot, batchIds, 2, true);
+            Need(movedCnt == 2, "MoveVaultItemsToBox did not move 2 selected items");
+            afterImp = RVF::ReadSharedVault(importRoot);
+            Need(afterImp.BoxCount >= 3, "MoveVaultItemsToBox did not auto-create target box");
+            int inBox2 = 0;
+            for (const auto& e : afterImp.Items) if (e.Box == 2) ++inBox2;
+            Need(inBox2 == 2, "Moved items did not land in Box 2");
+
+            // Test offline Trash removal on writable save (removes Inventory slot 0 AND cleans stale Loadout ref!)
+            const auto sources = RVF::DiscoverSaveSources(importRoot);
+            Need(!sources.empty(), "DiscoverSaveSources did not find VaultImporter.json");
+            const auto rowsBefore = RVF::ReadCharacterSaveItems(importRoot, sources.front());
+            std::vector<RVF::SaveItemRow> trashRows;
+            for (const auto& r : rowsBefore) if (r.Section == "Inventory" && r.Slot == "0") trashRows.push_back(r);
+            Need(trashRows.size() == 1, "Could not locate Inventory:0 to trash");
+            const auto trRes = RVF::ExecuteOfflineTransfer(importRoot, sources.front(), {}, {}, [] { return true; }, 0, {}, trashRows);
+            Need(trRes.Trashed == 1 && trRes.Deposited == 0, "ExecuteOfflineTransfer did not report 1 trashed item");
+            Need(RVF::ReadCharacterSaveItems(saveFile).size() == 2, "Trashed item remained in character save");
+            const auto updatedSave = nlohmann::json::parse(PS::RSSavesWorldStore::ReadBinary(saveFile));
+            Need(!updatedSave["GameProgress"]["Loadout"].contains("0"), "Stale Loadout reference was not cleaned on Trash");
+        }
 
         // 8. Test RSSavesRoot::EnsureLayout migration (J4SSaves -> RSDragonwilds\RuneSchema\RSSaves + NTFS junction)
         const fs::path fakeLocalApp = tempRoot / L"fake-localappdata";

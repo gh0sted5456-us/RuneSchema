@@ -30,6 +30,8 @@ bool Owns(HWND window);
 void FollowOwner(HWND owner);
 // Release page captures and hide their windows when Helpy closes, keeping navigation state.
 void Suspend();
+// Reclaim idle WebView2 controllers and child msedgewebview2 processes while preserving Current->Pending URLs.
+void Trim(bool releaseAll);
 void Close();
 
 // Helpy's own web browser (the Browser tab; off until the player turns it on in Settings). It has

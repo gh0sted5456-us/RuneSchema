@@ -38,6 +38,19 @@ inline void InvalidateAll(){
     Check.reset();Checked.Clear();Resume.Clear();CheckStatus.clear();
     if(LazyCatalog::For(0).Started&&!LazyCatalog::For(0).Pending)LazyCatalog::Retry(0);
 }
+inline void TrimMemory(bool hidden)noexcept{
+    Files.Trim();
+    if(hidden){
+        Pending.reset();
+        std::deque<uint64_t>().swap(PassiveRequests);
+        WarmKey.clear();PresentedCacheKey.clear();PreparedCacheKey.clear();
+        Warming=false;NextWarm={};
+        Check.reset();Checked.Clear();Resume.Clear();CheckStatus.clear();
+    }else{
+        PreparedCacheKey.clear();
+        Warming=false;
+    }
+}
 inline void MaybePruneStale(const HelpySourceCache::Snapshot& snapshot,bool force=false){
     if(PruneWorker.valid()){
         if(PruneWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){

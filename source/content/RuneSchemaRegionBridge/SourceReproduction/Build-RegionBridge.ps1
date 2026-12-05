@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
 $contentRoot = Join-Path $repoRoot 'source\content\RuneSchemaRegionBridge'
+$authoringSrc = Join-Path $PSScriptRoot 'AuthoringSource'
 $pluginDest = Join-Path $repoRoot 'source\plugins\RuneSchema.RegionBridge\paks\RuneSchemaRegionBridge'
 $editorCmd = Join-Path $UnrealRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $buildBat = Join-Path $UnrealRoot 'Engine\Build\BatchFiles\Build.bat'
@@ -23,25 +24,46 @@ if (-not (Test-Path -LiteralPath $uproject -PathType Leaf)) {
     throw "Cook project missing at $uproject"
 }
 
+# Sync canonical AuthoringSource into cook workspace before compiling
+$workAuthoring = Join-Path $WorkRoot 'Source\RegionBridgeAuthoring'
+New-Item -ItemType Directory -Path $workAuthoring -Force | Out-Null
+Get-ChildItem -LiteralPath $authoringSrc -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $workAuthoring $_.Name) -Force
+}
+
 Write-Host '=== 1. Build RegionBridgeCookEditor commandlet ===' -ForegroundColor Cyan
 & $buildBat RegionBridgeCookEditor Win64 Development "-Project=$uproject" -WaitMutex -FromMsBuild
 if ($LASTEXITCODE -ne 0) { throw "Build.bat failed with exit code $LASTEXITCODE" }
 
-Write-Host '=== 2. Author BP_RegionBridgeVolume ===' -ForegroundColor Cyan
+Write-Host '=== 2. Author BP_RegionBridgeVolume & BP_RegionBridgeCoordinator ===' -ForegroundColor Cyan
+$workBpDir = Join-Path $WorkRoot 'Plugins\RuneSchemaRegionBridge\Content\Blueprints'
+if (Test-Path -LiteralPath $workBpDir) {
+    Remove-Item -LiteralPath $workBpDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $workBpDir -Force | Out-Null
 & $editorCmd $uproject -run=AuthorRegionBridge -unattended -nop4 -nosplash -nullrhi -nosound -stdout -FullStdOutLogOutput
 if ($LASTEXITCODE -ne 0) { throw "AuthorRegionBridge commandlet failed with exit code $LASTEXITCODE" }
 
-# Preserve editable .uasset inside repo
-$authoredAsset = Join-Path $WorkRoot 'Plugins\RuneSchemaRegionBridge\Content\Blueprints\BP_RegionBridgeVolume.uasset'
+# Preserve editable .uasset files inside repo
 $editableDest = Join-Path $contentRoot 'EditablePlugin\RuneSchemaRegionBridge\Content\Blueprints'
 New-Item -ItemType Directory -Path $editableDest -Force | Out-Null
-Copy-Item -LiteralPath $authoredAsset -Destination (Join-Path $editableDest 'BP_RegionBridgeVolume.uasset') -Force
+foreach ($bpName in @('BP_RegionBridgeVolume', 'BP_RegionBridgeCoordinator')) {
+    $authoredAsset = Join-Path $WorkRoot ("Plugins\RuneSchemaRegionBridge\Content\Blueprints\$bpName.uasset")
+    if (-not (Test-Path -LiteralPath $authoredAsset -PathType Leaf)) {
+        throw "Expected authored asset missing: $authoredAsset"
+    }
+    Copy-Item -LiteralPath $authoredAsset -Destination (Join-Path $editableDest "$bpName.uasset") -Force
+}
 
-Write-Host '=== 3. Cook /RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume ===' -ForegroundColor Cyan
+Write-Host '=== 3. Cook /RuneSchemaRegionBridge/Blueprints/* ===' -ForegroundColor Cyan
 $cookOut = Join-Path $WorkRoot 'Cooked'
 if (Test-Path $cookOut) { Remove-Item -Recurse -Force $cookOut }
+$packages = @(
+    '/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume',
+    '/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator'
+)
 & $editorCmd $uproject -run=Cook -TargetPlatform=Windows `
-    -PACKAGE=/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume `
+    "-PACKAGE=$($packages -join '+')" `
     -cooksinglepackagenorefs -CookSkipRequests -SkipHardReferences -SkipSoftReferences `
     "-OutputDir=$cookOut\[Platform]" `
     -ddc=InstalledNoZenLocalFallback -unattended -nop4 -nosplash -nullrhi -nosound -stdout -FullStdOutLogOutput
@@ -53,8 +75,14 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 $cookedPluginRoot = Join-Path $cookOut 'Windows\RegionBridgeCook\Plugins\RuneSchemaRegionBridge\Content\Blueprints'
-$cookedFiles = Get-ChildItem -LiteralPath $cookedPluginRoot -Filter 'BP_RegionBridgeVolume.*' | Sort-Object Name
-if ($cookedFiles.Count -eq 0) { throw "No cooked BP_RegionBridgeVolume files found under $cookedPluginRoot" }
+foreach ($bpName in @('BP_RegionBridgeVolume', 'BP_RegionBridgeCoordinator')) {
+    if (@(Get-ChildItem -LiteralPath $cookedPluginRoot -Filter "$bpName.*" -ErrorAction SilentlyContinue).Count -eq 0) {
+        throw "Cooked files missing for $bpName under $cookedPluginRoot"
+    }
+}
+$cookedFiles = Get-ChildItem -LiteralPath $cookedPluginRoot -File |
+    Where-Object { $_.BaseName -in @('BP_RegionBridgeVolume', 'BP_RegionBridgeCoordinator') } |
+    Sort-Object Name
 
 $lines = [System.Collections.Generic.List[string]]::new()
 foreach ($f in $cookedFiles) {
@@ -66,7 +94,7 @@ $lines.Add('"' + $upluginSrc + '" "../../../RSDragonwilds/Plugins/RuneSchemaRegi
 $receiptStage = Join-Path $stage 'SharedPackageReceipt.json'
 @{
     content_plugin = 'RuneSchemaRegionBridge'
-    packages = @('/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume')
+    packages = $packages
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $receiptStage -Encoding UTF8
 $lines.Add('"' + $receiptStage + '" "../../../RSDragonwilds/Content/Mods/RuneSchemaRegionBridge/SharedPackageReceipt.json"')
 
@@ -99,9 +127,26 @@ $receipt = [ordered]@{
     SchemaVersion = 1
     Plugin = 'RuneSchema.RegionBridge'
     ContentMount = '/RuneSchemaRegionBridge'
-    Packages = @('/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume')
+    Packages = $packages
     ParentClass = '/Script/Engine.TriggerBox'
-    Callbacks = @('RS_OnRegionEntered', 'RS_OnRegionExited')
+    CoordinatorClass = '/Script/Engine.Actor'
+    Callbacks = @(
+        'RS_OnRegionEntered',
+        'RS_OnRegionExited',
+        'RS_BindLevelStreaming',
+        'RS_OnSyncTimer',
+        'RS_OnGroundSafetyTimer',
+        'RS_OnBannerTimer',
+        'RS_OnBannerWatchdogTimer',
+        'RS_OnFarNavTimer',
+        'RS_OnMembershipTimer',
+        'RS_OnCellEditTimer',
+        'RS_OnPatrolTimer',
+        'RS_OnCaveRiverTimer',
+        'RS_OnStreamedLevelLoaded',
+        'RS_OnStreamedLevelShown',
+        'RS_OnStreamedLevelHidden'
+    )
     Containers = $containers
 }
 $receiptPath = Join-Path $contentRoot 'CONTENT-RECEIPT.json'

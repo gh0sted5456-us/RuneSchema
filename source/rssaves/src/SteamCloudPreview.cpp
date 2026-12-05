@@ -43,7 +43,7 @@ fs::path SlotPath(const fs::path& database, const std::string& name) {
             name.find_first_of("<>:\"/\\|?*") == name.npos &&
             name.find('\0') == name.npos, "invalid native slot name");
     for (unsigned char c : name) Require(c >= 32, "invalid native slot name");
-    const auto root = fs::canonical(database.parent_path().parent_path() / L"RSDragonwilds/Saved/SaveCharacters");
+    const auto root = fs::canonical(PS::RSSavesRoot::LocalSaveCharactersDir(database.parent_path()));
     auto path = root / fs::u8path(name);
     path += L".json";
     return path.make_preferred();

@@ -25,7 +25,7 @@ configure_file("${HELPY_SDL_RUNTIME}" "${CMAKE_CURRENT_BINARY_DIR}/SDL3.dll" COP
 # Helpy.exe and the plugin DLLs are written to CMAKE_BINARY_DIR; in the universal build that is not this folder.
 configure_file("${HELPY_SDL_RUNTIME}" "${CMAKE_BINARY_DIR}/SDL3.dll" COPYONLY)
 set_source_files_properties(source/resources/RSMK.rc PROPERTIES OBJECT_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/RuneSchema.Helpy/assets/Apply-DedicatedServerSettings.ps1;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/tools/build-helpy-cache.ps1;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/tools/repair-runeschema.ps1;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nexus.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/loading-ring.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-mods.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-notifications.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-tools.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-diagnostics.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-world.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-bugreport.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-standard.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-creative.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-custom.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-hardcore.png;${CMAKE_CURRENT_SOURCE_DIR}/../../licenses/ModMenu-MIT.txt;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/map-atlas/Scorned-Art.png")
+  "${CMAKE_CURRENT_SOURCE_DIR}/source/resources/RSMK.ico;${CMAKE_CURRENT_SOURCE_DIR}/../plugins/RuneSchema.Helpy/assets/Apply-DedicatedServerSettings.ps1;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/tools/build-helpy-cache.ps1;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/tools/repair-runeschema.ps1;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nexus.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/loading-ring.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-mods.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-notifications.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-tools.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-diagnostics.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-world.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/nav-bugreport.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-standard.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-creative.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-custom.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/world-mode-hardcore.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/runeschema-wordmark-stacked.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/runeschema-wordmark.png;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpy-ui/v1/runeschema-icon.png;${CMAKE_CURRENT_SOURCE_DIR}/../../licenses/ModMenu-MIT.txt;${CMAKE_CURRENT_SOURCE_DIR}/../../resources/map-atlas/Scorned-Art.png")
 add_library(helpy_imgui STATIC vendor/imgui/imgui.cpp vendor/imgui/imgui_draw.cpp
   vendor/imgui/imgui_tables.cpp vendor/imgui/imgui_widgets.cpp
   vendor/imgui/backends/imgui_impl_win32.cpp vendor/imgui/backends/imgui_impl_dx11.cpp)
@@ -131,16 +131,10 @@ target_include_directories(RuneSchemaWikiPlugin PRIVATE source/include ../raw/in
 target_link_libraries(RuneSchemaWikiPlugin PRIVATE shell32)
 set_target_properties(RuneSchemaWikiPlugin PROPERTIES OUTPUT_NAME "RuneSchema.Wiki" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_link_options(RuneSchemaWikiPlugin PRIVATE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
-# RuneSchema.SaveSync: Helpy Save Sync (pairing, encrypted LAN/Bluetooth sync, the helpy.save-sync service).
-add_library(RuneSchemaSaveSyncPlugin SHARED source/plugins/savesync/SaveSyncPlugin.cpp)
-target_include_directories(RuneSchemaSaveSyncPlugin PRIVATE source/include ../raw/include vendor/json/include)
-target_link_libraries(RuneSchemaSaveSyncPlugin PRIVATE bcrypt crypt32 ws2_32 shell32 ole32)
-set_target_properties(RuneSchemaSaveSyncPlugin PROPERTIES OUTPUT_NAME "RuneSchema.SaveSync" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-target_link_options(RuneSchemaSaveSyncPlugin PRIVATE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
-# RuneSchema.RecoveryVault: Grand Exchange-style Recovery Vault tab inside Helpy.
+# RuneSchema.RecoveryVault: Unified Vault workspace + built-in Vault Sync (helpy.save-sync LAN/Bluetooth/Phone Relay).
 add_library(RuneSchemaRecoveryVaultPlugin SHARED source/plugins/recoveryvault/RecoveryVaultPlugin.cpp)
 target_include_directories(RuneSchemaRecoveryVaultPlugin PRIVATE source/include ../raw/include ../shared vendor/json/include)
-target_link_libraries(RuneSchemaRecoveryVaultPlugin PRIVATE winsqlite3 bcrypt shell32 ole32)
+target_link_libraries(RuneSchemaRecoveryVaultPlugin PRIVATE winsqlite3 bcrypt crypt32 ws2_32 shell32 ole32 advapi32)
 set_target_properties(RuneSchemaRecoveryVaultPlugin PROPERTIES OUTPUT_NAME "RuneSchema.RecoveryVault" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_link_options(RuneSchemaRecoveryVaultPlugin PRIVATE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
 add_library(RuneSchemaWikiGamePlugin SHARED source/plugins/wiki/WikiGamePlugin.cpp)
@@ -404,7 +398,7 @@ add_test(NAME save-sync COMMAND save-sync)
 add_executable(savesync-plugin-tests source/tests/savesync-plugin.cpp)
 target_compile_options(savesync-plugin-tests PRIVATE /UNDEBUG)
 target_include_directories(savesync-plugin-tests PRIVATE ../raw/include)
-add_test(NAME savesync-plugin-tests COMMAND savesync-plugin-tests "$<TARGET_FILE:RuneSchemaSaveSyncPlugin>")
+add_test(NAME savesync-plugin-tests COMMAND savesync-plugin-tests "$<TARGET_FILE:RuneSchemaRecoveryVaultPlugin>")
 
 target_sources(helpy-lazy-thread PRIVATE source/src/Generator/ToolRequestState.cpp)
 target_sources(map-bridge PRIVATE ../raw/src/Generator/ToolRequestState.cpp)

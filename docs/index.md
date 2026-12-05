@@ -22,8 +22,8 @@ hide:
     </div>
   </div>
   <div class="rs-hero__visual">
-    <div class="rs-hero__emblem-frame">
-      <img src="assets/images/runeschema-emblem.png" alt="RuneSchema gilded rune emblem" width="440" height="440">
+    <div class="rs-hero__wordmark-frame">
+      <img src="assets/images/runeschema-wordmark-stacked.png" alt="RuneSchema logo" width="1024" height="341">
     </div>
     <div class="rs-hero__platforms" aria-label="Supported platforms">
       <span>Steam</span>

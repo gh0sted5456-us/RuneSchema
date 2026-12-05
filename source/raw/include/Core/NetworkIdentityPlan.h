@@ -10,6 +10,7 @@
 #include <string_view>
 #include <tuple>
 #include <vector>
+#include "Core/RegistrationDiagnostics.h"
 
 namespace PS::NetworkIdentityPlan {
     inline constexpr std::size_t Capacity =
@@ -35,6 +36,7 @@ namespace PS::NetworkIdentityPlan {
             return std::tie(value.Identity, value.AssetPath);
         });
         std::string_view previousIdentity;
+        std::string_view previousAssetPath;
         std::size_t additions = 0;
         std::size_t reused = 0;
         for (const auto& candidate : ordered)
@@ -44,8 +46,14 @@ namespace PS::NetworkIdentityPlan {
             if (candidate.Identity == previousIdentity)
                 throw std::runtime_error(
                     "Duplicate persistence identity in network registration plan: "
-                    + candidate.Identity);
+                    + candidate.Identity + " (owner='"
+                    + PS::RegistrationDiagnostics::Source(previousAssetPath)
+                    + "' asset='" + std::string(previousAssetPath)
+                    + "' vs owner='"
+                    + PS::RegistrationDiagnostics::Source(candidate.AssetPath)
+                    + "' asset='" + candidate.AssetPath + "')");
             previousIdentity = candidate.Identity;
+            previousAssetPath = candidate.AssetPath;
             if (candidate.NetworkRegistered) ++reused;
             else ++additions;
         }

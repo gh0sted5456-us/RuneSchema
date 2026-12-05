@@ -3,6 +3,7 @@
 #include "Loader/JournalSaveOwnership.h"
 #include "Core/SaveRegistrySnapshot.h"
 #include "Core/SavedLoadout.h"
+#include "../../../shared/SaveUnlockAnnotations.h"
 #include <algorithm>
 #include <cctype>
 #include <functional>
@@ -171,6 +172,51 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
                 if(!registry->Spells.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::UtilitySpell,id)) {
                     result.Removed.push_back({{"Kind","SelectedSpells"},{"Id",id},{"Slot",std::to_string(i)},{"Mod","Registry-unknown (owner unavailable)"}});
                     slot="";
+                }
+            }
+        }
+    }
+    if(registry && registry->MountsComplete && registry->Mounts.size()>=5 && game.contains("Character")) {
+        auto& character=game.at("Character");
+        if(!character.is_object())throw std::runtime_error("Unsupported character save layout");
+        if(character.contains("Mount")) {
+            auto& mount=character.at("Mount");
+            if(!mount.is_object())throw std::runtime_error("Unsupported character Mount save layout");
+            if(mount.contains("MountsUnlockedList")) {
+                auto& unlocked=mount.at("MountsUnlockedList");
+                if(!unlocked.is_array() || unlocked.size()>4096)throw std::runtime_error("Unsupported MountsUnlockedList save layout");
+                for(auto it=unlocked.begin();it!=unlocked.end();) {
+                    if(!it->is_string()){if(unresolvedOnly){retainUnknown("MountsUnlockedList");++it;continue;}throw std::runtime_error("Malformed MountsUnlockedList identity");}
+                    const auto id=it->get<std::string>();
+                    if(!id.empty() && !registry->Mounts.contains(id)) {
+                        result.Removed.push_back({{"Kind","MountsUnlockedList"},{"Id",id},{"Mod","Registry-unknown (owner unavailable)"}});
+                        it=unlocked.erase(it);
+                    }else ++it;
+                }
+            }
+            if(mount.contains("MountEquipped")) {
+                if(!mount.at("MountEquipped").is_string()){if(!unresolvedOnly)throw std::runtime_error("Malformed MountEquipped identity");}
+                else {
+                    const auto equipped=mount.at("MountEquipped").get<std::string>();
+                    if(!equipped.empty() && !registry->Mounts.contains(equipped)) {
+                        result.Removed.push_back({{"Kind","MountEquipped"},{"Id",equipped},{"Mod","Registry-unknown (owner unavailable)"}});
+                        std::string fallback;
+                        if(mount.contains("MountsUnlockedList") && mount["MountsUnlockedList"].is_array()) {
+                            for(const auto& u:mount["MountsUnlockedList"]) {
+                                if(u.is_string() && u.get<std::string>()=="MountDataAsset:DA_Mount_Terrorbird_00_00") {
+                                    fallback="MountDataAsset:DA_Mount_Terrorbird_00_00";break;
+                                }
+                            }
+                            if(fallback.empty()) {
+                                for(const auto& u:mount["MountsUnlockedList"]) {
+                                    if(u.is_string() && !u.get<std::string>().empty() && registry->Mounts.contains(u.get<std::string>())) {
+                                        fallback=u.get<std::string>();break;
+                                    }
+                                }
+                            }
+                        }
+                        mount["MountEquipped"]=fallback;
+                    }
                 }
             }
         }
@@ -350,6 +396,7 @@ inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,con
         if(!entries.contains("MaxSlotIndex")||!entries["MaxSlotIndex"].is_number_integer()||entries["MaxSlotIndex"].get<int>()<number)entries["MaxSlotIndex"]=number;
         if(!guid.empty())guids.insert(guid);
         result.Restored.push_back({{"Section",target},{"Id",id},{"Slot",*slot}});
+        if(game.contains("Progress")&&game["Progress"].is_object()){SaveUnlockAnnotations::EnsureInventoryItemsAnnotated(result.Save,false);}
     }
     return result;
 }
@@ -392,7 +439,8 @@ inline Json KeptProgressFrom(const std::vector<Json>& removed){
         const auto kind=row.value("Kind",std::string{});
         const auto id=row.contains("Id")&&row["Id"].is_string()?row["Id"].get<std::string>():std::string{};
         if(kind=="RecipesUnlocked"||kind=="RecipesNew"||kind=="ItemsPickedUp"
-            ||kind=="MilestoneMaterialsPickedUp"||kind=="SpellsUnlocked"||kind=="SpellsNew"){
+            ||kind=="MilestoneMaterialsPickedUp"||kind=="SpellsUnlocked"||kind=="SpellsNew"
+            ||kind=="MountsUnlockedList"||kind=="MountEquipped"){
             addId(kind.c_str(),id);
         }else if(kind=="UnlockedEntries"){
             addId("JournalUnlocked",id);
@@ -434,7 +482,8 @@ inline Json MergeKeptProgress(Json base,const Json& additions){
     if(!base.is_object())base=Json::object();
     if(!additions.is_object())return base;
     for(const auto* key:{"RecipesUnlocked","RecipesNew","BuildingsUnlocked","BuildingPiecesNew","BuildingsFavourited",
-        "ItemsPickedUp","MilestoneMaterialsPickedUp","SpellsUnlocked","SpellsNew","JournalUnlocked","JournalUnread","QuestTracked"}){
+        "ItemsPickedUp","MilestoneMaterialsPickedUp","SpellsUnlocked","SpellsNew","JournalUnlocked","JournalUnread","QuestTracked",
+        "MountsUnlockedList","MountEquipped"}){
         if(!additions.contains(key)||!additions[key].is_array())continue;
         if(!base.contains(key)||!base[key].is_array())base[key]=Json::array();
         std::set<std::string> seen;
@@ -672,6 +721,59 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
             if(!rem.empty())result.Remaining["QuestTracked"]=std::move(rem);
         }
     }
+    const bool canRestoreMounts=registry.MountsComplete&&registry.Mounts.size()>=5;
+    if(keptProgress.contains("MountsUnlockedList")&&keptProgress["MountsUnlockedList"].is_array()){
+        if(!canRestoreMounts){
+            if(!keptProgress["MountsUnlockedList"].empty())result.Remaining["MountsUnlockedList"]=keptProgress["MountsUnlockedList"];
+        }else{
+            if(!game.contains("Character")||!game["Character"].is_object())game["Character"]=Json::object();
+            if(!game["Character"].contains("Mount")||!game["Character"]["Mount"].is_object())game["Character"]["Mount"]=Json::object();
+            auto& mount=game["Character"]["Mount"];
+            if(!mount.contains("MountsUnlockedList")||!mount["MountsUnlockedList"].is_array())mount["MountsUnlockedList"]=Json::array();
+            auto& target=mount["MountsUnlockedList"];
+            std::set<std::string> present;
+            for(const auto& v:target)if(v.is_string())present.insert(v.get<std::string>());
+            Json rem=Json::array();
+            for(const auto& v:keptProgress["MountsUnlockedList"]){
+                if(!v.is_string())continue;
+                const auto id=v.get<std::string>();
+                if(id.empty())continue;
+                if(!registry.Mounts.contains(id)){rem.push_back(id);continue;}
+                if(present.contains(id)){
+                    result.Restored.push_back({{"Section","MountsUnlockedList"},{"Id",id},{"Retired","already present"}});
+                }else{
+                    target.push_back(id);
+                    present.insert(id);
+                    result.Restored.push_back({{"Section","MountsUnlockedList"},{"Id",id}});
+                }
+            }
+            if(!rem.empty())result.Remaining["MountsUnlockedList"]=std::move(rem);
+        }
+    }
+    if(keptProgress.contains("MountEquipped")&&keptProgress["MountEquipped"].is_array()){
+        if(!canRestoreMounts){
+            if(!keptProgress["MountEquipped"].empty())result.Remaining["MountEquipped"]=keptProgress["MountEquipped"];
+        }else{
+            if(!game.contains("Character")||!game["Character"].is_object())game["Character"]=Json::object();
+            if(!game["Character"].contains("Mount")||!game["Character"]["Mount"].is_object())game["Character"]["Mount"]=Json::object();
+            auto& mount=game["Character"]["Mount"];
+            Json rem=Json::array();
+            for(const auto& v:keptProgress["MountEquipped"]){
+                if(!v.is_string())continue;
+                const auto id=v.get<std::string>();
+                if(id.empty())continue;
+                if(!registry.Mounts.contains(id)){rem.push_back(id);continue;}
+                const auto cur=mount.value("MountEquipped",std::string{});
+                if(cur.empty()||cur=="MountDataAsset:DA_Mount_Terrorbird_00_00"){
+                    mount["MountEquipped"]=id;
+                    result.Restored.push_back({{"Section","MountEquipped"},{"Id",id}});
+                }else{
+                    result.Restored.push_back({{"Section","MountEquipped"},{"Id",id},{"Retired","another mount equipped"}});
+                }
+            }
+            if(!rem.empty())result.Remaining["MountEquipped"]=std::move(rem);
+        }
+    }
     return result;
 }
 
@@ -735,6 +837,10 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
         for(const auto& key:keys)if(game[section].contains(key))run(section,{{section,{{key,game[section][key]}}}},key);
     }
     if(game.contains("Spellcasting"))run("Spellcasting",{{"Spellcasting",game["Spellcasting"]}});
+    if(game.contains("Character")){
+        if(!game["Character"].is_object())result.Skipped.push_back({{"Section","Character"},{"Reason","Unsupported section layout; retained"}});
+        else if(game["Character"].contains("Mount"))run("Character",{{"Character",{{"Mount",game["Character"]["Mount"]}}}},"Mount");
+    }
     if(game.contains("QuestProgress"))run("QuestProgress",{{"QuestProgress",game["QuestProgress"]}});
     // The game refuses a whole character when a saved skill Id has no registered SkillData (for example a removed
     // skill mod). Drop only those entries, and only from a certified skill registry; the row keeps the XP for the log.

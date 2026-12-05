@@ -32,6 +32,7 @@ public:
     virtual ~Link() = default;
     virtual void Write(std::string_view bytes) = 0;
     virtual void ReadExact(char* out, size_t n) = 0; // Throws on close or timeout.
+    virtual void SetTimeout(int /*timeoutMs*/) {}
     virtual void Close() = 0;
     virtual std::string Describe() const = 0;        // "lan 192.168.1.20", "bluetooth", "loopback".
 };
@@ -81,10 +82,14 @@ struct Winsock { Winsock() { WSADATA d{}; if (WSAStartup(MAKEWORD(2, 2), &d)) th
 class SocketLink final : public Link {
 public:
     SocketLink(SOCKET s, std::string where, int timeoutMs = 30000) : m_socket(s), m_where(std::move(where)) {
+        SetTimeout(timeoutMs);
+    }
+    ~SocketLink() override { Close(); }
+    void SetTimeout(int timeoutMs) override {
+        if (m_socket == INVALID_SOCKET) return;
         setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
         setsockopt(m_socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
     }
-    ~SocketLink() override { Close(); }
     void Write(std::string_view bytes) override {
         while (!bytes.empty()) {
             const int sent = send(m_socket, bytes.data(), static_cast<int>(std::min<size_t>(bytes.size(), 1 << 20)), 0);
@@ -126,9 +131,35 @@ inline bool LocalPeer(const sockaddr* a) {
     }
     return false;
 }
-inline std::shared_ptr<Link> ConnectTcp(const std::string& host, unsigned short port = TcpPort) {
+inline std::pair<std::string, unsigned short> SplitEndpoint(const std::string& endpoint, unsigned short defaultPort = TcpPort) {
+    std::string s = endpoint;
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    if (s.empty()) return {{}, defaultPort};
+    if (s.front() == '[') {
+        const auto close = s.find(']');
+        if (close != std::string::npos) {
+            const std::string host = s.substr(1, close - 1);
+            if (close + 2 <= s.size() && s[close + 1] == ':') {
+                const int p = std::atoi(s.c_str() + close + 2);
+                if (p > 0 && p <= 65535) return {host, static_cast<unsigned short>(p)};
+            }
+            return {host, defaultPort};
+        }
+    }
+    const auto firstColon = s.find(':');
+    const auto lastColon = s.rfind(':');
+    if (firstColon != std::string::npos && firstColon == lastColon) {
+        const int p = std::atoi(s.c_str() + lastColon + 1);
+        if (p > 0 && p <= 65535) return {s.substr(0, lastColon), static_cast<unsigned short>(p)};
+    }
+    return {s, defaultPort};
+}
+inline std::shared_ptr<Link> ConnectTcp(const std::string& hostOrEndpoint, unsigned short port = TcpPort) {
+    const auto [host, resolvedPort] = SplitEndpoint(hostOrEndpoint, port);
+    if (host.empty()) throw std::runtime_error("Enter a valid LAN IP address or computer name");
     addrinfo hints{}; hints.ai_socktype = SOCK_STREAM; hints.ai_family = AF_UNSPEC; addrinfo* found = nullptr;
-    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found) || !found) throw std::runtime_error("Cannot find that device on the network");
+    if (getaddrinfo(host.c_str(), std::to_string(resolvedPort).c_str(), &hints, &found) || !found) throw std::runtime_error("Cannot find that computer on the local LAN");
     std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> list(found, freeaddrinfo);
     for (auto* a = found; a; a = a->ai_next) {
         if (!LocalPeer(a->ai_addr)) continue;
@@ -136,7 +167,7 @@ inline std::shared_ptr<Link> ConnectTcp(const std::string& host, unsigned short 
         if (connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0) return std::make_shared<SocketLink>(s, "lan " + Address(a->ai_addr));
         closesocket(s);
     }
-    throw std::runtime_error("Could not connect. Check both devices are on the same Wi-Fi and Helpy Save Sync is on.");
+    throw std::runtime_error("Could not connect. Check both computers are on the same LAN / Wi-Fi and Vault Sync is on.");
 }
 class TcpListener {
 public:
@@ -147,7 +178,7 @@ public:
             DWORD dual = 0; setsockopt(m_socket, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&dual), sizeof(dual));
             BOOL exclusive = TRUE; setsockopt(m_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
             sockaddr_in6 at{}; at.sin6_family = AF_INET6; at.sin6_port = htons(port); at.sin6_addr = loopbackOnly ? in6addr_loopback : in6addr_any;
-            if (bind(m_socket, reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(m_socket, 4) == 0) {
+            if (bind(m_socket, reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(m_socket, 16) == 0) {
                 int len = sizeof(at); getsockname(m_socket, reinterpret_cast<sockaddr*>(&at), &len); m_port = ntohs(at.sin6_port);
                 return;
             }
@@ -157,7 +188,7 @@ public:
         m_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (m_socket == INVALID_SOCKET) throw std::runtime_error("Cannot open the sync port");
         BOOL exclusive = TRUE; setsockopt(m_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
         sockaddr_in at4{}; at4.sin_family = AF_INET; at4.sin_port = htons(port); at4.sin_addr.s_addr = htonl(loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY);
-        if (bind(m_socket, reinterpret_cast<sockaddr*>(&at4), sizeof(at4)) || listen(m_socket, 4)) { closesocket(m_socket); m_socket = INVALID_SOCKET; throw std::runtime_error("The sync port is in use"); }
+        if (bind(m_socket, reinterpret_cast<sockaddr*>(&at4), sizeof(at4)) || listen(m_socket, 16)) { closesocket(m_socket); m_socket = INVALID_SOCKET; throw std::runtime_error("The sync port is in use"); }
         int len = sizeof(at4); getsockname(m_socket, reinterpret_cast<sockaddr*>(&at4), &len); m_port = ntohs(at4.sin_port);
     }
     ~TcpListener() { Close(); }
@@ -182,32 +213,148 @@ private:
     unsigned short m_port = 0;
 };
 
-// UDP discovery: a device answers "HSS1?" with {"Proto":"HSS1","Device":..,"Name":..,"Port":..}.
-// Discovery reveals only a random device id and a name the user chose; pairing still needs the code.
-struct Found { std::string Address, Device, Name; unsigned short Port = TcpPort; };
-inline std::vector<Found> Discover(int waitMs = 1500, unsigned short port = DiscoveryPort) {
-    const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); if (s == INVALID_SOCKET) throw std::runtime_error("Cannot search the network");
-    BOOL on = TRUE; setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on));
-    sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = htons(port); to.sin_addr.s_addr = INADDR_BROADCAST;
-    sendto(s, "HSS1?", 5, 0, reinterpret_cast<sockaddr*>(&to), sizeof(to));
-    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK); sendto(s, "HSS1?", 5, 0, reinterpret_cast<sockaddr*>(&to), sizeof(to));
-    std::vector<Found> out; const auto until = GetTickCount64() + waitMs;
-    while (GetTickCount64() < until && out.size() < 32) {
-        fd_set read; FD_ZERO(&read); FD_SET(s, &read); const auto left = until - GetTickCount64();
-        timeval tv{static_cast<long>(left / 1000), static_cast<long>((left % 1000) * 1000)};
-        if (select(0, &read, nullptr, nullptr, &tv) <= 0) break;
-        char buffer[1024]; sockaddr_in from{}; int len = sizeof(from);
-        const int n = recvfrom(s, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &len);
-        if (n <= 0 || !LocalPeer(reinterpret_cast<sockaddr*>(&from))) continue;
-        try {
-            const auto j = nlohmann::json::parse(std::string(buffer, n));
-            if (j.value("Proto", std::string{}) != "HSS1") continue;
-            Found f{Address(reinterpret_cast<sockaddr*>(&from)), j.at("Device"), j.at("Name"), j.value("Port", TcpPort)};
-            bool dup = false; for (const auto& o : out) dup = dup || o.Device == f.Device;
-            if (!dup && f.Device.size() <= 64 && f.Name.size() <= 64) out.push_back(std::move(f));
-        } catch (...) {}
+// Enumerates active private IPv4 LAN interfaces on this PC so UDP discovery reaches physical Wi-Fi
+// and Ethernet subnets even when Hyper-V / WSL2 / VPN virtual adapters have higher routing priority.
+struct LanInterface {
+    uint32_t HostIp = 0;
+    uint32_t NetMask = 0;
+    uint32_t BroadcastIp = 0;
+    std::string IpText;
+};
+inline std::vector<LanInterface> EnumerateLanInterfaces() {
+    std::vector<LanInterface> out;
+    const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return out;
+    INTERFACE_INFO infos[32]{};
+    DWORD bytes = 0;
+    if (WSAIoctl(s, SIO_GET_INTERFACE_LIST, nullptr, 0, infos, sizeof(infos), &bytes, nullptr, nullptr) == 0) {
+        const size_t count = bytes / sizeof(INTERFACE_INFO);
+        for (size_t i = 0; i < count; ++i) {
+            const auto flags = infos[i].iiFlags;
+            if (!(flags & IFF_UP) || (flags & IFF_LOOPBACK)) continue;
+            if (infos[i].iiAddress.Address.sa_family != AF_INET) continue;
+            if (!LocalPeer(&infos[i].iiAddress.Address)) continue;
+            const uint32_t ip = ntohl(infos[i].iiAddress.AddressIn.sin_addr.s_addr);
+            uint32_t mask = ntohl(infos[i].iiNetmask.AddressIn.sin_addr.s_addr);
+            if (ip == 0 || (ip >> 16) == 0xA9FE) continue; // skip 169.254.x.x link-local auto-config unless real subnet
+            if (mask == 0) mask = 0xFFFFFF00u;
+            const uint32_t bcast = (ip & mask) | (~mask);
+            sockaddr_in sa{}; sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(ip);
+            const std::string txt = Address(reinterpret_cast<sockaddr*>(&sa));
+            bool dup = false;
+            for (const auto& existing : out) if (existing.HostIp == ip) { dup = true; break; }
+            if (!dup && !txt.empty()) out.push_back({ip, mask, bcast, txt});
+        }
     }
     closesocket(s);
+    // Rank 192.168.x.x and 10.x.x.x physical home/office subnets ahead of 172.16-31.x.x virtual switches (Hyper-V/WSL2/Docker).
+    const auto rank = [](uint32_t ip) {
+        if ((ip >> 16) == 0xC0A8) return 0; // 192.168.0.0/16
+        if ((ip >> 24) == 10) return 1;     // 10.0.0.0/8
+        if ((ip >> 20) == 0xAC1) return 2;  // 172.16.0.0/12
+        return 3;
+    };
+    std::stable_sort(out.begin(), out.end(), [&](const LanInterface& a, const LanInterface& b) {
+        return rank(a.HostIp) < rank(b.HostIp);
+    });
+    return out;
+}
+inline std::vector<std::string> LocalLanAddresses() {
+    std::vector<std::string> ips;
+    for (const auto& iface : EnumerateLanInterfaces()) ips.push_back(iface.IpText);
+    return ips;
+}
+
+// UDP discovery: a device answers "HSS1?" with {"Proto":"HSS1","Device":..,"Name":..,"Port":..}.
+// Probes loopback, global broadcast, per-NIC subnet-directed broadcast, and /24 unicast LAN hosts
+// so other computers on Wi-Fi/Ethernet are found reliably across routers and virtual switches.
+struct Found { std::string Address, Device, Name; unsigned short Port = TcpPort; };
+inline std::vector<Found> Discover(int waitMs = 1500, unsigned short port = DiscoveryPort) {
+    std::vector<SOCKET> sockets;
+    auto openBoundUdp = [&](uint32_t bindHostIp) -> SOCKET {
+        const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s == INVALID_SOCKET) return INVALID_SOCKET;
+        BOOL on = TRUE;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on));
+        u_long nonBlocking = 1;
+        ioctlsocket(s, FIONBIO, &nonBlocking);
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_port = 0;
+        local.sin_addr.s_addr = htonl(bindHostIp);
+        if (bind(s, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0) {
+            closesocket(s);
+            return INVALID_SOCKET;
+        }
+        sockets.push_back(s);
+        return s;
+    };
+    auto sendProbe = [&](SOCKET s, uint32_t destHostIp) {
+        if (s == INVALID_SOCKET) return;
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(port);
+        to.sin_addr.s_addr = htonl(destHostIp);
+        sendto(s, "HSS1?", 5, 0, reinterpret_cast<sockaddr*>(&to), sizeof(to));
+    };
+
+    const SOCKET anySock = openBoundUdp(INADDR_ANY);
+    if (anySock == INVALID_SOCKET) throw std::runtime_error("Cannot search the network");
+    sendProbe(anySock, INADDR_LOOPBACK);
+    sendProbe(anySock, INADDR_BROADCAST);
+
+    const auto interfaces = EnumerateLanInterfaces();
+    for (const auto& iface : interfaces) {
+        const SOCKET nicSock = openBoundUdp(iface.HostIp);
+        const SOCKET sender = (nicSock != INVALID_SOCKET) ? nicSock : anySock;
+        sendProbe(sender, INADDR_BROADCAST);
+        sendProbe(sender, iface.BroadcastIp);
+        // Sweep /24 (or narrower) private LAN subnets via unicast UDP so mesh Wi-Fi / AP broadcast filters never hide LAN PCs
+        const uint32_t hostSpan = ~iface.NetMask;
+        if (hostSpan > 1 && hostSpan <= 255) {
+            const uint32_t netBase = iface.HostIp & iface.NetMask;
+            for (uint32_t h = 1; h < hostSpan; ++h) {
+                const uint32_t target = netBase | h;
+                if (target != iface.HostIp) sendProbe(sender, target);
+            }
+        }
+    }
+
+    std::vector<Found> out;
+    const auto until = GetTickCount64() + static_cast<ULONGLONG>(std::max(100, waitMs));
+    while (GetTickCount64() < until && out.size() < 64) {
+        fd_set read;
+        FD_ZERO(&read);
+        for (SOCKET s : sockets) FD_SET(s, &read);
+        const auto now = GetTickCount64();
+        if (now >= until) break;
+        const auto left = until - now;
+        timeval tv{static_cast<long>(left / 1000), static_cast<long>((left % 1000) * 1000)};
+        if (select(0, &read, nullptr, nullptr, &tv) <= 0) break;
+        for (SOCKET s : sockets) {
+            if (!FD_ISSET(s, &read)) continue;
+            for (;;) {
+                char buffer[1024];
+                sockaddr_in from{};
+                int len = sizeof(from);
+                const int n = recvfrom(s, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &len);
+                if (n <= 0) break;
+                if (!LocalPeer(reinterpret_cast<sockaddr*>(&from))) continue;
+                try {
+                    const auto j = nlohmann::json::parse(std::string(buffer, n));
+                    if (j.value("Proto", std::string{}) != "HSS1") continue;
+                    const unsigned short peerPort = j.value("Port", TcpPort);
+                    const std::string ip = Address(reinterpret_cast<sockaddr*>(&from));
+                    const std::string endpoint = (peerPort == TcpPort) ? ip : (ip + ":" + std::to_string(peerPort));
+                    Found f{endpoint, j.at("Device"), j.at("Name"), peerPort};
+                    bool dup = false;
+                    for (const auto& o : out) dup = dup || o.Device == f.Device;
+                    if (!dup && f.Device.size() <= 64 && f.Name.size() <= 64) out.push_back(std::move(f));
+                } catch (...) {}
+            }
+        }
+    }
+    for (SOCKET s : sockets) closesocket(s);
     return out;
 }
 // Answers discovery probes until Close(). Run Serve() on its own thread.

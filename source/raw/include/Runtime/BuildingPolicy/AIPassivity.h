@@ -119,6 +119,8 @@ class AIPassivity {
   EffectLock(actor,locker,disabled);
  }
 public:
+ void CaptureGameThread()noexcept{if(!gameThread.load(std::memory_order_relaxed))gameThread.store(GetCurrentThreadId(),std::memory_order_release);}
+ bool NeedsTick()const noexcept{return !actors.empty()||effectsRescan||!effectsCatchup;}
  void SetLogger(std::function<void(const std::string&)> logger){report=std::move(logger);effects.SetLogger([this](const std::string& text){Note(text);});}
  void EffectEvent(UObject* owner,UFunction* function,void* frame){
   if(stopping||GetCurrentThreadId()!=gameThread.load(std::memory_order_acquire))return;

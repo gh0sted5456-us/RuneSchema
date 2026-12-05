@@ -215,7 +215,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         if(!argv)throw std::runtime_error("Cannot read desktop arguments");
         for(int i=1;i<argc;++i){const std::wstring_view option=argv[i];
             if(option==L"--runtime-root"&&i+1<argc){root=argv[++i];explicitRoot=true;}
-            else if(option==L"--platform"&&i+1<argc){const auto value=std::wstring_view(argv[++i]);platform=std::string(value.begin(),value.end());}
+            else if(option==L"--platform"&&i+1<argc){platform=std::filesystem::path(argv[++i]).string();}
             else if(option==L"--smoke-test")smoke=true;
             else if(option==L"--start-hidden")startHidden=true;
             else if(option==L"--game-pid"&&i+1<argc){
@@ -272,7 +272,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             while(!stop.stop_requested()){
                 try{
                     const bool attached=Bridge.Pid.load()!=0,notifications=attached&&Bridge.Notifications();
-                    const auto heartbeat=Visible.load()?2000ull:5000ull;
+                    const auto heartbeat=notifications?(Visible.load()?10000ull:30000ull):(Visible.load()?2000ull:5000ull);
                     const auto now=GetTickCount64(),last=Bridge.LastExchangeMs.load();
                     if(!attached||update||!notifications||now-last>=heartbeat){
                         std::lock_guard lock(RpcMutex);
@@ -288,7 +288,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
                 }
                 if(stop.stop_requested())break;
                 const bool attached=Bridge.Pid.load()!=0,notifications=attached&&Bridge.Notifications();
-                const auto interval=!attached?2000u:notifications?(Visible.load()?2000u:5000u):(Visible.load()?200u:2000u);
+                const auto interval=!attached?2000u:notifications?(Visible.load()?10000u:30000u):(Visible.load()?200u:2000u);
                 update=Bridge.WaitForUpdates(stopped?interval:std::min(interval,100u),stopped);
                 if(update)if(const auto delay=pushPacing.Delay(GetTickCount64());delay){if(stopped){if(WaitForSingleObject(stopped,delay)==WAIT_OBJECT_0)break;}else Sleep(delay);}
             }}if(stopped)CloseHandle(stopped);

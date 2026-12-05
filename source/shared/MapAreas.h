@@ -100,11 +100,86 @@ struct MainlandAtlas {
     Point Min,Max;
 };
 
+struct MapLayer {
+    std::string Texture;
+    Point Min,Max;
+    int32_t Order=0;
+};
+
+struct MainlandLevelEntry {
+    std::string Level;
+    std::array<double,3> Origin{};
+    std::array<double,3> Rotation{};
+    std::string Instance;
+};
+
+struct MainlandInstancePoint {
+    int32_t Index=0;
+    std::array<double,3> At{};
+};
+
+struct MainlandInstanceEdit {
+    std::string Path;
+    std::string Type="FoliageInstancedStaticMeshComponent";
+    std::string Mesh;
+    int32_t Count=0;
+    std::vector<MainlandInstancePoint> Points;
+};
+
+struct MainlandGroundEdit {
+    std::string Path;
+    std::string Collision;
+    std::string Type="LandscapeHeightfieldCollisionComponent";
+    std::array<double,3> At{};
+    std::string Tag;
+    std::string Mesh;
+};
+
+struct MainlandRemovalEdit {
+    std::string Path;
+    std::string Mesh;
+    std::array<double,3> At{};
+};
+
+struct MainlandBoundaryOpening {
+    std::string ActorMatch;
+    Point At{};
+    double HalfWidthCm=510.0;
+    std::string WaitForLevel;
+};
+
+struct RegionPatrol {
+    std::string Tag;
+    std::string Class;
+    std::string Speed="walk";
+    std::string Mode="loop";
+    double Delay=0.0;
+    std::string Respawn="timer";
+    double Seconds=30.0;
+    double Aggro=1500.0;
+    std::vector<double> Waits;
+};
+
 struct MainlandAttachment {
     std::string Level;
     std::array<double,3> Origin{};
     std::optional<MainlandAtlas> Atlas;
+    std::optional<MapLayer> Layer;
+    std::vector<MainlandLevelEntry> Levels;
+    std::vector<MainlandInstanceEdit> Instances;
+    std::vector<MainlandGroundEdit> Ground;
+    std::vector<MainlandRemovalEdit> Removals;
+    std::vector<MainlandBoundaryOpening> BoundaryOpenings;
 };
+
+inline std::string NormalizeMainlandLevelPackage(std::string level) {
+    const auto dot=level.rfind('.'),slash=level.rfind('/');
+    if(dot!=std::string::npos && slash!=std::string::npos && slash<dot &&
+       level.substr(dot+1)==level.substr(slash+1,dot-slash-1)){
+        level.erase(dot);
+    }
+    return level;
+}
 
 inline bool OwnedMainlandPackage(std::string_view path,const std::string& owner) {
     const auto root="/Game/Mods/"+owner+"/";
@@ -112,6 +187,42 @@ inline bool OwnedMainlandPackage(std::string_view path,const std::string& owner)
         path.find("//")==path.npos && std::all_of(path.begin(),path.end(),[](char c){
             return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='/';
         });
+}
+
+inline bool OwnedCookedObject(std::string_view objectPath,const std::string& owner) {
+    const auto dot=objectPath.find('.'),slash=objectPath.rfind('/');
+    return dot!=objectPath.npos && slash!=objectPath.npos && slash<dot &&
+        OwnedMainlandPackage(objectPath.substr(0,dot),owner) &&
+        objectPath.substr(dot+1)==objectPath.substr(slash+1,dot-slash-1);
+}
+
+inline MapLayer ParseMapLayer(const Json& layer,const std::string& owner,Point defaultMin,Point defaultMax) {
+    if(!layer.is_object())throw std::runtime_error("MapLayer must be an object");
+    for(const auto& [k,_]:layer.items()){
+        if(k.starts_with('$'))continue;
+        if(k!="Texture"&&k!="Min"&&k!="Max"&&k!="Order")
+            throw std::runtime_error("MapLayer has unknown field '"+k+"'");
+    }
+    auto texture=Text(layer,"Texture",256);
+    if(!OwnedCookedObject(texture,owner))
+        throw std::runtime_error("MapLayer Texture must be a cooked Texture2D object inside the region owner's /Game/Mods folder");
+    const bool hasMin=layer.contains("Min")&&!layer["Min"].is_null();
+    const bool hasMax=layer.contains("Max")&&!layer["Max"].is_null();
+    if(hasMin!=hasMax)
+        throw std::runtime_error("MapLayer Min and Max must be provided together or omitted to use the region bounds");
+    const Point min=hasMin?Pair(layer,"Min"):defaultMin;
+    const Point max=hasMax?Pair(layer,"Max"):defaultMax;
+    const double spanX=max.X-min.X,spanY=max.Y-min.Y;
+    if(!std::isfinite(spanX)||!std::isfinite(spanY)||spanX<MinSize||spanY<MinSize||spanX>MaxSize||spanY>MaxSize)
+        throw std::runtime_error("MapLayer bounds must have finite positive extents spanning 1000 to 2,000,000 cm on each axis");
+    int32_t order=0;
+    if(layer.contains("Order")&&!layer["Order"].is_null()){
+        if(!layer["Order"].is_number_integer())throw std::runtime_error("MapLayer Order must be an integer");
+        const auto raw=layer["Order"].get<int64_t>();
+        if(raw<-1000||raw>1000)throw std::runtime_error("MapLayer Order must be between -1000 and 1000");
+        order=static_cast<int32_t>(raw);
+    }
+    return MapLayer{std::move(texture),min,max,order};
 }
 
 inline bool SameWorld(std::string_view registered,std::string_view current);
@@ -135,6 +246,13 @@ struct Area {
     std::vector<Point> Polygon;
     std::optional<std::array<double,3>> LandingLocation;
     std::optional<MainlandAttachment> Mainland;
+    std::optional<MapLayer> Layer;
+    std::vector<RegionPatrol> Patrols;
+    const MapLayer* ActiveLayer()const noexcept{
+        if(Layer)return &*Layer;
+        if(Mainland&&Mainland->Layer)return &*Mainland->Layer;
+        return nullptr;
+    }
     bool Contains(Point p)const{return p.X>=Min.X&&p.X<=Max.X&&p.Y>=Min.Y&&p.Y<=Max.Y;}
     MapProjection::Projection Project()const{
         return {{(Min.X+Max.X)/2,(Min.Y+Max.Y)/2},{1,0},{0,-1},(Max.X-Min.X)/2,(Max.Y-Min.Y)/2,MinZ,MaxZ};
@@ -164,36 +282,161 @@ inline Area ParseArea(const Json& body,const std::string& owner){
     area.Image=Text(body,"Image",260);
     if(!area.Image.empty()&&!ImagePath(area.Image))throw std::runtime_error("Map area Image must be a .png path inside the Mods folder, such as MyMod/map/area.png");
     area.World=WorldOf(body);
-    if (const auto at=body.find("$MainlandAttachment"); at!=body.end()) {
-        if (!at->is_object() || !at->contains("Level") || !at->contains("Origin") || at->size()!=(at->contains("Atlas")?3:2))
-            throw std::runtime_error("$MainlandAttachment requires Level and Origin and accepts one optional Atlas");
-        if (!SameWorld(DefaultWorld,area.World))
-            throw std::runtime_error("Mainland attachments must target the Ashenfall world");
-        auto level=Text(*at,"Level",256);
-        if (!OwnedMainlandPackage(level,owner))
-            throw std::runtime_error("Mainland Level must be a cooked map package inside the region owner's /Game/Mods folder");
-        const auto& origin=at->at("Origin");
-        if (!origin.is_array() || origin.size()!=3) throw std::runtime_error("Mainland Origin must be [X, Y, Z]");
-        area.Mainland=MainlandAttachment{std::move(level),{Number(origin[0],"Origin"),Number(origin[1],"Origin"),Number(origin[2],"Origin")},{}};
-        if (const auto atlas=at->find("Atlas"); atlas!=at->end()) {
-            if (!atlas->is_object() || atlas->size()!=3) throw std::runtime_error("Mainland Atlas requires Texture, Min and Max");
-            auto texture=Text(*atlas,"Texture",256);
-            const auto dot=texture.find('.'), slash=texture.rfind('/');
-            if (dot==texture.npos || slash==texture.npos || slash>=dot ||
-                !OwnedMainlandPackage(std::string_view(texture).substr(0,dot),owner) ||
-                texture.substr(dot+1)!=texture.substr(slash+1,dot-slash-1))
-                throw std::runtime_error("Mainland atlas Texture must be a cooked object inside the region owner's /Game/Mods folder");
-            const auto min=Pair(*atlas,"Min"),max=Pair(*atlas,"Max");
-            if (max.X-min.X<MinSize || max.Y-min.Y<MinSize || max.X-min.X>MaxSize || max.Y-min.Y>MaxSize)
-                throw std::runtime_error("Mainland atlas bounds must span 1000 to 2,000,000 cm on each axis");
-            area.Mainland->Atlas=MainlandAtlas{std::move(texture),min,max};
-        }
-    }
     const auto a=Pair(body,"Min"),b=Pair(body,"Max");
     area.Min={std::min(a.X,b.X),std::min(a.Y,b.Y)};area.Max={std::max(a.X,b.X),std::max(a.Y,b.Y)};
     const double width=area.Max.X-area.Min.X,height=area.Max.Y-area.Min.Y;
     if(width<MinSize||height<MinSize)throw std::runtime_error("Map area is smaller than 1000 x 1000 world units");
     if(width>MaxSize||height>MaxSize)throw std::runtime_error("Map area is larger than 2,000,000 world units across");
+    if (const auto at=body.find("$MainlandAttachment"); at!=body.end()) {
+        if (!at->is_object())
+            throw std::runtime_error("$MainlandAttachment must be an object");
+        const bool hasPrimaryLevel=at->contains("Level") && !(*at)["Level"].is_null();
+        const bool hasLevels=at->contains("Levels") && (*at)["Levels"].is_array() && !(*at)["Levels"].empty();
+        if (!hasPrimaryLevel && !hasLevels)
+            throw std::runtime_error("$MainlandAttachment requires Level+Origin or a non-empty Levels array");
+        if (hasPrimaryLevel && (!at->contains("Origin") || (*at)["Origin"].is_null()))
+            throw std::runtime_error("$MainlandAttachment requires Origin when Level is set");
+        for (const auto& [k,_] : at->items()) {
+            if (k.starts_with('$')) continue;
+            if (k!="Level" && k!="Origin" && k!="Atlas" && k!="Layer" &&
+                k!="Levels" && k!="Instances" && k!="Ground" && k!="Removals" && k!="BoundaryOpenings")
+                throw std::runtime_error("$MainlandAttachment has unknown field '"+k+"'");
+        }
+        if (at->contains("Atlas") && at->contains("Layer"))
+            throw std::runtime_error("$MainlandAttachment cannot combine full-atlas replacement (Atlas) with a stackable landmass layer (Layer)");
+        if (!SameWorld(DefaultWorld,area.World))
+            throw std::runtime_error("Mainland attachments must target the Ashenfall world");
+
+        const auto parseVec3=[](const Json& arr,const char* what)->std::array<double,3>{
+            if(!arr.is_array()||arr.size()!=3)throw std::runtime_error(std::string(what)+" must be [X, Y, Z]");
+            return {Number(arr[0],what),Number(arr[1],what),Number(arr[2],what)};
+        };
+
+        MainlandAttachment attachment;
+        if (hasPrimaryLevel) {
+            auto level=NormalizeMainlandLevelPackage(Text(*at,"Level",256));
+            if (!OwnedMainlandPackage(level,owner))
+                throw std::runtime_error("Mainland Level must be a cooked map package inside the region owner's /Game/Mods folder");
+            attachment.Level=std::move(level);
+            attachment.Origin=parseVec3(at->at("Origin"),"Origin");
+        }
+        if (const auto levelsIt=at->find("Levels"); levelsIt!=at->end() && !levelsIt->is_null()) {
+            if (!levelsIt->is_array() || levelsIt->size()>32)
+                throw std::runtime_error("Mainland Levels must be an array of at most 32 level entries");
+            for (const auto& row : *levelsIt) {
+                if (!row.is_object()) throw std::runtime_error("Mainland Levels entries must be objects");
+                for (const auto& [k,_] : row.items()) {
+                    if (k.starts_with('$')) continue;
+                    if (k!="Level" && k!="Origin" && k!="Rotation" && k!="Instance")
+                        throw std::runtime_error("Mainland Levels entry has unknown field '"+k+"'");
+                }
+                MainlandLevelEntry le;
+                le.Level=NormalizeMainlandLevelPackage(Text(row,"Level",256));
+                if (!OwnedMainlandPackage(le.Level,owner))
+                    throw std::runtime_error("Mainland Levels Level must be a cooked map package inside the region owner's /Game/Mods folder");
+                if (row.contains("Origin") && !row["Origin"].is_null()) le.Origin=parseVec3(row["Origin"],"Levels.Origin");
+                if (row.contains("Rotation") && !row["Rotation"].is_null()) le.Rotation=parseVec3(row["Rotation"],"Levels.Rotation");
+                le.Instance=Text(row,"Instance",128);
+                attachment.Levels.push_back(std::move(le));
+            }
+            if (attachment.Level.empty() && !attachment.Levels.empty()) {
+                attachment.Level=attachment.Levels.front().Level;
+                attachment.Origin=attachment.Levels.front().Origin;
+            }
+        }
+        if (const auto instIt=at->find("Instances"); instIt!=at->end() && !instIt->is_null()) {
+            if (!instIt->is_array() || instIt->size()>512)
+                throw std::runtime_error("Mainland Instances must be an array of at most 512 entries");
+            for (const auto& row : *instIt) {
+                if (!row.is_object()) throw std::runtime_error("Mainland Instances entries must be objects");
+                MainlandInstanceEdit ie;
+                ie.Path=Text(row,"Path",512);
+                ie.Type=Text(row,"Type",128,"FoliageInstancedStaticMeshComponent");
+                ie.Mesh=Text(row,"Mesh",512);
+                if (!ObjectPath(ie.Path) || !ObjectPath(ie.Mesh))
+                    throw std::runtime_error("Mainland Instances Path and Mesh must be object paths");
+                if (!row.contains("Count") || !row["Count"].is_number_integer())
+                    throw std::runtime_error("Mainland Instances Count must be an integer");
+                ie.Count=static_cast<int32_t>(std::clamp<int64_t>(row["Count"].get<int64_t>(),0,1000000));
+                if (row.contains("Points") && row["Points"].is_array()) {
+                    if (row["Points"].size()>4096) throw std::runtime_error("Mainland Instances Points exceeds 4096");
+                    for (const auto& pt : row["Points"]) {
+                        if (!pt.is_object() || !pt.contains("Index") || !pt["Index"].is_number_integer() || !pt.contains("At"))
+                            throw std::runtime_error("Mainland Instances point requires integer Index and At [X, Y, Z]");
+                        ie.Points.push_back({static_cast<int32_t>(pt["Index"].get<int64_t>()),parseVec3(pt["At"],"Instances.Points.At")});
+                    }
+                }
+                attachment.Instances.push_back(std::move(ie));
+            }
+        }
+        if (const auto gndIt=at->find("Ground"); gndIt!=at->end() && !gndIt->is_null()) {
+            if (!gndIt->is_array() || gndIt->size()>256)
+                throw std::runtime_error("Mainland Ground must be an array of at most 256 entries");
+            for (const auto& row : *gndIt) {
+                if (!row.is_object()) throw std::runtime_error("Mainland Ground entries must be objects");
+                MainlandGroundEdit ge;
+                ge.Path=Text(row,"Path",512);
+                ge.Collision=Text(row,"Collision",512);
+                ge.Type=Text(row,"Type",128,"LandscapeHeightfieldCollisionComponent");
+                ge.Tag=Text(row,"Tag",128);
+                ge.Mesh=Text(row,"Mesh",512);
+                if (!ObjectPath(ge.Path) || !ObjectPath(ge.Collision) || !ObjectPath(ge.Mesh) || ge.Tag.empty())
+                    throw std::runtime_error("Mainland Ground requires valid Path, Collision, Mesh object paths and Tag");
+                ge.At=parseVec3(row.at("At"),"Ground.At");
+                attachment.Ground.push_back(std::move(ge));
+            }
+        }
+        if (const auto remIt=at->find("Removals"); remIt!=at->end() && !remIt->is_null()) {
+            if (!remIt->is_array() || remIt->size()>1024)
+                throw std::runtime_error("Mainland Removals must be an array of at most 1024 entries");
+            for (const auto& row : *remIt) {
+                if (!row.is_object()) throw std::runtime_error("Mainland Removals entries must be objects");
+                MainlandRemovalEdit re;
+                re.Path=Text(row,"Path",512);
+                re.Mesh=Text(row,"Mesh",512);
+                if (!ObjectPath(re.Path) || !ObjectPath(re.Mesh))
+                    throw std::runtime_error("Mainland Removals requires valid Path and Mesh object paths");
+                re.At=parseVec3(row.at("At"),"Removals.At");
+                attachment.Removals.push_back(std::move(re));
+            }
+        }
+        if (const auto bndIt=at->find("BoundaryOpenings"); bndIt!=at->end() && !bndIt->is_null()) {
+            if (!bndIt->is_array() || bndIt->size()>64)
+                throw std::runtime_error("Mainland BoundaryOpenings must be an array of at most 64 entries");
+            for (const auto& row : *bndIt) {
+                if (!row.is_object()) throw std::runtime_error("Mainland BoundaryOpenings entries must be objects");
+                MainlandBoundaryOpening bo;
+                bo.ActorMatch=Text(row,"ActorMatch",256);
+                bo.At=Pair(row,"At");
+                if (row.contains("HalfWidthCm") && !row["HalfWidthCm"].is_null()) {
+                    bo.HalfWidthCm=Number(row["HalfWidthCm"],"BoundaryOpenings.HalfWidthCm");
+                    if (bo.HalfWidthCm<50.0 || bo.HalfWidthCm>50000.0)
+                        throw std::runtime_error("Mainland BoundaryOpenings HalfWidthCm must be between 50 and 50000");
+                }
+                bo.WaitForLevel=NormalizeMainlandLevelPackage(Text(row,"WaitForLevel",256));
+                attachment.BoundaryOpenings.push_back(std::move(bo));
+            }
+        }
+        if (const auto atlas=at->find("Atlas"); atlas!=at->end() && !atlas->is_null()) {
+            if (!atlas->is_object() || atlas->size()!=3) throw std::runtime_error("Mainland Atlas requires Texture, Min and Max");
+            auto texture=Text(*atlas,"Texture",256);
+            if (!OwnedCookedObject(texture,owner))
+                throw std::runtime_error("Mainland atlas Texture must be a cooked object inside the region owner's /Game/Mods folder");
+            const auto min=Pair(*atlas,"Min"),max=Pair(*atlas,"Max");
+            if (max.X-min.X<MinSize || max.Y-min.Y<MinSize || max.X-min.X>MaxSize || max.Y-min.Y>MaxSize)
+                throw std::runtime_error("Mainland atlas bounds must span 1000 to 2,000,000 cm on each axis");
+            attachment.Atlas=MainlandAtlas{std::move(texture),min,max};
+        }
+        if (const auto layer=at->find("Layer"); layer!=at->end() && !layer->is_null()) {
+            attachment.Layer=ParseMapLayer(*layer,owner,area.Min,area.Max);
+        }
+        area.Mainland=std::move(attachment);
+    }
+    if (const auto topLayer=body.find("MapLayer"); topLayer!=body.end() && !topLayer->is_null()) {
+        if (area.Mainland && (area.Mainland->Atlas || area.Mainland->Layer))
+            throw std::runtime_error("Region '"+area.Id+"' cannot combine top-level MapLayer with $MainlandAttachment Atlas or Layer");
+        area.Layer=ParseMapLayer(*topLayer,owner,area.Min,area.Max);
+    }
     if(body.contains("MinZ"))area.MinZ=Number(body["MinZ"],"MinZ");
     if(body.contains("MaxZ"))area.MaxZ=Number(body["MaxZ"],"MaxZ");
     if(!(area.MinZ<area.MaxZ))throw std::runtime_error("Map area MinZ must be below MaxZ");
@@ -362,6 +605,52 @@ inline Area ParseArea(const Json& body,const std::string& owner){
         if(z<area.MinZ||z>area.MaxZ)throw std::runtime_error("LandingLocation Z must lie between MinZ and MaxZ");
         area.LandingLocation=std::array<double,3>{x,y,z};
     }
+    if(body.contains("Patrols")&&!body["Patrols"].is_null()){
+        const auto& patrols=body["Patrols"];
+        if(!patrols.is_array()||patrols.size()>256)
+            throw std::runtime_error("Patrols must be an array of at most 256 entries");
+        for(const auto& raw:patrols){
+            if(!raw.is_object())throw std::runtime_error("Patrols entries must be objects");
+            for(const auto& [k,_]:raw.items()){
+                if(k.starts_with('$'))continue;
+                if(k!="Tag"&&k!="Class"&&k!="Speed"&&k!="Mode"&&k!="Delay"&&k!="Respawn"&&k!="Seconds"&&k!="Aggro"&&k!="Waits")
+                    throw std::runtime_error("Patrols entry has unknown field '"+k+"'");
+            }
+            RegionPatrol p;
+            p.Tag=Text(raw,"Tag",128);
+            p.Class=Text(raw,"Class",512);
+            if(p.Tag.empty()||!ObjectPath(p.Class))
+                throw std::runtime_error("Patrols entry requires Tag and a cooked Class object path");
+            p.Speed=Text(raw,"Speed",16,"walk");
+            if(p.Speed!="walk"&&p.Speed!="run")throw std::runtime_error("Patrols Speed must be 'walk' or 'run'");
+            p.Mode=Text(raw,"Mode",16,"loop");
+            if(p.Mode!="loop"&&p.Mode!="pingPong"&&p.Mode!="oneWay")throw std::runtime_error("Patrols Mode must be 'loop', 'pingPong' or 'oneWay'");
+            if(raw.contains("Delay")&&!raw["Delay"].is_null()){
+                p.Delay=Number(raw["Delay"],"Patrols.Delay");
+                if(p.Delay<0.0||p.Delay>86400.0)throw std::runtime_error("Patrols Delay must be between 0 and 86400");
+            }
+            p.Respawn=Text(raw,"Respawn",16,"timer");
+            if(p.Respawn!="timer"&&p.Respawn!="onReentry"&&p.Respawn!="none")throw std::runtime_error("Patrols Respawn must be 'timer', 'onReentry' or 'none'");
+            if(raw.contains("Seconds")&&!raw["Seconds"].is_null()){
+                p.Seconds=Number(raw["Seconds"],"Patrols.Seconds");
+                if(p.Seconds<0.0||p.Seconds>86400.0)throw std::runtime_error("Patrols Seconds must be between 0 and 86400");
+            }
+            if(raw.contains("Aggro")&&!raw["Aggro"].is_null()){
+                p.Aggro=Number(raw["Aggro"],"Patrols.Aggro");
+                if(p.Aggro<0.0||p.Aggro>100000.0)throw std::runtime_error("Patrols Aggro must be between 0 and 100000");
+            }
+            if(raw.contains("Waits")&&!raw["Waits"].is_null()){
+                if(!raw["Waits"].is_array()||raw["Waits"].size()>256)
+                    throw std::runtime_error("Patrols Waits must be an array of at most 256 wait durations");
+                for(const auto& w:raw["Waits"]){
+                    const double sec=Number(w,"Patrols.Waits");
+                    if(sec<0.0||sec>86400.0)throw std::runtime_error("Patrols Waits entries must be between 0 and 86400");
+                    p.Waits.push_back(sec);
+                }
+            }
+            area.Patrols.push_back(std::move(p));
+        }
+    }
     return area;
 }
 
@@ -389,11 +678,68 @@ inline Json ToJson(const Area& area){
     if(!area.WeatherType.empty())out["WeatherType"]=area.WeatherType;
     if(!area.Description.empty())out["Description"]=area.Description;
     if(!area.MapTexture.empty())out["MapTexture"]=area.MapTexture;
+    const auto layerToJson=[](const MapLayer& layer){
+        Json entry={{"Texture",layer.Texture},{"Min",{layer.Min.X,layer.Min.Y}},{"Max",{layer.Max.X,layer.Max.Y}}};
+        if(layer.Order!=0)entry["Order"]=layer.Order;
+        return entry;
+    };
+    if(area.Layer)out["MapLayer"]=layerToJson(*area.Layer);
     if(area.Mainland){
         auto& config=out["$MainlandAttachment"];
         config={{"Level",area.Mainland->Level},{"Origin",area.Mainland->Origin}};
         if(const auto& atlas=area.Mainland->Atlas)
             config["Atlas"]={{"Texture",atlas->Texture},{"Min",{atlas->Min.X,atlas->Min.Y}},{"Max",{atlas->Max.X,atlas->Max.Y}}};
+        if(const auto& layer=area.Mainland->Layer)
+            config["Layer"]=layerToJson(*layer);
+        if(!area.Mainland->Levels.empty()){
+            Json arr=Json::array();
+            for(const auto& le:area.Mainland->Levels){
+                Json item={{"Level",le.Level},{"Origin",le.Origin}};
+                if(le.Rotation[0]!=0.0||le.Rotation[1]!=0.0||le.Rotation[2]!=0.0)item["Rotation"]=le.Rotation;
+                if(!le.Instance.empty())item["Instance"]=le.Instance;
+                arr.push_back(std::move(item));
+            }
+            config["Levels"]=std::move(arr);
+        }
+        if(!area.Mainland->Instances.empty()){
+            Json arr=Json::array();
+            for(const auto& ie:area.Mainland->Instances){
+                Json pts=Json::array();
+                for(const auto& pt:ie.Points)pts.push_back({{"Index",pt.Index},{"At",pt.At}});
+                arr.push_back({{"Path",ie.Path},{"Type",ie.Type},{"Mesh",ie.Mesh},{"Count",ie.Count},{"Points",std::move(pts)}});
+            }
+            config["Instances"]=std::move(arr);
+        }
+        if(!area.Mainland->Ground.empty()){
+            Json arr=Json::array();
+            for(const auto& ge:area.Mainland->Ground)
+                arr.push_back({{"Path",ge.Path},{"Collision",ge.Collision},{"Type",ge.Type},{"At",ge.At},{"Tag",ge.Tag},{"Mesh",ge.Mesh}});
+            config["Ground"]=std::move(arr);
+        }
+        if(!area.Mainland->Removals.empty()){
+            Json arr=Json::array();
+            for(const auto& re:area.Mainland->Removals)
+                arr.push_back({{"Path",re.Path},{"Mesh",re.Mesh},{"At",re.At}});
+            config["Removals"]=std::move(arr);
+        }
+        if(!area.Mainland->BoundaryOpenings.empty()){
+            Json arr=Json::array();
+            for(const auto& bo:area.Mainland->BoundaryOpenings){
+                Json item={{"At",{bo.At.X,bo.At.Y}},{"HalfWidthCm",bo.HalfWidthCm}};
+                if(!bo.ActorMatch.empty())item["ActorMatch"]=bo.ActorMatch;
+                if(!bo.WaitForLevel.empty())item["WaitForLevel"]=bo.WaitForLevel;
+                arr.push_back(std::move(item));
+            }
+            config["BoundaryOpenings"]=std::move(arr);
+        }
+    }
+    if(!area.Patrols.empty()){
+        Json arr=Json::array();
+        for(const auto& p:area.Patrols){
+            arr.push_back({{"Tag",p.Tag},{"Class",p.Class},{"Speed",p.Speed},{"Mode",p.Mode},
+                {"Delay",p.Delay},{"Respawn",p.Respawn},{"Seconds",p.Seconds},{"Aggro",p.Aggro},{"Waits",p.Waits}});
+        }
+        out["Patrols"]=std::move(arr);
     }
     if(!area.TeleportTargetName.empty())out["TeleportTargetName"]=area.TeleportTargetName;
     if(!area.QuestRegion.empty())out["QuestRegion"]=area.QuestRegion;
@@ -439,5 +785,69 @@ inline bool SameWorld(std::string_view registered,std::string_view current){
     // Snapshots name the world as "/Game/Maps/World/L_World" or "...L_World.L_World".
     const auto trim=[](std::string_view v){const auto dot=v.rfind('.');const auto slash=v.rfind('/');return dot!=v.npos&&(slash==v.npos||dot>slash)?v.substr(0,dot):v;};
     return current.empty()||trim(registered)==trim(current);
+}
+
+struct ResolvedMapLayer {
+    std::string Key;
+    std::string Owner;
+    std::string World;
+    MapLayer Layer;
+};
+
+inline bool ValidateLayerTextureDimensions(int32_t width,int32_t height,Point min,Point max,std::string* reasonOut=nullptr){
+    if(width<1||height<1||width>8192||height>8192){
+        if(reasonOut)*reasonOut="texture dimensions must be between 1 and 8192 pixels";
+        return false;
+    }
+    const double spanX=max.X-min.X,spanY=max.Y-min.Y;
+    if(!std::isfinite(spanX)||!std::isfinite(spanY)||spanX<MinSize||spanY<MinSize||spanX>MaxSize||spanY>MaxSize){
+        if(reasonOut)*reasonOut="layer world bounds are outside 1000..2,000,000 cm";
+        return false;
+    }
+    const double texAspect=static_cast<double>(width)/static_cast<double>(height);
+    const double worldAspect=spanX/spanY;
+    const double tolerance=std::max(0.005,1.5/static_cast<double>(std::min(width,height)));
+    if(!std::isfinite(texAspect)||!std::isfinite(worldAspect)||std::abs(texAspect/worldAspect-1.0)>tolerance){
+        if(reasonOut)*reasonOut="cooked texture pixel aspect ratio disagrees with layer world bounds";
+        return false;
+    }
+    return true;
+}
+
+inline std::vector<ResolvedMapLayer> CollectMapLayers(const std::vector<Area>& areas,std::string_view worldPath,std::vector<std::string>* warningsOut=nullptr){
+    std::vector<ResolvedMapLayer> out;
+    std::vector<std::string> seenLowerKeys;
+    const auto toLower=[](std::string s){
+        std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        return s;
+    };
+    for(const auto& area:areas){
+        const auto* layer=area.ActiveLayer();
+        if(!layer||!SameWorld(area.World,worldPath))continue;
+        const auto key=area.Key();
+        const auto lowerKey=toLower(key);
+        if(std::find(seenLowerKeys.begin(),seenLowerKeys.end(),lowerKey)!=seenLowerKeys.end()){
+            if(warningsOut)warningsOut->push_back("Duplicate landmass map layer ID '"+key+"' was skipped");
+            continue;
+        }
+        if(!OwnedCookedObject(layer->Texture,area.Owner)){
+            if(warningsOut)warningsOut->push_back("Map layer '"+key+"' texture '"+layer->Texture+"' is not owned by '"+area.Owner+"'");
+            continue;
+        }
+        std::string boundsReason;
+        if(!std::isfinite(layer->Min.X)||!std::isfinite(layer->Min.Y)||!std::isfinite(layer->Max.X)||!std::isfinite(layer->Max.Y)||
+           layer->Max.X-layer->Min.X<MinSize||layer->Max.Y-layer->Min.Y<MinSize||
+           layer->Max.X-layer->Min.X>MaxSize||layer->Max.Y-layer->Min.Y>MaxSize){
+            if(warningsOut)warningsOut->push_back("Map layer '"+key+"' has invalid world extents");
+            continue;
+        }
+        seenLowerKeys.push_back(lowerKey);
+        out.push_back(ResolvedMapLayer{key,area.Owner,area.World,*layer});
+    }
+    std::sort(out.begin(),out.end(),[&](const ResolvedMapLayer& a,const ResolvedMapLayer& b){
+        if(a.Layer.Order!=b.Layer.Order)return a.Layer.Order<b.Layer.Order;
+        return a.Key<b.Key;
+    });
+    return out;
 }
 }

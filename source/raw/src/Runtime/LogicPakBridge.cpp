@@ -10,7 +10,9 @@
 #include "SDK/Helper/ActorHelper.h"
 #include "Utility/Logging.h"
 #include "Unreal/AActor.hpp"
+#include "Unreal/AGameModeBase.hpp"
 #include "Unreal/CoreUObject/UObject/Class.hpp"
+#include "Unreal/FWorldContext.hpp"
 #include "Unreal/UObjectGlobals.hpp"
 #include "Unreal/UnrealFlags.hpp"
 #include "Unreal/World.hpp"
@@ -76,10 +78,36 @@ void LogicPakBridge::Start(const std::vector<std::pair<std::filesystem::path, st
             }
         }, options);
 
-    options.HookName = TEXT("RuneSchemaLogicPakStartupFallback");
+    options.HookName = TEXT("RuneSchemaLogicPakLoadMap");
+    m_loadMap = Hook::RegisterLoadMapPostCallback(
+        [this](Hook::TCallbackIterationData<bool>&, UEngine*, FWorldContext& context, FURL, UPendingNetGame*, FString&) {
+            try { Activate(context.GetThisCurrentWorld().Get()); }
+            catch (const std::exception& error) {
+                PS::Log<LogLevel::Warning>(STR("[LOGIC-PAK][PARTIAL] LoadMap startup skipped: {}.\n"),
+                    PS::ToWideSafe(error.what()));
+            }
+        }, options);
+
+    options.HookName = TEXT("RuneSchemaLogicPakWorldReady");
+    m_initWorld = Hook::RegisterInitGameStatePostCallback(
+        [this](Hook::TCallbackIterationData<void>&, AGameModeBase* mode) {
+            try { if (mode) Activate(static_cast<UObject*>(mode)->GetWorld()); }
+            catch (const std::exception& error) {
+                PS::Log<LogLevel::Warning>(STR("[LOGIC-PAK][PARTIAL] InitGameState startup skipped: {}.\n"),
+                    PS::ToWideSafe(error.what()));
+            }
+        }, options);
+
+    Hook::FCallbackOptions onceOpts = options;
+    onceOpts.bOnce = true;
+    onceOpts.HookName = TEXT("RuneSchemaLogicPakStartupFallback");
     m_tick = Hook::RegisterEngineTickPostCallback(
-        [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) { Tick(); }, options);
-    m_started = m_beginPlay != Hook::ERROR_ID && m_tick != Hook::ERROR_ID;
+        [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+            iteration.RemoveSelf();
+            m_tick = Hook::ERROR_ID;
+            Tick();
+        }, onceOpts);
+    m_started = m_beginPlay != Hook::ERROR_ID && m_loadMap != Hook::ERROR_ID && m_initWorld != Hook::ERROR_ID;
     if (!m_started) {
         PS::Log<LogLevel::Warning>(STR(
             "[LOGIC-PAK][UNAVAILABLE] Client ModActor lifecycle hooks could not be installed; ordinary PAK mounting remains active.\n"));
@@ -88,9 +116,12 @@ void LogicPakBridge::Start(const std::vector<std::pair<std::filesystem::path, st
 }
 
 void LogicPakBridge::Stop() noexcept {
-    if (m_beginPlay != Hook::ERROR_ID) Hook::UnregisterCallback(m_beginPlay);
-    if (m_tick != Hook::ERROR_ID) Hook::UnregisterCallback(m_tick);
-    m_beginPlay = m_tick = Hook::ERROR_ID;
+    for (auto* id : {&m_beginPlay, &m_loadMap, &m_initWorld, &m_tick}) {
+        if (*id != Hook::ERROR_ID) {
+            Hook::UnregisterCallback(*id);
+            *id = Hook::ERROR_ID;
+        }
+    }
     for (auto& candidate : m_candidates) {
         if (!candidate.Owned) continue;
         try {
@@ -199,7 +230,7 @@ void LogicPakBridge::Activate(UWorld* world) {
 }
 
 void LogicPakBridge::Tick() {
-    if (++m_tickCadence % 60 != 0 || m_world.Get()) return;
+    if (m_world.Get()) return;
     UWorld* world = nullptr;
     auto* worldClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, TEXT("/Script/Engine.World"));
     if (worldClass) {

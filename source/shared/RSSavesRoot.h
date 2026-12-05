@@ -7,6 +7,7 @@
 
 #include <Windows.h>
 #include <shlobj.h>
+#include <knownfolders.h>
 #include <winioctl.h>
 #include <cstddef>
 #include <cstdint>
@@ -195,8 +196,19 @@ inline fs::path EnsureLayout(const fs::path& localAppData, bool createIfMissing 
 
 inline fs::path Root(bool createIfMissing = true) noexcept {
     static std::mutex mu;
+    static fs::path cachedLocal;
+    static fs::path cachedRoot;
+    static bool cachedCreated = false;
     std::lock_guard lock(mu);
-    return EnsureLayout(LocalAppDataDir(), createIfMissing);
+    const auto local = LocalAppDataDir();
+    if (!cachedRoot.empty() && local == cachedLocal && (!createIfMissing || cachedCreated)) {
+        std::error_code ec;
+        if (!createIfMissing || fs::is_directory(cachedRoot, ec)) return cachedRoot;
+    }
+    cachedLocal = local;
+    cachedRoot = EnsureLayout(local, createIfMissing);
+    cachedCreated = createIfMissing;
+    return cachedRoot;
 }
 
 // Resolves the SQLite database path inside an RSSaves root (prefers RSSaves.sqlite3,

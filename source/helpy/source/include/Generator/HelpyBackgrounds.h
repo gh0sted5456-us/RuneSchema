@@ -66,8 +66,13 @@ inline void Pump(){
             Images[Pending]=image;++Uploads;}else pixels.Error="Could not upload background texture.";}
         if(!pixels.Error.empty()){Failed.insert(Pending);Error=pixels.Error;}Pending.clear();
     }
-    const auto active=Effective();auto wanted=std::move(Auxiliary);Auxiliary.clear();wanted.insert(active);wanted.insert(SettingsVisible?Selection:std::string{});
-    while(Images.size()>6){const auto old=std::find_if(Images.begin(),Images.end(),[&](const auto& entry){return !wanted.contains(entry.first);});if(old==Images.end())break;if(old->second.Texture)old->second.Texture->Release();Images.erase(old);}
+    const auto active=Effective();auto wanted=std::move(Auxiliary);Auxiliary.clear();if(!active.empty())wanted.insert(active);if(SettingsVisible&&!Selection.empty())wanted.insert(Selection);
+    for(auto it=Images.begin();it!=Images.end();){
+        if(!wanted.contains(it->first)){
+            if(it->second.Texture)it->second.Texture->Release();
+            it=Images.erase(it);
+        }else ++it;
+    }
     if(!Worker.valid()&&Decode){for(const auto& name:wanted){
         if(!BackgroundPolicy::Filename(name)||Images.contains(name)||Failed.contains(name))continue;
         Pending=name;const auto file=Resolve(name);const auto decoder=Decode;
@@ -145,6 +150,25 @@ inline void Render(){
     ImGui::SetNextItemWidth(std::min(theme.X(260),ImGui::GetContentRegionAvail().x));
     ImGui::SliderFloat("Seconds per logo",&theme.splashLogoSeconds,2.f,30.f,"%.0f s");
     if(changed||ImGui::IsItemDeactivatedAfterEdit())HelpyImGuiTheme::SaveCurrent();
+}
+inline void TrimMemory(bool hidden)noexcept{
+    for(auto* texture:Retired)texture->Release();
+    std::vector<ID3D11ShaderResourceView*>().swap(Retired);
+    std::set<std::string>().swap(Auxiliary);
+    if(hidden&&!Worker.valid()){
+        for(auto& [name,image]:Images)if(image.Texture)image.Texture->Release();
+        std::map<std::string,Image>().swap(Images);
+        std::vector<std::string>().swap(Files);
+        Listed=false;
+        return;
+    }
+    const auto active=Effective();
+    for(auto it=Images.begin();it!=Images.end();){
+        if(it->first!=active&&(!SettingsVisible||it->first!=Selection)){
+            if(it->second.Texture)it->second.Texture->Release();
+            it=Images.erase(it);
+        }else ++it;
+    }
 }
 inline void Shutdown(){
     HelpyImGuiTheme::PictureBackingActive=false;

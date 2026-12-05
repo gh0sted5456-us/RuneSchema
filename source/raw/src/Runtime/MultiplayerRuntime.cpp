@@ -39,6 +39,19 @@ uint64_t WorldRevision = 0;
 bool Host = false, Applying = false;
 std::string RuntimeError;
 std::atomic_bool Refresh = false;
+std::mutex WakeGate;
+std::function<void()> WakeFn;
+
+void NotifyWake() noexcept {
+    std::function<void()> fn;
+    {
+        std::lock_guard lock(WakeGate);
+        fn = WakeFn;
+    }
+    if (fn) {
+        try { fn(); } catch (...) {}
+    }
+}
 
 // Engine objects and apply work are confined to the bridge's game-thread callbacks.
 WeakObjectHandle World;
@@ -213,11 +226,12 @@ void Declare(const Json& entries) {
     }
     std::erase_if(next, [&](const auto& entry) { return declarations.at(entry.second.Class) != 1; });
     {
-        std::lock_guard lock(Gate);
-        Routes = std::move(next);
-        DeclaredTransport = std::move(transports);
+    std::lock_guard lock(Gate);
+    Routes = std::move(next);
+    DeclaredTransport = std::move(transports);
     }
     Refresh = true;
+    NotifyWake();
 }
 
 void Attach(UObject* gameState, SnapshotPublisher publisher) {
@@ -233,6 +247,7 @@ void Attach(UObject* gameState, SnapshotPublisher publisher) {
         Host = World.Get() != nullptr;
     }
     Refresh = true;
+    NotifyWake();
 }
 
 void ObserveActor(UObject* actor, bool entering) {
@@ -247,8 +262,21 @@ void ObserveActor(UObject* actor, bool entering) {
         }
         return;
     }
-    if (Usable(actor) && Active.contains(RC::to_string(actor->GetClassPrivate()->GetPathName())))
+    if (Usable(actor) && Active.contains(RC::to_string(actor->GetClassPrivate()->GetPathName()))) {
         Pending.emplace_back(actor);
+        NotifyWake();
+    }
+}
+
+bool HasPendingWork() noexcept {
+    if (Refresh.load(std::memory_order_acquire) || !Pending.empty()) return true;
+    std::lock_guard lock(Gate);
+    return Applying;
+}
+
+void SetWakeCallback(std::function<void()> wake) {
+    std::lock_guard lock(WakeGate);
+    WakeFn = std::move(wake);
 }
 
 void Tick() {
@@ -333,7 +361,10 @@ Json Control(const Json& request) {
         if (!Routes.contains(request.at("Key").get<std::string>()))
             throw std::runtime_error("The class is no longer declared by an enabled mod.");
         auto response = Policy(request);
-        if (response.value("Ok", false)) Refresh = true;
+        if (response.value("Ok", false)) {
+            Refresh = true;
+            NotifyWake();
+        }
         return response;
     } catch (const std::exception& error) {
         return {{"Available", false}, {"Ok", false}, {"Status", error.what()}};

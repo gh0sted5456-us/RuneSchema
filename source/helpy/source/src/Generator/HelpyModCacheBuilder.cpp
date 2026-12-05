@@ -1,9 +1,11 @@
 #include "Runtime/HelpyModCacheBuilder.h"
 #include "Core/ConfigFiles.h"
+#include "Core/ModMapCacheStore.h"
 #include "Core/RuneSchemaDataRoot.h"
 #include "Core/RsmkResources.h"
 #include "Core/ModManager.h"
 #include "Core/HelpyModMetadata.h"
+#include "Runtime/HostServices.h"
 #include <windows.h>
 #include <shlobj.h>
 #include <chrono>
@@ -48,13 +50,25 @@ void Start(const fs::path& input,bool creation,bool installNet,const std::string
     if(!CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,nullptr,State.Job.c_str(),&startup,&process))throw std::runtime_error("Could not start the PAK cache builder.");
     CloseHandle(process.hThread);Process=process.hProcess;Creation=creation;Imported=false;HotfixHandedOff=false;Next={};State.Running=true;State.State="Running";State.Stage=State.Repair?"Checking RuneSchema base files":"Checking authoring dependencies";State.Percent=0;
 }
-// Queues every enabled mod that has cooked inputs; the rest are recorded as skipped.
+// Queues every enabled mod that has cooked inputs (and immediately snapshots declarative mod maps for all enabled mods).
 void QueueEnabled(const fs::path& root,const nlohmann::json& rows){
     for(const auto& row:rows)if(row.value("Enabled",false)){
         ++Batch.Total;const auto owner=row.at("Name").get<std::string>();const auto loaders=row.value("Loaders",nlohmann::json::array());
-        if(!row.value("Present",false)||std::none_of(loaders.begin(),loaders.end(),[](const auto& value){return value=="Unreal PAK"||value=="LogicMods";})){
-            ++Batch.Skipped;Batch.Results.push_back(owner+": skipped — no installed cooked inputs");continue;
-        }Queue.push_back({root,fs::u8path(row.at("Folder").get<std::string>()),owner});
+        if(row.value("Present",false)&&row.contains("Folder")&&row["Folder"].is_string()){
+            const auto modDir=fs::u8path(row["Folder"].get<std::string>());
+            const size_t cachedMaps=ModMapCacheStore::SyncModFolderCache(modDir,owner,HostServices::CacheDirectory());
+            if(std::none_of(loaders.begin(),loaders.end(),[](const auto& value){return value=="Unreal PAK"||value=="LogicMods";})){
+                if(cachedMaps>0){
+                    ++Batch.Completed;Batch.Results.push_back(owner+": cached "+std::to_string(cachedMaps)+" mod map(s)");
+                }else{
+                    ++Batch.Skipped;Batch.Results.push_back(owner+": skipped — no installed cooked inputs");
+                }
+                continue;
+            }
+            Queue.push_back({root,modDir,owner});
+            continue;
+        }
+        ++Batch.Skipped;Batch.Results.push_back(owner+": skipped — no installed cooked inputs");
     }
 }
 }
@@ -82,6 +96,7 @@ bool StartInstalled(const fs::path& root,const fs::path& folder,const std::strin
             const bool own=!fs::exists(mod/"ID.txt")||CacheBundleIO::Hash(CacheBundleIO::Read(mod/"ID.txt",64*1024))==record.value("IDHash",std::string{});
             if(own&&record.value("Kind",std::string{})=="HelpyLocalModIdentity"&&record.value("Folder",std::string{})==owner&&record.value("Enabled",true)&&CacheBundleIO::Digest(record.value("Fingerprint",std::string{}))){State.SourceFingerprint=record["Fingerprint"].get<std::string>();State.SourceId=ModManager::Order::Fold(record.value("TrackingId",State.SourceId));}}
         }catch(...){} // Optional local metadata must not block PAK capture.
+        try{ModMapCacheStore::SyncModFolderCache(mod,owner,HostServices::CacheDirectory());}catch(...){}
         State.Cache=mod/"cache";State.Output=State.Cache;State.Job=NewJob();Start(mod,false,installNet,"Win64");return true;}
     catch(const std::exception& error){State.State="Failed";State.Stage=error.what();return false;}
 }

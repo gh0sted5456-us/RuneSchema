@@ -16,12 +16,6 @@
 
 #if defined(_WIN32)
 #include <Windows.h>
-#ifdef near
-#undef near
-#endif
-#ifdef far
-#undef far
-#endif
 #endif
 
 // Per-character persistence of discovered custom map regions so RegionBridge shows

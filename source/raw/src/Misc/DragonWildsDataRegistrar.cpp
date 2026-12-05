@@ -1,5 +1,7 @@
 #include "Loader/SkillPerkIndex.h"
+#include "Loader/SpellBookSkillOrderFix.h"
 #include "Loader/UtilitySpellRuntime.h"
+#include "Loader/MountRuntime.h"
 #include "Utility/NativeFunctionHook.h"
 #include <Windows.h>
 #include <chrono>
@@ -64,6 +66,7 @@
 #include "Core/RegistryProvenance.h"
 #include "Core/SaveCleanup.h"
 #include "Core/RSSavesKeptRecords.h"
+#include "SaveCleanupAttribution.h"
 #include "Runtime/PluginHost.h"
 #include "Loader/BootClassSnapshot.h"
 #include "Core/WorldCleanupPolicy.h"
@@ -550,11 +553,13 @@ namespace DragonWilds {
         append('J', snapshot.Journals);
         append('S', snapshot.Skills);
         append('U', snapshot.Spells);
+        append('M', snapshot.Mounts);
         for(const auto& [key,binding]:snapshot.Bindings)result+=key+"="+binding.Asset+"|"+binding.Class+"|"+binding.Owner+";";
         result += snapshot.QuestsComplete ? "Q1" : "Q0";
         result += snapshot.JournalsComplete ? "J1" : "J0";
         result += snapshot.SkillsComplete ? "S1" : "S0";
         result += snapshot.SpellsComplete ? "U1" : "U0";
+        result += snapshot.MountsComplete ? "M1" : "M0";
         return result;
     }
 
@@ -680,6 +685,10 @@ namespace DragonWilds {
                 // RSSaves keeps what this removes; registered kept items come back first.
                 const PS::RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PS::PluginHost::Call("RuneSchema.Core",service,request);};
                 const auto characterGuid=source.contains("meta_data")&&source["meta_data"].is_object()?source["meta_data"].value("char_guid",std::string{}):std::string{};
+                const auto characterName=source.contains("meta_data")&&source["meta_data"].is_object()?source["meta_data"].value("char_name",std::string{}):path.stem().string();
+                const auto runtimeName=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
+                bool restoredUnlocksChanged=false;
+                try{restoredUnlocksChanged=PS::SaveBackups::ConsumeRestoredUnlocks(PS::SavePruneBackup::Directory(runtimeName),characterGuid,source);}catch(...){}
                 const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry);
                 const auto commitKept=[&](const std::vector<nlohmann::json>& rows){
                     if(!kept.Available)return;
@@ -688,20 +697,34 @@ namespace DragonWilds {
                     else PS::Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][ENTRY][RSSAVES][NOT-KEPT] {} in '{}': {}. The original save is backed up.\n"),PS::ToWideSafe(PS::RSSavesKept::Summary(kept,rows)),path.filename().wstring(),PS::ToWideSafe(problem));
                 };
                 auto plan = PS::SaveCleanup::PlanAvailable(source,startupRegistry);
+                if (!plan.Removed.empty()) {
+                    try { PS::SaveCleanupAttribution::AnnotateRemovedRows(plan.Removed, plan.Owners, PS::SaveCleanupAttribution::LoadCatalog()); } catch (...) {}
+                }
                 for(const auto& skipped:plan.Skipped)PS::Log<LogLevel::Verbose>(STR("[PERSISTENCE-PRUNER][ENTRY][SECTION-SKIPPED] {}: {}. Other sections continue.\n"),
                     PS::ToWideSafe(skipped.at("Section").get<std::string>()),PS::ToWideSafe(skipped.at("Reason").get<std::string>()));
-                if (plan.Removed.empty() && !kept.ChangedDocument()) { commitKept({}); continue; }
+                if (plan.Removed.empty() && !kept.ChangedDocument() && !restoredUnlocksChanged) { commitKept({}); continue; }
                 ReplaceCharacterSave(path, original, plan.Save,
                     decoded.Utf16Le,!expectedGuid.empty());
                 commitKept(plan.Removed);
-                if(source.contains("meta_data")&&source["meta_data"].is_object())PS::LoadProtectionNotice::Record(source["meta_data"].value("char_guid",std::string{}),plan.Removed.size(),0,false,PS::LoadProtectionNotice::UninstalledOwners(plan.Removed,plan.Owners,PS::SaveBackups::ActiveMods(),PS::HostServices::ModDirectory()/"mods"));
+                std::string compactAttribution;
+                if (!plan.Removed.empty()) {
+                    try {
+                        const auto receiptEv = PS::SaveCleanupAttribution::BuildCharacterEvent(
+                            characterGuid, characterName, runtimeName, plan.Removed, kept.Available, path.filename().string());
+                        compactAttribution = PS::SaveCleanupAttribution::FormatCompactSummary(receiptEv);
+                        PS::SaveCleanupAttribution::RecordCleanupEvent(receiptEv);
+                    } catch (...) {}
+                }
+                if(source.contains("meta_data")&&source["meta_data"].is_object())PS::LoadProtectionNotice::Record(source["meta_data"].value("char_guid",std::string{}),plan.Removed.size(),0,false,PS::LoadProtectionNotice::UninstalledOwners(plan.Removed,plan.Owners,PS::SaveBackups::ActiveMods(),PS::HostServices::ModDirectory()/"mods"),false,compactAttribution);
                 ++changed;
                 removed += plan.Removed.size();
                 for (const auto& row : plan.Removed)
                     PS::Log<LogLevel::Verbose>(STR(
-                        "[PERSISTENCE-PRUNER][ENTRY][ORPHAN-REMOVED] {} '{}' from '{}'.\n"),
+                        "[PERSISTENCE-PRUNER][ENTRY][ORPHAN-REMOVED] {} '{}' (name='{}', mod='{}') from '{}'.\n"),
                         PS::ToWideSafe(row.value("Kind", std::string("Unknown")).c_str()),
                         PS::ToWideSafe(row.value("Id", std::string("<unknown>")).c_str()),
+                        PS::ToWideSafe(row.value("Name", std::string{}).c_str()),
+                        PS::ToWideSafe(row.value("Mod", std::string("Unknown")).c_str()),
                         path.filename().wstring());
             }
             catch (const std::exception& error)
@@ -1561,6 +1584,7 @@ namespace DragonWilds {
         const auto index=PS::SkillPerkIndex::Refresh();
         if(index.Applied&&index.Added&&skillDetail)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
         else if(!index.Applied&&skillDetail)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
+        (void)PS::SpellBookSkillOrderFix::Sync();
     }
 
     void DragonWildsDataRegistrar::CreateNewSkillPerk(const PS::SkillDefinitions::NewSkill& skill,const PS::SkillDefinitions::NewPerk& perk)
@@ -2393,6 +2417,7 @@ namespace DragonWilds {
                 }
             }
         }
+        std::vector<PS::SaveCleanupAttribution::CatalogEntry> liveModdedAttribution;
         // Saved skills are keyed by PersistenceID. Read the live SkillSubsystem after skill enrollment above.
         if(auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.Subsystem))){
             const auto skillSubsystems=BootClassSnapshot::Objects(skillClass);
@@ -2400,8 +2425,22 @@ namespace DragonWilds {
                 if(!skillSubsystem||skillSubsystem->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
                 auto* skillMap=CastField<FMapProperty>(PropertyHelper::GetPropertyByName(skillSubsystem->GetClassPrivate(),TEXT("PersistenceIDToDataMap")));
                 if(!skillMap||!CastField<FStrProperty>(skillMap->GetKeyProp()))continue;
+                auto* skillValObj=CastField<FObjectPropertyBase>(skillMap->GetValueProp());
                 UECustom::FScriptMapHelper view(skillMap,skillMap->ContainerPtrToValuePtr<void>(skillSubsystem));
-                view.ForEachPair([&](void* keyPtr,void*){auto* key=static_cast<FString*>(keyPtr);if(key&&key->GetCharArray().Num()>1)snapshot.Skills.insert(RC::to_string(RC::StringType(**key)));});
+                view.ForEachPair([&](void* keyPtr,void* valPtr){
+                    auto* key=static_cast<FString*>(keyPtr);
+                    if(!key||key->GetCharArray().Num()<=1)return;
+                    const auto id=RC::to_string(RC::StringType(**key));
+                    snapshot.Skills.insert(id);
+                    if(skillValObj&&valPtr&&skillValObj->GetElementSize()==sizeof(UObject*)){
+                        if(auto* obj=*static_cast<UObject**>(valPtr);obj&&!obj->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){
+                            const auto assetPath=RC::to_string(obj->GetPathName());
+                            auto mod=PS::SaveCleanupAttribution::InferModFromPathOrId(assetPath);
+                            if(mod.empty())mod=PS::SaveCleanupAttribution::InferModFromPathOrId(id);
+                            if(!mod.empty())liveModdedAttribution.push_back({id,mod,PS::SaveCleanupAttribution::HumanizeAssetLeaf(assetPath),"Skill",assetPath});
+                        }
+                    }
+                });
                 snapshot.SkillsComplete=!snapshot.Skills.empty();
             }
         }
@@ -2417,22 +2456,40 @@ namespace DragonWilds {
                     buildingSubsystem->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
                 if (!buildingMap) continue;
                 auto* keyProp = buildingMap->GetKeyProp();
+                auto* valObjProp = CastField<FObjectPropertyBase>(buildingMap->GetValueProp());
                 UECustom::FScriptMapHelper view(buildingMap, buildingMap->ContainerPtrToValuePtr<void>(buildingSubsystem));
+                const auto recordBuildingObj = [&](const std::string& pid, void* valPtr) {
+                    snapshot.Buildings.insert(pid);
+                    if (valObjProp && valPtr && valObjProp->GetElementSize() == sizeof(UObject*)) {
+                        if (auto* obj = *static_cast<UObject**>(valPtr); obj && !obj->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed))) {
+                            const auto assetPath = RC::to_string(obj->GetPathName());
+                            auto mod = PS::SaveCleanupAttribution::InferModFromPathOrId(assetPath);
+                            if (!mod.empty()) liveModdedAttribution.push_back({pid, mod, PS::SaveCleanupAttribution::HumanizeAssetLeaf(assetPath), "Building", assetPath});
+                        }
+                    }
+                };
                 if (CastField<FStrProperty>(keyProp)) {
-                    view.ForEachPair([&](void* keyPtr, void*) {
+                    view.ForEachPair([&](void* keyPtr, void* valPtr) {
                         auto* key = static_cast<FString*>(keyPtr);
                         if (key && key->GetCharArray().Num() > 1)
-                            snapshot.Buildings.insert(RC::to_string(RC::StringType(**key)));
+                            recordBuildingObj(RC::to_string(RC::StringType(**key)), valPtr);
                     });
                 } else if (auto* nameProp = CastField<FNameProperty>(keyProp)) {
-                    view.ForEachPair([&](void* keyPtr, void*) {
+                    view.ForEachPair([&](void* keyPtr, void* valPtr) {
                         const auto val = nameProp->GetPropertyValue(keyPtr);
                         if (val != FName(NAME_None))
-                            snapshot.Buildings.insert(RC::to_string(val.ToString()));
+                            recordBuildingObj(RC::to_string(val.ToString()), valPtr);
                     });
                 }
                 snapshot.BuildingsComplete = snapshot.Buildings.size() >= 10;
             }
+        }
+        // Registered MountDataAsset primary asset IDs ("MountDataAsset:<AssetName>") for character mount cleanup & RSSaves kept-progress restoration.
+        try {
+            snapshot.Mounts = MountRuntime::QueryRegisteredMountPrimaryAssetIds();
+            snapshot.MountsComplete = snapshot.Mounts.size() >= 5;
+        } catch (...) {
+            snapshot.MountsComplete = false;
         }
         if (snapshot.AnyCleanable())
         {
@@ -2448,9 +2505,34 @@ namespace DragonWilds {
                 PS::SaveCleanup::PublishRegistry({});
                 return;
             }
+            const bool firstSettleForFingerprint = (m_registryCandidatePasses < 2);
             if (m_registryCandidatePasses < 2)
                 ++m_registryCandidatePasses;
             PS::SaveCleanup::PublishRegistry(snapshot);
+            if (firstSettleForFingerprint) {
+                try {
+                    for (const auto& [kindAndId, b] : snapshot.Bindings) {
+                        const auto colon = kindAndId.find(':');
+                        const std::string kind = (colon == std::string::npos) ? "Record" : kindAndId.substr(0, colon);
+                        const std::string id = (colon == std::string::npos) ? kindAndId : kindAndId.substr(colon + 1);
+                        if (id.empty()) continue;
+                        std::string mod = PS::SaveCleanupAttribution::InferModFromPathOrId(b.Asset);
+                        if (mod.empty() && PS::SaveCleanupAttribution::ValidModToken(b.Owner)
+                            && !PS::SaveCleanupAttribution::IsStockMountOrNamespace(b.Owner)
+                            && PS::SaveCleanupAttribution::LowerAscii(b.Owner) != "vanilla"
+                            && PS::SaveCleanupAttribution::LowerAscii(b.Owner) != "native"
+                            && PS::SaveCleanupAttribution::LowerAscii(b.Owner) != "cooked") {
+                            mod = b.Owner;
+                        }
+                        if (!mod.empty()) {
+                            liveModdedAttribution.push_back({id, mod, PS::SaveCleanupAttribution::HumanizeAssetLeaf(b.Asset), kind, b.Asset});
+                        }
+                    }
+                    if (!liveModdedAttribution.empty()) {
+                        PS::SaveCleanupAttribution::SaveMergedCatalogEntries(liveModdedAttribution);
+                    }
+                } catch (...) {}
+            }
             m_registeredRangedCollections = std::move(rangedDiscoveredCollections);
             // Registration is process-scoped.  Install complete ranged pairs on
             // the component default before a gameplay pawn is constructed;

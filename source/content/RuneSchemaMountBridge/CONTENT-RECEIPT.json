@@ -1,0 +1,43 @@
+﻿{
+    "SchemaVersion":  1,
+    "Plugin":  "RuneSchema.RegistryBridge",
+    "ContentMount":  "/RuneSchemaMountBridge",
+    "Packages":  [
+                     "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor",
+                     "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge"
+                 ],
+    "MountActorClass":  "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C",
+    "MountBridgeComponentClass":  "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C",
+    "RpcEvents":  [
+                      "ServerUpdateMountFlightInput",
+                      "ServerSetMountFlightAction"
+                  ],
+    "Callbacks":  [
+                      "OnRep_MountConfigPayload",
+                      "OnRep_MountStatePayload",
+                      "RS_OnServerFlightTimer",
+                      "RS_OnClientVisualTimer",
+                      "OnRep_ActiveMountActor",
+                      "OnRep_ActiveMountId",
+                      "RS_OnMountStateChanged",
+                      "RS_OnMountWatchTimer",
+                      "RS_OnClientInputTimer"
+                  ],
+    "Containers":  [
+                       {
+                           "Name":  "RuneSchemaMountBridge_P.pak",
+                           "Bytes":  347,
+                           "SHA256":  "75E7144577253917F6DA7312EF5E585B12FB728226A22B0938323751A6B555CD"
+                       },
+                       {
+                           "Name":  "RuneSchemaMountBridge_P.ucas",
+                           "Bytes":  12423,
+                           "SHA256":  "BA111FA86186FA0550F03A96C597B857A03371CE99E23A149D75D0CFC35A192A"
+                       },
+                       {
+                           "Name":  "RuneSchemaMountBridge_P.utoc",
+                           "Bytes":  585,
+                           "SHA256":  "022E4A03163EDE5943675652E054CD9938020161AFA3CDFAF606EC0F639A3E0A"
+                       }
+                   ]
+}

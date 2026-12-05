@@ -77,7 +77,6 @@ std::string DatabasePath(bool write) {
     // Resolve canonical %LOCALAPPDATA%\RSDragonwilds\RuneSchema\RSSaves (migrating legacy J4SSaves + junction).
     const auto folder = PS::RSSavesRoot::Root(write);
     if (folder.empty()) return {};
-    if (write) std::filesystem::create_directories(folder);
     const auto path = PS::RSSavesRoot::DatabaseFile(folder).u8string();
     return {path.begin(), path.end()};
 }

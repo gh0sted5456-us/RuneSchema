@@ -3,12 +3,27 @@
     "Plugin":  "RuneSchema.RegionBridge",
     "ContentMount":  "/RuneSchemaRegionBridge",
     "Packages":  [
-                     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume"
+                     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume",
+                     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator"
                  ],
     "ParentClass":  "/Script/Engine.TriggerBox",
+    "CoordinatorClass":  "/Script/Engine.Actor",
     "Callbacks":  [
                       "RS_OnRegionEntered",
-                      "RS_OnRegionExited"
+                      "RS_OnRegionExited",
+                      "RS_BindLevelStreaming",
+                      "RS_OnSyncTimer",
+                      "RS_OnGroundSafetyTimer",
+                      "RS_OnBannerTimer",
+                      "RS_OnBannerWatchdogTimer",
+                      "RS_OnFarNavTimer",
+                      "RS_OnMembershipTimer",
+                      "RS_OnCellEditTimer",
+                      "RS_OnPatrolTimer",
+                      "RS_OnCaveRiverTimer",
+                      "RS_OnStreamedLevelLoaded",
+                      "RS_OnStreamedLevelShown",
+                      "RS_OnStreamedLevelHidden"
                   ],
     "Containers":  [
                        {
@@ -18,13 +33,13 @@
                        },
                        {
                            "Name":  "RuneSchemaRegionBridge_P.ucas",
-                           "Bytes":  4634,
-                           "SHA256":  "730449F320C2428BF5C26A599B5C274F6E3879CA8C521BB9CC29EF2DC220DCC6"
+                           "Bytes":  10658,
+                           "SHA256":  "A168443840E501BA97511BC9E13DBE432E20E4E332804F6AF0544FE35717587D"
                        },
                        {
                            "Name":  "RuneSchemaRegionBridge_P.utoc",
-                           "Bytes":  477,
-                           "SHA256":  "257B50FFFA361EBF39DB72BAB033DC60685DF7FCB922649A8D4A8038F5C1FFBF"
+                           "Bytes":  585,
+                           "SHA256":  "4F370AA081D24BE763A0F60F032E0E9817214E31377D593EEF248189B29C1EA5"
                        }
                    ]
 }

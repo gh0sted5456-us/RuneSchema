@@ -68,27 +68,10 @@ void Start() {
     if (route) return;
     route = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, {STR("OnPersistentStoreLoadPlayerResult")}, "PlayerStateRetry",
         [](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
+            if (!nativePreHookId && !nativeAttempted.exchange(true, std::memory_order_acq_rel))
+                EnsureNativeHook();
             try { Prepare(source, function, parameters); } catch (...) { std::scoped_lock lock{gate}; prepared.reset(); }
         });
-    Hook::FCallbackOptions options{};
-    options.OwnerModName = STR("RuneSchema");
-    options.HookName = STR("PlayerStateRetry");
-    tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
-        if (!nativePreHookId && !nativeAttempted.exchange(true, std::memory_order_acq_rel))
-            EnsureNativeHook();
-        std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> call;
-        {
-            std::scoped_lock lock{gate};
-            if (!armed) return;
-            call = std::move(armed);
-        }
-        try {
-            call->Invoke();
-            PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Automatic retry invoked PersistenceSubsystem::LoadPlayerState with loadout unequipped.\n"));
-        } catch (const std::exception& error) {
-            PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The automatic retry could not start ({}). Load the character again to retry it unequipped.\n"), PS::ToWideSafe(error.what()));
-        }
-    }, options);
 }
 
 void OnUnrealInit() {
@@ -105,17 +88,47 @@ void Stop() {
         nativePreHookId = 0;
     }
     PS::ProcessEventDispatch::Remove(route);
-    if (tick != Hook::ERROR_ID) { Hook::UnregisterCallback(tick); tick = Hook::ERROR_ID; }
-    std::scoped_lock lock{gate};
-    prepared.reset();
-    armed.reset();
+    Hook::GlobalCallbackId activeTick = Hook::ERROR_ID;
+    {
+        std::scoped_lock lock{gate};
+        activeTick = std::exchange(tick, Hook::ERROR_ID);
+        prepared.reset();
+        armed.reset();
+    }
+    if (activeTick != Hook::ERROR_ID) Hook::UnregisterCallback(activeTick);
 }
 
 bool Arm() noexcept {
     try {
         std::scoped_lock lock{gate};
-        if (!prepared || tick == Hook::ERROR_ID) return false;
+        if (!prepared) return false;
         armed = std::move(prepared);
+        if (tick == Hook::ERROR_ID) {
+            Hook::FCallbackOptions options{};
+            options.bOnce = true;
+            options.OwnerModName = STR("RuneSchema");
+            options.HookName = STR("PlayerStateRetry");
+            tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+                iteration.RemoveSelf();
+                std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> call;
+                {
+                    std::scoped_lock lock{gate};
+                    tick = Hook::ERROR_ID;
+                    if (!armed) return;
+                    call = std::move(armed);
+                }
+                try {
+                    call->Invoke();
+                    PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Automatic retry invoked PersistenceSubsystem::LoadPlayerState with loadout unequipped.\n"));
+                } catch (const std::exception& error) {
+                    PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The automatic retry could not start ({}). Load the character again to retry it unequipped.\n"), PS::ToWideSafe(error.what()));
+                }
+            }, options);
+            if (tick == Hook::ERROR_ID) {
+                armed.reset();
+                return false;
+            }
+        }
         return true;
     } catch (...) { return false; }
 }

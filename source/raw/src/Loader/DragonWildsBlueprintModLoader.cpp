@@ -22,6 +22,7 @@
 #include "SDK/Classes/Custom/UBlueprintGeneratedClass.h"
 #include "SDK/Classes/Custom/UInheritableComponentHandler.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
+#include "Core/BlueprintPathRules.h"
 #include "Core/JsonPatchDirective.h"
 #include "Core/RuntimeWidgetEvents.h"
 #include "Core/EffectReplacementCheck.h"
@@ -791,7 +792,7 @@ namespace DragonWilds {
                 WarnPatchConflicts(m_patchConflicts, "blueprints:" + patch->Reference, patch->Changes, RC::to_string(modName), false);
                 continue;
             }
-            if (!assetNameWide.starts_with(TEXT("/Game/")) && !staticData.empty())
+            if (!PS::BlueprintPathRules::IsMountedBlueprintPath(assetName) && !staticData.empty())
             {
                 auto assetFName = FName(assetNameWide, FNAME_Add);
                 auto newMod = DragonWildsBlueprintMod(assetFName, staticData,modName,source,
@@ -821,20 +822,16 @@ namespace DragonWilds {
             throw std::runtime_error("Blueprint $RuntimeWidget must be an object keyed by widget path");
 
         auto classPath = identity;
-        if (classPath.starts_with("/Game/"))
+        if (PS::BlueprintPathRules::IsMountedBlueprintPath(classPath))
         {
-            if (classPath.find('.') == std::string::npos)
-            {
-                const auto name = classPath.substr(classPath.find_last_of('/') + 1);
-                classPath += "." + name + "_C";
-            }
-            if (!classPath.ends_with("_C"))
+            classPath = PS::BlueprintPathRules::NormalizeBlueprintClassPath(classPath);
+            if (classPath.empty() || !classPath.ends_with("_C"))
                 throw std::runtime_error("Blueprint $RuntimeWidget path must identify a generated class ending _C");
         }
         else
         {
             if (classPath.contains('/') || classPath.contains('.') || !classPath.ends_with("_C"))
-                throw std::runtime_error("Blueprint $RuntimeWidget requires a class name ending _C or a /Game/ class path");
+                throw std::runtime_error("Blueprint $RuntimeWidget requires a class name ending _C or a mounted /Root/ class path");
         }
 
         if (const auto storefront = runtimeWidgets.find("$Storefront");
@@ -883,20 +880,16 @@ namespace DragonWilds {
             throw std::runtime_error("Blueprint $RuntimeUI must be an object keyed by UI name");
 
         auto classPath = identity;
-        if (classPath.starts_with("/Game/"))
+        if (PS::BlueprintPathRules::IsMountedBlueprintPath(classPath))
         {
-            if (classPath.find('.') == std::string::npos)
-            {
-                const auto name = classPath.substr(classPath.find_last_of('/') + 1);
-                classPath += "." + name + "_C";
-            }
-            if (!classPath.ends_with("_C"))
+            classPath = PS::BlueprintPathRules::NormalizeBlueprintClassPath(classPath);
+            if (classPath.empty() || !classPath.ends_with("_C"))
                 throw std::runtime_error("Blueprint $RuntimeUI path must identify a generated class ending _C");
         }
         else
         {
             if (classPath.contains('/') || classPath.contains('.') || !classPath.ends_with("_C"))
-                throw std::runtime_error("Blueprint $RuntimeUI requires a class name ending _C or a /Game/ class path");
+                throw std::runtime_error("Blueprint $RuntimeUI requires a class name ending _C or a mounted /Root/ class path");
         }
 
         if (const auto storefront = runtimeUi.find("$Storefront");
@@ -1957,8 +1950,7 @@ namespace DragonWilds {
         for (auto& [assetName, assetData] : data.items())
         {
             if (assetData.is_object() && (assetData.contains("$Patch") || assetData.contains("$Target"))) continue;
-            auto assetNameWide = RC::to_generic_string(assetName);
-            if (assetNameWide.starts_with(TEXT("/Game/")))
+            if (PS::BlueprintPathRules::IsMountedBlueprintPath(assetName))
             {
                 BlueprintApplicationOutcome outcome;
                 outcome.ModId=RC::to_string(modName);
@@ -1967,8 +1959,12 @@ namespace DragonWilds {
                 outcome.OperationId=PS::StructuredDiagnosticB2::NewOperationId("blueprint");
                 // One bad asset is reported and skipped; the rest of the file still applies.
                 try {
-                static const std::wregex Pattern(LR"(^(.*/)([^/.]+)$)");
-                assetNameWide = std::regex_replace(assetNameWide, Pattern, TEXT("$1$2.$2_C"));
+                const auto normalizedPath = PS::BlueprintPathRules::NormalizeBlueprintClassPath(assetName);
+                if (normalizedPath.empty())
+                {
+                    throw std::runtime_error(std::format("Blueprint path '{}' could not be normalized to a generated class", assetName));
+                }
+                const auto assetNameWide = RC::to_generic_string(normalizedPath);
 
                 auto softObjectPtr = UECustom::TSoftObjectPtr<UObject>(UECustom::FSoftObjectPath(assetNameWide));
                 auto asset = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(softObjectPtr);
@@ -1977,9 +1973,17 @@ namespace DragonWilds {
                     throw std::runtime_error(RC::fmt("Failed to apply blueprint changes, asset '%S' was invalid", assetNameWide.c_str()));
                 }
 
-                asset->SetRootSet();
+                UClass* targetClass = asset->IsA(UClass::StaticClass())
+                    ? static_cast<UClass*>(asset)
+                    : asset->GetClassPrivate();
+                if (!targetClass)
+                {
+                    throw std::runtime_error(RC::fmt("Failed to resolve UClass for blueprint target '%S'", assetNameWide.c_str()));
+                }
 
-                auto& defaultObject = static_cast<UClass*>(asset)->GetClassDefaultObject();
+                targetClass->SetRootSet();
+
+                auto& defaultObject = targetClass->GetClassDefaultObject();
                 try { ApplyData(assetData, defaultObject.Get(), true, &outcome); }
                 catch (...) { ReportMissingProperties(outcome); throw; }
                 ReportMissingProperties(outcome);
@@ -1987,7 +1991,7 @@ namespace DragonWilds {
 
                 if (applied < detailLimit)
                     PS::Log<RC::LogLevel::Verbose>(TEXT("Applied Blueprint changes to {}.\n"),
-                        static_cast<UClass*>(asset)->GetNamePrivate().ToString());
+                        targetClass->GetNamePrivate().ToString());
                 ++applied;
                 } catch (const std::exception& e) {
                     const PS::StructuredDiagnosticB2::Provenance origin{outcome.ModId,outcome.File,
@@ -2094,9 +2098,18 @@ namespace DragonWilds {
             blueprintClass = static_cast<UECustom::UBlueprintGeneratedClass*>(objectClass);
         }
 
+        if (const auto clearIt = data.find("$Clear"); clearIt != data.end())
+        {
+            if (outcome) outcome->CurrentProperty = prefix.empty() ? "$Clear" : prefix + ".$Clear";
+            const int cleared = PropertyHelper::ClearJsonPropertiesInContainer(object, objectClass, *clearIt);
+            if (outcome) outcome->Completed += cleared;
+        }
+
         for (auto& [propertyName, propertyValue] : data.items())
         {
-            if (propertyName == "$Append" || propertyName == "$VisualEffect"
+            if (propertyName == "$Append" || propertyName == "$AppendUnique"
+                || propertyName == "$Remove" || propertyName == "$Clear"
+                || propertyName == "$VisualEffect"
                 || propertyName == "$RuntimeWidget" || propertyName == "$RuntimeUI")
             {
                 continue;
@@ -2186,11 +2199,26 @@ namespace DragonWilds {
             }
         }
 
+        if (const auto removeIt = data.find("$Remove"); removeIt != data.end())
+        {
+            if (outcome) outcome->CurrentProperty = prefix.empty() ? "$Remove" : prefix + ".$Remove";
+            const int removed = PropertyHelper::RemoveJsonValuesFromContainer(object, objectClass, *removeIt);
+            if (outcome) outcome->Completed += removed;
+        }
+
         auto append = data.find("$Append");
         if (append != data.end())
         {
             if(outcome)outcome->CurrentProperty=prefix.empty()?"$Append":prefix+".$Append";
-            PropertyHelper::AppendJsonValuesToContainer(object, objectClass, *append);
+            const int appended = PropertyHelper::AppendJsonValuesToContainer(object, objectClass, *append);
+            if (outcome) outcome->Completed += appended;
+        }
+
+        if (const auto uniqueIt = data.find("$AppendUnique"); uniqueIt != data.end())
+        {
+            if (outcome) outcome->CurrentProperty = prefix.empty() ? "$AppendUnique" : prefix + ".$AppendUnique";
+            const int appended = PropertyHelper::AppendUniqueJsonValuesToContainer(object, objectClass, *uniqueIt);
+            if (outcome) outcome->Completed += appended;
         }
     }
 
@@ -2313,11 +2341,26 @@ namespace DragonWilds {
     void DragonWildsBlueprintModLoader::ModifyComponent(RC::Unreal::UObject* component, const nlohmann::json& componentData,
         BlueprintApplicationOutcome* outcome,const std::string& fieldPath)
     {
+        auto* compClass = component->GetClassPrivate();
+        if (!compClass) return;
+
+        if (const auto clearIt = componentData.find("$Clear"); clearIt != componentData.end())
+        {
+            if (outcome) outcome->CurrentProperty = fieldPath.empty() ? "$Clear" : fieldPath + ".$Clear";
+            const int cleared = PropertyHelper::ClearJsonPropertiesInContainer(component, compClass, *clearIt);
+            if (outcome) outcome->Completed += cleared;
+        }
+
         for (auto& [innerKey, innerValue] : componentData.items())
         {
+            if (innerKey == "$Append" || innerKey == "$AppendUnique"
+                || innerKey == "$Remove" || innerKey == "$Clear")
+            {
+                continue;
+            }
             if(outcome)outcome->CurrentProperty=fieldPath.empty()?innerKey:fieldPath+"."+innerKey;
             auto componentPropertyName = RC::to_generic_string(innerKey);
-            auto componentProperty = PropertyHelper::GetPropertyByName(component->GetClassPrivate(), componentPropertyName.c_str());
+            auto componentProperty = PropertyHelper::GetPropertyByName(compClass, componentPropertyName.c_str());
             if (!componentProperty)
             {
                 // Same RS-BP-001 path ApplyData uses: collected on the outcome, reported by ReportMissingProperties.
@@ -2333,6 +2376,27 @@ namespace DragonWilds {
             CheckEffectReplacement(component, componentProperty, before, outcome ? outcome->ModId : std::string{}, outcome ? outcome->File : std::string{},
                 outcome ? outcome->Target : std::string{}, outcome ? outcome->OperationId : std::string{}, fieldPath.empty() ? innerKey : fieldPath + "." + innerKey);
             if(outcome)++outcome->Completed;
+        }
+
+        if (const auto removeIt = componentData.find("$Remove"); removeIt != componentData.end())
+        {
+            if (outcome) outcome->CurrentProperty = fieldPath.empty() ? "$Remove" : fieldPath + ".$Remove";
+            const int removed = PropertyHelper::RemoveJsonValuesFromContainer(component, compClass, *removeIt);
+            if (outcome) outcome->Completed += removed;
+        }
+
+        if (const auto appendIt = componentData.find("$Append"); appendIt != componentData.end())
+        {
+            if (outcome) outcome->CurrentProperty = fieldPath.empty() ? "$Append" : fieldPath + ".$Append";
+            const int appended = PropertyHelper::AppendJsonValuesToContainer(component, compClass, *appendIt);
+            if (outcome) outcome->Completed += appended;
+        }
+
+        if (const auto uniqueIt = componentData.find("$AppendUnique"); uniqueIt != componentData.end())
+        {
+            if (outcome) outcome->CurrentProperty = fieldPath.empty() ? "$AppendUnique" : fieldPath + ".$AppendUnique";
+            const int appended = PropertyHelper::AppendUniqueJsonValuesToContainer(component, compClass, *uniqueIt);
+            if (outcome) outcome->Completed += appended;
         }
     }
 

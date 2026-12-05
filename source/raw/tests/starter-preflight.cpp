@@ -42,6 +42,7 @@ int main(){
     assert(report["Dependencies"][0]["Status"]=="loaded");
     assert(!PS::StarterPreflight::Check("strings",{{"text",false}},json::object(),[](const auto&){return false;})["Errors"].empty());
     assert(!PS::StarterPreflight::Check("blueprints",{{"BP",{{"$Clone","/Game/A.A"}}}},json::object(),[](const auto&){return false;})["Errors"].empty());
+    assert(!PS::StarterPreflight::Check("mounts",{{"Mounts",{{"/Game/A.A",{{"BogusField",1}}}}}},json::object(),[](const auto&){return false;})["Errors"].empty());
     json human={{"Id","test"},{"Type","Human"},{"Location",json::array({0,0,0})},{"Appearance",json::object()},
         {"Equipment",{{"MainHand","/Game/Test/Sword.Sword"},{"OffHand","/Game/Test/Shield.Shield"}}}};
     for(const auto* key:DragonWilds::HumanNpc::AppearanceKeys)human["Appearance"][key]="Row";

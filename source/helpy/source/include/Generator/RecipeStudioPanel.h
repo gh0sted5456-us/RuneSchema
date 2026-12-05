@@ -56,7 +56,16 @@ inline void Poll() {
     if(receipt.contains("RecipeExportResult"))state.Status="Saved: "+receipt["RecipeExportResult"].value("File",std::string{})+". Restart to apply.";
 }
 inline void Search(int offset=0){auto& s=State();Submit({{"Action","RecipeWorkspaceCatalog"},{"Query",s.Search},{"Offset",offset}});}
-inline const Json* Metadata(const std::string& path){auto& s=State();const auto found=s.Items.find(path);return found==s.Items.end()?nullptr:&found->second;}
+inline const Json* Metadata(const std::string& path){
+    if(path.empty())return nullptr;
+    auto& s=State();
+    if(const auto found=s.Items.find(path);found!=s.Items.end())return &found->second;
+    const auto& browse=LazyCatalog::BrowseRows();
+    if(browse.is_array())for(const auto& row:browse)if(row.is_object()&&row.value("Path",std::string{})==path)return &row;
+    const auto& active=LazyCatalog::For(0).Rows;
+    if(active.is_array())for(const auto& row:active)if(row.is_object()&&row.value("Path",std::string{})==path)return &row;
+    return nullptr;
+}
 inline void AddSelected(Json& side){auto& s=State();try{RecipeWorkspace::AddItem(side,{{"Path",s.SelectedItem}});s.Error.clear();}catch(const std::exception& error){s.Error=error.what();}}
 inline void SelectItem(const std::string& path) {
     auto& s=State();std::snprintf(s.SelectedItem,sizeof(s.SelectedItem),"%s",path.c_str());
@@ -195,7 +204,7 @@ inline void Connector(const ImRect& left,const ImRect& right) {
 inline void Render(const Json& catalog,uint64_t revision) {
     Poll();auto& s=State();const auto& t=HelpyImGuiTheme::Current;
     if(!s.CatalogRequested&&!s.Pending){s.CatalogRequested=true;Search();}
-    if(s.Revision!=revision){s.Revision=revision;if(catalog.contains("Items")&&catalog["Items"].is_array())for(const auto& row:catalog["Items"]){const auto path=row.value("Path",std::string{});if(!path.empty()&&(s.Items.size()<32768||s.Items.contains(path)))s.Items.insert_or_assign(path,row);}}
+    if(s.Revision!=revision){s.Revision=revision;}
     const bool browseExisting=ImGui::CollapsingHeader("Load an existing recipe",s.Override?ImGuiTreeNodeFlags_DefaultOpen:0);
     if(browseExisting){ImGui::BeginDisabled(s.Pending!=0);
     const float browseWidth=ImGui::CalcTextSize("Browse").x+ImGui::GetStyle().FramePadding.x*2+ImGui::GetStyle().ItemSpacing.x;
@@ -242,5 +251,18 @@ inline void Render(const Json& catalog,uint64_t revision) {
     ItemGridPicker::RenderShared(catalog,revision);
     std::snprintf(s.SelectedItem,sizeof(s.SelectedItem),"%s",ItemGridPicker::Bay.Selected);
     ImGui::BeginDisabled(!s.SelectedItem[0]);if(HelpyImGuiTheme::SoftButton("Add selected to inputs"))AddSelected(s.Inputs);ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Add selected to outputs"))AddSelected(s.Outputs);ImGui::EndDisabled();
+}
+inline void TrimMemory(bool hidden)noexcept{
+    auto& s=State();
+    if(s.Pending)return;
+    std::vector<ItemGridPicker::RowSearch>().swap(s.Bay.Search);
+    std::vector<std::pair<ItemGridPicker::SortKey,size_t>>().swap(s.Bay.Ordered);
+    std::vector<size_t>().swap(s.Bay.Matches);
+    s.Bay.IndexedRows=0;s.Bay.MatchSignature.clear();s.Bay.SearchRevision=~uint64_t{};s.Bay.CatalogRevision=0;
+    if(hidden&&s.Inputs.empty()&&s.Outputs.empty()&&s.LoadedRecipe.empty()){
+        std::map<std::string,Json>().swap(s.Items);
+        s.Catalog=Json::object();s.Stations=Json::array();s.Placements=Json::array();
+        s.CatalogRequested=false;s.Revision=0;
+    }
 }
 }

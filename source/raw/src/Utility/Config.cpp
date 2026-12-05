@@ -61,6 +61,7 @@ namespace PS {
         if (name == "equipment") return v.equipment;
         if (name == "journal") return v.journal;
         if (name == "lore") return v.lore;
+        if (name == "mounts") return v.mounts;
         if (name == "nameplates") return v.nameplates;
         if (name == "niagara") return v.niagara;
         if (name == "players") return v.players;
@@ -94,6 +95,7 @@ namespace PS {
         if (name == "events") return v.events;
         if (name == "journal") return v.journal;
         if (name == "lore") return v.lore;
+        if (name == "mounts") return v.mounts;
         if (name == "nameplates") return v.nameplates;
         if (name == "niagara") return v.niagara;
         if (name == "npc") return v.npc;
@@ -200,6 +202,25 @@ namespace PS {
         m_helpyAuthorityWatch.reset();
     }
 
+    void PSConfig::SetHelpyAuthorityWake(std::function<void()> wake)
+    {
+        std::lock_guard lock(m_helpyAuthorityWakeMutex);
+        m_helpyAuthorityWake=std::move(wake);
+    }
+
+    void PSConfig::InvalidateHelpyAuthority() noexcept
+    {
+        m_helpyAuthorityRefresh.store(true,std::memory_order_release);
+        std::function<void()> wake;
+        {
+            std::lock_guard lock(m_helpyAuthorityWakeMutex);
+            wake=m_helpyAuthorityWake;
+        }
+        if(wake){
+            try{wake();}catch(...){}
+        }
+    }
+
     void PSConfig::ApplyHelpyAuthority(HelpyAuthoritySettings latest)
     {
         if(latest==m_liveHelpyAuthority)return;
@@ -207,6 +228,14 @@ namespace PS {
             HelpyRemoteAccess::Server.Reset();
         m_liveHelpyAuthority=std::move(latest);
         ++m_helpyAuthorityVersion;
+        std::function<void()> wake;
+        {
+            std::lock_guard lock(m_helpyAuthorityWakeMutex);
+            wake=m_helpyAuthorityWake;
+        }
+        if(wake){
+            try{wake();}catch(...){}
+        }
     }
 
     uint64_t PSConfig::RefreshHelpyAuthority()

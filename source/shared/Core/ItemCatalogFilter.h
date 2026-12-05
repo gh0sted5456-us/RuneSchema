@@ -8,7 +8,12 @@
 #include <vector>
 namespace PS::ItemCatalogFilter {
 inline std::string Searchable(const nlohmann::json& row,const std::string& category){
-    return HelpyCacheSources::Lower(ItemCategory::Text(row,"Path")+" "+ItemCategory::Text(row,"Name")+" "+ItemCategory::Text(row,"InternalName")+" "+ItemCategory::Text(row,"PersistenceID")+" "+ItemCategory::Text(row,"Tags")+" "+category+" "+ItemCategory::Text(row,"Class"));
+    const auto p=ItemCategory::TextView(row,"Path"),n=ItemCategory::TextView(row,"Name"),in=ItemCategory::TextView(row,"InternalName"),
+        pid=ItemCategory::TextView(row,"PersistenceID"),t=ItemCategory::TextView(row,"Tags"),cl=ItemCategory::TextView(row,"Class");
+    std::string out;out.reserve(p.size()+n.size()+in.size()+pid.size()+t.size()+category.size()+cl.size()+6);
+    auto add=[&](std::string_view s){if(!out.empty())out.push_back(' ');out.append(s);};
+    add(p);add(n);add(in);add(pid);add(t);add(category);add(cl);
+    return HelpyCacheSources::Lower(std::move(out));
 }
 struct Query {
     ItemSource::Kind Source=ItemSource::Kind::All;std::string Category,Family,Slot,Provider;

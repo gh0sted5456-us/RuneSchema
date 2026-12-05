@@ -10,7 +10,7 @@
 #include <filesystem>
 #include "../../../shared/CleanupNotice.h"
 namespace PS::LoadProtectionNotice {
-struct Notice {std::size_t Removed=0,Skipped=0;bool Bypassed=false;std::uint64_t Version=0;std::map<std::string,std::size_t> Owners;std::size_t PayloadRemoved=0;std::map<std::string,std::size_t> PayloadOwners;};
+struct Notice {std::size_t Removed=0,Skipped=0;bool Bypassed=false;std::uint64_t Version=0;std::map<std::string,std::size_t> Owners;std::size_t PayloadRemoved=0;std::map<std::string,std::size_t> PayloadOwners;std::string Summary;};
 inline std::mutex Mutex;
 inline std::map<std::string,Notice> Pending;
 inline std::uint64_t Version=0;
@@ -26,7 +26,7 @@ inline std::map<std::string,std::size_t> UninstalledOwners(const nlohmann::json&
     }return result;
 }
 inline std::string Key(const std::string& id){std::string result;for(unsigned char c:id){if(c=='-'||c=='{'||c=='}')continue;if(!std::isxdigit(c))return {};result+=static_cast<char>(std::tolower(c));}return result.size()==32?result:std::string{};}
-inline void Record(const std::string& id,std::size_t removed,std::size_t skipped,bool bypassed,const std::map<std::string,std::size_t>& owners={},bool payload=false)noexcept{
+inline void Record(const std::string& id,std::size_t removed,std::size_t skipped,bool bypassed,const std::map<std::string,std::size_t>& owners={},bool payload=false,const std::string& summary={})noexcept{
     try{const auto key=Key(id);if(key.empty()||(!payload&&!removed&&!skipped&&!bypassed))return;std::lock_guard lock(Mutex);
         if(payload&&!removed&&!Pending.contains(key))return;
         if(!Pending.contains(key)&&Pending.size()>=256)return;
@@ -34,6 +34,7 @@ inline void Record(const std::string& id,std::size_t removed,std::size_t skipped
         if(payload){notice.Removed-=notice.PayloadRemoved;for(const auto& [owner,count]:notice.PayloadOwners){notice.Owners[owner]-=count;if(!notice.Owners[owner])notice.Owners.erase(owner);}notice.PayloadOwners.clear();notice.PayloadRemoved=removed;}
         notice.Removed+=removed;notice.Skipped=std::max(notice.Skipped,skipped);notice.Bypassed|=bypassed;notice.Version=++Version;
         std::size_t remaining=removed;for(const auto& [owner,count]:owners)if(CleanupNotice::ModName(owner)&&count<=remaining){notice.Owners[owner]+=count;if(payload)notice.PayloadOwners[owner]+=count;remaining-=count;}
+        if(!summary.empty()&&CleanupNotice::SummaryText(summary))notice.Summary=summary;
     }catch(...){} // Notification failure must never affect loading or a verified cleanup.
 }
 inline std::optional<Notice> Peek(const std::string& id){const auto key=Key(id);std::lock_guard lock(Mutex);const auto found=Pending.find(key);return found==Pending.end()?std::optional<Notice>{}:found->second;}

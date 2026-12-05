@@ -1,5 +1,7 @@
 // Map registry: area/marker validation, ownership, limits, travel lookup, /regions document parsing and the Exchange contract.
 #include "CookedWorldConfig.h"
+#include "Core/ModMapCacheStore.h"
+#include "Core/RegionLegacyLuaMigration.h"
 #include "RegionDefinitions.h"
 #include "Runtime/MapRegistry.h"
 #include <iostream>
@@ -145,6 +147,63 @@ int main(){
         assert(A::AreaFrom(A::ToJson(A::ParseArea(withAtlas,"SkyIsles"))).Mainland->Atlas->Max.X==500000);
         withAtlas["$MainlandAttachment"]["Atlas"]["Texture"]="/Game/Art/UI/Map/T_WorldMap_Landmass.T_WorldMap_Landmass";
         assert(Rejects(withAtlas));
+
+        // Landmass MapLayer and $MainlandAttachment.Layer validation, mutual exclusion, and CollectMapLayers ordering.
+        auto withLayer=mainland;
+        withLayer["$MainlandAttachment"]["Layer"]={
+            {"Texture","/Game/Mods/SkyIsles/Map/T_CoalridgeLayer.T_CoalridgeLayer"},
+            {"Min",{410000,-210000}},
+            {"Max",{510000,-110000}},
+            {"Order",15}
+        };
+        const auto parsedLayerArea=A::AreaFrom(A::ToJson(A::ParseArea(withLayer,"SkyIsles")));
+        assert(parsedLayerArea.Mainland&&parsedLayerArea.Mainland->Layer.has_value());
+        assert(parsedLayerArea.Mainland->Layer->Texture=="/Game/Mods/SkyIsles/Map/T_CoalridgeLayer.T_CoalridgeLayer");
+        assert(parsedLayerArea.Mainland->Layer->Min.X==410000&&parsedLayerArea.Mainland->Layer->Max.Y==-110000&&parsedLayerArea.Mainland->Layer->Order==15);
+        assert(parsedLayerArea.ActiveLayer()!=nullptr&&parsedLayerArea.ActiveLayer()->Order==15);
+
+        // Standalone MapLayer without $MainlandAttachment defaults bounds to the region Min/Max when omitted.
+        json standaloneLayer={
+            {"Id","WestPatch"},
+            {"Title","West Patch"},
+            {"Min",{100000,100000}},
+            {"Max",{180000,140000}},
+            {"MapLayer",{{"Texture","/Game/Mods/SkyIsles/Map/T_WestPatch.T_WestPatch"},{"Order",-5}}}
+        };
+        const auto parsedStandalone=A::AreaFrom(A::ToJson(PS::RegionDefinitions::ParseDocument({{"WestPatch",standaloneLayer}},"SkyIsles").Areas.at(0)));
+        assert(parsedStandalone.Layer.has_value()&&parsedStandalone.Layer->Min.X==100000&&parsedStandalone.Layer->Max.Y==140000&&parsedStandalone.Layer->Order==-5);
+
+        // Reject mutual exclusion ($MainlandAttachment with both Atlas and Layer, or MapLayer + Layer), stock texture overwrite, unowned texture, and non-mainland $MainlandAttachment.Layer.
+        auto bothAtlasAndLayer=withLayer;
+        bothAtlasAndLayer["$MainlandAttachment"]["Atlas"]={{"Texture","/Game/Mods/SkyIsles/Map/T_Atlas.T_Atlas"},{"Min",{-12000,-118550}},{"Max",{500000,301450}}};
+        assert(Rejects(bothAtlasAndLayer,"SkyIsles"));
+        auto bothTopAndAttachment=withLayer;
+        bothTopAndAttachment["MapLayer"]={{"Texture","/Game/Mods/SkyIsles/Map/T_WestPatch.T_WestPatch"}};
+        assert(Rejects(bothTopAndAttachment,"SkyIsles"));
+        auto stockLayer=standaloneLayer;
+        stockLayer["MapLayer"]["Texture"]="/Game/Art/UI/Map/T_WorldMap_Landmass.T_WorldMap_Landmass";
+        assert(Rejects(stockLayer,"SkyIsles"));
+        auto unownedLayer=standaloneLayer;
+        unownedLayer["MapLayer"]["Texture"]="/Game/Mods/OtherMod/Map/T_WestPatch.T_WestPatch";
+        assert(Rejects(unownedLayer,"SkyIsles"));
+        auto wrongWorldAttachmentLayer=withLayer;
+        wrongWorldAttachmentLayer["World"]="/Game/Maps/Other/L_Other";
+        assert(Rejects(wrongWorldAttachmentLayer,"SkyIsles"));
+        auto otherWorldLayer=standaloneLayer;
+        otherWorldLayer["Id"]="OtherWorldPatch";
+        otherWorldLayer["World"]="/Game/Maps/Other/L_Other";
+        const auto parsedOtherWorld=A::AreaFrom(A::ToJson(A::ParseArea(otherWorldLayer,"SkyIsles")));
+
+        // ValidateLayerTextureDimensions checks pixel limits and aspect ratio alignment; CollectMapLayers filters by World, sorts by (Order, Key) and skips duplicates.
+        std::string dimReason;
+        assert(A::ValidateLayerTextureDimensions(2048,1024,{100000,100000},{180000,140000},&dimReason));
+        assert(!A::ValidateLayerTextureDimensions(1024,1024,{100000,100000},{180000,140000},&dimReason)&&!dimReason.empty());
+        assert(!A::ValidateLayerTextureDimensions(16384,16384,{100000,100000},{180000,180000},&dimReason));
+        std::vector<std::string> layerWarnings;
+        const auto collectedLayers=A::CollectMapLayers({parsedLayerArea,parsedStandalone,parsedOtherWorld,parsedLayerArea},A::DefaultWorld,&layerWarnings);
+        assert(collectedLayers.size()==2&&layerWarnings.size()==1);
+        assert(collectedLayers[0].Key=="SkyIsles/WestPatch"&&collectedLayers[1].Key=="SkyIsles/Isle");
+        assert(A::CollectMapLayers({parsedLayerArea,parsedStandalone,parsedOtherWorld},"/Game/Maps/Other/L_Other.L_Other").size()==1);
         // Ambiguity detection when two mods share a bare Id.
         R::RegisterArea({{"Id","SkyIsle"},{"Title","Other Isle"},{"Min",{620000,-140000}},{"Max",{700000,-60000}}},"OtherMod");
         const auto ambig=R::Exchange({{"Op","FindRegion"},{"Body","SkyIsle"}});
@@ -206,6 +265,144 @@ int main(){
         const auto looseOverride=PS::RegionDefinitions::ParseDocument({{"SunkenKeep",{{"Title","Sunken Keep Loose Override"},{"Min",{-4760000,4735000}},{"Max",{-4725000,4765000}}}}},"AstralWorldSunkenKeep");
         R::RegisterParsedArea(looseOverride.Areas[0]);
         assert(R::FindRegion("AstralWorldSunkenKeep/SunkenKeep")->Title=="Sunken Keep Loose Override");
+
+        // Lua-free RegionBridge declarative cell edits, multi-level mainland streaming, boundary openings, and AI patrols.
+        const json luaFreeDoc={
+            {"Coalridge",{
+                {"Title","Coalridge — Withering Glade"},
+                {"Min",{135000,-120000}},
+                {"Max",{205000,-70000}},
+                {"$MainlandAttachment",{
+                    {"Levels",json::array({
+                        {{"Level","/Game/Mods/CastleWars/L_RedCastleVillage.L_RedCastleVillage"},{"Origin",{138600,-112400,9016.5}},{"Instance","RSMainland_L_RedCastleVillage"}},
+                        {{"Level","/Game/Mods/CastleWars/L_CoalridgeConnector"},{"Origin",{197950,-87200,0}}}
+                    })},
+                    {"Instances",json::array({
+                        {
+                            {"Path","/Game/Maps/World/L_World.L_World:PersistentLevel.Tile.SM_Dandelion"},
+                            {"Type","FoliageInstancedStaticMeshComponent"},
+                            {"Mesh","/Game/Art/Foliage/SM_Dandelion.SM_Dandelion"},
+                            {"Count",26},
+                            {"Points",json::array({{{"Index",0},{"At",{185804.47,-78782.86,-10513.59}}}})}
+                        }
+                    })},
+                    {"Ground",json::array({
+                        {
+                            {"Path","/Game/Maps/World/L_World.L_World:PersistentLevel.Proxy.LandscapeComponent_2"},
+                            {"Collision","/Game/Maps/World/L_World.L_World:PersistentLevel.Proxy.LandscapeHeightfieldCollisionComponent_2"},
+                            {"At",{176400,-88200,-10900}},
+                            {"Tag","WB_Ground_0"},
+                            {"Mesh","/Game/Mods/CastleWars/SM_Ground_0.SM_Ground_0"}
+                        }
+                    })},
+                    {"Removals",json::array({
+                        {
+                            {"Path","/Game/Maps/World/L_World.L_World:PersistentLevel.Rock_1"},
+                            {"Mesh","/Game/Art/Rocks/SM_Rock.SM_Rock"},
+                            {"At",{180000,-80000,-10000}}
+                        }
+                    })},
+                    {"BoundaryOpenings",json::array({
+                        {
+                            {"ActorMatch","AC1A3DB43E39159702_2109958972"},
+                            {"At",{197950,-83704}},
+                            {"HalfWidthCm",510},
+                            {"WaitForLevel","/Game/Mods/CastleWars/L_CoalridgeConnector"}
+                        }
+                    })}
+                }},
+                {"Patrols",json::array({
+                    {
+                        {"Tag","WorldBuilderPatrol_GuardA"},
+                        {"Class","/Game/Characters/Enemies/BP_Guard.BP_Guard_C"},
+                        {"Speed","run"},
+                        {"Mode","pingPong"},
+                        {"Delay",1.5},
+                        {"Respawn","timer"},
+                        {"Seconds",45},
+                        {"Aggro",1800},
+                        {"Waits",{1.0,2.5,1.0}}
+                    }
+                })}
+            }}
+        };
+        const auto luaFreeParsed=PS::RegionDefinitions::ParseDocument(luaFreeDoc,"CastleWars");
+        assert(luaFreeParsed.Areas.size()==1);
+        const auto luaFreeRt=A::AreaFrom(A::ToJson(luaFreeParsed.Areas[0]));
+        assert(luaFreeRt.Mainland.has_value());
+        assert(luaFreeRt.Mainland->Level=="/Game/Mods/CastleWars/L_RedCastleVillage");
+        assert(luaFreeRt.Mainland->Levels.size()==2&&luaFreeRt.Mainland->Levels[1].Level=="/Game/Mods/CastleWars/L_CoalridgeConnector");
+        assert(luaFreeRt.Mainland->Instances.size()==1&&luaFreeRt.Mainland->Instances[0].Count==26&&luaFreeRt.Mainland->Instances[0].Points.size()==1);
+        assert(luaFreeRt.Mainland->Ground.size()==1&&luaFreeRt.Mainland->Ground[0].Tag=="WB_Ground_0");
+        assert(luaFreeRt.Mainland->Removals.size()==1);
+        assert(luaFreeRt.Mainland->BoundaryOpenings.size()==1&&luaFreeRt.Mainland->BoundaryOpenings[0].HalfWidthCm==510.0);
+        assert(luaFreeRt.Patrols.size()==1&&luaFreeRt.Patrols[0].Speed=="run"&&luaFreeRt.Patrols[0].Mode=="pingPong"&&luaFreeRt.Patrols[0].Waits.size()==3);
+
+        // Legacy WorldBuilder Lua companion auto-migration & package retirement detection.
+        assert(PS::RegionLegacyLuaMigration::IsRetiredRegionLuaPackageName("AstralCastleWarsWorldBuilderMainland"));
+        assert(PS::RegionLegacyLuaMigration::IsRetiredRegionLuaPackageName("AstralCaveCampWorldBuilderPatrols"));
+        assert(!PS::RegionLegacyLuaMigration::IsRetiredRegionLuaPackageName("CustomGameplayLuaMod"));
+
+        A::MainlandAttachment migratedMainland{};
+        PS::RegionLegacyLuaMigration::ParseMainlandLuaInto(R"LUA(
+local root = "/Game/Mods/AstralCastleWars/"
+local levels = {
+    {"L_RedCastleVillage", {X=138600, Y=-112400, Z=9016.45}},
+    {"L_CoalridgeConnector", {X=197950, Y=-87200, Z=0}},
+}
+local function openTrialBoundary(world)
+    for _,actor in ipairs(FindAllOf("BP_WorldBoundary_C") or {}) do
+        if valid(actor) and actor:GetFullName():find("AC1A3DB43E39159702_2109958972",1,true) then break end
+    end
+    local position=(197950-here.X)*tangent.X+(-83704-here.Y)*tangent.Y
+    local gap=510
+    if streams.L_CoalridgeConnector:IsLevelLoaded() then end
+end
+)LUA","AstralCastleWars",migratedMainland);
+        assert(migratedMainland.Levels.size()==2&&migratedMainland.BoundaryOpenings.size()==1);
+        assert(migratedMainland.BoundaryOpenings[0].ActorMatch=="AC1A3DB43E39159702_2109958972");
+        assert(migratedMainland.BoundaryOpenings[0].WaitForLevel=="/Game/Mods/AstralCastleWars/L_CoalridgeConnector");
+
+        std::vector<A::RegionPatrol> migratedPatrols;
+        PS::RegionLegacyLuaMigration::ParsePatrolsLuaInto(R"LUA(
+local patrols = {
+    {tag="WorldBuilderPatrol_Scout", class="/Game/AI/BP_Scout.BP_Scout_C", speed="run", mode="loop", delay=2, respawn="onReentry", seconds=20, aggro=1400, waits={0.5, 1.5}},
+}
+)LUA",migratedPatrols);
+        assert(migratedPatrols.size()==1&&migratedPatrols[0].Tag=="WorldBuilderPatrol_Scout"&&migratedPatrols[0].Respawn=="onReentry"&&migratedPatrols[0].Waits.size()==2);
+
+        // ModMapCacheStore: PNG encode, virtual image path, upsert, offline retention, and uninstall pruning.
+        {
+            namespace fs=std::filesystem;
+            const auto tempCache=PS::RuneSchemaData::Directory()/"core"/"tools"/"test-mod-map-cache";
+            std::error_code ec;
+            fs::remove_all(tempCache,ec);
+
+            const std::array<uint8_t,16> pixels{
+                255,64,32,255,   0,128,255,200,
+                16,220,90,128,   0,0,0,0
+            };
+            assert(PS::ModMapCacheStore::WriteCachedRgbaPng(tempCache,"CastleWars","Coalridge",2,2,pixels.data(),pixels.size()));
+            assert(PS::ModMapCacheStore::HasCachedImage(tempCache,"CastleWars","Coalridge"));
+            const auto virt=PS::ModMapCacheStore::VirtualImagePath("CastleWars","Coalridge");
+            assert(A::ImagePath(virt)&&PS::ModMapCacheStore::IsVirtualImagePath(virt));
+            assert(fs::is_regular_file(PS::ModMapCacheStore::ResolveVirtualImage(tempCache,virt)));
+
+            A::Area cookedOnlyArea=luaFreeRt;
+            cookedOnlyArea.Image.clear();
+            cookedOnlyArea.Layer=A::MapLayer{"/Game/Mods/CastleWars/Map/T_Coalridge.T_Coalridge",{135000,-120000},{205000,-70000},5};
+            assert(PS::ModMapCacheStore::Upsert(tempCache,{cookedOnlyArea}));
+
+            const auto retained=PS::ModMapCacheStore::LoadRetained(tempCache);
+            assert(retained.Areas.size()==1&&retained.Areas[0].Image==virt);
+            assert(retained.Areas[0].ActiveLayer()!=nullptr&&retained.Areas[0].ActiveLayer()->Order==5);
+
+            // Disabled mods are filtered when loading retained maps; uninstalled mods are pruned cleanly.
+            assert(PS::ModMapCacheStore::LoadRetained(tempCache,{"castlewars"}).Areas.empty());
+            assert(PS::ModMapCacheStore::PruneUninstalledMods(tempCache,{"othermod"})>=1);
+            assert(!PS::ModMapCacheStore::HasCachedImage(tempCache,"CastleWars","Coalridge"));
+            fs::remove_all(tempCache,ec);
+        }
 
         std::cout<<"PASS: map registry validates areas and markers, keys them per mod, enforces limits and finds travel areas by world.\n";
         return 0;

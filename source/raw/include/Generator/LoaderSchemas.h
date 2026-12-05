@@ -1046,21 +1046,61 @@ inline nlohmann::json LoaderSchemas() {
             {"$Comment",text}}}};
     const json equipmentItems={{"type","object"},{"maxProperties",256},{"propertyNames",{{"maxLength",1024},{"pattern",R"(^/[^\r\n\t]*\.[^\r\n\t]*$)"},{"not",{{"pattern",R"(\.\.)"}}}}},
         {"additionalProperties",equipmentItemRule}};
-    // AmmoFamilies (AmmoFamilyRules.h): a new ammo tag branch; bows/crossbows with no RequiredAmmoCategory get their native one.
+    // AmmoFamilies (AmmoFamilyRules.h): isolated ranged and magic-rune ammo tag branches.
+    const json ammoAssetPath={{"type","string"},{"maxLength",512},{"pattern",R"(^/(?!.*\.\.)[^*?:\\ \x00-\x1f]*\.[^*?:\\ \x00-\x1f]*$)"}};
     const json ammoFamily={{"type","object"},{"additionalProperties",false},{"required",{"Tag"}},
         {"properties",{{"Tag",{{"type","string"},{"maxLength",128},
                 {"pattern","^Item\\.Equipment\\.Ammo\\.(?!(?:Arrow|Bolt|Bait)(?:\\.|$))[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"},
-                {"description","Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families."}}},
-            {"Weapons",{{"type","array"},{"maxItems",256},{"items",{{"type","string"},{"maxLength",512},{"pattern",R"(^/[^*?:\\ \x00-\x1f]*\.[^*?:\\ \x00-\x1f]*$)"}}},
-                {"description","Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it. Repeated paths are ignored."}}}}}};
+                {"description","Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families. Automatically synthesized into RuneSchema's startup GameplayTags pak."}}},
+            {"AmmoType",{{"enum",{"Auto","Ranged","Arrows","CrossbowBolts","Runes","Magic"}},{"default","Auto"},
+                {"description","Ammo domain guarded by this family. Runes/Magic isolates standard staves and wands to ItemFilter.Type.Equipment.Ammo.Rune; Ranged/Arrows/CrossbowBolts isolates bows and crossbows to Arrow and Bolt; Auto inspects resolved Weapons/Ammo."}}},
+            {"Weapons",{{"type","array"},{"maxItems",256},{"items",ammoAssetPath},
+                {"description","Weapons (HeldEquipmentData) that use this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it. Repeated paths are ignored."}}},
+            {"Ammo",{{"type","array"},{"maxItems",256},{"items",ammoAssetPath},
+                {"description","Optional AmmoData (RangedAmmoData or MagicAmmoData) items belonging to this family. RuneSchema stamps their Category to Tag while keeping ItemFilterTags intact."}}},
+            {"$Comment",text}}}};
     const json ammoFamilies={{"type","object"},{"minProperties",1},{"maxProperties",32},
         {"propertyNames",{{"pattern","^[A-Za-z0-9_.-]{1,64}$"}}},{"additionalProperties",ammoFamily},
-        {"description","New ranged-ammo families. Once any is registered, every bow and crossbow that leaves RequiredAmmoCategory empty requires its native Arrow or Bolt family, so the new ammo only fits weapons that ask for it."}};
+        {"description","Isolated projectile and magic-rune ammo families. Ranged families guard empty bows and crossbows with Arrow/Bolt; Runes families guard empty staves and wands with ItemFilter.Type.Equipment.Ammo.Rune."}};
+    const json equipmentTagName={{"type","string"},{"minLength",1},{"maxLength",128},{"pattern","^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_.-]+(?<!\\.)$"}};
+    const json equipmentGameplayTagEntry={{"anyOf",{equipmentTagName,
+        json{{"type","object"},{"additionalProperties",false},{"required",{"Tag"}},
+            {"properties",{{"Tag",equipmentTagName},{"DevComment",text},{"$Comment",text}}}}}}};
+    const json equipmentGameplayTags={{"anyOf",{
+        json{{"type","array"},{"minItems",1},{"maxItems",256},{"items",equipmentGameplayTagEntry}},
+        json{{"type","object"},{"minProperties",1},{"maxProperties",256},{"propertyNames",equipmentTagName},{"additionalProperties",text}}}},
+        {"description","Optional custom GameplayTag declarations synthesized into RuneSchema's startup GameplayTags pak for Windows, WindowsServer, and WinGDK."}};
+    const json magicAmmoCategory={{"anyOf",{equipmentTagName,
+        json{{"type","object"},{"additionalProperties",false},{"required",{"TagName"}},{"properties",{{"TagName",equipmentTagName}}}}}}};
+    json magicAmmoRule={{"type","object"},{"additionalProperties",false},
+        {"anyOf",{json{{"required",{"TemplateAmmo"}}},json{{"required",{"PrimarySpell"}}},json{{"required",{"SecondarySpell"}}},
+                  json{{"required",{"Category"}}},json{{"required",{"AmmoVfxElement"}}}}},
+        {"properties",{
+            {"TemplateAmmo",equipmentAssetReference},
+            {"PrimarySpell",equipmentAssetReference},
+            {"SecondarySpell",equipmentAssetReference},
+            {"Category",magicAmmoCategory},
+            {"AmmoVfxElement",{{"enum",{"None","Air","Fire","Water","EMagicAmmoVfxElement::None","EMagicAmmoVfxElement::Air","EMagicAmmoVfxElement::Fire","EMagicAmmoVfxElement::Water"}}}},
+            {"AttackCollections",{{"type","array"},{"minItems",1},{"maxItems",128},{"items",equipmentAssetReference}}},
+            {"Weapons",{{"type","array"},{"minItems",1},{"maxItems",128},{"items",equipmentAssetReference}}},
+            {"$Comment",text}}}};
+    magicAmmoRule["allOf"]=json::array({{
+        {"if",{{"anyOf",{json{{"required",{"AttackCollections"}}},json{{"required",{"Weapons"}}}}}}},
+        {"then",{{"anyOf",{json{{"required",{"TemplateAmmo"}}},json{{"required",{"PrimarySpell"}}},json{{"required",{"SecondarySpell"}}}}}}}}});
+    const json magicAmmo={{"type","object"},{"minProperties",1},{"maxProperties",256},
+        {"propertyNames",{{"maxLength",1024},{"pattern",R"(^/(?!.*\.\.)[^*?:\\ \x00-\x1f]*\.[^*?:\\ \x00-\x1f]*$)"}}},
+        {"additionalProperties",magicAmmoRule},
+        {"description","Registers custom MagicAmmoData items (e.g. $Clone'd or cooked runes, grimoires, or tomes) into PlayerMagicAttackCollection starter-spell maps so staves and wands can cast with them."}};
     result["equipment"]={{"type","object"},{"minProperties",1},{"additionalProperties",false},
-        {"properties",{{"SurgeEvadeLegs",{{"type","object"},{"maxProperties",64},{"propertyNames",wearablePathKey},{"additionalProperties",{{"type","boolean"}}}}},
+        {"properties",{{"$Comment",text},
+            {"SurgeEvadeLegs",{{"type","object"},{"maxProperties",64},{"propertyNames",wearablePathKey},{"additionalProperties",{{"type","boolean"}}}}},
             {"ShadowveilWearables",shadowveilWearables},
             {"ShadowveilAttackEvadeWearables",{{"type","object"},{"maxProperties",64},{"propertyNames",wearablePathKey},{"additionalProperties",{{"type","boolean"}}}}},
-            {"GrantedEffects",equipmentEffects},{"Items",equipmentItems},{"AmmoFamilies",ammoFamilies}}},
+            {"GrantedEffects",equipmentEffects},{"Items",equipmentItems},{"AmmoFamilies",ammoFamilies},
+            {"MagicAmmo",magicAmmo},{"GameplayTags",equipmentGameplayTags}}},
+        {"anyOf",{json{{"required",{"SurgeEvadeLegs"}}},json{{"required",{"ShadowveilWearables"}}},json{{"required",{"ShadowveilAttackEvadeWearables"}}},
+                  json{{"required",{"GrantedEffects"}}},json{{"required",{"Items"}}},json{{"required",{"AmmoFamilies"}}},
+                  json{{"required",{"MagicAmmo"}}},json{{"required",{"GameplayTags"}}}}},
         {"not",{{"required",{"ShadowveilWearables","ShadowveilAttackEvadeWearables"}}}}};
     const json scalar={{"anyOf",{json{{"type",{"number","boolean"}}},json{{"type","string"},{"minLength",1},{"maxLength",512},{"pattern","^/"}}}}};
     const json condition={{"type","object"},{"additionalProperties",false},{"required",{"Path"}},
@@ -1708,6 +1748,164 @@ inline nlohmann::json LoaderSchemas() {
             {"description","Utility spells document: JSON-created utility spells (NewSpells), overrides on existing spells (UtilitySpells), spell combinations (Combinations), detection FX tags (DetectionFX), and special-requirement failure text (RequirementText). Read at startup; restart to apply."}};
     }
     {
+        const json objectPath={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^(?!.*\.\.)/(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+$)"}};
+        const json classPath={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^(?!.*\.\.)/(?:Script/(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+|(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+_C)$)"}};
+        const json identity={{"type","string"},{"pattern","^[!-~]{1,128}$"}};
+        const json gameplayTag={{"type","string"},{"minLength",1},{"maxLength",160},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"}};
+        const json mountTemplate={{"anyOf",json::array({
+            json{{"type","string"},{"enum",{"TerrorBird","Terrorbird","MagicCarpet","FlyingCarpet"}}},
+            json{{"allOf",json::array({objectPath,json{{"not",{{"pattern","^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/.*/[Mm][Oo][Uu][Nn][Tt][Ss]/"}}}}})}}
+        })}};
+        const json vec3={{"anyOf",json::array({
+            json{{"type","array"},{"minItems",3},{"maxItems",3},{"items",number}},
+            json{{"type","object"},{"additionalProperties",false},{"properties",{{"X",number},{"Y",number},{"Z",number},{"Pitch",number},{"Yaw",number},{"Roll",number},{"$Comment",text}}}}
+        })}};
+        const json cameraSpec={{"type","object"},{"additionalProperties",false},{"minProperties",1},{"properties",{
+            {"ArmLength",{{"type","number"},{"minimum",50},{"maximum",20000}}},
+            {"SocketOffset",vec3},
+            {"TargetOffset",vec3},
+            {"TransitionSpeed",{{"type","number"},{"minimum",0.01},{"maximum",1000}}},
+            {"$Comment",text}}}};
+        const json playerCompEntry={{"anyOf",json::array({
+            classPath,
+            json{{"type","object"},{"additionalProperties",false},{"required",{"Class"}},{"properties",{
+                {"Class",classPath},
+                {"Client",{{"type","boolean"},{"default",true}}},
+                {"Server",{{"type","boolean"},{"default",true}}},
+                {"$Comment",text}}}}
+        })}};
+        const json unlockerSpec={{"anyOf",json::array({
+            objectPath,
+            json{{"type","object"},{"additionalProperties",false},{"properties",{
+                {"Name",{{"type","string"},{"minLength",1},{"maxLength",96}}},
+                {"Description",{{"type","string"},{"maxLength",1024}}},
+                {"Icon",objectPath},
+                {"StaticMesh",objectPath},
+                {"Template",objectPath},
+                {"PersistenceID",identity},
+                {"InternalName",identity},
+                {"MaxStackSize",{{"type","integer"},{"minimum",1},{"maximum",9999},{"default",99}}},
+                {"$Comment",text}}}}
+        })}};
+        const json skillUnlockSpec={{"type","object"},{"additionalProperties",false},{"required",{"Skill","Level"}},{"properties",{
+            {"Skill",objectPath},
+            {"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},
+            {"$Comment",text}}}};
+        const json materialSlot={{"anyOf",json::array({objectPath,json{{"type","string"},{"maxLength",0}},json{{"type","null"}}})}};
+        const json visualRigSpec={{"type","object"},{"additionalProperties",false},{"required",{"SkeletalMesh"}},
+            {"description","Shared RuneSchema.RegistryBridge visual actor rig (/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code."},
+            {"properties",{
+                {"SkeletalMesh",objectPath},
+                {"AnimBP",classPath},
+                {"MaterialOverrides",{{"type","array"},{"maxItems",32},{"items",json{{"anyOf",json::array({objectPath,json{{"const","None"}}})}}}}},
+                {"SaddleMesh",objectPath},
+                {"SaddleSocket",identity},
+                {"RiderSocket",identity},
+                {"RiderAnimBP",classPath},
+                {"Scale",{{"type","number"},{"minimum",0.05},{"maximum",20},{"default",1.0}}},
+                {"MeshOffset",vec3},
+                {"RiderOffset",vec3},
+                {"HideStockMountMesh",{{"type","boolean"},{"default",true}}},
+                {"$Comment",text}}}};
+        const json flightSpec={{"type","object"},{"additionalProperties",false},
+            {"description","Built-in server-authoritative co-op 3D flight controller driven by RuneSchema.RegistryBridge (Space ascend, Ctrl/C descend, Shift boost, pitch-coupled speed and bank roll)."},
+            {"properties",{
+                {"Enabled",{{"type","boolean"},{"default",true}}},
+                {"MaxFlySpeed",{{"type","number"},{"minimum",100},{"maximum",20000},{"default",1800}}},
+                {"BoostMultiplier",{{"type","number"},{"minimum",1},{"maximum",10},{"default",1.45}}},
+                {"AscendSpeed",{{"type","number"},{"minimum",50},{"maximum",20000},{"default",850}}},
+                {"DescendSpeed",{{"type","number"},{"minimum",50},{"maximum",20000},{"default",900}}},
+                {"Acceleration",{{"type","number"},{"minimum",50},{"maximum",50000},{"default",2400}}},
+                {"BrakingDeceleration",{{"type","number"},{"minimum",0},{"maximum",50000},{"default",1200}}},
+                {"MaxBankRoll",{{"type","number"},{"minimum",0},{"maximum",85},{"default",35}}},
+                {"PitchSpeedInfluence",{{"type","number"},{"minimum",0},{"maximum",2},{"default",0.25}}},
+                {"HoverAllowed",{{"type","boolean"},{"default",true}}},
+                {"$Comment",text}}}};
+        json mountFields={
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",96}}},
+            {"Description",{{"type","string"},{"maxLength",1024}}},
+            {"Icon",objectPath},
+            {"MountType",gameplayTag},
+            {"CategoryHeader",{{"type","string"},{"minLength",1},{"maxLength",96}}},
+            {"LockedIcon",objectPath},
+            {"MountedTag",gameplayTag},
+            {"MountedTags",{{"type","array"},{"maxItems",16},{"items",gameplayTag}}},
+            {"CarryWeight",{{"type","number"},{"minimum",-10000},{"maximum",100000}}},
+            {"ProxyVisuals",{{"type","boolean"},{"default",false},{"description","Sets dummy stock saddle visuals, Root socket, immediate attachment, and silent FXData for custom runtime-actor/flight mounts."}}},
+            {"SkeletalMesh",objectPath},
+            {"AnimBP",classPath},
+            {"MaterialOverrides",{{"type","array"},{"maxItems",32},{"items",materialSlot}}},
+            {"AttachSocketName",identity},
+            {"AttachImmediately",{{"type","boolean"}}},
+            {"MountedBlendSpace",objectPath},
+            {"MountingSequence",objectPath},
+            {"MountingMontage",objectPath},
+            {"UnmountingSequence",objectPath},
+            {"DismountMontage",objectPath},
+            {"IdleCameraProfile",objectPath},
+            {"WalkingCameraProfile",objectPath},
+            {"SprintingCameraProfile",objectPath},
+            {"Camera",cameraSpec},
+            {"FXData",{{"anyOf",json::array({json{{"type","string"},{"enum",{"Silent","None","silent","none"}}},objectPath})}}},
+            {"AudioMountTag",gameplayTag},
+            {"UseCustomCollision",{{"type","boolean"}}},
+            {"CapsuleRadius",{{"type","number"},{"minimum",1},{"maximum",5000}}},
+            {"CapsuleHalfHeight",{{"type","number"},{"minimum",1},{"maximum",5000}}},
+            {"JumpZVelocity",{{"type","number"},{"minimum",0},{"maximum",50000}}},
+            {"GroundFriction",{{"type","number"},{"minimum",0},{"maximum",1000}}},
+            {"RotationRate",{{"anyOf",json::array({json{{"type","number"},{"minimum",0},{"maximum",36000}},vec3})}}},
+            {"GravityScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
+            {"MaxAccelerationScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
+            {"AirControlScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
+            {"BrakingDecelerationScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
+            {"CanWalkOnWater",{{"type","boolean"}}},
+            {"WalkingToFallingMaintainsZ",{{"type","boolean"}}},
+            {"ScorchExposureScale",{{"type","number"},{"minimum",0},{"maximum",100}}},
+            {"AppliedEffects",{{"type","array"},{"maxItems",16},{"items",classPath}}},
+            {"Properties",{{"type","object"},{"maxProperties",64},{"additionalProperties",true}}},
+            {"VisualRig",visualRigSpec},
+            {"Flight",flightSpec},
+            {"UnlockerItem",unlockerSpec},
+            {"UnlockByDefault",{{"type","boolean"},{"default",false}}},
+            {"UnlockOnQuest",{{"type","string"},{"minLength",1},{"maxLength",257},{"pattern","^[!-~]{1,257}$"}}},
+            {"UnlockOnSkill",skillUnlockSpec},
+            {"RuntimeComponents",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",playerCompEntry}}},
+            {"$Comment",text}
+        };
+        json newMountFields=mountFields;
+        newMountFields["Template"]=mountTemplate;
+        const json newMount={{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",newMountFields}};
+        const json cookedMount={{"type","object"},{"additionalProperties",false},{"properties",mountFields}};
+        const json categoryEntry={{"type","object"},{"additionalProperties",false},{"required",{"HeaderText"}},{"properties",{
+            {"HeaderText",{{"type","string"},{"minLength",1},{"maxLength",96}}},
+            {"DefaultMount",{{"anyOf",json::array({objectPath,json{{"type","string"},{"pattern","^[A-Za-z0-9_]{1,48}$"}}})}}},
+            {"LockedIcon",objectPath},
+            {"$Comment",text}}}};
+        const json customTagItem={{"anyOf",json::array({
+            gameplayTag,
+            json{{"type","object"},{"additionalProperties",false},{"required",{"Tag"}},{"properties",{
+                {"Tag",gameplayTag},{"DevComment",{{"type","string"},{"maxLength",160}}},{"$Comment",text}}}}
+        })}};
+        result["mounts"]={{"type","object"},{"additionalProperties",false},
+            {"anyOf",json::array({json{{"required",{"NewMounts"}}},json{{"required",{"Mounts"}}},json{{"required",{"Categories"}}},json{{"required",{"PlayerComponents"}}},json{{"required",{"GameplayTags"}}}})},
+            {"properties",{
+                {"$schema",text},
+                {"NewMounts",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",newMount},
+                    {"description","Mounts created from JSON alone, cloned at /Game/RuneSchema/<Mod>/Mounts/DA_Mount_<Id> and registered into UAssetManager as MountDataAsset:DA_Mount_<Id>."}}},
+                {"Mounts",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",objectPath},{"additionalProperties",cookedMount},
+                    {"description","Cooked native custom MountDataAsset entries (or overrides on existing mounts), registered into UAssetManager without requiring GameFeatureData or AssetRegistry.bin."}}},
+                {"Categories",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",gameplayTag},{"additionalProperties",categoryEntry},
+                    {"description","Custom Spellbook Mounts tab categories injected non-destructively into WBP_SpellBookScreen_C.MountListsData."}}},
+                {"PlayerComponents",{{"type","array"},{"minItems",1},{"maxItems",32},{"items",playerCompEntry},
+                    {"description","Runtime ActorComponent classes attached transiently to ADominionPlayerCharacter in gameplay worlds (replaces GameFeatureAction_AddComponents)."}}},
+                {"GameplayTags",{{"anyOf",json::array({
+                    json{{"type","array"},{"items",customTagItem}},
+                    json{{"type","object"},{"propertyNames",{{"anyOf",json::array({gameplayTag,json{{"const","$Comment"}}})}}},{"additionalProperties",text}}
+                })},{"description","Additional custom GameplayTags staged at startup alongside automatically harvested MountType, MountedTag, MountedTags, AudioMountTag, and Categories tags."}}},
+                {"$Comment",text}}},
+            {"description","Mounts document: JSON-created MountDataAsset variants (NewMounts), cooked custom MountDataAsset registrations (Mounts), Spellbook mount categories (Categories), and player runtime components (PlayerComponents). Read at startup; restart to apply."}};
+    }
+    {
         const json coord={{"type","number"},{"minimum",-10000000},{"maximum",10000000}};
         const json xy={{"type","array"},{"minItems",2},{"maxItems",2},{"items",coord}};
         const json xyz={{"type","array"},{"minItems",3},{"maxItems",3},{"items",coord}};
@@ -1751,8 +1949,21 @@ inline nlohmann::json LoaderSchemas() {
                     {"properties",{{"Enabled",{{"type","boolean"},{"default",true}}}}}}},
                 {"AllowBuilding",{{"type","boolean"},{"default",true}}}
             }}};
+        const json mapLayer={{"type","object"},{"required",{"Texture"}},{"additionalProperties",false},
+            {"patternProperties",{{"^\\$",{}}}},
+            {"description","Stackable, transparent, coordinate-aligned native map layer owned by this mod. Keeps the stock map texture and projection intact."},
+            {"properties",{
+                {"Texture",{{"type","string"},{"maxLength",256},{"pattern","^/Game/Mods/[A-Za-z0-9_/]+\\.[A-Za-z0-9_]+$"}}},
+                {"Min",xy},{"Max",xy},
+                {"Order",{{"type","integer"},{"minimum",-1000},{"maximum",1000},{"default",0},{"description","Deterministic overlap order among custom map layers (higher draws on top; ties break by Owner/Id)."}}}
+            }},
+            {"dependentRequired",{{"Min",{"Max"}},{"Max",{"Min"}}}}};
         const json regionEntry={{"type","object"},{"required",{"Min","Max"}},{"additionalProperties",false},
             {"patternProperties",{{"^\\$",{}}}},
+            {"not",{{"anyOf",json::array({
+                json{{"required",{"MapLayer","$MainlandAttachment"}},{"properties",{{"$MainlandAttachment",{{"anyOf",json::array({json{{"required",{"Atlas"}}},json{{"required",{"Layer"}}}})}}}}}},
+                json{{"required",{"$MainlandAttachment"}},{"properties",{{"$MainlandAttachment",{{"required",{"Atlas","Layer"}}}}}}}
+            })}}},
             {"properties",{
                 {"Id",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"}}},
                 {"Title",{{"type","string"},{"minLength",1},{"maxLength",64},{"description","Display name shown in Helpy map tabs and region lookups."}}},
@@ -1767,6 +1978,7 @@ inline nlohmann::json LoaderSchemas() {
                 {"Overview",{{"type","boolean"},{"default",true}}},
                 {"Image",{{"type","string"},{"maxLength",260},{"pattern","(?i)\\.png$"},{"description","Optional .png path relative to the UE4SS Mods folder for Helpy map tiles."}}},
                 {"MapTexture",{{"type","string"},{"minLength",2},{"maxLength",512},{"pattern",R"(^/(?!.*\.\.)[^\x00-\x20\x7f\\]+$)"},{"description","Optional cooked UTexture2D object path for in-game map UI."}}},
+                {"MapLayer",mapLayer},
                 {"LandingLocation",xyz},
                 {"TeleportTargetName",{{"type","string"},{"maxLength",128}}},
                 {"QuestRegion",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"},{"description","Optional EQuestRegion name used when quests reference this region."}}},
@@ -1786,7 +1998,9 @@ inline nlohmann::json LoaderSchemas() {
                         {"Level",{{"type","string"},{"maxLength",256},{"pattern","^/Game/Mods/[A-Za-z0-9_/]+$"}}},
                         {"Origin",xyz},
                         {"Atlas",{{"type","object"},{"required",{"Texture","Min","Max"}},{"additionalProperties",false},
-                            {"properties",{{"Texture",objPath},{"Min",xy},{"Max",xy}}}}}
+                            {"description","Legacy single-mod full-atlas replacement for T_WorldMap_Landmass. Prefer MapLayer or Layer for stackable transparent landmass layers."},
+                            {"properties",{{"Texture",objPath},{"Min",xy},{"Max",xy}}}}},
+                        {"Layer",mapLayer}
                     }}}},
                 {"Polygon",{{"type","array"},{"minItems",3},{"maxItems",256},{"items",{{"type","array"},{"minItems",2},{"maxItems",3},{"items",coord}}},{"description","Optional closed boundary spline vertices [X, Y] for the native MapRegion actor. Defaults to the 4 corners of Min/Max."}}},
                 {"Markers",{{"type","array"},{"maxItems",1024},{"items",regionMarker}}}

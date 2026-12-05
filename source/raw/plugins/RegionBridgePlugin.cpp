@@ -26,15 +26,24 @@ constexpr RuneSchemaPluginDescriptor Descriptor{
 constexpr const char* Capabilities[]{
     "regions.bridge-content",
     "regions.event-overlap",
+    "regions.native-coordinator",
+    "regions.fog-of-war",
     "regions.far-navmesh",
     "regions.weather-enrollment",
     "regions.utility-magic",
     "regions.ground-safety",
-    "regions.far-spell-payload"
+    "regions.far-spell-payload",
+    "regions.mainland-cell-edits",
+    "regions.water-volumes",
+    "regions.boundary-warnings",
+    "regions.ai-patrols",
+    "regions.cave-rivers"
 };
 
 constexpr const char* VolumeClassPath =
     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume.BP_RegionBridgeVolume_C";
+constexpr const char* CoordinatorClassPath =
+    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator.BP_RegionBridgeCoordinator_C";
 
 // FSpellCastingMoverPayload::GetMaxBitSize(bool bStart):
 //   push rbx; sub rsp, 20h; mov rax, [rcx]; movzx ebx, dl; call [rax+8];
@@ -250,12 +259,15 @@ int32_t RS_PLUGIN_CALL RegionBridgeService(void* context, const char* requestJso
         }
         return Reply({
             {"Ok", true},
-            {"BridgeVersion", 2},
+            {"BridgeVersion", 4},
             {"EventDriven", true},
+            {"ZeroEngineTick", true},
+            {"LuaFreeRegionRuntime", true},
             {"EventDrivenActive", (state && state->Runtime) ? state->Runtime->IsEventDrivenActive() : false},
             {"SpawnedRegions", (state && state->Runtime) ? state->Runtime->SpawnedRegionCount() : 0},
-            {"FarSystems", {"navmesh", "weather", "utility-magic", "followers", "ground-safety", "far-spell-payload"}},
+            {"FarSystems", {"navmesh", "weather", "utility-magic", "followers", "ground-safety", "far-spell-payload", "mainland-cell-edits", "water-volumes", "boundary-warnings", "ai-patrols", "cave-rivers", "fog-of-war"}},
             {"VolumeClass", VolumeClassPath},
+            {"CoordinatorClass", CoordinatorClassPath},
             {"EnterFunction", "RS_OnRegionEntered"},
             {"ExitFunction", "RS_OnRegionExited"},
             {"FarSpellPatchApplied", state ? state->SpellPatchApplied : false},

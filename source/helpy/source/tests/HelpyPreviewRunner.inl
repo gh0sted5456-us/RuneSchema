@@ -422,7 +422,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
         }else if(capture){
             if(!BrandTexture||!GameBrandTexture||!SteamTexture||!EpicTexture||!XboxTexture||!LoadingRingTexture||!SplashSprites[0].Texture||!SplashSprites[1].Texture||!SplashSprites[2].Texture)throw std::runtime_error("Packaged application, split logo, loading ring or platform logo failed to load");
             HelpyDiagnosticOverlay startupFixture;
-            startupFixture.StartupLogos(ReadStartupPng("RuneSchema.png"),ReadStartupPng("dragonwilds.png",true),ReadStartupPng("loading-ring.png"));
+            startupFixture.StartupLogos(ReadStartupPng("runeschema-icon.png"),ReadStartupPng("dragonwilds.png",true),ReadStartupPng("loading-ring.png"));
             if(!startupFixture.PreviewStartupAlpha(HelpyImGuiTheme::Current))
                 throw std::runtime_error("The startup compositor must preserve transparent PNG backgrounds and visible foreground");
             UINT wordmarkWidth=0,wordmarkHeight=0;std::vector<unsigned char> wordmarkPixels;
@@ -2195,10 +2195,10 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 check(ItemGridPicker::Bay.DetailsRow.value("Path",std::string{})==bayPath&&ItemDetails::Find(bayPath),"Docking lost selected native inspection details");
                 ItemGridPicker::DetachedBay=true;RenderFrame();check(m_bayWindow!=nullptr,"Item Bay could not reopen");
                 SendMessageW(m_bayWindow,WM_CLOSE,0,0);RenderFrame();check(!m_bayWindow&&!ItemGridPicker::DetachedBay,"Closing the separate bay must dock it without closing RSMK");
-                const auto accentBefore=HelpyImGuiTheme::Current.accent;auto* letterTexture=BrandAccentTexture;
+                const auto accentBefore=HelpyImGuiTheme::Current.accent;auto* brandBefore=BrandTexture;auto* letterTexture=BrandAccentTexture;
                 const auto epochBefore=HelpyRuntimePreferences::IconCacheEpoch.load();
                 HelpyImGuiTheme::Current.accent={0.25f,0.65f,1.0f,1.0f};PreviewCapture=output/"logo-accent-blue.png";RenderFrame();PreviewCapture.clear();
-                check(BrandAccentTexture==letterTexture&&letterTexture&&HelpyRuntimePreferences::IconCacheEpoch.load()==epochBefore,"Logo recoloring must reuse its texture and not invalidate item icons");
+                check(BrandTexture==brandBefore&&brandBefore&&BrandAccentTexture==letterTexture&&HelpyRuntimePreferences::IconCacheEpoch.load()==epochBefore,"Logo recoloring must reuse its texture and not invalidate item icons");
                 HelpyImGuiTheme::Current.accent=accentBefore;
                 mouse(ImVec2(-100,-100),false);Hooks::MouseEnabled=false;
                 // A failed read on one page must not poison another destination.

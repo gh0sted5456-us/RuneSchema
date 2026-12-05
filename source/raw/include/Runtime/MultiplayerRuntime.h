@@ -9,6 +9,8 @@ using SnapshotPublisher = std::function<void(const std::string&, const std::stri
 void Attach(RC::Unreal::UObject* gameState, SnapshotPublisher publisher);
 void ObserveActor(RC::Unreal::UObject* actor, bool entering);
 void Tick();
+bool HasPendingWork() noexcept;
+void SetWakeCallback(std::function<void()> wake);
 void Reset();
 nlohmann::json Control(const nlohmann::json& request);
 nlohmann::json Probe(const nlohmann::json& request);

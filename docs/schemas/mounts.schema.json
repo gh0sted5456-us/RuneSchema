@@ -1,0 +1,1743 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "NewMounts"
+      ]
+    },
+    {
+      "required": [
+        "Mounts"
+      ]
+    },
+    {
+      "required": [
+        "Categories"
+      ]
+    },
+    {
+      "required": [
+        "PlayerComponents"
+      ]
+    },
+    {
+      "required": [
+        "GameplayTags"
+      ]
+    }
+  ],
+  "description": "Mounts document: JSON-created MountDataAsset variants (NewMounts), cooked custom MountDataAsset registrations (Mounts), Spellbook mount categories (Categories), and player runtime components (PlayerComponents). Read at startup; restart to apply.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "Categories": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "DefaultMount": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              {
+                "pattern": "^[A-Za-z0-9_]{1,48}$",
+                "type": "string"
+              }
+            ]
+          },
+          "HeaderText": {
+            "maxLength": 96,
+            "minLength": 1,
+            "type": "string"
+          },
+          "LockedIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "HeaderText"
+        ],
+        "type": "object"
+      },
+      "description": "Custom Spellbook Mounts tab categories injected non-destructively into WBP_SpellBookScreen_C.MountListsData.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 160,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "GameplayTags": {
+      "anyOf": [
+        {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "DevComment": {
+                    "maxLength": 160,
+                    "type": "string"
+                  },
+                  "Tag": {
+                    "maxLength": 160,
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Tag"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+                "type": "string"
+              },
+              {
+                "const": "$Comment"
+              }
+            ]
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Additional custom GameplayTags staged at startup alongside automatically harvested MountType, MountedTag, MountedTags, AudioMountTag, and Categories tags."
+    },
+    "Mounts": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AirControlScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "AnimBP": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+            "type": "string"
+          },
+          "AppliedEffects": {
+            "items": {
+              "maxLength": 1024,
+              "minLength": 4,
+              "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "AttachImmediately": {
+            "type": "boolean"
+          },
+          "AttachSocketName": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "AudioMountTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "BrakingDecelerationScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "Camera": {
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "ArmLength": {
+                "maximum": 20000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "SocketOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "TargetOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "TransitionSpeed": {
+                "maximum": 1000,
+                "minimum": 0.01,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "CanWalkOnWater": {
+            "type": "boolean"
+          },
+          "CapsuleHalfHeight": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "CapsuleRadius": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "CarryWeight": {
+            "maximum": 100000,
+            "minimum": -10000,
+            "type": "number"
+          },
+          "CategoryHeader": {
+            "maxLength": 96,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Description": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "DismountMontage": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "FXData": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Silent",
+                  "None",
+                  "silent",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            ]
+          },
+          "Flight": {
+            "additionalProperties": false,
+            "description": "Built-in server-authoritative co-op 3D flight controller driven by RuneSchema.RegistryBridge (Space ascend, Ctrl/C descend, Shift boost, pitch-coupled speed and bank roll).",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Acceleration": {
+                "default": 2400,
+                "maximum": 50000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "AscendSpeed": {
+                "default": 850,
+                "maximum": 20000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "BoostMultiplier": {
+                "default": 1.45,
+                "maximum": 10,
+                "minimum": 1,
+                "type": "number"
+              },
+              "BrakingDeceleration": {
+                "default": 1200,
+                "maximum": 50000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "DescendSpeed": {
+                "default": 900,
+                "maximum": 20000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "Enabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "HoverAllowed": {
+                "default": true,
+                "type": "boolean"
+              },
+              "MaxBankRoll": {
+                "default": 35,
+                "maximum": 85,
+                "minimum": 0,
+                "type": "number"
+              },
+              "MaxFlySpeed": {
+                "default": 1800,
+                "maximum": 20000,
+                "minimum": 100,
+                "type": "number"
+              },
+              "PitchSpeedInfluence": {
+                "default": 0.25,
+                "maximum": 2,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "GravityScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "GroundFriction": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "IdleCameraProfile": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "JumpZVelocity": {
+            "maximum": 50000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "LockedIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "MaterialOverrides": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                  "type": "string"
+                },
+                {
+                  "maxLength": 0,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "MaxAccelerationScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "MountType": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "MountedBlendSpace": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "MountedTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "MountedTags": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "MountingMontage": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "MountingSequence": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 96,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          },
+          "ProxyVisuals": {
+            "default": false,
+            "description": "Sets dummy stock saddle visuals, Root socket, immediate attachment, and silent FXData for custom runtime-actor/flight mounts.",
+            "type": "boolean"
+          },
+          "RotationRate": {
+            "anyOf": [
+              {
+                "maximum": 36000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            ]
+          },
+          "RuntimeComponents": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$Comment": {
+                      "type": "string"
+                    },
+                    "Class": {
+                      "maxLength": 1024,
+                      "minLength": 4,
+                      "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                      "type": "string"
+                    },
+                    "Client": {
+                      "default": true,
+                      "type": "boolean"
+                    },
+                    "Server": {
+                      "default": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "Class"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "ScorchExposureScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "SkeletalMesh": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "SprintingCameraProfile": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UnlockByDefault": {
+            "default": false,
+            "type": "boolean"
+          },
+          "UnlockOnQuest": {
+            "maxLength": 257,
+            "minLength": 1,
+            "pattern": "^[!-~]{1,257}$",
+            "type": "string"
+          },
+          "UnlockOnSkill": {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Level": {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "Skill": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "Skill",
+              "Level"
+            ],
+            "type": "object"
+          },
+          "UnlockerItem": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "Description": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "Icon": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "InternalName": {
+                    "pattern": "^[!-~]{1,128}$",
+                    "type": "string"
+                  },
+                  "MaxStackSize": {
+                    "default": 99,
+                    "maximum": 9999,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "Name": {
+                    "maxLength": 96,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "PersistenceID": {
+                    "pattern": "^[!-~]{1,128}$",
+                    "type": "string"
+                  },
+                  "StaticMesh": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Template": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            ]
+          },
+          "UnmountingSequence": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UseCustomCollision": {
+            "type": "boolean"
+          },
+          "VisualRig": {
+            "additionalProperties": false,
+            "description": "Shared RuneSchema.RegistryBridge visual actor rig (/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code.",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "AnimBP": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "HideStockMountMesh": {
+                "default": true,
+                "type": "boolean"
+              },
+              "MaterialOverrides": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "maxLength": 1024,
+                      "minLength": 4,
+                      "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                      "type": "string"
+                    },
+                    {
+                      "const": "None"
+                    }
+                  ]
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "MeshOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "RiderAnimBP": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "RiderOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "RiderSocket": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              },
+              "SaddleMesh": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "SaddleSocket": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              },
+              "Scale": {
+                "default": 1.0,
+                "maximum": 20,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "SkeletalMesh": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "SkeletalMesh"
+            ],
+            "type": "object"
+          },
+          "WalkingCameraProfile": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "WalkingToFallingMaintainsZ": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Cooked native custom MountDataAsset entries (or overrides on existing mounts), registered into UAssetManager without requiring GameFeatureData or AssetRegistry.bin.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "NewMounts": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AirControlScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "AnimBP": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+            "type": "string"
+          },
+          "AppliedEffects": {
+            "items": {
+              "maxLength": 1024,
+              "minLength": 4,
+              "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "AttachImmediately": {
+            "type": "boolean"
+          },
+          "AttachSocketName": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "AudioMountTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "BrakingDecelerationScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "Camera": {
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "ArmLength": {
+                "maximum": 20000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "SocketOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "TargetOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "TransitionSpeed": {
+                "maximum": 1000,
+                "minimum": 0.01,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "CanWalkOnWater": {
+            "type": "boolean"
+          },
+          "CapsuleHalfHeight": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "CapsuleRadius": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "CarryWeight": {
+            "maximum": 100000,
+            "minimum": -10000,
+            "type": "number"
+          },
+          "CategoryHeader": {
+            "maxLength": 96,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Description": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "DismountMontage": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "FXData": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Silent",
+                  "None",
+                  "silent",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            ]
+          },
+          "Flight": {
+            "additionalProperties": false,
+            "description": "Built-in server-authoritative co-op 3D flight controller driven by RuneSchema.RegistryBridge (Space ascend, Ctrl/C descend, Shift boost, pitch-coupled speed and bank roll).",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Acceleration": {
+                "default": 2400,
+                "maximum": 50000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "AscendSpeed": {
+                "default": 850,
+                "maximum": 20000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "BoostMultiplier": {
+                "default": 1.45,
+                "maximum": 10,
+                "minimum": 1,
+                "type": "number"
+              },
+              "BrakingDeceleration": {
+                "default": 1200,
+                "maximum": 50000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "DescendSpeed": {
+                "default": 900,
+                "maximum": 20000,
+                "minimum": 50,
+                "type": "number"
+              },
+              "Enabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "HoverAllowed": {
+                "default": true,
+                "type": "boolean"
+              },
+              "MaxBankRoll": {
+                "default": 35,
+                "maximum": 85,
+                "minimum": 0,
+                "type": "number"
+              },
+              "MaxFlySpeed": {
+                "default": 1800,
+                "maximum": 20000,
+                "minimum": 100,
+                "type": "number"
+              },
+              "PitchSpeedInfluence": {
+                "default": 0.25,
+                "maximum": 2,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "GravityScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "GroundFriction": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "IdleCameraProfile": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "JumpZVelocity": {
+            "maximum": 50000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "LockedIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "MaterialOverrides": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                  "type": "string"
+                },
+                {
+                  "maxLength": 0,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "MaxAccelerationScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "MountType": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "MountedBlendSpace": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "MountedTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "MountedTags": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "MountingMontage": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "MountingSequence": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 96,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          },
+          "ProxyVisuals": {
+            "default": false,
+            "description": "Sets dummy stock saddle visuals, Root socket, immediate attachment, and silent FXData for custom runtime-actor/flight mounts.",
+            "type": "boolean"
+          },
+          "RotationRate": {
+            "anyOf": [
+              {
+                "maximum": 36000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            ]
+          },
+          "RuntimeComponents": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 4,
+                  "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$Comment": {
+                      "type": "string"
+                    },
+                    "Class": {
+                      "maxLength": 1024,
+                      "minLength": 4,
+                      "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                      "type": "string"
+                    },
+                    "Client": {
+                      "default": true,
+                      "type": "boolean"
+                    },
+                    "Server": {
+                      "default": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "Class"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "ScorchExposureScale": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "SkeletalMesh": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "SprintingCameraProfile": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Template": {
+            "anyOf": [
+              {
+                "enum": [
+                  "TerrorBird",
+                  "Terrorbird",
+                  "MagicCarpet",
+                  "FlyingCarpet"
+                ],
+                "type": "string"
+              },
+              {
+                "allOf": [
+                  {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  {
+                    "not": {
+                      "pattern": "^/[Gg][Aa][Mm][Ee]/[Rr][Uu][Nn][Ee][Ss][Cc][Hh][Ee][Mm][Aa]/.*/[Mm][Oo][Uu][Nn][Tt][Ss]/"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "UnlockByDefault": {
+            "default": false,
+            "type": "boolean"
+          },
+          "UnlockOnQuest": {
+            "maxLength": 257,
+            "minLength": 1,
+            "pattern": "^[!-~]{1,257}$",
+            "type": "string"
+          },
+          "UnlockOnSkill": {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Level": {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "Skill": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "Skill",
+              "Level"
+            ],
+            "type": "object"
+          },
+          "UnlockerItem": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "Description": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "Icon": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "InternalName": {
+                    "pattern": "^[!-~]{1,128}$",
+                    "type": "string"
+                  },
+                  "MaxStackSize": {
+                    "default": 99,
+                    "maximum": 9999,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "Name": {
+                    "maxLength": 96,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "PersistenceID": {
+                    "pattern": "^[!-~]{1,128}$",
+                    "type": "string"
+                  },
+                  "StaticMesh": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  },
+                  "Template": {
+                    "maxLength": 1024,
+                    "minLength": 4,
+                    "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            ]
+          },
+          "UnmountingSequence": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UseCustomCollision": {
+            "type": "boolean"
+          },
+          "VisualRig": {
+            "additionalProperties": false,
+            "description": "Shared RuneSchema.RegistryBridge visual actor rig (/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor). Automatically enables ProxyVisuals and attaches BPC_RuneSchemaMountBridge without custom Blueprint code.",
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "AnimBP": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "HideStockMountMesh": {
+                "default": true,
+                "type": "boolean"
+              },
+              "MaterialOverrides": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "maxLength": 1024,
+                      "minLength": 4,
+                      "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                      "type": "string"
+                    },
+                    {
+                      "const": "None"
+                    }
+                  ]
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "MeshOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "RiderAnimBP": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "RiderOffset": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$Comment": {
+                        "type": "string"
+                      },
+                      "Pitch": {
+                        "type": "number"
+                      },
+                      "Roll": {
+                        "type": "number"
+                      },
+                      "X": {
+                        "type": "number"
+                      },
+                      "Y": {
+                        "type": "number"
+                      },
+                      "Yaw": {
+                        "type": "number"
+                      },
+                      "Z": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "RiderSocket": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              },
+              "SaddleMesh": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "SaddleSocket": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              },
+              "Scale": {
+                "default": 1.0,
+                "maximum": 20,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "SkeletalMesh": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "SkeletalMesh"
+            ],
+            "type": "object"
+          },
+          "WalkingCameraProfile": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "WalkingToFallingMaintainsZ": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "Name"
+        ],
+        "type": "object"
+      },
+      "description": "Mounts created from JSON alone, cloned at /Game/RuneSchema/<Mod>/Mounts/DA_Mount_<Id> and registered into UAssetManager as MountDataAsset:DA_Mount_<Id>.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "PlayerComponents": {
+      "description": "Runtime ActorComponent classes attached transiently to ADominionPlayerCharacter in gameplay worlds (replaces GameFeatureAction_AddComponents).",
+      "items": {
+        "anyOf": [
+          {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Class": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:Script/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+|(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+_C)$",
+                "type": "string"
+              },
+              "Client": {
+                "default": true,
+                "type": "boolean"
+              },
+              "Server": {
+                "default": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "Class"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "title": "RuneSchema /mounts",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": false,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

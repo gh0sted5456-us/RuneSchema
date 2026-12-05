@@ -131,6 +131,12 @@ public:
         std::lock_guard lock(Gate);std::vector<Completion> result;result.reserve(Completed.size());
         for(auto& [id,value]:Completed)result.push_back(std::move(value));Completed.clear();CompletionReady.store(false,std::memory_order_release);return result;
     }
+    bool HasActiveWork(){
+        if(CompletionReady.load(std::memory_order_acquire))return true;
+        std::lock_guard lock(Gate);if(!Completed.empty())return true;
+        for(const auto& [id,session]:Sessions)if(session.Active||session.Pending)return true;
+        return false;
+    }
     void Cancel(uint64_t component){std::lock_guard lock(Gate);Sessions.erase(component);Completed.erase(component);for(auto& [id,p]:Providers)std::erase_if(p->Queue,[&](const auto& request){return request.Component==component;});}
     void Pause(const std::string& plugin){
         std::vector<Provider*> selected;

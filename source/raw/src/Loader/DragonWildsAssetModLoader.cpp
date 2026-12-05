@@ -3220,8 +3220,10 @@ namespace DragonWilds {
             {
                 auto* objectClass = object->GetClassPrivate();
                 auto className = objectClass ? objectClass->GetName() : TEXT("<unknown>");
-                PS::Log<LogLevel::Error>(STR("'{}' resolved to '{}' (class '{}'), which is not a DataAsset, a Curve, or a subobject owned by one. Skipping.\n"),
-                    it->Target, object->GetName(), className);
+                const bool looksLikeBlueprintCdo = object->GetName().starts_with(TEXT("Default__")) || className.ends_with(TEXT("_C"));
+                PS::Log<LogLevel::Error>(STR("'{}' resolved to '{}' (class '{}'), which is not a DataAsset, a Curve, or a subobject owned by one.{} Skipping.\n"),
+                    it->Target, object->GetName(), className,
+                    looksLikeBlueprintCdo ? STR(" Hint: Blueprint CDOs should be patched in blueprints/*.jsonc using the Blueprint path without '.Default__*_C'.") : STR(""));
                 batchResults[it->ModName].ErrorCount++;
                 return true;
             }

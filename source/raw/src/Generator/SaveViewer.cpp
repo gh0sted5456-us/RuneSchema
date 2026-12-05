@@ -1,6 +1,8 @@
 #include "Generator/SaveViewer.h"
 #include "Core/RuneSchemaDataRoot.h"
 #include "RSSavesRoot.h"
+#include "RSSavesVaultSettings.h"
+#include "RSSavesWorldStore.h"
 #include "Runtime/HelpyDeliveryGate.h"
 #include "Generator/AssetSearch.h"
 #include "Generator/SaveReport.h"

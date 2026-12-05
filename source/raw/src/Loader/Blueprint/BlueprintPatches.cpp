@@ -2,6 +2,7 @@
 #include "SDK/WeakObjectHandle.h"
 #include "Loader/DragonWildsBlueprintModLoader.h"
 #include "Loader/PlayerGhost.h"
+#include "Core/BlueprintPathRules.h"
 #include "Core/JsonLoadOrderMerge.h"
 #include "Loader/Spawn/RuntimeSupport.h"
 #include "Utility/Logging.h"
@@ -18,19 +19,15 @@ namespace DragonWilds {
             for (const auto& document : m_pendingBlueprintPatches) {
                 try {
                     for (const auto& [identity, changes] : document.Document.items()) {
-                        if (!identity.starts_with("/Game/")) {
+                        if (!PS::BlueprintPathRules::IsMountedBlueprintPath(identity)) {
                             if (identity.contains('/') || identity.contains('.') || !identity.ends_with("_C"))
-                                throw std::runtime_error("Blueprint $Patch requires a class name ending _C or a /Game/ class path");
+                                throw std::runtime_error("Blueprint $Patch requires a class name ending _C or a mounted /Root/ class path");
                             const auto key = FName(to_generic_string(identity), FNAME_Add);
                             m_blueprintPatches.emplace_back(key, changes, document.ModName, document.Source,
                                 PS::StructuredDiagnosticB2::NewOperationId("blueprint"));
                         } else {
-                            auto path = identity;
-                            if (path.find('.') == std::string::npos) {
-                                const auto name = path.substr(path.find_last_of('/') + 1);
-                                path += "." + name + "_C";
-                            }
-                            if (!path.ends_with("_C"))
+                            const auto path = PS::BlueprintPathRules::NormalizeBlueprintClassPath(identity);
+                            if (path.empty() || !path.ends_with("_C"))
                                 throw std::runtime_error("Blueprint $Patch path must identify a generated class ending _C");
                             const auto key = FName(to_generic_string(path), FNAME_Add);
                             m_blueprintPatches.emplace_back(key, changes, document.ModName, document.Source,

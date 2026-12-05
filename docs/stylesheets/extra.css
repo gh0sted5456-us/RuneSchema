@@ -533,6 +533,30 @@
   object-fit: contain;
   filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.42));
 }
+.rs-hero__wordmark-frame {
+  position: relative;
+  width: min(24rem, 100%);
+  display: grid;
+  place-items: center;
+  border-radius: 1.25rem;
+  border: 1px solid var(--rs-line-strong);
+  background: radial-gradient(circle at 50% 45%, var(--rs-accent-soft) 0%, var(--rs-bg) 78%);
+  box-shadow: var(--rs-shadow-glow);
+  padding: 1.25rem 1.35rem;
+}
+.rs-hero__wordmark-frame img {
+  width: 100%;
+  height: auto;
+  display: block;
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.42));
+}
+.rs-page-hero__wordmark {
+  display: block;
+  width: min(21rem, 100%);
+  height: auto;
+  margin-bottom: 0.85rem;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.35));
+}
 .rs-hero__platforms {
   display: flex;
   flex-wrap: wrap;
@@ -1273,6 +1297,7 @@
   .rs-hero { grid-template-columns: 1fr; text-align: left; }
   .rs-hero__visual { order: -1; flex-direction: row; justify-content: flex-start; gap: 1.1rem; }
   .rs-hero__emblem-frame { width: 5.5rem; padding: 0.55rem; border-radius: 1rem; }
+  .rs-hero__wordmark-frame { width: min(17rem, 100%); padding: 0.75rem 0.9rem; border-radius: 1rem; }
   .rs-hero__platforms { justify-content: flex-start; }
   .rs-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rs-channels,

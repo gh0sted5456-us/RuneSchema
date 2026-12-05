@@ -8,6 +8,8 @@
 namespace PS::AuthoringClient {
 using Json=nlohmann::json;
 inline std::function<bool(const Json&,Json&)> Remote;
+inline std::function<bool(const Json&,Json&)> OfflineFallback;
+inline bool OfflineMode=false;
 inline Json Snapshot=Json::object();
 inline std::map<std::string,Json> Results;
 inline std::string Error;
@@ -28,21 +30,54 @@ inline void ApplyPollReply(bool ok,Json reply){
     if(!Snapshot.value("Busy",false))Pending=0;
 }
 inline void Poll(bool force=false){
-    if(PollWorker.valid()&&PollWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+    if(PollWorker.valid()&&(force||PollWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready)){
         try{auto [ok,reply]=PollWorker.get();ApplyPollReply(ok,std::move(reply));}
         catch(...){Error="Authoring bridge unavailable. Use a matching RuneSchema core build.";Pending=0;}
     }
-    if(!Remote||PollWorker.valid())return;
+    if((!Remote&&!OfflineFallback)||PollWorker.valid())return;
     const auto now=std::chrono::steady_clock::now();
     if(!force&&now<NextPoll)return;
     NextPoll=now+std::chrono::milliseconds(Busy()?300:2500);
-    const auto remote=Remote;const auto rev=Revision;
-    PollWorker=std::async(std::launch::async,[remote,rev]() -> std::pair<bool,Json> {
-        Json reply;const bool ok=remote({{"Action","AuthoringSnapshot"},{"Revision",rev}},reply);
+    const auto remote=Remote;const auto fallback=OfflineFallback;const auto rev=Revision;const bool preferOffline=OfflineMode;
+    auto fetch=[remote,fallback,rev,preferOffline]() -> std::pair<bool,Json> {
+        Json reply;
+        bool ok=remote?remote({{"Action","AuthoringSnapshot"},{"Revision",rev}},reply):false;
+        if(ok&&reply.is_object()&&reply.value("Active",false)){
+            OfflineMode=false;
+            return {true,std::move(reply)};
+        }
+        if(fallback&&(!ok||preferOffline)){
+            Json offReply;
+            if(fallback({{"Action","AuthoringSnapshot"},{"Revision",rev}},offReply)){
+                OfflineMode=true;
+                return {true,std::move(offReply)};
+            }
+        }
         return {ok,std::move(reply)};
-    });
+    };
+    if(force){
+        try{auto [ok,reply]=fetch();ApplyPollReply(ok,std::move(reply));}
+        catch(...){Error="Authoring bridge unavailable. Use a matching RuneSchema core build.";Pending=0;}
+        return;
+    }
+    PollWorker=std::async(std::launch::async,std::move(fetch));
 }
-inline bool Activate(){if(!Remote)return false;Json reply;if(!Remote({{"Action","AuthoringActivate"}},reply)||!reply.value("Accepted",false)){Error=reply.value("Status",std::string("Activation request failed."));return false;}NextPoll={};return true;}
+inline bool Activate(){
+    if(Remote){
+        Json reply;
+        if(Remote({{"Action","AuthoringActivate"}},reply)&&reply.value("Accepted",false)){
+            OfflineMode=false;Error.clear();NextPoll={};return true;
+        }
+    }
+    if(OfflineFallback){
+        Json snap;
+        if(OfflineFallback({{"Action","AuthoringSnapshot"}},snap)){
+            OfflineMode=true;Error.clear();ApplyPollReply(true,std::move(snap));return true;
+        }
+    }
+    if(!Remote)return false;
+    Error="Activation request failed.";return false;
+}
 // Explicit preview/fitting requests may originate outside the editor. Poll and
 // activate the already-enabled session without changing settings or touching a
 // save. Never interpret a queued/busy snapshot as a completed receipt.
@@ -53,10 +88,26 @@ inline bool Submit(const char* operation,Json arguments=Json::object()){
     if(Busy()&&std::string_view(operation)!="Cancel"){Error="Wait for the current authoring operation.";return false;}
     try{if(!arguments.contains("Export"))arguments["Export"]=ExportOptions;const auto id=++Sequence;Json request={{"RequestId",id},{"Generation",Snapshot.value("Generation",uint64_t{})},{"Operation",operation},{"Arguments",std::move(arguments)}};
         request=HelpyAuthoring::Validate(std::move(request));Json reply;
-        if(!Remote||!Remote({{"Action","AuthoringSubmit"},{"Request",request}},reply)||!reply.value("Accepted",false)){Error=reply.value("Status",std::string("Authoring request was not accepted."));return false;}
-        Pending=id;Error.clear();NextPoll={};return true;
+        const bool isSaveOp=std::string_view(operation).starts_with("SaveEditor");
+        if(!OfflineMode&&Remote&&Remote({{"Action","AuthoringSubmit"},{"Request",request}},reply)&&reply.value("Accepted",false)){
+            Pending=id;Error.clear();NextPoll={};return true;
+        }
+        if(OfflineFallback&&isSaveOp){
+            Json snap;
+            if(OfflineFallback({{"Action","AuthoringSnapshot"}},snap)){
+                request["Generation"]=snap.value("Generation",uint64_t{1});
+                Json offReply;
+                if(OfflineFallback({{"Action","AuthoringSubmit"},{"Request",request}},offReply)&&offReply.value("Accepted",false)){
+                    OfflineMode=true;Error.clear();
+                    Json updatedSnap;
+                    if(OfflineFallback({{"Action","AuthoringSnapshot"}},updatedSnap))ApplyPollReply(true,std::move(updatedSnap));
+                    return true;
+                }
+            }
+        }
+        Error=reply.value("Status",std::string("Authoring request was not accepted."));return false;
     }catch(const std::exception& error){Error=error.what();return false;}
 }
 inline const Json& Result(const char* operation){static const Json empty=Json::object();const auto found=Results.find(operation);return found==Results.end()?empty:found->second;}
-inline void Clear(){if(PollWorker.valid())try{(void)PollWorker.get();}catch(...){}Remote={};Snapshot=Json::object();Results.clear();Pending=0;Revision=0;LastReceipt=0;Error.clear();NextPoll={};}
+inline void Clear(){if(PollWorker.valid())try{(void)PollWorker.get();}catch(...){}Remote={};OfflineFallback={};OfflineMode=false;Snapshot=Json::object();Results.clear();Pending=0;Revision=0;LastReceipt=0;Error.clear();NextPoll={};}
 }

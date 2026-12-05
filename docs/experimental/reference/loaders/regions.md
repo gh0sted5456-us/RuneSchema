@@ -78,7 +78,8 @@ Place one or more `.json` or `.jsonc` files inside your mod's `regions/` folder.
 | `WeatherTag` | no | Optional vanilla `GameplayTag` (such as `Location.Region.Brynmoor.Swamp`) selecting which `RegionSpecificGlobalWeatherActor` entry to enroll this region's `RegionTag` into. Defaults to `Weathers[0]`. |
 | `WeatherType` | no | Optional `EWeatherType` name matched against a loaded regional weather entry. Ashenfall ships a static `Rain_LightningStorm` entry for Ghornfell Highlands and a static `Sunny` entry for Fellhollow. |
 | `RegionBridge` | no | Optional per-region `RuneSchema.RegionBridge` override object (`NavMesh`: `Enabled`, `BoundsMode` `playerFollowing`/`regionBounds`, `GenRadiusCm`, `RemRadiusCm`, `HysteresisM`; `Weather`: `Enabled`, `Profile`, `FallbackWeatherTag`; `UtilityMagic`: `Enabled`; `GroundSafety`: `Enabled`, `TraceUpCm`, `TraceDownCm`; `EventOverlap`: `Enabled`; `AllowBuilding`). |
-| `$MainlandAttachment` | no | Opt in to an owned cooked Ashenfall level with an exact world-space origin and optional atlas texture. See below. |
+| `MapLayer` | no | Optional stackable, transparent, coordinate-aligned native map layer (`Texture` inside `/Game/Mods/<YourMod>/`, optional `Min`/`Max` `[X, Y]`, optional `Order` `-1000..1000`). Keeps `T_WorldMap_Landmass` and its calibration untouched. |
+| `$MainlandAttachment` | no | Opt in to an owned cooked Ashenfall level with an exact world-space origin and optional `Layer` (recommended) or legacy `Atlas` texture. See below. |
 | `Polygon` | no | Optional array of 3–256 `[X, Y]` points defining the closed `BoundarySpline` shape (automatically normalized to vanilla's negative 2D signed-area winding). If omitted, the 4 corners of `Min`/`Max` are used. |
 | `Markers` | no | Optional array of map markers (`Id`, `Location` `[X, Y]` or `[X, Y, Z]`, optional `Label`, `Kind`, `World`). Markers inherit the region's `World` when omitted. |
 
@@ -106,15 +107,16 @@ A region on `/Game/Maps/World/L_World.L_World` can opt into streaming a non-Worl
 "$MainlandAttachment": {
   "Level": "/Game/Mods/MyExtension/Map/L_Extension",
   "Origin": [397071, 94768, 0],
-  "Atlas": {
-    "Texture": "/Game/Mods/MyExtension/Map/T_Atlas.T_Atlas",
-    "Min": [-12000, -118550],
-    "Max": [423570, 301450]
+  "Layer": {
+    "Texture": "/Game/Mods/MyExtension/Map/T_ExtensionLayer.T_ExtensionLayer",
+    "Min": [350000, 40000],
+    "Max": [450000, 140000],
+    "Order": 10
   }
 }
 ```
 
-Omit `Atlas` to keep the game’s original map image. When supplied, the cooked `Texture2D` must match the north-up world rectangle and cover the original mainland. Use one combined atlas per world. Region `Image` remains the loose overlay tile for Helpy. RuneSchema keeps the original calibration for Helpy while applying the combined bounds in the game. Verify streaming, collision at the terrain seam, UI map zoom and player-pin alignment in a disposable game session before distributing a new extension.
+Use `Layer` (or top-level `MapLayer` when no cooked level is attached) to register an independent, stackable, transparent `AMapBackground` layer alongside `T_WorldMap_Landmass` without mutating the stock map texture or projection. Multiple landmass mods can stack layers deterministically by `(Order, Owner/Id)`, and `MapPanWidget` bounds expand automatically to include active layers while restoring cleanly on world exit or mod disable. Legacy single-mod full-atlas replacement (`Atlas`) remains supported when mutually exclusive with `Layer`/`MapLayer`. Region `Image` provides the loose PNG tile for Helpy using the same calibrated `Min`/`Max` bounds.
 
 ## Cross-loader integration
 

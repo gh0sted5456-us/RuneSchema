@@ -162,15 +162,22 @@ inline void ValidateSpudArchive(std::string_view bytes) {
         throw std::runtime_error("World SPUD SAVE root chunk length mismatch");
 }
 
+inline BCRYPT_ALG_HANDLE SharedSha256Provider() noexcept {
+    static BCRYPT_ALG_HANDLE alg = []() noexcept -> BCRYPT_ALG_HANDLE {
+        BCRYPT_ALG_HANDLE h = nullptr;
+        if (BCryptOpenAlgorithmProvider(&h, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return nullptr;
+        return h;
+    }();
+    return alg;
+}
+
 inline std::string Sha256Hex(std::string_view bytes) {
-    BCRYPT_ALG_HANDLE alg = nullptr;
+    const BCRYPT_ALG_HANDLE alg = SharedSha256Provider();
+    if (!alg) throw std::runtime_error("SHA-256 provider unavailable");
     BCRYPT_HASH_HANDLE hash = nullptr;
     auto cleanup = [&] {
         if (hash) BCryptDestroyHash(hash);
-        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
     };
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
-        throw std::runtime_error("SHA-256 provider unavailable");
     if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) < 0) {
         cleanup();
         throw std::runtime_error("SHA-256 hash creation failed");
@@ -558,10 +565,13 @@ inline fs::path ImportWorldToLocalSaveGames(const fs::path& mirrorRoot, const fs
 
 // Read-only SPUD world archive inspector: extracts WorldName, MapName, Owner, GUID, SaveRevision,
 // explored region count (LEVL), saved world object count (NOBJ), and placed building count + unique types (Pces).
-inline void InspectSpudStats(const fs::path& savPath, WorldSummary& out) {
+inline void InspectSpudStatsFromBytes(std::string_view bytes, WorldSummary& out) {
     try {
-        const auto bytes = ReadBinary(savPath);
         if (bytes.size() < 16 || bytes.substr(0, 4) != "SAVE") return;
+        out.ExploredRegions = 0;
+        out.SavedObjects = 0;
+        out.BuildingCount = 0;
+        out.UniqueBuildingTypes = 0;
         const auto* data = reinterpret_cast<const std::uint8_t*>(bytes.data());
         const std::size_t size = bytes.size();
         const auto u32 = [&](std::size_t at) -> std::uint32_t {
@@ -717,6 +727,12 @@ inline void InspectSpudStats(const fs::path& savPath, WorldSummary& out) {
             pos = end;
         }
         out.StatsLoaded = true;
+    } catch (...) {}
+}
+
+inline void InspectSpudStats(const fs::path& savPath, WorldSummary& out) {
+    try {
+        InspectSpudStatsFromBytes(ReadBinary(savPath), out);
     } catch (...) {}
 }
 

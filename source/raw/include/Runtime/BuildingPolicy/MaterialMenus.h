@@ -100,5 +100,6 @@ public:
   refreshing=false;
  }
  void Clear(){crafting.clear();building.clear();refreshing=false;}
+ bool Empty()const noexcept{return crafting.empty()&&building.empty();}
 };
 }

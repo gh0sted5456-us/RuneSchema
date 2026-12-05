@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -20,6 +21,23 @@ inline std::mutex Lock;
 inline std::map<std::string,MapAreas::Area> Areas;
 inline std::map<std::string,MapAreas::Marker> Markers;
 inline std::atomic<uint64_t> Revision{1};
+inline std::mutex ListenerLock;
+inline std::function<void()> ChangeListener;
+
+inline void SetChangeListener(std::function<void()> listener){
+    std::lock_guard lock(ListenerLock);
+    ChangeListener=std::move(listener);
+}
+inline void NotifyChanged() noexcept{
+    std::function<void()> cb;
+    {
+        std::lock_guard lock(ListenerLock);
+        cb=ChangeListener;
+    }
+    if(cb){
+        try{cb();}catch(...){}
+    }
+}
 
 namespace Detail {
 inline std::string Lower(std::string_view value){
@@ -30,20 +48,31 @@ inline std::string Lower(std::string_view value){
 }
 
 inline Json RegisterParsedArea(MapAreas::Area area){
-    std::lock_guard lock(Lock);
-    const auto key=area.Key();const bool replaced=Areas.contains(key);
-    if(!replaced&&Areas.size()>=MapAreas::MaxAreas)throw std::runtime_error("The map already has 64 registered areas");
-    Areas[key]=std::move(area);++Revision;
-    return {{"Accepted",true},{"Replaced",replaced},{"Revision",Revision.load()}};
+    bool replaced=false;
+    uint64_t rev=0;
+    {
+        std::lock_guard lock(Lock);
+        const auto key=area.Key();replaced=Areas.contains(key);
+        if(!replaced&&Areas.size()>=MapAreas::MaxAreas)throw std::runtime_error("The map already has 64 registered areas");
+        Areas[key]=std::move(area);rev=++Revision;
+    }
+    NotifyChanged();
+    return {{"Accepted",true},{"Replaced",replaced},{"Revision",rev}};
 }
 inline Json RegisterParsedMarkers(std::vector<MapAreas::Marker> parsed,const std::string& owner){
-    std::lock_guard lock(Lock);
-    size_t owned=0,added=0;for(const auto& [key,marker]:Markers)if(marker.Owner==owner)++owned;
-    for(const auto& marker:parsed)if(!Markers.contains(marker.Key()))++added;
-    if(owned+added>MapAreas::MaxMarkersPerOwner)throw std::runtime_error("A mod can register at most 1024 map markers");
-    if(Markers.size()+added>MapAreas::MaxMarkers)throw std::runtime_error("The map already has 4096 registered markers");
-    for(auto& marker:parsed){const auto key=marker.Key();Markers[key]=std::move(marker);}
-    ++Revision;return {{"Accepted",true},{"Markers",parsed.size()},{"Revision",Revision.load()}};
+    const size_t count=parsed.size();
+    uint64_t rev=0;
+    {
+        std::lock_guard lock(Lock);
+        size_t owned=0,added=0;for(const auto& [key,marker]:Markers)if(marker.Owner==owner)++owned;
+        for(const auto& marker:parsed)if(!Markers.contains(marker.Key()))++added;
+        if(owned+added>MapAreas::MaxMarkersPerOwner)throw std::runtime_error("A mod can register at most 1024 map markers");
+        if(Markers.size()+added>MapAreas::MaxMarkers)throw std::runtime_error("The map already has 4096 registered markers");
+        for(auto& marker:parsed){const auto key=marker.Key();Markers[key]=std::move(marker);}
+        rev=++Revision;
+    }
+    NotifyChanged();
+    return {{"Accepted",true},{"Markers",count},{"Revision",rev}};
 }
 inline Json RegisterArea(const Json& body,const std::string& owner){
     return RegisterParsedArea(MapAreas::ParseArea(body,owner));
@@ -55,23 +84,36 @@ inline Json RegisterMarkers(const Json& body,const std::string& owner){
     return RegisterParsedMarkers(std::move(parsed),owner);
 }
 inline Json Remove(bool area,const std::string& owner,const std::string& id){
-    std::lock_guard lock(Lock);
-    const auto erased=area?Areas.erase(owner+"/"+id):Markers.erase(owner+"/"+id);
-    if(erased)++Revision;return {{"Accepted",true},{"Removed",erased>0}};
+    size_t erased=0;
+    {
+        std::lock_guard lock(Lock);
+        erased=area?Areas.erase(owner+"/"+id):Markers.erase(owner+"/"+id);
+        if(erased)++Revision;
+    }
+    if(erased)NotifyChanged();
+    return {{"Accepted",true},{"Removed",erased>0}};
 }
 inline size_t RemoveBatch(const std::string& owner,const std::vector<std::string>& areaIds,const std::vector<std::string>& markerIds){
-    std::lock_guard lock(Lock);
     size_t removed=0;
-    for(const auto& id:areaIds)removed+=Areas.erase(owner+"/"+id);
-    for(const auto& id:markerIds)removed+=Markers.erase(owner+"/"+id);
-    if(removed)++Revision;
+    {
+        std::lock_guard lock(Lock);
+        for(const auto& id:areaIds)removed+=Areas.erase(owner+"/"+id);
+        for(const auto& id:markerIds)removed+=Markers.erase(owner+"/"+id);
+        if(removed)++Revision;
+    }
+    if(removed)NotifyChanged();
     return removed;
 }
 inline Json Clear(const std::string& owner){
-    std::lock_guard lock(Lock);size_t removed=0;
-    for(auto it=Areas.begin();it!=Areas.end();)if(it->second.Owner==owner){it=Areas.erase(it);++removed;}else ++it;
-    for(auto it=Markers.begin();it!=Markers.end();)if(it->second.Owner==owner){it=Markers.erase(it);++removed;}else ++it;
-    if(removed)++Revision;return {{"Accepted",true},{"Removed",removed}};
+    size_t removed=0;
+    {
+        std::lock_guard lock(Lock);
+        for(auto it=Areas.begin();it!=Areas.end();)if(it->second.Owner==owner){it=Areas.erase(it);++removed;}else ++it;
+        for(auto it=Markers.begin();it!=Markers.end();)if(it->second.Owner==owner){it=Markers.erase(it);++removed;}else ++it;
+        if(removed)++Revision;
+    }
+    if(removed)NotifyChanged();
+    return {{"Accepted",true},{"Removed",removed}};
 }
 inline Json Snapshot(){
     std::lock_guard lock(Lock);

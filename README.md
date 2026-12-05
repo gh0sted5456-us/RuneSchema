@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/images/runeschema-wordmark-stacked.png" alt="RuneSchema" width="460">
+</p>
+
 # RuneSchema
 
 A shared runtime modding framework for **RuneScape: Dragonwilds**.

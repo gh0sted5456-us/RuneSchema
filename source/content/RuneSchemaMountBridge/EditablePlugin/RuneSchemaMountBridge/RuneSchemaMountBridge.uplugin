@@ -1,0 +1,11 @@
+﻿{
+    "Description":  "Shared replicated 3D flight and custom mount visual rig bridge Blueprints for RuneSchema /mounts.",
+    "EnabledByDefault":  true,
+    "Version":  1,
+    "Category":  "RuneSchema",
+    "FileVersion":  3,
+    "CanContainContent":  true,
+    "FriendlyName":  "RuneSchema Mount Bridge",
+    "VersionName":  "1.0.0",
+    "Installed":  false
+}

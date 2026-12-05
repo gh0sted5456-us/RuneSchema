@@ -38,20 +38,46 @@ inline void Poll(){
     if(Reader.valid()&&Reader.wait_for(std::chrono::seconds(0))==std::future_status::ready){const auto doc=Reader.get();Loaded=true;if(doc.contains("Entries")){Entries=doc["Entries"];++Revision;for(auto& row:Entries)row["ObservedCurrent"]=false;Key=doc.value("SourceKey",std::string{});Status="Cached native entries ready; checking the runtime in the background.";}}
     if(BundleReader.valid()&&BundleReader.wait_for(std::chrono::seconds(0))==std::future_status::ready){
         const auto doc=BundleReader.get();
-        if(doc.contains("Records")){
-            BundleStamp=doc.value("Stamp",std::string{});BundleArt=Json::array();auto merged=Json::array();std::set<std::string> paths;size_t bytes=0;
-            for(const auto& row:Entries)if(!row.value("BundleReference",false)){merged.push_back(row);paths.insert(row.value("Path",std::string{}));bytes+=row.dump().size();}
-            for(const auto& reference:doc["Records"]){auto row=reference.at("Data");if(BundleArt.size()<32768)BundleArt.push_back(row);
-                if(reference.at("Kind")=="journal"&&merged.size()<8192&&paths.insert(row.value("Path",std::string{})).second){const auto length=row.dump().size();if(bytes+length<=12*1024*1024){bytes+=length;merged.push_back(std::move(row));}}
-            }Entries=std::move(merged);++Revision;
+        if(doc.contains("Stamp")){
+            BundleStamp=doc.value("Stamp",std::string{});
+            if(doc.contains("Art")&&doc["Art"].is_array())BundleArt=doc["Art"];
+            if(doc.contains("Journals")&&doc["Journals"].is_array()){
+                auto merged=Json::array();std::set<std::string> paths;size_t bytes=0;
+                for(const auto& row:Entries)if(!row.value("BundleReference",false)){merged.push_back(row);paths.insert(row.value("Path",std::string{}));bytes+=row.dump().size();}
+                for(const auto& row:doc["Journals"]){
+                    if(merged.size()<8192&&paths.insert(row.value("Path",std::string{})).second){
+                        const auto length=row.dump().size();
+                        if(bytes+length<=12*1024*1024){bytes+=length;merged.push_back(row);}
+                    }
+                }
+                Entries=std::move(merged);
+            }
+            ++Revision;
         }
     }
     if(Loaded&&!BundleReader.valid()&&Clock::now()>=NextBundle&&HelpySourceCache::Ready()){
-        NextBundle=Clock::now()+std::chrono::seconds(3);const auto snapshot=HelpySourceCache::Current;const auto root=HostServices::ModDirectory(),cache=HelpySourceCache::Directory(false);const auto previous=BundleStamp;
+        NextBundle=Clock::now()+std::chrono::seconds(10);const auto snapshot=HelpySourceCache::Current;const auto root=HostServices::ModDirectory(),cache=HelpySourceCache::Directory(false);const auto previous=BundleStamp;
         BundleReader=std::async(std::launch::async,[snapshot,root,cache,previous]()->Json{try{
             const auto file=CacheBundleStore::Directory(cache,root)/"index.json";CacheBundleIO::Safe(file);if(!std::filesystem::exists(file))return Json::object();
             const auto stamp=snapshot.Key+"|"+std::to_string(std::filesystem::last_write_time(file).time_since_epoch().count())+"|"+std::to_string(std::filesystem::file_size(file));
-            if(stamp==previous)return Json::object();return {{"Stamp",stamp},{"Records",CacheBundleStore::Read(cache,root,snapshot,CacheBundleStore::Locale())}};
+            if(stamp==previous)return Json::object();
+            const auto records=CacheBundleStore::Read(cache,root,snapshot,CacheBundleStore::Locale());
+            Json art=Json::array(),journals=Json::array();
+            std::set<std::string> seenIcons;
+            for(const auto& reference:records){
+                if(!reference.is_object()||!reference.contains("Data")||!reference["Data"].is_object())continue;
+                const auto& row=reference["Data"];
+                const auto icon=row.value("Icon",std::string{});
+                if(!icon.empty()&&art.size()<4096&&seenIcons.insert(icon).second){
+                    auto name=row.value("Name",std::string{});
+                    if(name.empty())name=row.value("DisplayName",std::string{});
+                    art.push_back(Json{{"Icon",icon},{"Name",name}});
+                }
+                if(reference.value("Kind",std::string{})=="journal"&&journals.size()<8192){
+                    journals.push_back(row);
+                }
+            }
+            return {{"Stamp",stamp},{"Art",std::move(art)},{"Journals",std::move(journals)}};
         }catch(...){return Json::object();}});
     }
     if(Writer.valid()&&Writer.wait_for(std::chrono::seconds(0))==std::future_status::ready){const auto error=Writer.get();if(!error.empty())Status=error;}
@@ -82,6 +108,15 @@ inline void Poll(){
     if(Loaded&&Refresh&&!Pending&&Clock::now()>=Next&&SpawnToolRequests::IsAvailable()){
         if(!Scanning){Scanning=true;Cursor=0;BuildingBytes=0;Building=Json::array();Seen.clear();}
         const auto id=++Sequence;if(SpawnToolRequests::TrySubmit({{"Action","JournalCatalog"},{"Cursor",Cursor},{"_RequestId",id},{"_Source","HelpyStandalone"}})){Pending=id;Started=Clock::now();}
+    }
+}
+inline void TrimMemory(bool hidden)noexcept{
+    if(Reader.valid()||BundleReader.valid()||Writer.valid()||SaveWanted)return;
+    Building=Json::array();BuildingBytes=0;std::set<std::string>().swap(Seen);
+    if(hidden){
+        Entries=Json::array();BundleArt=Json::array();
+        BundleStamp.clear();Initialized=false;Loaded=false;Refresh=true;Scanning=false;Cursor=0;
+        ++Revision;
     }
 }
 inline void Shutdown(){if(Reader.valid())Reader.wait();if(BundleReader.valid())BundleReader.wait();if(Writer.valid())Writer.wait();}

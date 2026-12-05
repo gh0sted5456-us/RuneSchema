@@ -3,6 +3,7 @@
 // Pure Win32 + STL + nlohmann::json so RuneSchema core and RuneSchema.RecoveryVault share one contract.
 
 #include "RSSavesRoot.h"
+#include "SaveUnlockAnnotations.h"
 #include <Windows.h>
 #include <shlobj.h>
 #include <nlohmann/json.hpp>
@@ -154,14 +155,40 @@ inline bool ApplyQueuedGamePassCharacter(const fs::path& root, std::string_view 
         } catch (...) {}
     }
 
-    // Merge transferred Inventory / PersonalInventory / Loadout onto live document
-    auto& liveGame = liveDoc["GameProgress"];
-    const auto& queuedGame = queuedDoc["GameProgress"];
-    for (const auto* sec : {"Inventory", "PersonalInventory", "Loadout"}) {
-        if (queuedGame.contains(sec) && queuedGame[sec].is_object())
-            liveGame[sec] = queuedGame[sec];
+    std::string merged;
+    if (queuedDoc.value("__rs_full_character_replace", false)) {
+        // Full Steam/Epic -> Game Pass character conversion into an existing Xbox character slot:
+        // preserve monotonic SaveCount so Xbox & RSSaves accept the converted document as newer.
+        Json fullDoc = queuedDoc;
+        fullDoc.erase("__rs_full_character_replace");
+        const std::int64_t liveGen = liveDoc.value("SaveCount", std::int64_t{0});
+        const std::int64_t queuedGen = fullDoc.value("SaveCount", std::int64_t{0});
+        fullDoc["SaveCount"] = (std::max)(liveGen, queuedGen) + 1;
+        if (!fullDoc.contains("meta_data") || !fullDoc["meta_data"].is_object())
+            fullDoc["meta_data"] = liveDoc.value("meta_data", Json::object());
+        if (liveDoc.contains("meta_data") && liveDoc["meta_data"].is_object()) {
+            // Preserve exact char_guid spelling from the live Xbox slot
+            if (liveDoc["meta_data"].contains("char_guid"))
+                fullDoc["meta_data"]["char_guid"] = liveDoc["meta_data"]["char_guid"];
+        }
+        SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(
+            fullDoc, SaveUnlockAnnotations::ExtractUnlockSnapshot(queuedDoc), true);
+        SaveUnlockAnnotations::EnsureInventoryItemsAnnotated(fullDoc, false);
+        merged = fullDoc.dump();
+    } else {
+        // Merge transferred Inventory / PersonalInventory / Loadout onto live document
+        // and carry unlock/pickup annotations so restored/claimed items do not trigger unlock banners.
+        auto& liveGame = liveDoc["GameProgress"];
+        const auto& queuedGame = queuedDoc["GameProgress"];
+        for (const auto* sec : {"Inventory", "PersonalInventory", "Loadout"}) {
+            if (queuedGame.contains(sec) && queuedGame[sec].is_object())
+                liveGame[sec] = queuedGame[sec];
+        }
+        SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(
+            liveDoc, SaveUnlockAnnotations::ExtractUnlockSnapshot(queuedDoc), true);
+        SaveUnlockAnnotations::EnsureInventoryItemsAnnotated(liveDoc, false);
+        merged = liveDoc.dump();
     }
-    const std::string merged = liveDoc.dump();
 
     const fs::path processing = fs::path(pending.wstring() + L".processing");
     if (!MoveFileExW(pending.c_str(), processing.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))

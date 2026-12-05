@@ -82,8 +82,8 @@ inline std::atomic<uint64_t> BackendGeneration{0};
 // Larger windows mean fewer game round trips per page; the game accepts up to 128 rows per window.
 inline constexpr int InitialRows=64;
 inline constexpr int MoreRows=48;
-inline constexpr int MaxCachedQueries=16;
-inline constexpr size_t MaxCachedRows=8192,MaxRowsPerQuery=2048;
+inline constexpr int MaxCachedQueries=6;
+inline constexpr size_t MaxCachedRows=2048,MaxRowsPerQuery=1024;
 inline std::function<bool(json)> RemoteSubmit;
 inline std::function<bool(const json&)> LocalSubmit,IgnoreResponse;
 inline std::function<bool(uint64_t)> LocalWaiting;
@@ -399,4 +399,25 @@ inline void RefreshSourceMetadata(const HelpyCacheSources::Plan& plan,const std:
     if(!state.Stopped&&state.Query.starts_with("__helpysource:"))Retry(0);
 }
 inline void ResetForGeneration(uint64_t generation){for(auto& state:Windows){if(state.RuntimeGeneration!=generation){NativeIcons.clear();const auto cancel=state.CancelGeneration;state=State{};state.CancelGeneration=cancel;state.RuntimeGeneration=generation;state.RowsRevision=++RowsClock;}}}
+inline void TrimMemory(bool hidden)noexcept{
+    if(hidden){
+        std::unordered_map<std::string,std::string>().swap(NativeIcons);
+        FirstOpenGeneration=0;FirstOpenPendingGeneration=0;
+        for(auto& state:Windows){
+            const auto cancel=state.CancelGeneration;
+            const auto gen=state.RuntimeGeneration;
+            state=State{};
+            state.CancelGeneration=cancel+1;
+            state.RuntimeGeneration=gen;
+            state.RowsRevision=++RowsClock;
+        }
+        return;
+    }
+    for(auto& state:Windows){
+        std::unordered_map<std::string,CachedWindow>().swap(state.Cache);
+        state.RefreshRows=json::array();
+        std::unordered_map<std::string,size_t>().swap(state.RefreshRowIndex);
+        std::unordered_set<std::string>().swap(state.RandomSeen);
+    }
+}
 }

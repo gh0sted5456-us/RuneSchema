@@ -182,13 +182,32 @@ json EditorTransfer(const json& args){
     if(target=="Xbox"){
         const auto folder=PS::RSSavesRoot::Root(false);
         if(!fs::is_directory(folder))throw std::runtime_error("RSSaves is not set up on this PC. Install RuneSchema on Game Pass and start the game once");
-        const auto request=folder/"import-character.json";
-        if(fs::exists(request))throw std::runtime_error("A Game Pass import is already queued. Open character selection on Game Pass, or delete import-character.json with the game closed to cancel it");
         const auto identity=[](const fs::path& file){try{return CharacterSaveEditor::Identity(Read(file));}catch(...){return std::string{};}};
+        bool existsOnXbox=false;
         for(const auto& file:XboxCharacterSaves::Candidates(HostServices::XboxSaveRoot()))
-            if(identity(file)==guid)throw std::runtime_error("Game Pass already has this character. RSSaves imports into a new slot only; delete that slot first");
-        const auto staged=WriteSaveCopy(RuneSchemaData::CharacterCopiesDirectory()/guid/"exports","xbox-transfer",source);
-        if(!CopyFileW(staged.c_str(),request.c_str(),TRUE))throw std::runtime_error("Could not queue the Game Pass import");
+            if(identity(file)==guid){existsOnXbox=true;break;}
+        if(existsOnXbox){
+            if(!args.value("Replace",false))
+                return {{"NeedsConfirm",true},{"Target","Xbox"},{"Existing",TransferFileName(source)},
+                    {"Status","Game Pass already has this character. Confirm to queue a full update for that Xbox character slot (backed up first)."}};
+            const auto live=CharacterSaveEditor::Guid(args.value("LiveCharacterGuid",std::string{}));
+            if(Storefront::Current()==Storefront::Kind::GamePass&&live==guid)
+                throw std::runtime_error("This character is loaded in the running Game Pass game. Return to the main menu and close the game before replacing it");
+            auto fullDoc=source;
+            fullDoc["__rs_full_character_replace"]=true;
+            PS::SaveUnlockAnnotations::EnsureInventoryItemsAnnotated(fullDoc,false);
+            const auto qPath=PS::RSSavesVaultSettings::GamePassQueuePath(guid,folder);
+            PS::RSSavesWorldStore::WriteAtomicVerified(qPath,fullDoc.dump());
+            return {{"File",SavePathText(qPath)},{"Status","Queued full character update for Game Pass. Load this character on Game Pass to apply and save it to Xbox Cloud."}};
+        }
+        const auto request=folder/"import-character.json";
+        if(fs::exists(request)&&!args.value("Replace",false))
+            return {{"NeedsConfirm",true},{"Target","Xbox"},{"Existing","import-character.json"},
+                {"Status","Another new-character Game Pass import is queued in import-character.json. Confirm to replace that queued import."}};
+        auto cleanDoc=source;
+        PS::SaveUnlockAnnotations::EnsureInventoryItemsAnnotated(cleanDoc,false);
+        const auto staged=WriteSaveCopy(RuneSchemaData::CharacterCopiesDirectory()/guid/"exports","xbox-transfer",cleanDoc);
+        if(!CopyFileW(staged.c_str(),request.c_str(),FALSE))throw std::runtime_error("Could not queue the Game Pass import");
         return {{"File",SavePathText(request)},{"Status","Queued for Game Pass. Start the Game Pass game with RSSaves, open character selection and wait for the import to confirm. Use the same gameplay mods on both."}};
     }
     throw std::runtime_error("Choose Steam or Xbox");

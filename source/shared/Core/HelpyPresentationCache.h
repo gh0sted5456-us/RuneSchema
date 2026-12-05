@@ -158,7 +158,8 @@ inline fs::path IconFile(const fs::path& icons,const std::string& icon){
         std::chrono::steady_clock::time_point Next{};
         uint64_t Epoch=~uint64_t{};
         fs::file_time_type Stamp{};
-        std::map<std::string,fs::path> Files;
+        bool HasIndex=false;
+        std::unordered_map<std::string,fs::path> Files;
     };
     static std::mutex mutex;static std::map<fs::path,FolderCache> caches;
     std::lock_guard lock(mutex);
@@ -168,12 +169,13 @@ inline fs::path IconFile(const fs::path& icons,const std::string& icon){
     const auto curEpoch=Epoch.load();
     if(cache.Epoch!=curEpoch||now>=cache.Next){
         std::error_code error;const auto modified=fs::last_write_time(folder/"index.json",error);
+        const bool hasIndex=!error;
         cache.Next=now+std::chrono::seconds(2);
-        if(cache.Epoch==curEpoch&&!error&&modified==cache.Stamp){
+        if(cache.Epoch==curEpoch&&hasIndex==cache.HasIndex&&(!hasIndex||modified==cache.Stamp)){
             const auto found=cache.Files.find(icon);return found==cache.Files.end()?fs::path{}:found->second;
         }
-        cache.Epoch=curEpoch;cache.Stamp=modified;cache.Files.clear();
-        try{
+        cache.Epoch=curEpoch;cache.HasIndex=hasIndex;cache.Stamp=modified;cache.Files.clear();
+        if(hasIndex)try{
             const auto index=Index(folder);
             for(const auto& [id,entry]:index["Sources"].items())try{
                 const auto data=ParseVerifiedDocument(folder,entry);

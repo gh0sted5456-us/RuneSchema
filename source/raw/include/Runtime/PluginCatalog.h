@@ -94,6 +94,7 @@ inline std::vector<OrderEntry> ReadOrder(const fs::path& root,std::vector<std::s
         const auto valueFirst=value.find_first_not_of(" \t\r\n"),valueLast=value.find_last_not_of(" \t\r\n");
         value=valueFirst==std::string::npos?std::string{}:value.substr(valueFirst,valueLast-valueFirst+1);
         if(id=="RuneSchema.Networking")id="RSNetworking";
+        if(id=="RuneSchema.SaveSync")continue; // Merged into RuneSchema.RecoveryVault (Vault).
         if(!Token(id)||(value!="0"&&value!="1")){invalid();continue;}
         if(!seen.emplace(id).second) {
             for(auto& existing:result)if(existing.Id==id){existing.Enabled=value=="1";break;}
@@ -119,6 +120,7 @@ inline std::vector<Plugin> Discover(const fs::path& root,std::vector<std::string
         for(const auto* field:{"Id","Version"})
             if(!data.contains(field))throw std::runtime_error(std::string("Plugin manifest missing ")+field+": "+manifest.string());
         Plugin plugin;plugin.Id=data.at("Id").get<std::string>();plugin.Name=data.value("Name",plugin.Id);
+        if(plugin.Id=="RuneSchema.SaveSync")continue; // Retired standalone plugin; Vault Sync now ships inside RuneSchema.RecoveryVault.
         plugin.Version=data.at("Version").get<std::string>();plugin.ApiVersion=data.value("ApiVersion",1);
         plugin.BuiltForRuneSchema=data.value("BuiltForRuneSchema",std::string{});
         plugin.ConsoleMessage=data.value("ConsoleMessage",std::string{});

@@ -1,4 +1,4 @@
-#include "Core/SaveSync/SaveSyncEngine.h"
+#include "Core/SaveSync/SaveSyncPhoneRelay.h"
 #include <cassert>
 #include <cstdio>
 #include <thread>
@@ -187,6 +187,26 @@ int Run() {
         server.join(); listener.Close();
         assert(r.Pushed == 1 && Get(laptop.File("DDDD.json")) == Get(pc.File("DDDD.json")) && r.Via == "lan ::1");
         assert(Throws([] { (void)ConnectTcp("8.8.8.8", 1); })); // Never leaves the local network.
+
+        // --- Zero-telemetry Phone Relay HTTP round-trip + PIN enforcement ---
+        PhoneRelayServer relay(pc.State, pc.Apps, [] { return false; }, 0, true);
+        assert(relay.Port() > 0 && relay.Pin().size() == 6);
+        auto httpCall = [&](const std::string& reqText) -> std::string {
+            auto c = ConnectTcp("::1", relay.Port());
+            c->Write(reqText);
+            std::string resp;
+            char ch = 0;
+            try { for (;;) { c->ReadExact(&ch, 1); resp.push_back(ch); } } catch (...) {}
+            c->Close();
+            return resp;
+        };
+        const auto unauth = httpCall("GET /api/info HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert(unauth.find("401 Unauthorized") != std::string::npos);
+        const auto appHtml = httpCall("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert(appHtml.find("200 OK") != std::string::npos && appHtml.find("Zero Data Collected") != std::string::npos);
+        const auto authed = httpCall("GET /api/bundle HTTP/1.1\r\nHost: localhost\r\nX-Vault-Pin: " + relay.Pin() + "\r\n\r\n");
+        assert(authed.find("200 OK") != std::string::npos && authed.find("runeschema.vaultsync.bundle.v1") != std::string::npos);
+        relay.Close();
     }
     std::puts("save-sync ok");
     return 0;

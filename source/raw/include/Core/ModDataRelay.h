@@ -51,6 +51,7 @@ class Assembler {
     size_t Reserved=0;
 public:
     void Clear(){Pending.clear();Reserved=0;}
+    bool HasPending()const noexcept{return !Pending.empty();}
     void Expire(Clock::time_point now){for(auto at=Pending.begin();at!=Pending.end();)if(at->second.Deadline<=now||at->second.IdleDeadline<=now){Reserved-=at->second.Bytes;at=Pending.erase(at);}else ++at;}
     void Remove(const std::string& sender){for(auto at=Pending.begin();at!=Pending.end();)if(at->second.Value.Sender==sender){Reserved-=at->second.Bytes;at=Pending.erase(at);}else ++at;}
     std::optional<Message> Push(const Channel& route,const std::string& sender,const Json& packet,Clock::time_point now,bool fairDelivery=false){
@@ -217,5 +218,6 @@ public:
     }
     size_t PendingBytes()const{return QueuedBytes;}size_t SavedBytes()const{return SnapshotBytes;}
     size_t PendingStorage()const{return QueuedStorage;}
+    bool HasPendingWork()const noexcept{return !Queue.empty()||Incoming.HasPending();}
 };
 }

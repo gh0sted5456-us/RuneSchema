@@ -47,19 +47,26 @@ Shadowveil-style presentation use storefront-specific game support; if that
 support is unavailable, RuneSchema disables only that behavior and continues
 loading the remaining equipment changes.
 
-## New ammo families
+## Custom projectile and magic rune ammo families
 
-`AmmoFamilies` registers a new kind of ranged ammo, such as ball bearings, so
-it fits only the weapons made for it. You no longer list every bow and crossbow.
+`AmmoFamilies` registers isolated projectile (`Ranged`, `Arrows`, `CrossbowBolts`)
+or magic rune (`Runes`) ammo families so custom ammo fits only the weapons made
+for it — without patching every vanilla, DLC, or modded bow, crossbow, staff, or wand.
 
 ```jsonc
 {
   "AmmoFamilies": {
     "BallBearing": {
+      "AmmoType": "Ranged",
       "Tag": "Item.Equipment.Ammo.BallBearing",
-      // Optional: weapons that fire this family. Leave it out if they already
-      // set RequiredAmmoCategory to the tag in their own data.
+      "Ammo": ["/Game/MyMod/Guns/ITEM_BallBearing_Iron.ITEM_BallBearing_Iron"],
       "Weapons": ["/Game/MyMod/Guns/ITEM_Pistol.ITEM_Pistol"]
+    },
+    "WarlockGrimoire": {
+      "AmmoType": "Runes",
+      "Tag": "Item.Equipment.Ammo.WarlockGrimoire",
+      "Ammo": ["/Game/MyMod/Grimoires/ITEM_Grimoire_Flame.ITEM_Grimoire_Flame"],
+      "Weapons": ["/Game/MyMod/Staves/ITEM_WarlockStaff.ITEM_WarlockStaff"]
     }
   }
 }
@@ -67,27 +74,61 @@ it fits only the weapons made for it. You no longer list every bow and crossbow.
 
 How it works:
 
-- Give your ammo items the family tag, or a tag under it, such as
-  `Item.Equipment.Ammo.BallBearing.Iron`. Register the tag in your mod's
-  gameplay tags as usual.
-- A bow or crossbow that leaves `RequiredAmmoCategory` empty accepts any ranged
-  ammo in its slot. Once any family is registered, RuneSchema gives each such
-  weapon its native family: `Item.Equipment.Ammo.Arrow` for the arrow slot and
-  `Item.Equipment.Ammo.Bolt` for the bolt slot. This covers vanilla, DLC and
-  other mods' weapons, including ones that load later.
-- Matching includes child tags, so `Item.Equipment.Ammo.Arrow` still accepts
-  `Arrow.Iron`, `Arrow.StatusEffect` and so on.
-- A weapon that already requires a category keeps it. A weapon in `Weapons`
-  requires its family's tag. One weapon can be in only one family.
-- Runes, fishing bait and melee weapons are not changed. With no family
-  registered, nothing changes.
-- Your weapons choose the slot with their own `AmmoType` (`Arrows` or
-  `CrossbowBolts`); put the ammo in that slot.
-- Arrows and bolts from other mods must use tags under
-  `Item.Equipment.Ammo.Arrow` or `Item.Equipment.Ammo.Bolt` to keep working in
-  bows and crossbows that set no category of their own.
-- Up to 32 families, each listing up to 256 weapons. Tags may not reuse the
-  native `Arrow`, `Bolt` or `Bait` families.
+- **Automatic GameplayTag registration:** RuneSchema automatically synthesizes
+  custom `AmmoFamilies` tags (plus any tags listed in `"GameplayTags"`) into a
+  startup GameplayTags pak for Steam (`Windows`), Game Pass (`WinGDK`), and
+  Dedicated Server (`WindowsServer`), so `FGameplayTag::MatchesTag` works even
+  for JSON-only mods that ship no `.pak` or `*GameplayTags.ini`.
+- **Ranged isolation (`Arrows` / `CrossbowBolts`):** When a ranged family is
+  active, every bow or crossbow with empty `RequiredAmmoCategory` receives
+  `Item.Equipment.Ammo.Arrow` or `Item.Equipment.Ammo.Bolt`.
+- **Magic rune isolation (`Runes`):** When a `Runes` family is active (either
+  explicitly via `"AmmoType": "Runes"` or auto-detected from listed `Runes`
+  weapons / `MagicAmmoData` items), every staff or wand with empty
+  `RequiredAmmoCategory` receives `ItemFilter.Type.Equipment.Ammo.Rune`.
+  Standard staves/wands never scroll into custom grimoires/runes, and custom
+  magic weapons never scroll into vanilla elemental runes.
+- **Optional `Ammo` list:** Listing `AmmoData` (`RangedAmmoData` or
+  `MagicAmmoData`) paths in `"Ammo"` stamps `Category = Tag` automatically while
+  leaving `ItemFilterTags` intact so inventory tabs and filters still display the items.
+- Matching includes child tags (`Item.Equipment.Ammo.Arrow.Iron`,
+  `ItemFilter.Type.Equipment.Ammo.Rune.Elemental`, etc.).
+- Up to 32 families, each listing up to 256 weapons and 256 ammo items. Tags may
+  not reuse the native `Arrow`, `Bolt`, or `Bait` roots.
+
+## Custom runes as magic ammo (`MagicAmmo`)
+
+To make a new rune item equippable and castable as magic ammo in standard or
+custom staves and wands:
+
+1. Clone a vanilla elemental rune (`ITEM_Rune_Fire`, `ITEM_Rune_Air`,
+   `ITEM_Rune_Water`, or `ITEM_Rune_Earth`) in `assets/*.jsonc` via `"$Clone"`
+   (or cook a `UMagicAmmoData` asset). Cloned elemental runes automatically
+   inherit `Slot = MagicAmmo` and `Category = ItemFilter.Type.Equipment.Ammo.Rune`
+   for standard staves and wands.
+2. Register its starter spells in `equipment/*.jsonc` under `"MagicAmmo"` so
+   `PlayerMagicAttackCollection` maps the rune to primary and secondary spells:
+
+```jsonc
+{
+  "MagicAmmo": {
+    "/Game/MyMod/Runes/ITEM_Rune_Blood.ITEM_Rune_Blood": {
+      // Copy starter spells from Fire Rune across Staff and Wand collections,
+      // and optionally override PrimarySpell / SecondarySpell or AmmoVfxElement.
+      "TemplateAmmo": "/Game/Gameplay/Items/Resources/Magic/ITEM_Rune_Fire.ITEM_Rune_Fire",
+      "SecondarySpell": "/Game/MyMod/Spells/DA_Spell_Blood_Secondary.DA_Spell_Blood_Secondary",
+      "AmmoVfxElement": "Fire"
+    }
+  }
+}
+```
+
+- Omit `AttackCollections` and `Weapons` to enroll the rune into every
+  `PlayerMagicAttackCollection` that supports `TemplateAmmo` (standard staves,
+  wands, and compatible modded staves/wands) without touching isolated custom
+  magic families.
+- Specify `AttackCollections` or `Weapons` (combined with `AmmoFamilies` when
+  needed) to bind a custom rune or grimoire exclusively to specific staves/wands.
 
 ## Simple rules
 

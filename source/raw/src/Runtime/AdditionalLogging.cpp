@@ -15,6 +15,7 @@
 #include <Helpers/String.hpp>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <sstream>
 #include <iomanip>
 #include <memory>
@@ -103,17 +104,49 @@ void Tick(){
     }
     if(flags&I::AverageLatency)try{PumpLatency();}catch(...){playerStates.clear();Row("World average network latency: unavailable (native ping getter not verified)");}
 }
+std::mutex tickGate;
+bool EnsureTickLocked(){
+    if(tickHook!=Hook::ERROR_ID)return true;
+    Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("AdditionalLoggingOptIn");
+    tickHook=Hook::RegisterEngineTickPostCallback([](auto& iteration,auto*,float,bool){
+        if(!(Flags.load(std::memory_order_acquire)&I::Enabled)){
+            rateWindow.Reset();playerStates.clear();next={};observedRevision=~0u;
+            std::lock_guard lock(tickGate);
+            if(!(Flags.load(std::memory_order_acquire)&I::Enabled)){
+                tickHook=Hook::ERROR_ID;
+                iteration.RemoveSelf();
+                return;
+            }
+        }
+        try{Tick();}catch(...){next=std::chrono::steady_clock::now()+std::chrono::seconds(30);}
+    },options);
+    return tickHook!=Hook::ERROR_ID;
+}
 }
 Json Read(){auto result=AdditionalLoggingConfiguration::Read(HostServices::SettingsDirectory());if(result.value("Ok",false))result["Active"]=SamplingReady.load()&&bool(Flags.load()&I::Enabled);return result;}
 Json Save(const Json& request){
     const auto flags=Bits(request.at("Document"));auto result=AdditionalLoggingConfiguration::Save(HostServices::SettingsDirectory(),request);
-    if(result.value("Ok",false)){Flags=flags;++Revision;result["Active"]=SamplingReady.load()&&bool(flags&I::Enabled);result["Status"]=SamplingReady.load()?"Additional logging updated for the next sampler tick. Existing log entries are not erased; review paths before sharing.":"Options saved, but native sampling is unavailable in this session. No runtime measurements are claimed.";}return result;
+    if(result.value("Ok",false)){
+        Flags=flags;++Revision;
+        if(SamplingReady.load()&&(flags&I::Enabled)){std::lock_guard lock(tickGate);EnsureTickLocked();}
+        result["Active"]=SamplingReady.load()&&bool(flags&I::Enabled);
+        result["Status"]=SamplingReady.load()?"Additional logging updated for the next sampler tick. Existing log entries are not erased; review paths before sharing.":"Options saved, but native sampling is unavailable in this session. No runtime measurements are claimed.";
+    }
+    return result;
 }
 void Initialize(){
-    if(tickHook!=Hook::ERROR_ID)return;const auto snapshot=Read();if(snapshot.value("Ok",false))Flags=Bits(snapshot.at("Document"));
-    Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("AdditionalLoggingOptIn");
-    tickHook=Hook::RegisterEngineTickPostCallback([](auto&,auto*,float,bool){try{Tick();}catch(...){next=std::chrono::steady_clock::now()+std::chrono::seconds(30);}},options);
-    SamplingReady=tickHook!=Hook::ERROR_ID;
+    const auto snapshot=Read();if(snapshot.value("Ok",false))Flags=Bits(snapshot.at("Document"));
+    SamplingReady=true;
+    if(Flags.load()&I::Enabled){
+        std::lock_guard lock(tickGate);
+        SamplingReady=EnsureTickLocked();
+    }
 }
-void Shutdown()noexcept{Flags=0;SamplingReady=false;if(tickHook!=Hook::ERROR_ID)Hook::UnregisterCallback(tickHook);tickHook=Hook::ERROR_ID;playerStates.clear();rateWindow.Reset();}
+void Shutdown()noexcept{
+    Flags=0;SamplingReady=false;
+    Hook::GlobalCallbackId active=Hook::ERROR_ID;
+    {std::lock_guard lock(tickGate);active=std::exchange(tickHook,Hook::ERROR_ID);}
+    if(active!=Hook::ERROR_ID)Hook::UnregisterCallback(active);
+    playerStates.clear();rateWindow.Reset();
+}
 }

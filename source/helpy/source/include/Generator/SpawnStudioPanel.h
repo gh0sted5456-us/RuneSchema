@@ -166,4 +166,8 @@ inline void Render(const nlohmann::json& snapshot,uint64_t revision,bool resourc
     }ImGui::EndDisabled();if(table)ImGui::EndTable();
     ImGui::Separator();if(HelpyImGuiTheme::SoftButton("Export placements"))SpawnToolRequests::Submit({{"Action","Export"}});ImGui::SameLine();ImGui::TextDisabled("Export does not install or change actors.");
 }
+inline void TrimMemory()noexcept{
+    std::map<std::string,std::string>().swap(JournalArt);JournalRevision=0;
+    for(auto* s:{&Resources,&Npcs,&Enemies}){std::vector<size_t>().swap(s->Matches);s->Rebuild=true;}
+}
 }

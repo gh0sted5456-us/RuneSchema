@@ -1,5 +1,6 @@
 #pragma once
 #include "NativeSaveFile.h"
+#include "RSSavesRoot.h"
 #include <array>
 
 namespace saves::native {
@@ -107,7 +108,7 @@ inline void ExportPortable(const std::string& database, std::string_view bytes, 
     if (!settings.enabled) return;
     const auto folder = fs::u8path(database).parent_path();
     fs::create_directories(folder);
-    const auto steam = folder.parent_path() / L"RSDragonwilds/Saved/SaveCharacters";
+    const auto steam = PS::RSSavesRoot::LocalSaveCharactersDir(folder);
     MirrorPortable(folder, bytes, current, settings.followFolderLink, steam);
 }
 }

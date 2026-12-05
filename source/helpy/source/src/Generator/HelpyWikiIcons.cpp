@@ -12,9 +12,10 @@
 namespace PS::HelpyWikiIcons {
 namespace {
 using Json=nlohmann::json;using Bytes=std::vector<char>;namespace fs=std::filesystem;
-struct Entry {std::string Name,Alias,Key,Page,Image,Journal;ImTextureData* Texture=nullptr;int Wanted=-10000;};
+struct Entry {std::string Name,Alias,Key,Page,Image;ImTextureData* Texture=nullptr;int Wanted=-10000;};
 struct Result {std::vector<Entry> Entries;std::string Status;};
 std::vector<Entry> Entries;std::vector<ImTextureData*> Retired;PS::ProcessExitFuture<Result> Worker;
+std::string CachedJournalKey,CachedJournalText;
 std::atomic<bool> Cancelled=false;std::atomic<unsigned> Done=0,Total=0;
 bool Initialized=false;std::string Message;
 fs::path Folder(){return HostServices::CacheDirectory()/"wiki-icons";}
@@ -49,10 +50,9 @@ Result Read(){Result result;const auto file=Folder()/"manifest.json";try{
     const auto bytes=HelpyIconPack::Read(file,16*1024*1024);const auto json=HelpyIconPack::Json(std::string(bytes.begin(),bytes.end()));
     if(json.value("Version",0)!=1||json.value("Source",std::string{})!="RuneScape: Dragonwilds Wiki"||!json.contains("Entries")||!json["Entries"].is_array()||json["Entries"].size()>1024)return result;
     for(const auto& row:json["Entries"]){const auto name=row.value("Name",std::string{}),key=row.value("Key",std::string{});if(name.empty()||name.size()>256||key!=Key(name))continue;
-        const auto page=row.value("Page",std::string{});auto image=row.value("Image",std::string{}),journal=row.value("Journal",std::string{});const auto alias=row.value("Alias",name);
-        if(!page.starts_with("https://dragonwilds.runescape.wiki/w/")||(!image.empty()&&!image.starts_with("https://dragonwilds.runescape.wiki/images/"))||journal.size()>32768||alias.size()>256)continue;
-        if(row.value("JournalTruncated",false))journal+="\n\n[Cached entry truncated; open the original wiki page for the full text.]";
-        std::error_code ec;if(!fs::is_regular_file(Folder()/(key+".rsicon"),ec))image.clear();result.Entries.push_back({name,alias,key,page,image,journal});}
+        const auto page=row.value("Page",std::string{});auto image=row.value("Image",std::string{});const auto journalLen=row.contains("Journal")&&row["Journal"].is_string()?row["Journal"].get_ref<const std::string&>().size():size_t{0};const auto alias=row.value("Alias",name);
+        if(!page.starts_with("https://dragonwilds.runescape.wiki/w/")||(!image.empty()&&!image.starts_with("https://dragonwilds.runescape.wiki/images/"))||journalLen>32768||alias.size()>256)continue;
+        std::error_code ec;if(!fs::is_regular_file(Folder()/(key+".rsicon"),ec))image.clear();result.Entries.push_back({name,alias,key,page,image});}
     result.Status=std::to_string(result.Entries.size())+" wiki entries cached locally.";
 }catch(...){}return result;}
 Result Download(std::vector<std::string> names,const std::string& build){
@@ -96,7 +96,7 @@ bool Start(const std::vector<std::string>& input,const std::string& build){
 }
 void Poll(){
     if(Worker.valid()&&Worker.wait_for(std::chrono::seconds(0))==std::future_status::ready)try{auto result=Worker.get();for(auto& old:Entries)if(old.Texture){old.Texture->SetStatus(ImTextureStatus_WantDestroy);Retired.push_back(old.Texture);}Entries=std::move(result.Entries);Message=result.Status;}catch(const std::exception& e){Message=e.what();}
-    for(auto it=Retired.begin();it!=Retired.end();)if((*it)->Status==ImTextureStatus_Destroyed){ImGui::UnregisterUserTexture(*it);IM_DELETE(*it);it=Retired.erase(it);}else ++it;
+    for(auto it=Retired.begin();it!=Retired.end();){auto* tex=*it;if(!tex){it=Retired.erase(it);continue;}if(tex->Status==ImTextureStatus_WantDestroy&&tex->BackendUserData==nullptr)tex->SetStatus(ImTextureStatus_Destroyed);if(tex->Status==ImTextureStatus_Destroyed){ImGui::UnregisterUserTexture(tex);IM_DELETE(tex);it=Retired.erase(it);}else ++it;}
     unsigned uploaded=0;const int frame=ImGui::GetFrameCount();for(auto& entry:Entries)if(!entry.Texture&&!entry.Image.empty()&&entry.Wanted>=frame-2&&uploaded<1)try{
         if(std::count_if(Entries.begin(),Entries.end(),[](const auto& e){return e.Texture!=nullptr;})>=128){auto victim=Entries.end();for(auto it=Entries.begin();it!=Entries.end();++it)if(it->Texture&&it->Texture->Status==ImTextureStatus_OK&&it->Wanted<frame-8&&(victim==Entries.end()||it->Wanted<victim->Wanted))victim=it;if(victim==Entries.end())break;victim->Texture->SetStatus(ImTextureStatus_WantDestroy);Retired.push_back(victim->Texture);victim->Texture=nullptr;}
         const auto bytes=HelpyIconPack::Read(Folder()/(entry.Key+".rsicon"),16+128*128*4);HelpyIconPack::Pixels(bytes);uint32_t w,h;std::memcpy(&w,bytes.data()+4,4);std::memcpy(&h,bytes.data()+8,4);
@@ -108,10 +108,47 @@ bool Draw(const std::string& name,ImVec2 a,ImVec2 b,ImU32 tint,bool circle){if(!
 std::vector<std::string> Portraits(){std::vector<std::string> out;for(const auto& entry:Entries)if(!entry.Image.empty())out.push_back(Portrait(entry.Key));return out;}
 std::vector<std::string> Names(){std::vector<std::string> out;for(const auto& entry:Entries)out.push_back(entry.Name);return out;}
 std::string Label(const std::string& key){const auto* entry=Find(key);return entry?entry->Name:key;}
-std::string Journal(const std::string& name){const auto* entry=Find(name);return entry?entry->Journal:std::string{};}
+std::string Journal(const std::string& name){
+    const auto* entry=Find(name);if(!entry)return {};
+    if(CachedJournalKey==entry->Key)return CachedJournalText;
+    CachedJournalKey=entry->Key;CachedJournalText.clear();
+    try{
+        const auto bytes=HelpyIconPack::Read(Folder()/"manifest.json",16*1024*1024);
+        const auto json=HelpyIconPack::Json(std::string(bytes.begin(),bytes.end()));
+        if(json.contains("Entries")&&json["Entries"].is_array()){
+            for(const auto& row:json["Entries"]){
+                if(row.value("Key",std::string{})!=entry->Key)continue;
+                auto journal=row.value("Journal",std::string{});
+                if(journal.size()>32768)return {};
+                if(row.value("JournalTruncated",false))journal+="\n\n[Cached entry truncated; open the original wiki page for the full text.]";
+                CachedJournalText=std::move(journal);
+                break;
+            }
+        }
+    }catch(...){}
+    return CachedJournalText;
+}
 std::string Page(const std::string& name){const auto* entry=Find(name);return entry?entry->Page:std::string{};}
 void Cancel()noexcept{Cancelled=true;}
+void TrimTextures()noexcept{
+    std::string().swap(CachedJournalKey);std::string().swap(CachedJournalText);
+    for(auto& entry:Entries){
+        if(entry.Texture){entry.Texture->SetStatus(ImTextureStatus_WantDestroy);Retired.push_back(entry.Texture);entry.Texture=nullptr;}
+        entry.Wanted=-10000;
+    }
+    if(ImGui::GetCurrentContext()){
+        for(auto it=Retired.begin();it!=Retired.end();){
+            auto* tex=*it;
+            if(!tex){it=Retired.erase(it);continue;}
+            if(tex->Status==ImTextureStatus_WantDestroy&&tex->BackendUserData==nullptr)tex->SetStatus(ImTextureStatus_Destroyed);
+            if(tex->Status==ImTextureStatus_Destroyed){ImGui::UnregisterUserTexture(tex);IM_DELETE(tex);it=Retired.erase(it);}
+            else ++it;
+        }
+    }
+}
 void Shutdown()noexcept{Cancelled=true;if(Worker.valid())try{Worker.get();}catch(...){}
     if(ImGui::GetCurrentContext()){for(auto& entry:Entries)if(entry.Texture){ImGui::UnregisterUserTexture(entry.Texture);IM_DELETE(entry.Texture);}for(auto* texture:Retired){ImGui::UnregisterUserTexture(texture);IM_DELETE(texture);}}
-    Entries.clear();Retired.clear();Initialized=false;}
+    std::vector<Entry>().swap(Entries);std::vector<ImTextureData*>().swap(Retired);
+    std::string().swap(CachedJournalKey);std::string().swap(CachedJournalText);
+    Initialized=false;}
 }

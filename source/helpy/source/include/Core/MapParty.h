@@ -1,6 +1,7 @@
 #pragma once
 #include "Core/ItemPresentation.h"
 #include "Core/MapProjection.h"
+#include "Core/ShareableCoordinates.h"
 namespace PS::MapParty {
 using Json=nlohmann::json;
 inline const Json* Find(const Json& snapshot,const std::string& path){
@@ -25,6 +26,15 @@ inline Json ToPoint(const Json& snapshot,const std::string& movingPath,const Map
     const auto* moving=Find(snapshot,movingPath);if(!moving||!projection.Contains(point)||ItemPresentation::Text(*moving,"Guid").empty()||ItemPresentation::Text(snapshot,"World").empty()||!generation||!id)throw std::runtime_error("Choose a connected member and valid map destination.");
     return {{"Action","MapTeleport"},{"_Source","HelpyMapParty"},{"_RequestId",id},{"Generation",generation},{"World",ItemPresentation::Text(snapshot,"World")},
         {"Player",movingPath},{"PlayerGuid",ItemPresentation::Text(*moving,"Guid")},{"PartyPoint",true},{"NearMarker",false},{"TargetLocation",{{"X",point.X},{"Y",point.Y}}}};
+}
+inline Json ToDirectCoordinates(const Json& snapshot,const std::string& movingPath,MapProjection::Point point,std::optional<double> z,uint64_t generation,uint64_t id){
+    ShareableCoordinates::RequireValid(point.X,point.Y,z);
+    if(!snapshot.value("CanBuildAndTeleport",false)||snapshot.value("PartyTravelVersion",0)<2)throw std::runtime_error("This action requires the matching host/server party runtime.");
+    const auto* moving=Find(snapshot,movingPath);if(!moving||ItemPresentation::Text(*moving,"Guid").empty()||ItemPresentation::Text(snapshot,"World").empty()||!generation||!id)throw std::runtime_error("Choose a connected party member and loaded world.");
+    Json target={{"X",point.X},{"Y",point.Y}};
+    if(z.has_value())target["Z"]=*z;
+    return {{"Action","MapTeleport"},{"_Source","HelpyMapParty"},{"_RequestId",id},{"Generation",generation},{"World",ItemPresentation::Text(snapshot,"World")},
+        {"Player",movingPath},{"PlayerGuid",ItemPresentation::Text(*moving,"Guid")},{"PartyPoint",true},{"DirectCoordinates",true},{"NearMarker",false},{"TargetLocation",std::move(target)}};
 }
 inline Json Travel(const Json& snapshot,const std::string& other,bool recall,uint64_t generation,uint64_t id){
     if(!snapshot.value("CanBuildAndTeleport",false)||snapshot.value("PartyTravelVersion",0)<1)throw std::runtime_error("Party travel requires the matching host/server runtime.");

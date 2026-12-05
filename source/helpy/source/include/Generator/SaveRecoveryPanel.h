@@ -3,6 +3,8 @@
 #include "SaveWorldBackups.h"
 #include "RSSavesWorldStore.h"
 #include "RSSavesWorldSettings.h"
+#include "GamePassXavCodec.h"
+#include "SaveCleanupAttribution.h"
 #include "Core/ProcessExitFuture.h"
 #include "Core/HelpyEnvironment.h"
 #include "Core/RuneSchemaDataRoot.h"
@@ -16,12 +18,17 @@ namespace PS::SaveRecoveryPanel {
 using HelpyGameProcess::GameStopped;
 namespace fs=std::filesystem;using Json=nlohmann::json;
 struct Row {SaveBackups::Entry Backup;bool World=false;std::string Slot;fs::path Target;std::string RequestState;bool ModeLoaded=false;std::uint32_t SurvivalDifficulty=0,HardcoreState=0;};
-struct Data {std::vector<Row> Rows;std::vector<RSSavesWorldStore::WorldSummary> PortableWorlds;std::map<std::string,fs::path> SteamWorldFiles;bool Stopped=false,Automatic=false,WorldRecovery=false;std::string Runtime,Status;};
+struct KeptBuildingGroup {std::string Mod,Name,PersistenceId;std::size_t Count=0;};
+struct Data {std::vector<Row> Rows;std::vector<RSSavesWorldStore::WorldSummary> PortableWorlds;std::map<std::string,fs::path> SteamWorldFiles,ActiveWorldFiles;std::map<std::string,RSSavesWorldSettings::WorldConfig> WorldConfigs;std::map<std::string,std::vector<KeptBuildingGroup>> KeptWorldGroups;std::vector<SaveCleanupAttribution::CleanupReceiptEvent> CleanupHistory;bool Stopped=false,Automatic=false,WorldRecovery=false;std::string Runtime,Status;};
 inline Data Current;inline ProcessExitFuture<Data> Work;inline bool Initialized=false,Confirm=false;
-inline int Section=0; // 0=Portable Worlds, 1=Character Snapshots, 2=World Snapshots, 3=Backup Settings
+inline int Section=0; // 0=Portable Worlds, 1=Character Snapshots, 2=World Snapshots, 3=Cleanup Log, 4=Backup Settings
 inline std::chrono::steady_clock::time_point NextStopCheck{};
-inline std::string Platform,Selected,SelectedPortable,Status;inline char Query[257]{},PortableQuery[257]{},PortableTargetSlot[181]{};inline int NarrowSection=0,PortableBackupIndex=0,PortableDetailTab=0;
+inline std::string Platform,Selected,SelectedPortable,Status;inline char Query[257]{},PortableQuery[257]{},PortableTargetSlot[181]{},CleanupQuery[257]{};inline int NarrowSection=0,PortableBackupIndex=0,PortableDetailTab=0,SelectedCleanupIdx=0;
 inline std::string WorldEditSlot,WorldEditError;inline fs::path WorldEditPath;inline RSSavesWorldSettings::WorldConfig WorldEditDraft{};inline char WorldNameDraft[129]{},WorldSettingsFilter[129]{};inline bool WorldEditDirty=false,WorldEditAutoCustom=true;
+inline bool CopyWorldModalOpen=false,CopyWriteToSteam=true,CopyQueueGamePass=false;
+inline int CopyWorldTypeChoice=0; // 0=Keep current, 1=Standard, 2=Hard, 3=Creative, 4=Custom, 5=Hardcore
+inline std::string CopySourceSlot,PendingSelectPortable;
+inline char CopyWorldName[129]{},CopyWorldSlot[181]{};
 #if defined(HELPY_PREVIEW)
 inline fs::path PreviewRoot;
 #endif
@@ -65,7 +72,29 @@ inline Data Scan(const fs::path& root,const std::string& runtime){
         row.RequestState=State(worlds,row.Backup.Guid,row.Backup.Hash);data.Rows.push_back(std::move(row));
     }
     std::stable_sort(data.Rows.begin(),data.Rows.end(),[](const auto& a,const auto& b){return a.Backup.CreatedUtc>b.Backup.CreatedUtc;});
-    try{const auto worldsRoot=RSSavesWorldStore::DefaultRoot();if(!worldsRoot.empty())data.PortableWorlds=RSSavesWorldStore::ListWorlds(worldsRoot);}catch(...){}
+    try{
+        const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
+        if(!worldsRoot.empty()){
+            // Auto-mirror any unmirrored or newer Game Pass .xav world containers from SystemAppData\wgs (read-only).
+            try{
+                for(const auto& c:GamePassXavCodec::ListWgsContainers()){
+                    if(!c.IsWorldXav||!RSSavesWorldStore::ValidSlot(c.DecodedSlot))continue;
+                    std::error_code ec1,ec2;
+                    const fs::path mirrorSav=worldsRoot/(RSSavesWorldStore::Utf8ToWide(c.DecodedSlot)+L".sav");
+                    if(fs::is_regular_file(mirrorSav,ec1)&&!ec1){
+                        const auto mt=fs::last_write_time(mirrorSav,ec1);
+                        const auto wt=fs::last_write_time(c.BlobPath,ec2);
+                        if(!ec1&&!ec2&&mt>=wt)continue;
+                    }
+                    const auto rawBlob=GamePassXavCodec::ReadWgsBlobShared(c.BlobPath);
+                    const std::string spud=(rawBlob.size()>=8&&std::memcmp(rawBlob.data(),"SAVE",4)==0)
+                        ?rawBlob:GamePassXavCodec::DecompressXavToSpud(rawBlob);
+                    (void)RSSavesWorldStore::MirrorWorld(worldsRoot,c.DecodedSlot,spud,"Game Pass WGS");
+                }
+            }catch(...){}
+            data.PortableWorlds=RSSavesWorldStore::ListWorlds(worldsRoot);
+        }
+    }catch(...){}
     // Also discover local Steam/Epic SaveGames/*.sav worlds so players can inspect mode badges & edit world settings even before mirroring.
     try{
         const auto saveGames=RuneSchemaData::GameSavedDirectory()/"SaveGames";
@@ -84,7 +113,9 @@ inline Data Scan(const fs::path& root,const std::string& runtime){
                     const bool steamNewer=!fs::is_regular_file(it->MirrorFile,ec1)
                         ||(fs::last_write_time(entry.path(),ec1)>fs::last_write_time(it->MirrorFile,ec2)&&!ec1&&!ec2);
                     if(!it->StatsLoaded||steamNewer){
-                        RSSavesWorldStore::InspectSpudStats(entry.path(),*it);
+                        const auto bytes=RSSavesWorldStore::ReadBinary(entry.path());
+                        RSSavesWorldStore::InspectSpudStatsFromBytes(bytes,*it);
+                        try{data.WorldConfigs[slot]=RSSavesWorldSettings::ReadWorldSettingsFromBytes(bytes);}catch(...){}
                     }
                 }else{
                     RSSavesWorldStore::WorldSummary local;
@@ -93,12 +124,27 @@ inline Data Scan(const fs::path& root,const std::string& runtime){
                     std::error_code szEc;
                     local.Bytes=entry.file_size(szEc);
                     local.LastReason="Local Steam save";
-                    RSSavesWorldStore::InspectSpudStats(entry.path(),local);
+                    const auto bytes=RSSavesWorldStore::ReadBinary(entry.path());
+                    RSSavesWorldStore::InspectSpudStatsFromBytes(bytes,local);
+                    try{data.WorldConfigs[slot]=RSSavesWorldSettings::ReadWorldSettingsFromBytes(bytes);}catch(...){}
                     if(local.StatsLoaded)data.PortableWorlds.push_back(std::move(local));
                 }
             }
         }
     }catch(...){}
+    for(const auto& pw:data.PortableWorlds){
+        fs::path active=pw.MirrorFile;
+        const auto sit=data.SteamWorldFiles.find(pw.Slot);
+        if(sit!=data.SteamWorldFiles.end()){
+            std::error_code ec1,ec2;
+            if(fs::is_regular_file(sit->second,ec1)&&(runtime!="gamepass"||pw.MirrorFile==sit->second||!fs::is_regular_file(pw.MirrorFile,ec2)))
+                active=sit->second;
+        }
+        data.ActiveWorldFiles[pw.Slot]=active;
+        if(!data.WorldConfigs.contains(pw.Slot)){
+            try{data.WorldConfigs[pw.Slot]=RSSavesWorldSettings::ReadWorldSettings(active);}catch(...){}
+        }
+    }
     for(auto& row:data.Rows){
         if(!row.World)continue;
         for(const auto& pw:data.PortableWorlds){
@@ -112,12 +158,35 @@ inline Data Scan(const fs::path& root,const std::string& runtime){
             if(tmp.StatsLoaded){row.ModeLoaded=true;row.SurvivalDifficulty=tmp.SurvivalDifficulty;row.HardcoreState=tmp.HardcoreState;}
         }
     }
+    try{
+        const auto modsDir=HostServices::ModDirectory()/"mods";
+        if(fs::is_directory(modsDir))SaveCleanupAttribution::ScanModsDirectory(modsDir);
+    }catch(...){}
+    const auto attrCatalog=SaveCleanupAttribution::LoadCatalog();
+    data.CleanupHistory=SaveCleanupAttribution::LoadCleanupHistory();
+    try{
+        const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
+        if(!worldsRoot.empty()){
+            for(const auto& pw:data.PortableWorlds){
+                if(!pw.KeptBuildings)continue;
+                const auto keptPieces=RSSavesWorldStore::ReadKeptBuildings(worldsRoot,pw.Slot);
+                std::map<std::string,std::size_t> countsByPid;
+                std::vector<std::string> order;
+                for(const auto& p:keptPieces){if(countsByPid[p.PersistenceId]++==0)order.push_back(p.PersistenceId);}
+                auto& groups=data.KeptWorldGroups[pw.Slot];
+                for(const auto& pid:order){
+                    const auto resolved=SaveCleanupAttribution::ResolveId(pid,attrCatalog);
+                    groups.push_back({resolved.Resolved?resolved.Mod:std::string(SaveCleanupAttribution::UnknownModLabel),resolved.Name,pid,countsByPid[pid]});
+                }
+            }
+        }
+    }catch(...){}
     data.Status="Found "+std::to_string(data.Rows.size())+" save snapshots and "+std::to_string(data.PortableWorlds.size())+" world(s).";return data;
 }
 inline bool Busy(){return Work.valid();}
 template<class F> inline void Start(F action){if(Busy())return;Work=std::async(std::launch::async,std::move(action));}
 inline void Refresh(){if(Platform.empty())return;const auto root=Root();const auto runtime=Platform;Initialized=true;Confirm=false;Status="Reading backup metadata...";Start([root,runtime]{return Scan(root,runtime);});}
-inline void Poll(){if(!Work.valid()||Work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;try{Current=Work.get();Status=Current.Status;WorldEditSlot.clear();}catch(const std::exception& error){Status=error.what();}}
+inline void Poll(){if(!Work.valid()||Work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;try{Current=Work.get();Status=Current.Status;WorldEditSlot.clear();if(!PendingSelectPortable.empty()){for(const auto& w:Current.PortableWorlds)if(w.Slot==PendingSelectPortable){SelectedPortable=PendingSelectPortable;break;}PendingSelectPortable.clear();}}catch(const std::exception& error){Status=error.what();PendingSelectPortable.clear();}}
 inline std::string Key(const Row& row){return std::string(row.World?"world/":"character/")+row.Backup.Guid+"/"+row.Backup.Hash;}
 inline const Row* Chosen(){for(const auto& row:Current.Rows)if(Key(row)==Selected)return &row;return nullptr;}
 inline std::string Reasons(const SaveBackups::Entry& entry){std::string text;if(entry.Reasons.is_array())for(const auto& value:entry.Reasons)if(value.is_string()){if(!text.empty())text+=", ";text+=value.get<std::string>();}return text.empty()?"Legacy backup; reason not recorded":text;}
@@ -203,6 +272,8 @@ inline void DrawWorldModeIcon(ImDrawList* draw,int modeIndex,ImVec2 pos,float si
     }
 }
 inline fs::path ActiveWorldSavPath(const RSSavesWorldStore::WorldSummary& w){
+    if(const auto it=Current.ActiveWorldFiles.find(w.Slot);it!=Current.ActiveWorldFiles.end()&&!it->second.empty())
+        return it->second;
     const auto it=Current.SteamWorldFiles.find(w.Slot);
     if(it!=Current.SteamWorldFiles.end()){
         std::error_code ec;
@@ -214,19 +285,104 @@ inline fs::path ActiveWorldSavPath(const RSSavesWorldStore::WorldSummary& w){
     }
     return w.MirrorFile;
 }
-inline void LoadWorldEditDraft(const RSSavesWorldStore::WorldSummary& w){
+inline void LoadWorldEditDraft(const RSSavesWorldStore::WorldSummary& w,bool forceReloadDisk=false){
     WorldEditSlot=w.Slot;
     WorldEditPath=ActiveWorldSavPath(w);
     WorldEditDirty=false;
     WorldEditError.clear();
     WorldEditDraft={};
-    try{
-        WorldEditDraft=RSSavesWorldSettings::ReadWorldSettings(WorldEditPath);
-    }catch(const std::exception& err){
-        WorldEditError=err.what();
+    const auto cached=Current.WorldConfigs.find(w.Slot);
+    if(!forceReloadDisk&&cached!=Current.WorldConfigs.end()&&cached->second.Loaded){
+        WorldEditDraft=cached->second;
+    }else{
+        try{
+            WorldEditDraft=RSSavesWorldSettings::ReadWorldSettings(WorldEditPath);
+            Current.WorldConfigs[w.Slot]=WorldEditDraft;
+        }catch(const std::exception& err){
+            WorldEditError=err.what();
+        }
     }
     if(WorldEditDraft.WorldName.empty())WorldEditDraft.WorldName=w.WorldName.empty()?w.Slot:w.WorldName;
     std::snprintf(WorldNameDraft,sizeof(WorldNameDraft),"%s",WorldEditDraft.WorldName.c_str());
+}
+inline bool WorldSlotExists(const std::string& slot){
+    if(Current.SteamWorldFiles.contains(slot))return true;
+    for(const auto& w:Current.PortableWorlds)if(w.Slot==slot)return true;
+    return false;
+}
+inline void OpenCopyWorldModal(const RSSavesWorldStore::WorldSummary& w){
+    const std::string display=w.WorldName.empty()?w.Slot:w.WorldName;
+    CopySourceSlot=w.Slot;
+    std::string suggestedName=display+" Copy";
+    if(suggestedName.size()>124)suggestedName=suggestedName.substr(0,124);
+    std::string baseSlot=RSSavesWorldStore::SanitizeSlot(w.Slot+"_Copy");
+    std::string candidate=baseSlot;
+    for(int n=2;n<=99&&WorldSlotExists(candidate);++n){
+        candidate=RSSavesWorldStore::SanitizeSlot(baseSlot+std::to_string(n));
+    }
+    std::snprintf(CopyWorldName,sizeof(CopyWorldName),"%s",suggestedName.c_str());
+    std::snprintf(CopyWorldSlot,sizeof(CopyWorldSlot),"%s",candidate.c_str());
+    CopyWorldTypeChoice=0;
+    CopyWriteToSteam=(Platform!="gamepass");
+    CopyQueueGamePass=(Platform=="gamepass");
+    CopyWorldModalOpen=true;
+}
+inline void RenderWorldModeSelector(RSSavesWorldSettings::WorldConfig& draft,bool& dirty,const char* idPrefix){
+    const auto& theme=HelpyImGuiTheme::Current;
+    struct ModeOpt{const char* Label;int IconIdx;std::uint32_t Diff;std::uint32_t Hardcore;};
+    static constexpr std::array<ModeOpt,5> modeOpts{{
+        {"Standard",0,0,1},
+        {"Hard",0,1,1},
+        {"Creative",1,2,1},
+        {"Custom",2,3,1},
+        {"Hardcore",3,0,2},
+    }};
+    ImGui::PushID(idPrefix);
+    for(std::size_t i=0;i<modeOpts.size();++i){
+        const auto& opt=modeOpts[i];
+        const bool active=(opt.Hardcore>=2)
+            ?(draft.HardcoreState>=2)
+            :(draft.HardcoreState<2&&draft.SurvivalDifficulty==opt.Diff);
+        if(i>0){
+            const float nextW=ImGui::CalcTextSize(opt.Label).x+theme.X(38.f);
+            if(ImGui::GetContentRegionAvail().x>=nextW)ImGui::SameLine();
+        }
+        const auto col=WorldModeColor(opt.IconIdx,theme);
+        if(active){
+            ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(col.x,col.y,col.z,0.28f));
+            ImGui::PushStyleColor(ImGuiCol_Border,col);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,1.5f);
+        }
+        ImGui::PushID(static_cast<int>(i));
+        const ImVec2 btnPos=ImGui::GetCursorScreenPos();
+        const std::string btnText=std::string("     ")+opt.Label;
+        if(HelpyImGuiTheme::SoftButton(btnText.c_str())){
+            if(opt.Hardcore>=2){
+                draft.HardcoreState=2;
+            }else{
+                draft.HardcoreState=1;
+                draft.SurvivalDifficulty=opt.Diff;
+            }
+            dirty=true;
+        }
+        const float btnH=ImGui::GetItemRectSize().y;
+        const float ic=theme.Y(15.f);
+        DrawWorldModeIcon(ImGui::GetWindowDrawList(),opt.IconIdx,{btnPos.x+theme.X(7.f),btnPos.y+(btnH-ic)*.5f},ic,theme);
+        ImGui::PopID();
+        if(active){
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+        }
+    }
+    if(draft.HardcoreState==3||draft.HardcoreState==4){
+        ImGui::TextDisabled("Current Hardcore status: %s",FormatDifficulty(draft.SurvivalDifficulty,draft.HardcoreState));
+        ImGui::SameLine();
+        if(HelpyImGuiTheme::SoftButton("Restore Active Hardcore")){
+            draft.HardcoreState=2;
+            dirty=true;
+        }
+    }
+    ImGui::PopID();
 }
 inline void RenderWorldSettingsEditor(const RSSavesWorldStore::WorldSummary& w){
     const auto& theme=HelpyImGuiTheme::Current;
@@ -241,7 +397,7 @@ inline void RenderWorldSettingsEditor(const RSSavesWorldStore::WorldSummary& w){
         ImGui::PushStyleColor(ImGuiCol_Text,theme.error);
         ImGui::TextWrapped("Could not read world configuration: %s",WorldEditError.c_str());
         ImGui::PopStyleColor();
-        if(HelpyImGuiTheme::SoftButton("Reload world configuration"))LoadWorldEditDraft(w);
+        if(HelpyImGuiTheme::SoftButton("Reload world configuration"))LoadWorldEditDraft(w,true);
         return;
     }
     if(!Current.Stopped){
@@ -260,61 +416,8 @@ inline void RenderWorldSettingsEditor(const RSSavesWorldStore::WorldSummary& w){
         }
 
         ImGui::Spacing();
-        ImGui::TextDisabled("World Mode");
-        struct ModeOpt{const char* Label;int IconIdx;std::uint32_t Diff;std::uint32_t Hardcore;};
-        static constexpr std::array<ModeOpt,5> modeOpts{{
-            {"Standard",0,0,1},
-            {"Hard",0,1,1},
-            {"Creative",1,2,1},
-            {"Custom",2,3,1},
-            {"Hardcore",3,0,2},
-        }};
-        for(std::size_t i=0;i<modeOpts.size();++i){
-            const auto& opt=modeOpts[i];
-            const bool active=(opt.Hardcore>=2)
-                ?(WorldEditDraft.HardcoreState>=2)
-                :(WorldEditDraft.HardcoreState<2&&WorldEditDraft.SurvivalDifficulty==opt.Diff);
-            if(i>0){
-                const float nextW=ImGui::CalcTextSize(opt.Label).x+theme.X(38.f);
-                if(ImGui::GetContentRegionAvail().x>=nextW)ImGui::SameLine();
-            }
-            const auto col=WorldModeColor(opt.IconIdx,theme);
-            if(active){
-                ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(col.x,col.y,col.z,0.28f));
-                ImGui::PushStyleColor(ImGuiCol_Border,col);
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,1.5f);
-            }
-            ImGui::PushID(static_cast<int>(i));
-            const float padL=theme.X(22.f);
-            const ImVec2 btnPos=ImGui::GetCursorScreenPos();
-            const std::string btnText=std::string("     ")+opt.Label;
-            if(HelpyImGuiTheme::SoftButton(btnText.c_str())){
-                if(opt.Hardcore>=2){
-                    WorldEditDraft.HardcoreState=2;
-                }else{
-                    WorldEditDraft.HardcoreState=1;
-                    WorldEditDraft.SurvivalDifficulty=opt.Diff;
-                }
-                WorldEditDirty=true;
-            }
-            const float btnH=ImGui::GetItemRectSize().y;
-            const float ic=theme.Y(15.f);
-            DrawWorldModeIcon(ImGui::GetWindowDrawList(),opt.IconIdx,{btnPos.x+theme.X(7.f),btnPos.y+(btnH-ic)*.5f},ic,theme);
-            (void)padL;
-            ImGui::PopID();
-            if(active){
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor(2);
-            }
-        }
-        if(WorldEditDraft.HardcoreState==3||WorldEditDraft.HardcoreState==4){
-            ImGui::TextDisabled("Current Hardcore status: %s",FormatDifficulty(WorldEditDraft.SurvivalDifficulty,WorldEditDraft.HardcoreState));
-            ImGui::SameLine();
-            if(HelpyImGuiTheme::SoftButton("Restore Active Hardcore")){
-                WorldEditDraft.HardcoreState=2;
-                WorldEditDirty=true;
-            }
-        }
+        ImGui::TextDisabled("World Type / Mode");
+        RenderWorldModeSelector(WorldEditDraft,WorldEditDirty,"settings-mode");
 
         ImGui::Spacing();
         if(HelpyImGuiTheme::Toggle("Friendly Fire (PvP)",&WorldEditDraft.FriendlyFire)){
@@ -348,8 +451,10 @@ inline void RenderWorldSettingsEditor(const RSSavesWorldStore::WorldSummary& w){
             for(const auto& def:RSSavesWorldSettings::OfficialSettings){
                 if(std::strcmp(def.Category,cat)!=0)continue;
                 if(std::strcmp(def.Tag,"Difficulty.Environment.FriendlyFire")==0)continue;
-                const std::string hay=std::string(def.Name)+" "+def.Tag+" "+def.Category;
-                if(!filterLower.empty()&&LiveLog::Lower(hay).find(filterLower)==std::string::npos)continue;
+                if(!filterLower.empty()){
+                    const std::string hay=std::string(def.Name)+" "+def.Tag+" "+def.Category;
+                    if(LiveLog::Lower(hay).find(filterLower)==std::string::npos)continue;
+                }
                 ++matchCount;
                 if(WorldEditDraft.CustomSettings.contains(def.Tag))++catOverrides;
             }
@@ -364,8 +469,10 @@ inline void RenderWorldSettingsEditor(const RSSavesWorldStore::WorldSummary& w){
             for(const auto& def:RSSavesWorldSettings::OfficialSettings){
                 if(std::strcmp(def.Category,cat)!=0)continue;
                 if(std::strcmp(def.Tag,"Difficulty.Environment.FriendlyFire")==0)continue;
-                const std::string hay=std::string(def.Name)+" "+def.Tag+" "+def.Category;
-                if(!filterLower.empty()&&LiveLog::Lower(hay).find(filterLower)==std::string::npos)continue;
+                if(!filterLower.empty()){
+                    const std::string hay=std::string(def.Name)+" "+def.Tag+" "+def.Category;
+                    if(LiveLog::Lower(hay).find(filterLower)==std::string::npos)continue;
+                }
 
                 const float presetVal=RSSavesWorldSettings::PresetDefaultFor(def,WorldEditDraft.SurvivalDifficulty);
                 const auto it=WorldEditDraft.CustomSettings.find(def.Tag);
@@ -481,12 +588,15 @@ inline void RenderPortableWorldsPane(){
     if(wide||NarrowSection==0){
         if(HelpyImGuiTheme::BeginPanel("##portable-world-list",{0,0},true,0,true)){
             size_t shown=0;
+            const std::string pQueryLower=*PortableQuery?LiveLog::Lower(PortableQuery):std::string{};
             for(const auto& w:Current.PortableWorlds){
                 const std::string display=w.WorldName.empty()?w.Slot:w.WorldName;
                 const char* modeText=w.StatsLoaded?FormatDifficulty(w.SurvivalDifficulty,w.HardcoreState):"Standard";
                 const int modeIdx=w.StatsLoaded?WorldModeIndex(w.SurvivalDifficulty,w.HardcoreState):0;
-                const std::string hay=display+" "+w.Slot+" "+modeText+" "+w.OwnerName+" "+w.LastSavedBy+" "+w.MapName+" "+w.WorldGuid;
-                if(*PortableQuery&&LiveLog::Lower(hay).find(LiveLog::Lower(PortableQuery))==std::string::npos)continue;
+                if(!pQueryLower.empty()){
+                    const std::string hay=display+" "+w.Slot+" "+modeText+" "+w.OwnerName+" "+w.LastSavedBy+" "+w.MapName+" "+w.WorldGuid;
+                    if(LiveLog::Lower(hay).find(pQueryLower)==std::string::npos)continue;
+                }
                 ++shown;
                 const double mb=static_cast<double>(w.Bytes)/(1024.0*1024.0);
                 char line2[256]{};
@@ -572,6 +682,7 @@ inline void RenderPortableWorldsPane(){
                 HelpyMenu::Tabs("portable-detail-tabs",detailTabs,PortableDetailTab);
 
                 if(PortableDetailTab==0){
+                    if(WorldEditSlot!=w->Slot)LoadWorldEditDraft(*w);
                     if(HelpyImGuiTheme::BeginPanel("##world-overview-body",{0,0},false,0,true)){
                         if(!w->OwnerName.empty()||!w->LastSavedBy.empty())
                             ImGui::TextDisabled("Owner: %s%s",w->OwnerName.empty()?"Unknown":w->OwnerName.c_str(),
@@ -605,7 +716,84 @@ inline void RenderPortableWorldsPane(){
                             statRow("Last saved",updated+(w->LastReason.empty()?"":(" ("+w->LastReason+")")));
                             ImGui::EndTable();
                         }
+                        if(const auto kit=Current.KeptWorldGroups.find(w->Slot);kit!=Current.KeptWorldGroups.end()&&!kit->second.empty()){
+                            ImGui::Spacing();
+                            ImGui::SeparatorText("Removed Buildings Kept by Mod");
+                            ImGui::TextDisabled("These placed building pieces were safely held aside while their mod was missing and restore automatically when re-enabled:");
+                            if(ImGui::BeginTable("##world-kept-by-mod",3,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)){
+                                ImGui::TableSetupColumn("Owning Mod",ImGuiTableColumnFlags_WidthStretch,.32f);
+                                ImGui::TableSetupColumn("Building Piece / Persistence ID",ImGuiTableColumnFlags_WidthStretch,.52f);
+                                ImGui::TableSetupColumn("Pieces",ImGuiTableColumnFlags_WidthStretch,.16f);
+                                ImGui::TableHeadersRow();
+                                for(const auto& g:kit->second){
+                                    ImGui::TableNextRow();
+                                    ImGui::TableNextColumn();
+                                    ImGui::PushStyleColor(ImGuiCol_Text,g.Mod==SaveCleanupAttribution::UnknownModLabel?theme.textDisabled:theme.warning);
+                                    ImGui::TextUnformatted(g.Mod.c_str());
+                                    ImGui::PopStyleColor();
+                                    ImGui::TableNextColumn();
+                                    if(!g.Name.empty())ImGui::Text("%s  [%s]",g.Name.c_str(),g.PersistenceId.c_str());
+                                    else ImGui::TextUnformatted(g.PersistenceId.c_str());
+                                    ImGui::TableNextColumn();
+                                    ImGui::Text("x%zu",g.Count);
+                                }
+                                ImGui::EndTable();
+                            }
+                        }
+
                         ImGui::Spacing();
+                        ImGui::SeparatorText("Change World Type");
+                        if(WorldEditError.empty()){
+                            RenderWorldModeSelector(WorldEditDraft,WorldEditDirty,"overview-mode");
+                            const bool modeChanged=(WorldEditDraft.SurvivalDifficulty!=w->SurvivalDifficulty)||(WorldEditDraft.HardcoreState!=w->HardcoreState);
+                            if(!Current.Stopped){
+                                ImGui::PushStyleColor(ImGuiCol_Text,theme.warning);
+                                ImGui::TextWrapped("Close Dragonwilds before applying a world type change or copying into SaveGames.");
+                                ImGui::PopStyleColor();
+                            }
+                            const bool applyDisabled=!Current.Stopped||Busy()||(!modeChanged&&!WorldEditDirty);
+                            ImGui::BeginDisabled(applyDisabled);
+                            if(HelpyImGuiTheme::SoftButton("Apply World Type")){
+                                const auto root=Root();const auto runtime=Platform;const std::string slot=w->Slot;
+                                const fs::path target=WorldEditPath;const auto draft=WorldEditDraft;
+                                const std::string newTypeLabel=FormatDifficulty(draft.SurvivalDifficulty,draft.HardcoreState);
+                                Start([root,runtime,slot,target,draft,newTypeLabel]{
+                                    const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
+                                    RSSavesWorldSettings::SaveWorldSettingsToFile(worldsRoot,slot,target,draft,GameStopped,true);
+                                    auto result=Scan(root,runtime);
+                                    result.Status="Changed world '"+draft.WorldName+"' type to "+newTypeLabel+" (rolling backup created).";
+                                    return result;
+                                });
+                            }
+                            ImGui::SameLine();
+                            if(HelpyImGuiTheme::SoftButton("Apply & Queue for Game Pass")){
+                                const auto root=Root();const auto runtime=Platform;const std::string slot=w->Slot;
+                                const fs::path target=WorldEditPath;const auto draft=WorldEditDraft;
+                                const std::string newTypeLabel=FormatDifficulty(draft.SurvivalDifficulty,draft.HardcoreState);
+                                Start([root,runtime,slot,target,draft,newTypeLabel]{
+                                    const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
+                                    RSSavesWorldSettings::SaveWorldSettingsToFile(worldsRoot,slot,target,draft,GameStopped,true);
+                                    RSSavesWorldStore::QueueWorldImport(worldsRoot,slot,RSSavesWorldStore::MirrorPath(worldsRoot,slot),GameStopped);
+                                    auto result=Scan(root,runtime);
+                                    result.Status="Changed '"+draft.WorldName+"' to "+newTypeLabel+" and queued Game Pass import.";
+                                    return result;
+                                });
+                            }
+                            ImGui::EndDisabled();
+                            if(modeChanged){
+                                ImGui::SameLine();
+                                if(HelpyImGuiTheme::SoftButton("Reset##ov-reset-type"))LoadWorldEditDraft(*w);
+                            }
+                        }else{
+                            ImGui::TextDisabled("World configuration could not be loaded: %s",WorldEditError.c_str());
+                        }
+
+                        ImGui::Spacing();
+                        ImGui::Separator();
+                        ImGui::BeginDisabled(Busy());
+                        if(HelpyImGuiTheme::SoftButton("Copy World..."))OpenCopyWorldModal(*w);
+                        ImGui::EndDisabled();
+                        ImGui::SameLine();
                         if(HelpyImGuiTheme::SoftButton("Edit World Settings"))PortableDetailTab=1;
                         ImGui::SameLine();
                         if(HelpyImGuiTheme::SoftButton("Transfer / Backups"))PortableDetailTab=2;
@@ -678,13 +866,120 @@ inline void RenderPortableWorldsPane(){
                             ImGui::EndDisabled();
                         }
                         ImGui::Spacing();
+                        ImGui::BeginDisabled(Busy());
+                        if(HelpyImGuiTheme::SoftButton("Copy World to New Slot..."))OpenCopyWorldModal(*w);
+                        ImGui::EndDisabled();
+                        ImGui::Spacing();
                         ImGui::TextDisabled("Tip: To move a Steam world to Game Pass, pick or create a matching slot in Game Pass, queue it above, load that world once, and save.");
                     }PS::HelpyImGuiTheme::EndPanel();
                 }
-            }else ImGui::TextWrapped("Select a world on the left to inspect its building count, explored progress, edit world settings, or transfer between Steam and Game Pass.");
+            }else ImGui::TextWrapped("Select a world on the left to inspect its building count, explored progress, change world type, copy worlds, edit world settings, or transfer between Steam and Game Pass.");
         }PS::HelpyImGuiTheme::EndPanel();
     }
     if(table)ImGui::EndTable();
+
+    // Copy World modal (generates a fresh World GUID + optional world type conversion)
+    if(CopyWorldModalOpen){
+        CopyWorldModalOpen=false;
+        ImGui::OpenPopup("Copy World##portable-copy-world");
+    }
+    if(HelpyImGuiTheme::BeginCenteredModal("Copy World##portable-copy-world",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        const RSSavesWorldStore::WorldSummary* srcWorld=nullptr;
+        for(const auto& item:Current.PortableWorlds)if(item.Slot==CopySourceSlot){srcWorld=&item;break;}
+        if(!srcWorld){
+            ImGui::TextWrapped("Selected source world is no longer available.");
+            if(HelpyImGuiTheme::SoftButton("Close"))ImGui::CloseCurrentPopup();
+        }else{
+            const std::string srcDisplay=srcWorld->WorldName.empty()?srcWorld->Slot:srcWorld->WorldName;
+            const char* srcModeText=srcWorld->StatsLoaded?FormatDifficulty(srcWorld->SurvivalDifficulty,srcWorld->HardcoreState):"Standard";
+            ImGui::Text("Source world: %s  [%s]",srcDisplay.c_str(),srcModeText);
+            ImGui::TextDisabled("Generates a brand-new World GUID so Dragonwilds treats the copy as an independent world.");
+            ImGui::Spacing();
+
+            ImGui::TextDisabled("New World Name (shown in-game)");
+            ImGui::SetNextItemWidth(theme.X(340.f));
+            HelpyTextInput::InputTextWithHint("##copy-world-name","World display name...",CopyWorldName,sizeof(CopyWorldName));
+
+            ImGui::TextDisabled("New Save Slot Name (.sav filename)");
+            ImGui::SetNextItemWidth(theme.X(340.f));
+            HelpyTextInput::InputTextWithHint("##copy-world-slot","Unique slot name...",CopyWorldSlot,sizeof(CopyWorldSlot));
+
+            ImGui::TextDisabled("World Type for Copy");
+            const std::string keepLbl=std::string("Keep current (")+srcModeText+")";
+            const std::array<const char*,6> typeLabels{keepLbl.c_str(),"Standard","Hard","Creative","Custom","Hardcore"};
+            CopyWorldTypeChoice=std::clamp(CopyWorldTypeChoice,0,5);
+            ImGui::SetNextItemWidth(theme.X(340.f));
+            if(ImGui::BeginCombo("##copy-world-type",typeLabels[static_cast<std::size_t>(CopyWorldTypeChoice)])){
+                for(int i=0;i<6;++i){
+                    if(ImGui::Selectable(typeLabels[static_cast<std::size_t>(i)],CopyWorldTypeChoice==i))CopyWorldTypeChoice=i;
+                }
+                ImGui::EndCombo();
+            }
+
+            ImGui::Spacing();
+            HelpyImGuiTheme::Toggle("Create in Steam / Epic SaveGames (+ RSSaves mirror)",&CopyWriteToSteam);
+            HelpyImGuiTheme::Toggle("Also queue import for Game Pass",&CopyQueueGamePass);
+
+            const std::string newName(CopyWorldName);
+            const std::string newSlot(CopyWorldSlot);
+            const bool validSlot=RSSavesWorldStore::ValidSlot(newSlot);
+            const bool slotTaken=validSlot&&WorldSlotExists(newSlot);
+            const bool needsStopped=CopyWriteToSteam||CopyQueueGamePass;
+            if(newName.empty()){
+                ImGui::PushStyleColor(ImGuiCol_Text,theme.warning);
+                ImGui::TextUnformatted("Enter a name for the copied world.");
+                ImGui::PopStyleColor();
+            }else if(!validSlot){
+                ImGui::PushStyleColor(ImGuiCol_Text,theme.error);
+                ImGui::TextUnformatted("Invalid slot name (avoid \\ / : * ? \" < > | or trailing dots/spaces).");
+                ImGui::PopStyleColor();
+            }else if(slotTaken){
+                ImGui::PushStyleColor(ImGuiCol_Text,theme.error);
+                ImGui::Text("Slot '%s' already exists. Pick a unique slot name.",newSlot.c_str());
+                ImGui::PopStyleColor();
+            }else if(needsStopped&&!Current.Stopped){
+                ImGui::PushStyleColor(ImGuiCol_Text,theme.warning);
+                ImGui::TextWrapped("Close Dragonwilds before copying into SaveGames or queueing for Game Pass (or uncheck both to copy into RSSaves mirror only).");
+                ImGui::PopStyleColor();
+            }
+
+            ImGui::Spacing();
+            const bool canCopy=!Busy()&&!newName.empty()&&validSlot&&!slotTaken&&(!needsStopped||Current.Stopped);
+            ImGui::BeginDisabled(!canCopy);
+            if(HelpyImGuiTheme::SoftButton("Create World Copy")){
+                const auto root=Root();const auto runtime=Platform;
+                const fs::path srcFile=ActiveWorldSavPath(*srcWorld);
+                const bool toSteam=CopyWriteToSteam,toGp=CopyQueueGamePass;
+                const bool overrideType=(CopyWorldTypeChoice>0);
+                std::uint32_t newDiff=0,newHc=1;
+                switch(CopyWorldTypeChoice){
+                case 1:newDiff=0;newHc=1;break;
+                case 2:newDiff=1;newHc=1;break;
+                case 3:newDiff=2;newHc=1;break;
+                case 4:newDiff=3;newHc=1;break;
+                case 5:newDiff=0;newHc=2;break;
+                default:break;
+                }
+                PendingSelectPortable=newSlot;
+                Start([root,runtime,srcFile,newName,newSlot,toSteam,toGp,overrideType,newDiff,newHc]{
+                    const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
+                    const auto localSaveGames=toSteam?WorldRoot("steam"):fs::path{};
+                    const auto copied=RSSavesWorldSettings::CopyWorldToSlot(
+                        worldsRoot,localSaveGames,srcFile,newName,newSlot,
+                        GameStopped,toSteam,toGp,overrideType,newDiff,newHc);
+                    auto result=Scan(root,runtime);
+                    result.Status="Copied world to '"+copied.NewWorldName+"' (slot "+copied.NewSlot+", fresh World GUID)"
+                        +(copied.QueuedGamePass?" and queued Game Pass import.":".");
+                    return result;
+                });
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Cancel"))ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 inline void RenderSnapshotsPane(bool worldsOnly){
     const auto& theme=HelpyImGuiTheme::Current;
@@ -711,10 +1006,13 @@ inline void RenderSnapshotsPane(bool worldsOnly){
     if(wide||NarrowSection==0){
         if(HelpyImGuiTheme::BeginPanel("##recovery-list",{0,0},true,0,true)){
             size_t shown=0;
+            const std::string snapQueryLower=*Query?LiveLog::Lower(Query):std::string{};
             for(const auto& row:Current.Rows){
                 if(worldsOnly!=row.World)continue;
-                const auto haystack=row.Backup.Name+" "+row.Backup.Guid+" "+row.Slot;
-                if(*Query&&LiveLog::Lower(haystack).find(LiveLog::Lower(Query))==std::string::npos)continue;
+                if(!snapQueryLower.empty()){
+                    const auto haystack=row.Backup.Name+" "+row.Backup.Guid+" "+row.Slot;
+                    if(LiveLog::Lower(haystack).find(snapQueryLower)==std::string::npos)continue;
+                }
                 ++shown;
                 const auto key=Key(row);
                 ImGui::PushID(key.c_str());
@@ -795,6 +1093,161 @@ inline void RenderSnapshotsPane(bool worldsOnly){
     }
     if(table)ImGui::EndTable();
 }
+inline void RenderCleanupLogPane(){
+    const auto& theme=HelpyImGuiTheme::Current;
+    ImGui::BeginDisabled(Busy());
+    if(HelpyImGuiTheme::SoftButton("Refresh"))Refresh();
+    ImGui::SameLine();
+    if(HelpyImGuiTheme::SoftButton("Open cleanup folder")){
+        try{
+            const auto dir=SaveCleanupAttribution::DefaultCleanupDir(true);
+            if(!dir.empty())ShellExecuteW(nullptr,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        }catch(...){}
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Inspect which items, skills, unlocks, quests, and world buildings were affected or removed during Save & World Cleanup and which mod owned each one.");
+    ImGui::SetNextItemWidth(-1);
+    HelpyTextInput::InputTextWithHint("##cleanup-log-search","Filter by mod name, item/building name, Persistence ID, character, or world...",CleanupQuery,sizeof(CleanupQuery));
+
+    const std::string qLow=*CleanupQuery?LiveLog::Lower(CleanupQuery):std::string{};
+    std::vector<std::size_t> filtered;
+    filtered.reserve(Current.CleanupHistory.size());
+    for(std::size_t i=0;i<Current.CleanupHistory.size();++i){
+        const auto& ev=Current.CleanupHistory[i];
+        if(!qLow.empty()){
+            std::string hay=ev.Scope+" "+ev.TargetName+" "+ev.TargetId+" "+ev.Runtime+" "+ev.TimestampUtc;
+            for(const auto& [m,_]:ev.ModCounts){hay.push_back(' ');hay+=m;}
+            for(const auto& it:ev.Items){hay.push_back(' ');hay+=it.Kind+" "+it.Name+" "+it.Id+" "+it.Mod;}
+            if(LiveLog::Lower(hay).find(qLow)==std::string::npos)continue;
+        }
+        filtered.push_back(i);
+    }
+    if(!filtered.empty()){
+        if(std::find(filtered.begin(),filtered.end(),static_cast<std::size_t>(SelectedCleanupIdx))==filtered.end())
+            SelectedCleanupIdx=static_cast<int>(filtered.front());
+    }
+
+    const bool wide=ImGui::GetContentRegionAvail().x>=theme.X(620);
+    if(!wide){constexpr std::array tabs{"Cleanup Events","Affected Items & Mods"};HelpyMenu::Tabs("cleanup-log-layout",tabs,NarrowSection);}
+    const bool table=wide&&ImGui::BeginTable("##cleanup-log-panes",2,ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp);
+    if(table){ImGui::TableSetupColumn("Cleanup Events",ImGuiTableColumnFlags_WidthStretch,.38f);ImGui::TableSetupColumn("Affected Items & Mod Attribution",ImGuiTableColumnFlags_WidthStretch,.62f);ImGui::TableNextColumn();}
+
+    if(wide||NarrowSection==0){
+        if(HelpyImGuiTheme::BeginPanel("##cleanup-events-list",{0,0},true,0,true)){
+            for(const std::size_t idx:filtered){
+                const auto& ev=Current.CleanupHistory[idx];
+                ImGui::PushID(static_cast<int>(idx));
+                std::string modsLine;
+                for(const auto& [m,c]:ev.ModCounts){
+                    if(!modsLine.empty())modsLine+=" · ";
+                    modsLine+=m+" ("+std::to_string(c)+")";
+                }
+                const std::string line1="["+ev.Scope+"] "+ev.TargetName+"  ("+std::to_string(ev.TotalRemoved)+" affected)";
+                const std::string line2=modsLine.empty()?"No attributed mod":modsLine;
+                const std::string line3=(ev.TimestampUtc.empty()?"Recent":ev.TimestampUtc)+(ev.Runtime.empty()?"":(" · "+ev.Runtime))+(ev.KeptByRSSaves?" · Kept by RSSaves":"");
+                const std::string label=line1+"\n"+line2+"\n"+line3;
+                if(ImGui::Selectable(label.c_str(),SelectedCleanupIdx==static_cast<int>(idx),0,{0,ImGui::GetTextLineHeightWithSpacing()*3.2f})){
+                    SelectedCleanupIdx=static_cast<int>(idx);
+                    if(!wide)NarrowSection=1;
+                }
+                ImGui::PopID();
+            }
+            if(Current.CleanupHistory.empty()){
+                ImGui::TextWrapped("No Save or World Cleanup removals have occurred yet. When an uninstalled or disabled mod leaves behind items, skills, recipes, quests, or world buildings, the exact affected records and their owning mod will appear here.");
+            }else if(filtered.empty()){
+                ImGui::TextDisabled("No cleanup events match '%s'.",CleanupQuery);
+            }
+        }PS::HelpyImGuiTheme::EndPanel();
+    }
+
+    if(table)ImGui::TableNextColumn();
+    if(wide||NarrowSection==1){
+        if(HelpyImGuiTheme::BeginPanel("##cleanup-event-details",{0,0},true,0,true)){
+            if(!filtered.empty()&&SelectedCleanupIdx>=0&&static_cast<std::size_t>(SelectedCleanupIdx)<Current.CleanupHistory.size()){
+                const auto& ev=Current.CleanupHistory[static_cast<std::size_t>(SelectedCleanupIdx)];
+                ImGui::Text("%s Cleanup · %s",ev.Scope.c_str(),ev.TargetName.c_str());
+                ImGui::TextDisabled("Time: %s%s%s",
+                    ev.TimestampUtc.empty()?"Unknown":ev.TimestampUtc.c_str(),
+                    ev.Runtime.empty()?"":("  ·  Runtime: "+ev.Runtime).c_str(),
+                    ev.BackupRef.empty()?"":("  ·  Backup: "+ev.BackupRef).c_str());
+                if(ev.KeptByRSSaves){
+                    ImGui::PushStyleColor(ImGuiCol_Text,theme.accentHover);
+                    ImGui::TextWrapped("Protected by RSSaves: removed items, skills, unlocks, and world buildings were kept safely and restore automatically when you re-enable their mod.");
+                    ImGui::PopStyleColor();
+                }
+                if(HelpyImGuiTheme::SoftButton("Copy Diagnostic Report")){
+                    std::string report=ev.Scope+" Cleanup — "+ev.TargetName+" ("+ev.TimestampUtc+")\n";
+                    report+="Total affected: "+std::to_string(ev.TotalRemoved)+(ev.KeptByRSSaves?" (Kept safely by RSSaves)\n":"\n");
+                    report+="Mods involved:\n";
+                    for(const auto& [m,c]:ev.ModCounts)report+="  - "+m+": "+std::to_string(c)+" record(s)\n";
+                    report+="Affected items / records:\n";
+                    for(const auto& it:ev.Items){
+                        report+="  - ["+it.Mod+"] "+it.Kind+": "+(it.Name.empty()?it.Id:(it.Name+" ("+it.Id+")"));
+                        if(it.Count>1)report+=" x"+std::to_string(it.Count);
+                        if(it.Xp>=0)report+=" ("+std::to_string(it.Xp)+" XP)";
+                        if(!it.Slot.empty())report+=" [slot "+it.Slot+"]";
+                        report+="\n";
+                    }
+                    ImGui::SetClipboardText(report.c_str());
+                    Status="Copied cleanup diagnostic report to clipboard.";
+                }
+
+                ImGui::SeparatorText("Mods Responsible");
+                if(ImGui::BeginTable("##cleanup-mods-summary",3,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)){
+                    ImGui::TableSetupColumn("Mod",ImGuiTableColumnFlags_WidthStretch,.45f);
+                    ImGui::TableSetupColumn("Affected Records",ImGuiTableColumnFlags_WidthStretch,.22f);
+                    ImGui::TableSetupColumn("Recovery Action",ImGuiTableColumnFlags_WidthStretch,.33f);
+                    ImGui::TableHeadersRow();
+                    for(const auto& [modName,cnt]:ev.ModCounts){
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        const bool unknown=(modName==SaveCleanupAttribution::UnknownModLabel);
+                        ImGui::PushStyleColor(ImGuiCol_Text,unknown?theme.textDisabled:theme.warning);
+                        ImGui::TextUnformatted(modName.c_str());
+                        ImGui::PopStyleColor();
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%zu",cnt);
+                        ImGui::TableNextColumn();
+                        ImGui::TextDisabled("%s",unknown?"Check deleted pak/JSON mods":("Re-enable '"+modName+"' to restore").c_str());
+                    }
+                    ImGui::EndTable();
+                }
+
+                ImGui::SeparatorText("Affected / Removed Items & Records");
+                if(ImGui::BeginTable("##cleanup-items-detail",5,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp)){
+                    ImGui::TableSetupColumn("Owning Mod",ImGuiTableColumnFlags_WidthStretch,.22f);
+                    ImGui::TableSetupColumn("Type",ImGuiTableColumnFlags_WidthStretch,.16f);
+                    ImGui::TableSetupColumn("Item / Building / Skill",ImGuiTableColumnFlags_WidthStretch,.30f);
+                    ImGui::TableSetupColumn("Qty / XP",ImGuiTableColumnFlags_WidthStretch,.12f);
+                    ImGui::TableSetupColumn("Persistence ID",ImGuiTableColumnFlags_WidthStretch,.20f);
+                    ImGui::TableHeadersRow();
+                    for(const auto& it:ev.Items){
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        const bool unknown=(it.Mod==SaveCleanupAttribution::UnknownModLabel);
+                        ImGui::PushStyleColor(ImGuiCol_Text,unknown?theme.textDisabled:theme.warning);
+                        ImGui::TextUnformatted(it.Mod.c_str());
+                        ImGui::PopStyleColor();
+                        ImGui::TableNextColumn();
+                        if(!it.Slot.empty())ImGui::Text("%s (#%s)",it.Kind.c_str(),it.Slot.c_str());
+                        else ImGui::TextUnformatted(it.Kind.c_str());
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(it.Name.empty()?it.Id.c_str():it.Name.c_str());
+                        ImGui::TableNextColumn();
+                        if(it.Xp>=0)ImGui::Text("%lld XP",static_cast<long long>(it.Xp));
+                        else ImGui::Text("x%lld",static_cast<long long>(it.Count));
+                        ImGui::TableNextColumn();
+                        ImGui::TextDisabled("%s",it.Id.c_str());
+                    }
+                    ImGui::EndTable();
+                }
+            }else{
+                ImGui::TextWrapped("Select a cleanup event on the left to inspect every affected item, skill, recipe, quest, or world building and the mod that owned it.");
+            }
+        }PS::HelpyImGuiTheme::EndPanel();
+    }
+    if(table)ImGui::EndTable();
+}
 inline void RenderBackupSettingsPane(){
     const auto& theme=HelpyImGuiTheme::Current;
     if(!HelpyMenu::BeginBody("Save recovery settings body",0)){HelpyMenu::EndBody();return;}
@@ -839,14 +1292,16 @@ inline void Render(bool embedded=false){
     const std::string portableLabel="Portable Worlds ("+std::to_string(Current.PortableWorlds.size())+")###Portable Worlds";
     const std::string charLabel="Character Saves ("+std::to_string(charCount)+")###Character Saves";
     const std::string worldLabel="World Saves ("+std::to_string(worldSnapCount)+")###World Saves";
-    const std::array<const char*,4> labels{portableLabel.c_str(),charLabel.c_str(),worldLabel.c_str(),"Backup Settings"};
+    const std::string cleanupLabel="Cleanup Log ("+std::to_string(Current.CleanupHistory.size())+")###Cleanup Log";
+    const std::array<const char*,5> labels{portableLabel.c_str(),charLabel.c_str(),worldLabel.c_str(),cleanupLabel.c_str(),"Backup Settings"};
 
     auto renderActive=[&]{
         switch(Section){
         case 0:RenderPortableWorldsPane();break;
         case 1:RenderSnapshotsPane(false);break;
         case 2:RenderSnapshotsPane(true);break;
-        case 3:RenderBackupSettingsPane();break;
+        case 3:RenderCleanupLogPane();break;
+        case 4:RenderBackupSettingsPane();break;
         }
     };
     if(embedded){
@@ -865,8 +1320,8 @@ inline void Render(bool embedded=false){
     ImGui::PushStyleColor(ImGuiCol_ChildBg,surface);
     ImGui::PushID(Section);
     if(HelpyImGuiTheme::BeginPanel("##save-recovery-details",{0,0},true,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse,true)){
-        static constexpr std::array titles{"Portable Worlds (RSSaves)","Character Snapshots","World Snapshots","Backup Settings"};
-        ImGui::SeparatorText(titles[static_cast<std::size_t>(std::clamp(Section,0,3))]);
+        static constexpr std::array titles{"Portable Worlds (RSSaves)","Character Snapshots","World Snapshots","Save & World Cleanup Log","Backup Settings"};
+        ImGui::SeparatorText(titles[static_cast<std::size_t>(std::clamp(Section,0,4))]);
         renderActive();
     }
     PS::HelpyImGuiTheme::EndPanel();

@@ -182,15 +182,10 @@ inline std::map<std::string, std::string> DiscoverCharacterNames(const fs::path&
 inline VaultSnapshot ScanVault(const fs::path& j4sRoot) {
     VaultSnapshot snap;
     if (j4sRoot.empty()) return snap;
-    const auto names = DiscoverCharacterNames(j4sRoot);
     std::map<std::string, CharacterVault> byGuid;
     auto getOrMake = [&](const std::string& guid) -> CharacterVault& {
         auto& cv = byGuid[guid];
-        if (cv.Guid.empty()) {
-            cv.Guid = guid;
-            const auto it = names.find(guid);
-            cv.DisplayName = it != names.end() ? it->second : guid.substr(0, 8) + "...";
-        }
+        if (cv.Guid.empty()) cv.Guid = guid;
         return cv;
     };
 
@@ -308,13 +303,20 @@ inline VaultSnapshot ScanVault(const fs::path& j4sRoot) {
         }
     }
 
-    for (auto& [g, cv] : byGuid) snap.Characters.push_back(std::move(cv));
+    if (!byGuid.empty()) {
+        const auto names = DiscoverCharacterNames(j4sRoot);
+        for (auto& [g, cv] : byGuid) {
+            const auto it = names.find(g);
+            cv.DisplayName = it != names.end() ? it->second : g.substr(0, 8) + "...";
+            snap.Characters.push_back(std::move(cv));
+        }
+    }
     std::sort(snap.Characters.begin(), snap.Characters.end(), [](const CharacterVault& a, const CharacterVault& b) {
         if (a.Items.size() != b.Items.size()) return a.Items.size() > b.Items.size();
         return a.DisplayName < b.DisplayName;
     });
 
-    // 3. Scan kept world buildings under <j4sRoot>/worlds/kept-buildings/
+    // 3. Scan kept world buildings under <j4sRoot>/worlds/kept-buildings/ (count array size without Base64-decoding blobs)
     const auto kbDir = j4sRoot / L"worlds" / L"kept-buildings";
     if (fs::is_directory(kbDir, ec)) {
         for (const auto& entry : fs::directory_iterator(kbDir, ec)) {
@@ -322,8 +324,10 @@ inline VaultSnapshot ScanVault(const fs::path& j4sRoot) {
             const auto slot = RSSavesWorldStore::WideToUtf8(entry.path().stem().wstring());
             if (!RSSavesWorldStore::ValidSlot(slot)) continue;
             try {
-                const auto kept = RSSavesWorldStore::ReadKeptBuildings(j4sRoot / L"worlds", slot);
-                if (!kept.empty()) snap.WorldBuildings.push_back({slot, kept.size()});
+                const auto doc = Json::parse(RSSavesWorldStore::ReadBinary(entry.path(), 32 * 1024 * 1024), nullptr, false);
+                if (doc.is_object() && doc.value("format", 0) == 1 && doc.contains("pieces") && doc["pieces"].is_array() && !doc["pieces"].empty()) {
+                    snap.WorldBuildings.push_back({slot, doc["pieces"].size()});
+                }
             } catch (...) {}
         }
         std::sort(snap.WorldBuildings.begin(), snap.WorldBuildings.end(),

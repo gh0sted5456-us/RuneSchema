@@ -1,0 +1,918 @@
+#pragma once
+// Runtime materialization, UAssetManager PrimaryAsset enrollment, Spellbook MountListsData
+// category injection, UConsumableMountUnlocker generation/binding, server-authority unlock
+// delivery, and ADominionPlayerCharacter runtime component attachment for the `mounts` loader.
+#include "Core/MountDefinitions.h"
+#include "Core/CookedPakRegistryManifest.h"
+#include "Core/NetworkIdentityPlan.h"
+#include "Core/NetworkIdentityState.h"
+#include "Core/RegistryEnrollment.h"
+#include "Core/RegistryProvenance.h"
+#include "Loader/VendorCategoryText.h"
+#include "Runtime/NetworkRoleNotice.h"
+#include "Runtime/Storefront.h"
+#include "SDK/Classes/Custom/UObjectGlobals.h"
+#include "SDK/Classes/KismetSystemLibrary.h"
+#include "SDK/Classes/TSoftClassPtr.h"
+#include "SDK/Classes/TSoftObjectPtr.h"
+#include "SDK/Helper/ActorHelper.h"
+#include "SDK/Helper/PropertyHelper.h"
+#include "SDK/Helper/ReflectedContract.h"
+#include "SDK/Structs/Custom/FManagedValue.h"
+#include "SDK/Structs/Custom/FScriptArrayHelper.h"
+#include "SDK/Structs/Custom/FScriptMapHelper.h"
+#include "SDK/Structs/FSoftObjectPath.h"
+#include "SDK/WeakObjectHandle.h"
+#include "Utility/Config.h"
+#include "Utility/Logging.h"
+#include "Unreal/AActor.hpp"
+#include "Unreal/CoreUObject/UObject/Class.hpp"
+#include "Unreal/CoreUObject/UObject/FStrProperty.hpp"
+#include "Unreal/CoreUObject/UObject/UnrealType.hpp"
+#include "Unreal/Property/FEnumProperty.hpp"
+#include "Unreal/Property/FMapProperty.hpp"
+#include "Unreal/Property/FTextProperty.hpp"
+#include "Unreal/Property/NumericPropertyTypes.hpp"
+#include "Unreal/UObject.hpp"
+#include "Unreal/UObjectGlobals.hpp"
+#include "Unreal/World.hpp"
+#include "Helpers/String.hpp"
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace DragonWilds::MountRuntime {
+
+namespace Detail {
+
+inline bool DetailLog() {
+    const auto* config = PS::PSConfig::Get();
+    return config && config->IsLoaderLoggingEnabled("mounts");
+}
+
+inline RC::Unreal::UClass* FindClass(const RC::Unreal::TCHAR* path) {
+    return path ? UECustom::UObjectGlobals::StaticFindObject<RC::Unreal::UClass*>(nullptr, nullptr, path, false) : nullptr;
+}
+
+inline bool Usable(RC::Unreal::UObject* object) {
+    using namespace RC::Unreal;
+    return object && !object->HasAnyFlags(static_cast<EObjectFlags>(
+        RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed | RF_NeedLoad | RF_NeedPostLoad));
+}
+
+inline RC::Unreal::FProperty* CheckedField(RC::Unreal::UStruct* owner, const RC::StringType& name) {
+    using namespace RC::Unreal;
+    if (!owner) throw std::runtime_error("null struct owner for field " + RC::to_string(name));
+    auto* property = owner->GetPropertyByNameInChain(name.c_str());
+    if (!property) property = owner->FindProperty(FName(name.c_str(), FNAME_Find));
+    if (!property || property->GetArrayDim() != 1 || !ReflectedContract::Fits(property, owner->GetPropertiesSize()))
+        throw std::runtime_error(RC::to_string(owner->GetName()) + "." + RC::to_string(name) + " changed");
+    return property;
+}
+
+inline void WriteObjectPointer(void* container, RC::Unreal::UStruct* owner, const RC::StringType& name,
+                               RC::Unreal::UObject* target, RC::Unreal::UClass* expectedClass = nullptr) {
+    using namespace RC::Unreal;
+    auto* prop = CastField<FObjectProperty>(CheckedField(owner, name));
+    if (!prop || prop->GetElementSize() != sizeof(UObject*))
+        throw std::runtime_error(RC::to_string(owner->GetName()) + "." + RC::to_string(name) + " is not a plain object pointer");
+    if (target && expectedClass && !target->IsA(expectedClass))
+        throw std::runtime_error(RC::to_string(owner->GetName()) + "." + RC::to_string(name) + " target has wrong class");
+    void* ptr = prop->ContainerPtrToValuePtr<void>(container);
+    std::memcpy(ptr, &target, sizeof(target));
+}
+
+inline RC::Unreal::UObject* EnsureRootedPackage(const RC::StringType& packagePath, bool networkStable) {
+    using namespace RC::Unreal;
+    auto* packageClass = FindClass(TEXT("/Script/CoreUObject.Package"));
+    if (!packageClass) throw std::runtime_error("/Script/CoreUObject.Package class not found");
+    auto* package = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, packagePath.c_str(), false);
+    if (package && !package->IsA(packageClass))
+        throw std::runtime_error("package path '" + RC::to_string(packagePath) + "' is used by a non-package object");
+    if (!package) {
+        FStaticConstructObjectParameters pkgParams(packageClass, nullptr);
+        pkgParams.Name = FName(packagePath, FNAME_Add);
+        pkgParams.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional
+            | (networkStable ? (RF_WasLoaded | RF_LoadCompleted) : 0));
+        package = UObjectGlobals::StaticConstructObject<UObject*>(pkgParams);
+        if (!package) throw std::runtime_error("package '" + RC::to_string(packagePath) + "' could not be created");
+        package->SetRootSet();
+    } else if (networkStable) {
+        package->SetFlags(static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_WasLoaded | RF_LoadCompleted));
+        package->SetRootSet();
+    }
+    return package;
+}
+
+inline RC::Unreal::UObject* ResolveAssetBlocking(const std::string& path) {
+    using namespace RC::Unreal;
+    if (path.empty()) return nullptr;
+    const auto wide = PS::ToWideSafe(path);
+    if (auto* found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, wide.c_str(), false))
+        return found;
+    if (auto* resolved = ActorHelper::ResolveObject(wide))
+        return resolved;
+    UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(wide)};
+    return UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+}
+
+inline RC::Unreal::UClass* ResolveClassBlocking(const std::string& path) {
+    using namespace RC::Unreal;
+    if (path.empty()) return nullptr;
+    const auto wide = PS::ToWideSafe(path);
+    if (auto* found = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, wide.c_str(), false))
+        return found;
+    if (auto* resolved = ActorHelper::ResolveClass(wide))
+        return resolved;
+    return UECustom::UKismetSystemLibrary::LoadClassAsset_Blocking(
+        UECustom::TSoftClassPtr<UObject>(UECustom::FSoftObjectPath(wide)));
+}
+
+// Preloads every non-empty soft material reference in MountDataAsset.MaterialOverrides so
+// UDominionMountComponent never logs "Attempt to apply mount material overrides but they are not loaded".
+inline std::size_t PreloadMountMaterials(RC::Unreal::UObject* mountObj) {
+    using namespace RC::Unreal;
+    if (!mountObj) return 0;
+    auto* arrayProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(
+        mountObj->GetClassPrivate(), TEXT("MaterialOverrides")));
+    auto* softInner = arrayProp ? CastField<FSoftObjectProperty>(arrayProp->GetInner()) : nullptr;
+    if (!arrayProp || !softInner || softInner->GetElementSize() != sizeof(UECustom::TSoftObjectPtr<UObject>))
+        return 0;
+    auto* arr = arrayProp->ContainerPtrToValuePtr<FScriptArray>(mountObj);
+    auto* base = arr ? static_cast<std::uint8_t*>(arr->GetData()) : nullptr;
+    if (!base) return 0;
+    std::size_t loadedCount = 0;
+    const auto elemSize = softInner->GetElementSize();
+    for (int32 i = 0; i < arr->Num(); ++i) {
+        auto* softPtr = reinterpret_cast<UECustom::TSoftObjectPtr<UObject>*>(base + static_cast<std::size_t>(i) * elemSize);
+        if (!softPtr) continue;
+        const auto pkg = softPtr->Get().ObjectID.GetLongPackageFName().ToString();
+        if (pkg.empty() || pkg == STR("None")) continue;
+        if (UECustom::UKismetSystemLibrary::LoadAsset_Blocking(*softPtr)) ++loadedCount;
+    }
+    return loadedCount;
+}
+
+inline RC::Unreal::UObject* BuildCustomCameraProfile(const std::string& owner, const std::string& idForGenerated,
+                                                     const PS::MountDefinitions::MountCameraSpec& spec,
+                                                     RC::Unreal::UObject* mountObj,
+                                                     std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    auto* camClass = FindClass(TEXT("/Script/Dominion.CameraProfile"));
+    if (!camClass) throw std::runtime_error("/Script/Dominion.CameraProfile class not found");
+
+    // Inherit baseline values from the mount's current IdleCameraProfile if available.
+    UObject* templateCam = nullptr;
+    if (mountObj) {
+        if (auto* idleProp = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(
+                mountObj->GetClassPrivate(), TEXT("IdleCameraProfile")));
+            idleProp && idleProp->GetElementSize() == sizeof(UECustom::TSoftObjectPtr<UObject>)) {
+            if (const auto* softPtr = idleProp->ContainerPtrToValuePtr<UECustom::TSoftObjectPtr<UObject>>(mountObj)) {
+                auto* loaded = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(*softPtr);
+                if (loaded && loaded->IsA(camClass)) templateCam = loaded;
+            }
+        }
+    }
+
+    const auto fullPath = PS::ToWideSafe(PS::MountDefinitions::NewCameraProfilePath(owner, idForGenerated));
+    if (auto* existing = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, fullPath.c_str(), false)) {
+        if (!createdObjects.contains(existing)) throw std::runtime_error("camera profile path already used by another object");
+        return existing;
+    }
+    const auto dot = fullPath.rfind(TEXT('.'));
+    auto* pkg = EnsureRootedPackage(fullPath.substr(0, dot), false);
+    FStaticConstructObjectParameters params(camClass, pkg);
+    params.Name = FName(fullPath.substr(dot + 1), FNAME_Add);
+    params.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional);
+    if (templateCam) params.Template = templateCam;
+    auto* cam = UObjectGlobals::StaticConstructObject<UObject*>(params);
+    if (!cam || !cam->IsA(camClass)) throw std::runtime_error("CameraProfile could not be constructed");
+    cam->SetRootSet();
+    createdObjects.insert(cam);
+
+    auto* type = cam->GetClassPrivate();
+    const auto set = [&](const RC::StringType& field, const nlohmann::json& val) {
+        PropertyHelper::CopyJsonValueToContainer(cam, CheckedField(type, field), val);
+    };
+    if (spec.TransitionSpeed) set(STR("TransitionSpeed"), static_cast<float>(*spec.TransitionSpeed));
+    if (spec.ArmLength) {
+        set(STR("bOverrideArmLength"), true);
+        set(STR("ArmLength"), static_cast<float>(*spec.ArmLength));
+    }
+    if (spec.SocketOffset) {
+        set(STR("bOverrideSocketOffset"), true);
+        set(STR("SocketOffset"), nlohmann::json{
+            {"X", (*spec.SocketOffset)[0]}, {"Y", (*spec.SocketOffset)[1]}, {"Z", (*spec.SocketOffset)[2]}
+        });
+    }
+    if (spec.TargetOffset) {
+        set(STR("bOverrideTargetOffset"), true);
+        set(STR("TargetOffset"), nlohmann::json{
+            {"X", (*spec.TargetOffset)[0]}, {"Y", (*spec.TargetOffset)[1]}, {"Z", (*spec.TargetOffset)[2]}
+        });
+    }
+    return cam;
+}
+
+inline RC::Unreal::UObject* BuildSilentMountFXData(const std::string& owner, const std::string& idForGenerated,
+                                                   std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    auto* fxClass = FindClass(TEXT("/Script/Dominion.PlayerMountFXData"));
+    if (!fxClass) throw std::runtime_error("/Script/Dominion.PlayerMountFXData class not found");
+    const auto fullPath = PS::ToWideSafe(PS::MountDefinitions::NewSilentFXPath(owner, idForGenerated));
+    if (auto* existing = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, fullPath.c_str(), false)) {
+        if (!createdObjects.contains(existing)) throw std::runtime_error("silent FXData path already used by another object");
+        return existing;
+    }
+    const auto dot = fullPath.rfind(TEXT('.'));
+    auto* pkg = EnsureRootedPackage(fullPath.substr(0, dot), false);
+    FStaticConstructObjectParameters params(fxClass, pkg);
+    params.Name = FName(fullPath.substr(dot + 1), FNAME_Add);
+    params.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional);
+    auto* fx = UObjectGlobals::StaticConstructObject<UObject*>(params);
+    if (!fx || !fx->IsA(fxClass)) throw std::runtime_error("Silent PlayerMountFXData could not be constructed");
+    fx->SetRootSet();
+    createdObjects.insert(fx);
+    return fx;
+}
+
+inline void ApplyMountOverrides(RC::Unreal::UObject* mountObj, const std::string& owner,
+                                const std::string& idForGenerated,
+                                const PS::MountDefinitions::MountOverrides& cfg,
+                                std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    if (!mountObj) throw std::runtime_error("null MountDataAsset");
+    auto* type = mountObj->GetClassPrivate();
+    const auto set = [&](const RC::StringType& name, const nlohmann::json& value) {
+        PropertyHelper::CopyJsonValueToContainer(mountObj, CheckedField(type, name), value);
+    };
+    const auto writeText = [&](const RC::StringType& name, const std::string& value) {
+        auto* prop = CastField<FTextProperty>(CheckedField(type, name));
+        if (!prop) throw std::runtime_error("MountDataAsset." + RC::to_string(name) + " is no longer text");
+        VendorCategoryText::Write(mountObj, prop, value);
+    };
+
+    if (cfg.Name) writeText(STR("DisplayName"), *cfg.Name);
+    if (cfg.Description) writeText(STR("Description"), *cfg.Description);
+    if (cfg.Icon) {
+        (void)ResolveAssetBlocking(*cfg.Icon);
+        set(STR("MountIcon"), *cfg.Icon);
+    }
+    if (cfg.MountType) set(STR("MountType"), nlohmann::json{{"TagName", *cfg.MountType}});
+    if (cfg.MountedTag) set(STR("MountedTag"), nlohmann::json{{"TagName", *cfg.MountedTag}});
+    if (cfg.MountedTags) set(STR("MountedTags"), *cfg.MountedTags);
+    if (cfg.CarryWeight) set(STR("CarryWeight"), static_cast<float>(*cfg.CarryWeight));
+    if (cfg.SkeletalMesh) {
+        if (!ResolveAssetBlocking(*cfg.SkeletalMesh))
+            PS::Log<RC::LogLevel::Warning>(STR("[MOUNTS] SkeletalMesh '{}' did not preload cleanly; soft reference written as declared.\n"),
+                PS::ToWideSafe(*cfg.SkeletalMesh));
+        set(STR("SkeletalMesh"), *cfg.SkeletalMesh);
+    }
+    if (cfg.AnimBP) {
+        if (!ResolveClassBlocking(*cfg.AnimBP))
+            PS::Log<RC::LogLevel::Warning>(STR("[MOUNTS] AnimBP '{}' did not preload cleanly; soft class reference written as declared.\n"),
+                PS::ToWideSafe(*cfg.AnimBP));
+        set(STR("AnimBP"), *cfg.AnimBP);
+    }
+    if (cfg.MaterialOverrides) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& matPath : *cfg.MaterialOverrides) {
+            if (!matPath.empty()) (void)ResolveAssetBlocking(matPath);
+            arr.push_back(matPath);
+        }
+        set(STR("MaterialOverrides"), arr);
+    }
+    if (cfg.AttachSocketName) set(STR("AttachSocketName"), *cfg.AttachSocketName);
+    if (cfg.AttachImmediately) set(STR("bAttachImmediately"), *cfg.AttachImmediately);
+    if (cfg.MountedBlendSpace) { (void)ResolveAssetBlocking(*cfg.MountedBlendSpace); set(STR("MountedBlendSpace"), *cfg.MountedBlendSpace); }
+    if (cfg.MountingSequence) { (void)ResolveAssetBlocking(*cfg.MountingSequence); set(STR("MountingSequence"), *cfg.MountingSequence); }
+    if (cfg.MountingMontage) { (void)ResolveAssetBlocking(*cfg.MountingMontage); set(STR("MountingMontage"), *cfg.MountingMontage); }
+    if (cfg.UnmountingSequence) { (void)ResolveAssetBlocking(*cfg.UnmountingSequence); set(STR("UnmountingSequence"), *cfg.UnmountingSequence); }
+    if (cfg.DismountMontage) { (void)ResolveAssetBlocking(*cfg.DismountMontage); set(STR("DismountMontage"), *cfg.DismountMontage); }
+
+    if (cfg.Camera) {
+        auto* camObj = BuildCustomCameraProfile(owner, idForGenerated, *cfg.Camera, mountObj, createdObjects);
+        const auto camPath = RC::to_string(camObj->GetPathName());
+        if (!cfg.IdleCameraProfile) set(STR("IdleCameraProfile"), camPath);
+        if (!cfg.WalkingCameraProfile) set(STR("WalkingCameraProfile"), camPath);
+        if (!cfg.SprintingCameraProfile) set(STR("SprintingCameraProfile"), camPath);
+    }
+    if (cfg.IdleCameraProfile) { (void)ResolveAssetBlocking(*cfg.IdleCameraProfile); set(STR("IdleCameraProfile"), *cfg.IdleCameraProfile); }
+    if (cfg.WalkingCameraProfile) { (void)ResolveAssetBlocking(*cfg.WalkingCameraProfile); set(STR("WalkingCameraProfile"), *cfg.WalkingCameraProfile); }
+    if (cfg.SprintingCameraProfile) { (void)ResolveAssetBlocking(*cfg.SprintingCameraProfile); set(STR("SprintingCameraProfile"), *cfg.SprintingCameraProfile); }
+
+    if (cfg.SilentFX) {
+        auto* silentFx = BuildSilentMountFXData(owner, idForGenerated, createdObjects);
+        set(STR("FXData"), RC::to_string(silentFx->GetPathName()));
+    } else if (cfg.FXData) {
+        (void)ResolveAssetBlocking(*cfg.FXData);
+        set(STR("FXData"), *cfg.FXData);
+    }
+    if (cfg.AudioMountTag) set(STR("AudioMountTag"), nlohmann::json{{"TagName", *cfg.AudioMountTag}});
+
+    if (cfg.UseCustomCollision) set(STR("bUseCustomCollisionParams"), *cfg.UseCustomCollision);
+    if (cfg.CapsuleRadius) {
+        if (!cfg.UseCustomCollision) set(STR("bUseCustomCollisionParams"), true);
+        set(STR("CollisionCapsuleRadius"), static_cast<float>(*cfg.CapsuleRadius));
+    }
+    if (cfg.CapsuleHalfHeight) {
+        if (!cfg.UseCustomCollision) set(STR("bUseCustomCollisionParams"), true);
+        set(STR("CollisionCapsuleHalfHeight"), static_cast<float>(*cfg.CapsuleHalfHeight));
+    }
+    if (cfg.JumpZVelocity) set(STR("JumpZVelocity"), static_cast<float>(*cfg.JumpZVelocity));
+    if (cfg.GroundFriction) {
+        set(STR("bOverrideGroundFriction"), true);
+        set(STR("GroundFriction"), static_cast<float>(*cfg.GroundFriction));
+    }
+    if (cfg.RotationRate) {
+        set(STR("bOverrideRotationRate"), true);
+        set(STR("RotationRate"), nlohmann::json{
+            {"Pitch", (*cfg.RotationRate)[0]}, {"Yaw", (*cfg.RotationRate)[1]}, {"Roll", (*cfg.RotationRate)[2]}
+        });
+    }
+    if (cfg.GravityScale) set(STR("GravityScale"), static_cast<float>(*cfg.GravityScale));
+    if (cfg.MaxAccelerationScale) set(STR("MaxAccelerationScale"), static_cast<float>(*cfg.MaxAccelerationScale));
+    if (cfg.AirControlScale) set(STR("AirControlScale"), static_cast<float>(*cfg.AirControlScale));
+    if (cfg.BrakingDecelerationScale) set(STR("BrakingDecelerationScale"), static_cast<float>(*cfg.BrakingDecelerationScale));
+    if (cfg.CanWalkOnWater) set(STR("bCanWalkOnWater"), *cfg.CanWalkOnWater);
+    if (cfg.WalkingToFallingMaintainsZ) set(STR("bWalkingToFallingMaintainsZ"), *cfg.WalkingToFallingMaintainsZ);
+    if (cfg.ScorchExposureScale) set(STR("MountedScorchExposureRatioScale"), static_cast<float>(*cfg.ScorchExposureScale));
+
+    if (cfg.AppliedEffects) {
+        nlohmann::json effArr = nlohmann::json::array();
+        for (const auto& effPath : *cfg.AppliedEffects) {
+            (void)ResolveClassBlocking(effPath);
+            effArr.push_back(effPath);
+        }
+        set(STR("AppliedEffects"), effArr);
+    }
+
+    if (cfg.Properties.is_object() && !cfg.Properties.empty()) {
+        for (const auto& [propName, propVal] : cfg.Properties.items()) {
+            if (propName == "$Comment") continue;
+            PropertyHelper::CopyJsonValueToContainer(mountObj, CheckedField(type, PS::ToWideSafe(propName)), propVal);
+        }
+    }
+
+    (void)PreloadMountMaterials(mountObj);
+}
+
+inline RC::Unreal::UObject* BindOrBuildUnlockerItem(RC::Unreal::UObject* mountObj,
+                                                    const PS::MountDefinitions::MountUnlockerItemSpec& spec,
+                                                    std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    auto* unlockerClass = FindClass(TEXT("/Script/Dominion.ConsumableMountUnlocker"));
+    auto* mountBaseClass = FindClass(TEXT("/Script/Dominion.MountDataAsset"));
+    if (!unlockerClass || !mountBaseClass)
+        throw std::runtime_error("ConsumableMountUnlocker or MountDataAsset class not found");
+
+    if (!spec.BuildGenerated) {
+        auto* itemObj = ResolveAssetBlocking(spec.CookedItemPath);
+        if (!itemObj || !itemObj->IsA(unlockerClass))
+            throw std::runtime_error("Cooked UnlockerItem '" + spec.CookedItemPath + "' is not a loaded ConsumableMountUnlocker");
+        itemObj->SetRootSet();
+        WriteObjectPointer(itemObj, itemObj->GetClassPrivate(), STR("MountToUnlock"), mountObj, mountBaseClass);
+        return itemObj;
+    }
+
+    const auto fullPath = PS::ToWideSafe(spec.GeneratedPath);
+    if (auto* existing = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, fullPath.c_str(), false)) {
+        if (!createdObjects.contains(existing))
+            throw std::runtime_error("generated UnlockerItem path '" + spec.GeneratedPath + "' is already used by another object");
+        WriteObjectPointer(existing, existing->GetClassPrivate(), STR("MountToUnlock"), mountObj, mountBaseClass);
+        return existing;
+    }
+
+    UObject* templateObj = ResolveAssetBlocking(spec.Template);
+    if (templateObj && !templateObj->IsA(unlockerClass)) templateObj = nullptr;
+
+    const auto dot = fullPath.rfind(TEXT('.'));
+    auto* pkg = EnsureRootedPackage(fullPath.substr(0, dot), true);
+    FStaticConstructObjectParameters params(unlockerClass, pkg);
+    params.Name = FName(fullPath.substr(dot + 1), FNAME_Add);
+    params.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional | RF_WasLoaded | RF_LoadCompleted);
+    if (templateObj) params.Template = templateObj;
+    auto* item = UObjectGlobals::StaticConstructObject<UObject*>(params);
+    if (!item || !item->IsA(unlockerClass))
+        throw std::runtime_error("ConsumableMountUnlocker '" + spec.GeneratedPath + "' could not be constructed");
+    item->SetRootSet();
+    createdObjects.insert(item);
+
+    auto* type = item->GetClassPrivate();
+    const auto set = [&](const RC::StringType& field, const nlohmann::json& val) {
+        PropertyHelper::CopyJsonValueToContainer(item, CheckedField(type, field), val);
+    };
+    const auto writeText = [&](const RC::StringType& field, const std::string& val) {
+        if (auto* prop = CastField<FTextProperty>(PropertyHelper::GetPropertyByName(type, field.c_str()));
+            prop && ReflectedContract::Fits(prop, type->GetPropertiesSize())) {
+            VendorCategoryText::Write(item, prop, val);
+        }
+    };
+
+    PS::RegistryProvenance::AnnounceRuneSchemaItem(spec.PersistenceID);
+    set(STR("PersistenceID"), spec.PersistenceID);
+    set(STR("InternalName"), spec.InternalName);
+    WriteObjectPointer(item, type, STR("MountToUnlock"), mountObj, mountBaseClass);
+    set(STR("CannotUseReasonTag"), nlohmann::json{{"TagName", "UI.ConsumeItem.AlreadyUnlocked"}});
+    set(STR("Category"), nlohmann::json{{"TagName", "ItemFilter.Type.Consumable"}});
+    set(STR("MaxStackSize"), spec.MaxStackSize);
+    writeText(STR("Name"), spec.Name);
+    if (!spec.Description.empty()) writeText(STR("FlavourText"), spec.Description);
+    if (!spec.Icon.empty()) {
+        (void)ResolveAssetBlocking(spec.Icon);
+        set(STR("Icon"), spec.Icon);
+    }
+    if (!spec.StaticMesh.empty()) {
+        (void)ResolveAssetBlocking(spec.StaticMesh);
+        set(STR("StaticMesh"), spec.StaticMesh);
+    }
+    if (!templateObj) {
+        (void)ResolveAssetBlocking(PS::MountDefinitions::DefaultUnlockerCategoryIcon);
+        set(STR("CategoryClassIcon"), PS::MountDefinitions::DefaultUnlockerCategoryIcon);
+    }
+    return item;
+}
+
+struct NativePrimaryAssetId {
+    RC::Unreal::FName PrimaryAssetType;
+    RC::Unreal::FName PrimaryAssetName;
+};
+
+struct NativeAssetBundleData {
+    RC::Unreal::TArray<std::uint8_t> Bundles;
+};
+
+} // namespace Detail
+
+// Queries UAssetManager via KismetSystemLibrary::GetPrimaryAssetIdList("MountDataAsset") and returns
+// every currently registered "MountDataAsset:<AssetName>" identifier.
+inline std::unordered_set<std::string> QueryRegisteredMountPrimaryAssetIds() {
+    using namespace RC::Unreal;
+    std::unordered_set<std::string> ids;
+    auto* ksl = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
+        nullptr, nullptr, TEXT("/Script/Engine.Default__KismetSystemLibrary"), false);
+    auto* fn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+        nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:GetPrimaryAssetIdList"), false);
+    if (!ksl || !fn) return ids;
+
+    auto* inProp = CastField<FStructProperty>(fn->FindProperty(FName(TEXT("PrimaryAssetType"), FNAME_Find)));
+    auto* outProp = CastField<FArrayProperty>(fn->FindProperty(FName(TEXT("OutPrimaryAssetIdList"), FNAME_Find)));
+    auto* outStructProp = outProp ? CastField<FStructProperty>(outProp->GetInner()) : nullptr;
+    auto* outStruct = outStructProp ? outStructProp->GetStruct().Get() : nullptr;
+    auto* inStruct = inProp ? inProp->GetStruct().Get() : nullptr;
+    if (!inProp || !outProp || !inStruct || !outStruct) return ids;
+
+    auto* inTypeNameProp = CastField<FNameProperty>(PropertyHelper::GetPropertyByName(inStruct, TEXT("Name")));
+    auto* outAssetNameProp = CastField<FNameProperty>(PropertyHelper::GetPropertyByName(outStruct, TEXT("PrimaryAssetName")));
+    if (!inTypeNameProp || !outAssetNameProp) return ids;
+
+    const auto parmsSize = static_cast<std::size_t>(std::max<int32>(fn->GetParmsSize(), 64));
+    std::vector<std::uint8_t> parms(parmsSize, 0);
+    for (auto* p : TFieldRange<FProperty>(fn, EFieldIterationFlags::IncludeDeprecated))
+        p->InitializeValue_InContainer(parms.data());
+
+    try {
+        void* inStructPtr = inProp->ContainerPtrToValuePtr<void>(parms.data());
+        inTypeNameProp->SetPropertyValue(inTypeNameProp->ContainerPtrToValuePtr<void>(inStructPtr), FName(TEXT("MountDataAsset"), FNAME_Find));
+        ksl->ProcessEvent(fn, parms.data());
+
+        auto* outArray = outProp->ContainerPtrToValuePtr<FScriptArray>(parms.data());
+        const auto elemSize = outStructProp->GetElementSize();
+        const auto* base = outArray ? static_cast<const std::uint8_t*>(outArray->GetData()) : nullptr;
+        if (base && elemSize > 0) {
+            for (int32 i = 0; i < outArray->Num(); ++i) {
+                const void* elemPtr = base + static_cast<std::size_t>(i) * elemSize;
+                const FName assetName = outAssetNameProp->GetPropertyValue(outAssetNameProp->ContainerPtrToValuePtr<const void>(elemPtr));
+                if (assetName != FName(NAME_None)) {
+                    ids.insert("MountDataAsset:" + RC::to_string(assetName.ToString()));
+                }
+            }
+        }
+    } catch (...) {}
+
+    for (auto* p : TFieldRange<FProperty>(fn, EFieldIterationFlags::IncludeDeprecated))
+        p->DestroyValue_InContainer(parms.data());
+    return ids;
+}
+
+// Dynamically registers a live UMountDataAsset into UAssetManager via inherited UObject vtable slot 92
+// (UAssetManager::AddDynamicAsset, verified identical on UAssetManager and UDominionAssetManager on UE 5.6)
+// and verifies readback via KismetSystemLibrary::GetPrimaryAssetIdList("MountDataAsset").
+inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const std::string& fullObjectPath,
+                                          std::string* outProblem = nullptr) {
+    using namespace RC::Unreal;
+    if (!mountObj) {
+        if (outProblem) *outProblem = "null MountDataAsset";
+        return false;
+    }
+    const std::string assetNameStr = RC::to_string(mountObj->GetName());
+    const std::string primaryIdStr = "MountDataAsset:" + assetNameStr;
+    if (QueryRegisteredMountPrimaryAssetIds().contains(primaryIdStr)) return true;
+
+    auto* engineClass = Detail::FindClass(TEXT("/Script/Engine.Engine"));
+    auto* assetMgrClass = Detail::FindClass(TEXT("/Script/Engine.AssetManager"));
+    if (!engineClass || !assetMgrClass) {
+        if (outProblem) *outProblem = "Engine or AssetManager class unavailable";
+        return false;
+    }
+
+    UObject* liveEngine = nullptr;
+    TArray<UObject*> engines;
+    UECustom::UObjectGlobals::GetObjectsOfClass(engineClass, engines, true);
+    for (auto* eng : engines) {
+        if (Detail::Usable(eng)) { liveEngine = eng; break; }
+    }
+    if (!liveEngine) {
+        if (outProblem) *outProblem = "live GEngine instance unavailable";
+        return false;
+    }
+
+    auto* mgrProp = CastField<FObjectPropertyBase>(
+        PropertyHelper::GetPropertyByName(liveEngine->GetClassPrivate(), TEXT("AssetManager")));
+    UObject* assetManager = mgrProp
+        ? mgrProp->GetObjectPropertyValue(mgrProp->ContainerPtrToValuePtr<void>(liveEngine))
+        : nullptr;
+    if (!Detail::Usable(assetManager) || !assetManager->IsA(assetMgrClass)) {
+        if (outProblem) *outProblem = "GEngine.AssetManager is unavailable";
+        return false;
+    }
+
+    auto* baseCdo = assetMgrClass->GetClassDefaultObject().Get();
+    auto* derivedCdo = assetManager->GetClassPrivate()->GetClassDefaultObject().Get();
+    if (!baseCdo || !derivedCdo) {
+        if (outProblem) *outProblem = "AssetManager CDO unavailable";
+        return false;
+    }
+
+    // UAssetManager::AddDynamicAsset is virtual slot 92 on UE 5.6 (verified in Shipping PE for both
+    // UAssetManager and UDominionAssetManager). Require exact vtable slot inheritance before calling.
+    constexpr std::size_t kAddDynamicAssetVTableIndex = 92;
+    void** baseVTable = *reinterpret_cast<void***>(baseCdo);
+    void** derivedVTable = *reinterpret_cast<void***>(derivedCdo);
+    void** liveVTable = *reinterpret_cast<void***>(assetManager);
+    if (!baseVTable || !derivedVTable || !liveVTable
+        || !baseVTable[kAddDynamicAssetVTableIndex]
+        || baseVTable[kAddDynamicAssetVTableIndex] != derivedVTable[kAddDynamicAssetVTableIndex]
+        || liveVTable[kAddDynamicAssetVTableIndex] != derivedVTable[kAddDynamicAssetVTableIndex]) {
+        if (outProblem) *outProblem = "AssetManager::AddDynamicAsset vtable contract changed";
+        return false;
+    }
+
+    using AddDynamicAssetFn = bool (*)(
+        UObject* This,
+        const Detail::NativePrimaryAssetId* Id,
+        const UECustom::FSoftObjectPath* AssetPath,
+        const Detail::NativeAssetBundleData* Bundles);
+
+    Detail::NativePrimaryAssetId nativeId{
+        FName(TEXT("MountDataAsset"), FNAME_Add),
+        FName(PS::ToWideSafe(assetNameStr).c_str(), FNAME_Add)
+    };
+    UECustom::FSoftObjectPath softPath(PS::ToWideSafe(fullObjectPath));
+    Detail::NativeAssetBundleData emptyBundles{};
+
+    auto fn = reinterpret_cast<AddDynamicAssetFn>(liveVTable[kAddDynamicAssetVTableIndex]);
+    (void)fn(assetManager, &nativeId, &softPath, &emptyBundles);
+
+    if (!QueryRegisteredMountPrimaryAssetIds().contains(primaryIdStr)) {
+        if (outProblem) *outProblem = "GetPrimaryAssetIdList('MountDataAsset') did not confirm registration of " + primaryIdStr;
+        return false;
+    }
+    return true;
+}
+
+// Constructs a JSON-declared NewMount at /Game/RuneSchema/<Owner>/Mounts/DA_Mount_<Id>.DA_Mount_<Id>
+// with RF_WasLoaded | RF_LoadCompleted so UDominionMountComponent replicates it stably by path.
+inline RC::Unreal::UObject* BuildNewMount(const PS::MountDefinitions::NewMount& mount,
+                                          std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    auto* mountBaseClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"));
+    if (!mountBaseClass) throw std::runtime_error("/Script/Dominion.MountDataAsset class not found");
+
+    const auto wide = PS::ToWideSafe(mount.Path);
+    if (auto* existing = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, wide.c_str(), false)) {
+        if (!createdObjects.contains(existing))
+            throw std::runtime_error("path '" + mount.Path + "' is already used by another object");
+        return existing;
+    }
+
+    auto* source = Detail::ResolveAssetBlocking(mount.Template);
+    if (!Detail::Usable(source) || !source->IsA(mountBaseClass))
+        throw std::runtime_error("Template '" + mount.Template + "' is not a loaded MountDataAsset");
+
+    const auto dot = wide.rfind(TEXT('.'));
+    if (dot == RC::StringType::npos) throw std::runtime_error("malformed mount path: " + mount.Path);
+    auto* pkg = Detail::EnsureRootedPackage(wide.substr(0, dot), true);
+
+    FStaticConstructObjectParameters params(source->GetClassPrivate(), pkg);
+    params.Name = FName(wide.substr(dot + 1), FNAME_Add);
+    params.SetFlags = static_cast<EObjectFlags>(
+        RF_Public | RF_Standalone | RF_Transactional | RF_WasLoaded | RF_LoadCompleted);
+    params.Template = source;
+    auto* object = UObjectGlobals::StaticConstructObject<UObject*>(params);
+    if (!object || !object->IsA(mountBaseClass) || object->GetOuterPrivate() != pkg)
+        throw std::runtime_error("MountDataAsset '" + mount.Path + "' could not be constructed");
+    object->SetRootSet();
+    createdObjects.insert(object);
+
+    try {
+        // Clear RequiredUnlocks inherited from the template unless explicitly set via Properties.
+        if (!mount.Config.Properties.contains("RequiredUnlocks")) {
+            if (auto* reqProp = PropertyHelper::GetPropertyByName(object->GetClassPrivate(), TEXT("RequiredUnlocks"));
+                reqProp && ReflectedContract::Fits(reqProp, object->GetClassPrivate()->GetPropertiesSize())) {
+                reqProp->ClearValue(reqProp->ContainerPtrToValuePtr<void>(object));
+            }
+        }
+        Detail::ApplyMountOverrides(object, mount.Owner, mount.Id, mount.Config, createdObjects);
+        if (mount.Config.UnlockerItem) {
+            (void)Detail::BindOrBuildUnlockerItem(object, *mount.Config.UnlockerItem, createdObjects);
+        }
+        std::string regProblem;
+        if (!RegisterMountWithAssetManager(object, mount.Path, &regProblem))
+            throw std::runtime_error("AssetManager registration failed: " + regProblem);
+    } catch (...) {
+        createdObjects.erase(object);
+        object->ClearRootSet();
+        throw;
+    }
+    return object;
+}
+
+// Loads a cooked MountDataAsset, applies any optional overrides, preloads MaterialOverrides,
+// binds/builds any declared UnlockerItem, and ensures UAssetManager registration.
+inline RC::Unreal::UObject* EnrollCookedMount(const PS::MountDefinitions::CookedMount& mount,
+                                              std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    auto* mountBaseClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"));
+    if (!mountBaseClass) throw std::runtime_error("/Script/Dominion.MountDataAsset class not found");
+
+    auto* object = Detail::ResolveAssetBlocking(mount.Path);
+    if (!Detail::Usable(object) || !object->IsA(mountBaseClass))
+        throw std::runtime_error("Cooked MountDataAsset '" + mount.Path + "' could not be loaded");
+    object->SetRootSet();
+
+    const auto dot = mount.Path.rfind('.');
+    std::string idToken = dot == std::string::npos ? "Mount" : mount.Path.substr(dot + 1);
+    if (idToken.starts_with("DA_Mount_") && idToken.size() > 9) idToken = idToken.substr(9);
+
+    Detail::ApplyMountOverrides(object, mount.Owner, idToken, mount.Config, createdObjects);
+    if (mount.Config.UnlockerItem) {
+        (void)Detail::BindOrBuildUnlockerItem(object, *mount.Config.UnlockerItem, createdObjects);
+    }
+    std::string regProblem;
+    if (!RegisterMountWithAssetManager(object, mount.Path, &regProblem))
+        throw std::runtime_error("AssetManager registration failed: " + regProblem);
+    return object;
+}
+
+// Non-destructively upserts declared custom MountListsData categories into WBP_SpellBookScreen_C CDO
+// and/or a live USpellBookScreen widget instance without overriding WBP_SpellBookScreen.uasset.
+inline std::size_t SyncSpellBookMountCategories(RC::Unreal::UObject* screenInstance = nullptr) {
+    using namespace RC::Unreal;
+    if (PS::Storefront::IsDedicatedServer()) return 0;
+    const auto categories = PS::MountDefinitions::MountCategoryRegistry::Get().Snapshot();
+    if (categories.empty()) return 0;
+
+    auto* screenClass = Detail::FindClass(TEXT("/Script/Dominion.SpellBookScreen"));
+    if (!screenClass) return 0;
+
+    std::vector<UObject*> targets;
+    if (screenInstance && screenInstance->IsA(screenClass)) {
+        targets.push_back(screenInstance);
+    } else {
+        constexpr const TCHAR* kWbpCdoPath =
+            TEXT("/Game/UI/InGameMenus/TopNavScreens/WBP_SpellBookScreen.Default__WBP_SpellBookScreen_C");
+        if (auto* cdo = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, kWbpCdoPath, false)) {
+            targets.push_back(cdo);
+        } else if (auto* wbpCls = Detail::ResolveClassBlocking(
+                "/Game/UI/InGameMenus/TopNavScreens/WBP_SpellBookScreen.WBP_SpellBookScreen_C")) {
+            if (auto* loadedCdo = wbpCls->GetClassDefaultObject().Get()) targets.push_back(loadedCdo);
+        }
+        TArray<UObject*> liveScreens;
+        UECustom::UObjectGlobals::GetObjectsOfClass(screenClass, liveScreens, true);
+        for (auto* inst : liveScreens) {
+            if (Detail::Usable(inst) && std::find(targets.begin(), targets.end(), inst) == targets.end())
+                targets.push_back(inst);
+        }
+    }
+
+    std::size_t upsertedTotal = 0;
+    for (auto* target : targets) {
+        if (!target) continue;
+        auto* mapProp = CastField<FMapProperty>(
+            PropertyHelper::GetPropertyByName(target->GetClassPrivate(), TEXT("MountListsData")));
+        auto* keyStructProp = mapProp ? CastField<FStructProperty>(mapProp->GetKeyProp()) : nullptr;
+        auto* valStructProp = mapProp ? CastField<FStructProperty>(mapProp->GetValueProp()) : nullptr;
+        auto* valStruct = valStructProp ? valStructProp->GetStruct().Get() : nullptr;
+        if (!mapProp || !keyStructProp || !valStructProp || !valStruct) continue;
+
+        auto* headerProp = CastField<FTextProperty>(PropertyHelper::GetPropertyByName(valStruct, TEXT("HeaderText")));
+        auto* defaultMountProp = PropertyHelper::GetPropertyByName(valStruct, TEXT("DefaultMount"));
+        auto* lockedProp = PropertyHelper::GetPropertyByName(valStruct, TEXT("LockedMountVersion"));
+        if (!headerProp || !defaultMountProp || !lockedProp) continue;
+
+        void* mapData = mapProp->ContainerPtrToValuePtr<void>(target);
+        UECustom::FScriptMapHelper helper(mapProp, mapData);
+        bool addedOrUpdated = false;
+
+        for (const auto& cat : categories) {
+            UECustom::FManagedValue pair;
+            helper.InitializePair(pair);
+            PropertyHelper::CopyJsonValueToContainer(pair.GetData(), mapProp->GetKeyProp(),
+                nlohmann::json{{"TagName", cat.Tag}});
+
+            void* existingVal = helper.FindValue(pair.GetData());
+            const std::string lockedPath = !cat.LockedIcon.empty()
+                ? cat.LockedIcon
+                : std::string(PS::MountDefinitions::DefaultLockedIcon);
+            (void)Detail::ResolveAssetBlocking(lockedPath);
+            if (!cat.DefaultMount.empty()) (void)Detail::ResolveAssetBlocking(cat.DefaultMount);
+
+            const auto populateValue = [&](void* valContainer) {
+                VendorCategoryText::Write(valContainer, headerProp, cat.HeaderText);
+                if (!cat.DefaultMount.empty())
+                    PropertyHelper::CopyJsonValueToContainer(valContainer, defaultMountProp, cat.DefaultMount);
+                PropertyHelper::CopyJsonValueToContainer(valContainer, lockedProp, lockedPath);
+            };
+
+            if (existingVal) {
+                populateValue(existingVal);
+                addedOrUpdated = true;
+            } else {
+                void* valPtr = valStructProp->ContainerPtrToValuePtr<void>(pair.GetData());
+                populateValue(valPtr);
+                helper.Add(pair);
+                addedOrUpdated = true;
+                ++upsertedTotal;
+            }
+        }
+        if (addedOrUpdated) {
+            helper.Rehash();
+        }
+    }
+    return upsertedTotal;
+}
+
+// Unlocks a UMountDataAsset for the given player character or controller on server authority
+// via UDominionPlayerCharacter::GetMountComponent -> UDominionMountComponent::SetMountUnlocked.
+inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::string& mountPath) {
+    using namespace RC::Unreal;
+    if (!subject || mountPath.empty()) return false;
+    auto* charClass = Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+    auto* ctrlClass = Detail::FindClass(TEXT("/Script/Engine.Controller"));
+    auto* mountCompClass = Detail::FindClass(TEXT("/Script/Dominion.DominionMountComponent"));
+    auto* mountDataClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"));
+    if (!charClass || !mountCompClass || !mountDataClass) return false;
+
+    UObject* character = nullptr;
+    if (subject->IsA(charClass)) {
+        character = subject;
+    } else if (ctrlClass && subject->IsA(ctrlClass)) {
+        character = ActorHelper::GetObjectRef(subject, STR("Pawn"));
+    } else {
+        for (int hop = 0; subject && hop < 5; ++hop) {
+            if (subject->IsA(charClass)) { character = subject; break; }
+            subject = subject->GetOuterPrivate();
+        }
+    }
+    if (!Detail::Usable(character) || !character->IsA(charClass)) return false;
+
+    // Only unlock on server authority (Standalone, ListenServer, or DedicatedServer).
+    ActorHelper::FunctionCall hasAuth(character, TEXT("/Script/Engine.Actor:HasAuthority"));
+    hasAuth.Invoke();
+    if (!hasAuth.Result<bool>()) return false;
+
+    auto* mountObj = Detail::ResolveAssetBlocking(mountPath);
+    if (!Detail::Usable(mountObj) || !mountObj->IsA(mountDataClass)) return false;
+
+    ActorHelper::FunctionCall getComp(character, TEXT("/Script/Dominion.DominionPlayerCharacter:GetMountComponent"));
+    getComp.Invoke();
+    auto* mountComp = getComp.Result<UObject*>();
+    if (!Detail::Usable(mountComp) || !mountComp->IsA(mountCompClass)) return false;
+
+    auto* setUnlockedFn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+        nullptr, nullptr, TEXT("/Script/Dominion.DominionMountComponent:SetMountUnlocked"), false);
+    if (!setUnlockedFn) return false;
+
+    const auto parmsSize = static_cast<std::size_t>(std::max<int32>(setUnlockedFn->GetParmsSize(), 32));
+    std::vector<std::uint8_t> parms(parmsSize, 0);
+    for (auto* p : TFieldRange<FProperty>(setUnlockedFn, EFieldIterationFlags::IncludeDeprecated))
+        p->InitializeValue_InContainer(parms.data());
+
+    bool boundMount = false, boundFlag = false;
+    for (auto* p : TFieldRange<FProperty>(setUnlockedFn, EFieldIterationFlags::IncludeDeprecated)) {
+        if (!p->HasAnyPropertyFlags(CPF_Parm) || p->HasAnyPropertyFlags(CPF_ReturnParm)) continue;
+        if (!boundMount) {
+            if (auto* objProp = CastField<FObjectProperty>(p); objProp && objProp->GetElementSize() == sizeof(UObject*)) {
+                void* ptr = objProp->ContainerPtrToValuePtr<void>(parms.data());
+                std::memcpy(ptr, &mountObj, sizeof(mountObj));
+                boundMount = true;
+                continue;
+            }
+        }
+        if (!boundFlag) {
+            if (auto* boolProp = CastField<FBoolProperty>(p)) {
+                boolProp->SetPropertyValueInContainer(parms.data(), true);
+                boundFlag = true;
+                continue;
+            }
+        }
+    }
+
+    bool ok = false;
+    if (boundMount && boundFlag) {
+        mountComp->ProcessEvent(setUnlockedFn, parms.data());
+        ok = true;
+    }
+    for (auto* p : TFieldRange<FProperty>(setUnlockedFn, EFieldIterationFlags::IncludeDeprecated))
+        p->DestroyValue_InContainer(parms.data());
+    return ok;
+}
+
+// Attaches declared PlayerComponents to a live gameplay ADominionPlayerCharacter (replacing
+// GameFeatureAction_AddComponents without requiring a GameFeatureData asset).
+// Respects Client/Server role flags and avoids duplicate construction of server-replicated components on remote clients.
+inline std::size_t AttachDeclaredComponentsToPlayer(RC::Unreal::AActor* actor) {
+    using namespace RC::Unreal;
+    if (!Detail::Usable(actor)) return 0;
+    const auto components = PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot();
+    if (components.empty()) return 0;
+
+    auto* playerClass = Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+    auto* compBaseClass = Detail::FindClass(TEXT("/Script/Engine.ActorComponent"));
+    if (!playerClass || !compBaseClass || !actor->IsA(playerClass)) return 0;
+
+    auto* world = actor->GetWorld();
+    if (!Detail::Usable(world)) return 0;
+    const auto worldPath = RC::to_string(world->GetPathName());
+    if (!PS::Network::IsGameplayRoleWorld(worldPath)) return 0;
+
+    const bool isDedicated = PS::Storefront::IsDedicatedServer();
+    ActorHelper::FunctionCall hasAuthCall(actor, TEXT("/Script/Engine.Actor:HasAuthority"));
+    hasAuthCall.Invoke();
+    const bool hasAuthority = hasAuthCall.Result<bool>();
+
+    std::size_t attached = 0;
+    for (const auto& spec : components) {
+        try {
+            if (isDedicated && !spec.Server) continue;
+            if (!isDedicated && hasAuthority && !spec.Server && !spec.Client) continue;
+            if (!isDedicated && !hasAuthority && !spec.Client) continue;
+
+            auto* compClass = Detail::ResolveClassBlocking(spec.ClassPath);
+            if (!Detail::Usable(compClass) || !compClass->IsChildOf(compBaseClass) || compClass->HasAnyClassFlags(CLASS_Abstract))
+                continue;
+
+            bool cdoReplicates = false;
+            if (auto* cdo = compClass->GetClassDefaultObject().Get()) {
+                if (auto* repProp = CastField<FBoolProperty>(cdo->GetPropertyByNameInChain(TEXT("bReplicates")));
+                    repProp && repProp->GetArrayDim() == 1) {
+                    cdoReplicates = repProp->GetPropertyValueInContainer(cdo);
+                }
+            }
+
+            // On a remote multiplayer client (!hasAuthority), replicated server components arrive
+            // via ActorChannel replication from the server; constructing a second local instance would conflict.
+            if (!hasAuthority && cdoReplicates && spec.Server) continue;
+
+            const auto existing = actor->GetComponentsByClass(compClass);
+            if (existing.Num() > 0) continue;
+
+            const FTransform transform{};
+            const bool manual = true, deferred = true;
+            ActorHelper::FunctionCall add(actor, TEXT("/Script/Engine.Actor:AddComponentByClass"));
+            add.Arg(TEXT("Class"), compClass)
+               .Arg(TEXT("bManualAttachment"), manual)
+               .Arg(TEXT("RelativeTransform"), transform)
+               .Arg(TEXT("bDeferredFinish"), deferred)
+               .Invoke();
+            auto* created = add.Result<UObject*>();
+            if (!Detail::Usable(created) || !created->IsA(compClass) || created->GetOuterPrivate() != actor)
+                continue;
+            created->SetFlags(RF_Transient);
+
+            ActorHelper::FunctionCall finish(actor, TEXT("/Script/Engine.Actor:FinishAddComponent"));
+            finish.Arg(TEXT("Component"), created)
+                  .Arg(TEXT("bManualAttachment"), manual)
+                  .Arg(TEXT("RelativeTransform"), transform)
+                  .Invoke();
+            ++attached;
+            if (Detail::DetailLog()) {
+                PS::ConsolidatedLog<RC::LogLevel::Normal>(
+                    STR("[RuneSchema] [MOUNTS][PLAYER-COMPONENT] owner='{}' attached '{}' to '{}'.\n"),
+                    PS::ToWideSafe(spec.Owner), PS::ToWideSafe(spec.ClassPath), actor->GetPathName());
+            }
+        } catch (const std::exception& error) {
+            PS::Log<RC::LogLevel::Warning>(
+                STR("[MOUNTS][PLAYER-COMPONENT] owner='{}' component '{}' could not attach: {}.\n"),
+                PS::ToWideSafe(spec.Owner), PS::ToWideSafe(spec.ClassPath), PS::ToWideSafe(error.what()));
+        }
+    }
+    return attached;
+}
+
+} // namespace DragonWilds::MountRuntime

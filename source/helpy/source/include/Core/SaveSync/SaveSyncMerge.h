@@ -68,6 +68,59 @@ inline Json Merge3(const Json& base, const Json& local, const Json& remote, std:
         }
         return out;
     }
+    // Vault item arrays (recovery-vault.json "/Items") carry unique string "VaultId" keys: merge 3-way by VaultId.
+    if (at == "/Items" && local.is_array() && remote.is_array()) {
+        auto isVaultItemArray = [](const Json& arr) {
+            for (const auto& el : arr) if (!el.is_object() || !el.contains("VaultId") || !el["VaultId"].is_string()) return false;
+            return true;
+        };
+        if (isVaultItemArray(local) && isVaultItemArray(remote) && (!base.is_array() || isVaultItemArray(base))) {
+            std::map<std::string, Json> mapB, mapL, mapR;
+            std::vector<std::string> order;
+            auto indexArr = [&](const Json& arr, std::map<std::string, Json>& dst) {
+                if (!arr.is_array()) return;
+                for (const auto& el : arr) {
+                    const auto id = el.at("VaultId").get<std::string>();
+                    if (!id.empty()) {
+                        if (!dst.contains(id) && std::find(order.begin(), order.end(), id) == order.end()) order.push_back(id);
+                        dst[id] = el;
+                    }
+                }
+            };
+            indexArr(local, mapL);
+            indexArr(remote, mapR);
+            indexArr(base, mapB);
+            Json mergedArr = Json::array();
+            std::set<std::pair<int, int>> usedSlots;
+            for (const auto& id : order) {
+                const bool inB = mapB.contains(id), inL = mapL.contains(id), inR = mapR.contains(id);
+                Json chosen;
+                if (inL && inR) chosen = Merge3(inB ? mapB[id] : Json(), mapL[id], mapR[id], conflicts, at + "/" + id);
+                else if (!inL && !inR) continue;
+                else {
+                    const Json& kept = inL ? mapL[id] : mapR[id];
+                    if (inB && kept == mapB[id]) continue; // Claimed/deleted on the other PC
+                    chosen = kept;
+                }
+                int box = std::max(0, chosen.value("Box", 0));
+                int slot = std::clamp(chosen.value("Slot", 0), 0, 59);
+                if (usedSlots.contains({box, slot})) {
+                    for (int b = box; b < 64; ++b) {
+                        bool placed = false;
+                        for (int s = 0; s < 60; ++s) {
+                            if (!usedSlots.contains({b, s})) { box = b; slot = s; placed = true; break; }
+                        }
+                        if (placed) break;
+                    }
+                    chosen["Box"] = box;
+                    chosen["Slot"] = slot;
+                }
+                usedSlots.insert({box, slot});
+                mergedArr.push_back(std::move(chosen));
+            }
+            return mergedArr;
+        }
+    }
     conflicts.push_back(at.empty() ? "/" : at);
     return local;
 }

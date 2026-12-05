@@ -40,19 +40,20 @@ class Commands {
 public:
     ~Commands(){Shutdown();}
     void Shutdown(){
-        if(MenuTick!=RC::Unreal::Hook::ERROR_ID){RC::Unreal::Hook::UnregisterCallback(MenuTick);MenuTick=RC::Unreal::Hook::ERROR_ID;}
-        {std::lock_guard lock(PendingGate);PendingMenu.reset();MenuQueued=false;}
+        RC::Unreal::Hook::GlobalCallbackId activeMenuTick=RC::Unreal::Hook::ERROR_ID;
+        {std::lock_guard lock(PendingGate);activeMenuTick=std::exchange(MenuTick,RC::Unreal::Hook::ERROR_ID);PendingMenu.reset();MenuQueued=false;}
+        if(activeMenuTick!=RC::Unreal::Hook::ERROR_ID){RC::Unreal::Hook::UnregisterCallback(activeMenuTick);}
         if(Callback!=RC::Unreal::Hook::ERROR_ID){
             RC::Unreal::Hook::UnregisterCallback(Callback);Callback=RC::Unreal::Hook::ERROR_ID;
         }
     }
-    void Start(const PluginHost& host)noexcept{try{
-        if(Callback!=RC::Unreal::Hook::ERROR_ID)return;
-        RC::Unreal::Hook::FCallbackOptions options{};
-        options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("RuneSchemaConsole");
-        MenuTick=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto&,auto*,float,bool){
-            if(!MenuQueued.load(std::memory_order_acquire))return;
-            std::optional<MenuRequest> pending;{std::lock_guard lock(PendingGate);pending=std::move(PendingMenu);PendingMenu.reset();MenuQueued=false;}
+    void EnsureMenuTick(){
+        if(MenuTick!=RC::Unreal::Hook::ERROR_ID)return;
+        RC::Unreal::Hook::FCallbackOptions tickOpts{};
+        tickOpts.bOnce=true;tickOpts.OwnerModName=TEXT("RuneSchema");tickOpts.HookName=TEXT("RuneSchemaConsole");
+        MenuTick=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto& iteration,auto*,float,bool){
+            iteration.RemoveSelf();
+            std::optional<MenuRequest> pending;{std::lock_guard lock(PendingGate);MenuTick=RC::Unreal::Hook::ERROR_ID;if(!MenuQueued.load(std::memory_order_acquire))return;pending=std::move(PendingMenu);PendingMenu.reset();MenuQueued=false;}
             if(!pending)return;
             try{
                 auto* player=pending->Player.Get();if(!player||!player->IsA<RC::Unreal::ULocalPlayer>())throw std::runtime_error("Menu player is no longer available");
@@ -60,7 +61,12 @@ public:
                 Log<RC::LogLevel::Normal>(TEXT("[CONSOLE][MENU] {}\n"),ToWideSafe(result.dump()));
             }catch(const std::exception& error){Log<RC::LogLevel::Warning>(TEXT("[CONSOLE][MENU][UNAVAILABLE] {}\n"),ToWideSafe(error.what()));}
             catch(...){Log<RC::LogLevel::Warning>(TEXT("[CONSOLE][MENU][UNAVAILABLE] Native menu request failed; no retry.\n"));}
-        },options);
+        },tickOpts);
+    }
+    void Start(const PluginHost& host)noexcept{try{
+        if(Callback!=RC::Unreal::Hook::ERROR_ID)return;
+        RC::Unreal::Hook::FCallbackOptions options{};
+        options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("RuneSchemaConsole");
         Callback=RC::Unreal::Hook::RegisterULocalPlayerExecPreCallback(
             [this,&host](auto& iteration,RC::Unreal::ULocalPlayer* player,RC::Unreal::UWorld*,const TCHAR* input,RC::Unreal::FOutputDevice& output){
                 if(!input||iteration.OriginalFunctionCallPrevented()||iteration.IsReturnValueOverrode())return;
@@ -79,11 +85,21 @@ public:
                     else{
                         nlohmann::json result;
                         if(MenuWidgetName(command)){
-                            if(!RC::Unreal::IsInGameThread()||MenuTick==RC::Unreal::Hook::ERROR_ID)throw std::runtime_error("Native menu dispatch is unavailable");
+                            if(!RC::Unreal::IsInGameThread())throw std::runtime_error("Native menu dispatch is unavailable");
                             {std::lock_guard lock(PendingGate);if(PendingMenu)throw std::runtime_error("A menu request is already queued");}
                             const auto pending=WeakObject(player);if(pending.Get()!=player)throw std::runtime_error("Cannot retain the menu player safely");
                             result=CloseConsole(player);
-                            {std::lock_guard lock(PendingGate);PendingMenu=MenuRequest{pending,command,RequestedMenuAction(std::wstring_view(input,length))};MenuQueued.store(true,std::memory_order_release);}
+                            {
+                                std::lock_guard lock(PendingGate);
+                                PendingMenu=MenuRequest{pending,command,RequestedMenuAction(std::wstring_view(input,length))};
+                                MenuQueued.store(true,std::memory_order_release);
+                                EnsureMenuTick();
+                                if(MenuTick==RC::Unreal::Hook::ERROR_ID){
+                                    PendingMenu.reset();
+                                    MenuQueued.store(false,std::memory_order_release);
+                                    throw std::runtime_error("Native menu dispatch is unavailable");
+                                }
+                            }
                             result["MenuQueued"]=true;result["Status"]="Console closure requested; native menu action queued after command return.";
                         }
                         else if(command==Command::CloseConsole)result=CloseConsole(player);

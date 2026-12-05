@@ -94,6 +94,7 @@ struct State {const RuneSchemaHostApi* Host{};std::unique_ptr<PS::HelpyStandalon
     PS::ProcessExitFuture<nlohmann::json> HostRead;bool ReadingMetadata=false;uint64_t ReadingRevision=0,ReadingConnection=0;
     PS::ProcessExitFuture<nlohmann::json> SourceRead;
     std::atomic<uint64_t> ConnectionEpoch=0;
+    std::atomic<bool> PushActive=false;
     std::atomic<bool> RelayOnly=false;
     std::atomic<bool> ToolsAvailable=false,ToolsWaiting=false;std::atomic<uint64_t> ToolsGeneration=1;
     std::mutex ToolsMutex;uint64_t ToolsRevision=0; SharedSnapshot ToolsResult;CatalogPieces ToolsCatalog;nlohmann::json Players=nlohmann::json::array();std::deque<nlohmann::json> IconResults;
@@ -118,13 +119,21 @@ bool CallCore(State* state,const nlohmann::json& request,nlohmann::json& respons
     auto& output=readBuffer?*readBuffer:threadOutput;
     const bool maximum=action=="Completed"||action=="SettingsSave"||action=="ModsSave"||action=="ModsImport"||action=="QuickLoadSave"||action=="AdditionalLoggingSave"||action=="CrashDumpSave";
     uint32_t capacity=(action=="HelpyNativeOverlay"||hudExtension)?8192:maximum?RUNESCHEMA_PLUGIN_MAX_MESSAGE:4096;
-    if(readOnly)capacity=static_cast<uint32_t>(std::clamp<size_t>(output.size(),8192,RUNESCHEMA_PLUGIN_MAX_MESSAGE));
+    if(readOnly)capacity=static_cast<uint32_t>(std::clamp<size_t>(output.size(),8192,65536));
     if(output.size()<capacity)output.resize(capacity);
+    auto shrinkOutput=[&]()noexcept{
+        if(output.capacity()>65536){
+            std::vector<char> compact(8192);
+            output.swap(compact);
+        }
+    };
     auto code=state->Host->CallService(Descriptor.Id,"runeschema.tools",input.c_str(),output.data(),capacity,&size);
     if(readOnly&&code==RS_PLUGIN_BUFFER_TOO_SMALL&&size>capacity&&size<=RUNESCHEMA_PLUGIN_MAX_MESSAGE){capacity=size;if(output.size()<capacity)output.resize(capacity);code=state->Host->CallService(Descriptor.Id,"runeschema.tools",input.c_str(),output.data(),capacity,&size);}
-    if(code!=RS_PLUGIN_OK||!size||size>capacity)return false;
+    if(code!=RS_PLUGIN_OK||!size||size>capacity){shrinkOutput();return false;}
     if(output[size-1]=='\0')--size;
-    response=nlohmann::json::parse(output.data(),output.data()+size);return true;
+    response=nlohmann::json::parse(output.data(),output.data()+size);
+    shrinkOutput();
+    return true;
     }catch(...){return false;}
 }
 int32_t RS_PLUGIN_CALL About(void*,const char*,char* response,uint32_t capacity,uint32_t* size) {
@@ -180,7 +189,7 @@ int32_t RS_PLUGIN_CALL DesktopConnection(void* context,const char* input,char*,u
     try{const auto value=nlohmann::json::parse(input);const auto pid=value.at("Pid").get<uint32_t>();
         PS::PluginRuntimeServices::GameProcessId=pid;
         ++PS::PluginRuntimeServices::ConnectionEpoch;
-        {std::lock_guard lock(state->ToolsMutex);++state->ConnectionEpoch;ResetToolsSession(state);state->ToolsAvailable=false;state->ToolsWaiting=false;state->ToolsGeneration=1;++state->ToolsRevision;}
+        {std::lock_guard lock(state->ToolsMutex);++state->ConnectionEpoch;state->PushActive=false;ResetToolsSession(state);state->ToolsAvailable=false;state->ToolsWaiting=false;state->ToolsGeneration=1;++state->ToolsRevision;}
         PS::PluginRuntimeServices::ConnectionChanged=true;PS::LazyCatalog::BackendSignal(1);*size=0;return RS_PLUGIN_OK;
     }catch(...){return RS_PLUGIN_INVALID_ARGUMENT;}
 }
@@ -203,6 +212,7 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
             std::lock_guard lock(state->ToolsMutex);
             if(generation<state->ToolsGeneration.load()){*size=0;return RS_PLUGIN_OK;}
             if(generation!=state->ToolsGeneration.load())ResetToolsSession(state);
+            state->PushActive=true;
             state->ToolsAvailable=message.value("Available",false);state->ToolsWaiting=message.value("Waiting",false);
             state->ToolsGeneration=generation;if(kind!="icon")++state->ToolsRevision;
             if(kind=="bootstrap")state->ToolsResult.swap(incoming);
@@ -215,6 +225,7 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
                 if(payload.contains("CatalogWindow")&&payload["CatalogWindow"].is_object()) {
                     auto& window=payload["CatalogWindow"];
                     if(window.contains("Dictionary")&&window["Dictionary"].is_object()) {
+                        if(state->IconDictionary.size()>8192)state->IconDictionary.clear();
                         const auto& dict=window["Dictionary"];if(dict.contains("Icons")&&dict["Icons"].is_array())for(const auto& entry:dict["Icons"])
                             if(entry.is_object()&&entry.contains("Id")&&entry["Id"].is_number_unsigned()&&entry.contains("Value")&&entry["Value"].is_string())state->IconDictionary[entry["Id"].get<uint64_t>()]=entry["Value"].get<std::string>();
                     }
@@ -357,7 +368,8 @@ void SyncHost(State* state,bool force=false,bool metadata=false) {
         if(state->ReadingConnection!=state->ConnectionEpoch.load()||state->ReadingRevision!=state->ToolsRevision)return;
     }else{
         const auto now=std::chrono::steady_clock::now();auto& next=metadata?state->NextMetadataRead:state->NextHostRead;if(!force&&now<next)return;
-        next=now+std::chrono::seconds(metadata?5:2);
+        const bool pushHealthy=state->PushActive.load(std::memory_order_relaxed)&&PS::PluginRuntimeServices::GameProcessId.load(std::memory_order_relaxed)!=0;
+        next=now+std::chrono::seconds(pushHealthy?(metadata?30:15):(metadata?5:2));
         uint64_t revision;{std::lock_guard lock(state->ToolsMutex);revision=metadata?0:state->HostRevision;state->ReadingRevision=state->ToolsRevision;state->ReadingConnection=state->ConnectionEpoch.load();}
         const auto read=[state,revision,metadata]{
             nlohmann::json value;

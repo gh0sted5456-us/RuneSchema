@@ -10,9 +10,9 @@ int main(){
     Require(timing.Blank(1048)&&!timing.CanRead(1048)&&!timing.CanDraw(1048));
     Require(timing.Opaque());
     Require(timing.CanDraw(1128));
-    for(unsigned i=0;i<4;++i)Require(timing.Blank(1300+i));
+    for(unsigned i=0;i<8;++i)Require(timing.Blank(1300+i));
     Require(!timing.Blank(1400));
-    timing.Begin(2000);Require(!timing.Opaque());Require(timing.Expired(7000)&&!timing.CanDraw(7000)&&!timing.CanRead(7000));
+    timing.Begin(2000);Require(!timing.Opaque());Require(timing.Expired(14000)&&!timing.CanDraw(14000)&&!timing.CanRead(14000));
     Require(PS::IconCapture::Retryable("Item icon capture texture expired")&&PS::IconCapture::Retryable("ReadRenderTarget produced a blank item icon after bounded warm-up"));
     Require(!PS::IconCapture::Retryable("Icon source is not registered")&&!PS::IconCapture::Retryable("stage=root-load: missing asset"));
 }

@@ -26,6 +26,7 @@
 #include "Unreal/UObject.hpp"
 #include "Unreal/UScriptStruct.hpp"
 #include "Helpers/String.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <set>
@@ -42,8 +43,8 @@ struct Result {
 };
 
 namespace Detail {
-inline RC::Unreal::UClass* FindClass(const RC::StringType& path) {
-    return UECustom::UObjectGlobals::StaticFindObject<RC::Unreal::UClass*>(nullptr, nullptr, path.c_str(), false);
+inline RC::Unreal::UClass* FindClass(const RC::CharType* path) {
+    return path ? UECustom::UObjectGlobals::StaticFindObject<RC::Unreal::UClass*>(nullptr, nullptr, path, false) : nullptr;
 }
 
 inline bool ReadEnumInt(RC::Unreal::FProperty* prop, void* ptr, std::int64_t& outValue) {
@@ -116,33 +117,38 @@ inline RC::Unreal::UObject* ResolveOrderAsset() {
 
 inline bool IsSpellBookScreen(RC::Unreal::UObject* object) {
     if (!object || PS::Storefront::IsDedicatedServer()) return false;
-    auto* screenClass = Detail::FindClass(STR("/Script/Dominion.SpellBookScreen"));
+    static RC::Unreal::UClass* screenClass = nullptr;
+    if (!screenClass) screenClass = Detail::FindClass(STR("/Script/Dominion.SpellBookScreen"));
     return screenClass && object->IsA(screenClass);
 }
 
-inline Result Sync() {
+inline Result Sync(RC::Unreal::UObject* screenObject = nullptr) {
     using namespace RC;
     using namespace RC::Unreal;
     Result result;
     if (PS::Storefront::IsDedicatedServer()) return result;
 
     try {
-        auto* orderAsset = Detail::ResolveOrderAsset();
-        if (!orderAsset) return result;
-
-        auto* orderProp = CastField<FArrayProperty>(
-            orderAsset->GetClassPrivate()->GetPropertyByNameInChain(STR("SkillOrder")));
-        auto* elemProp = orderProp ? orderProp->GetInner() : nullptr;
-        if (!orderProp || !elemProp || elemProp->GetSize() < 1 || elemProp->GetSize() > 8)
-            throw std::runtime_error("SkillOrderData.SkillOrder layout changed");
-
-        auto* spellClass = Detail::FindClass(STR("/Script/Dominion.UtilitySpellData"));
-        auto* perkClass = Detail::FindClass(STR("/Script/Dominion.SkillPerkData"));
-        auto* skillClass = Detail::FindClass(STR("/Script/Dominion.SkillData"));
+        static UClass* spellClass = nullptr;
+        static UClass* perkClass = nullptr;
+        static UClass* spellModClass = nullptr;
+        static UClass* skillClass = nullptr;
+        static UClass* orderClass = nullptr;
+        if (!spellClass) spellClass = Detail::FindClass(STR("/Script/Dominion.UtilitySpellData"));
+        if (!perkClass) perkClass = Detail::FindClass(STR("/Script/Dominion.SkillPerkData"));
+        if (!spellModClass) spellModClass = Detail::FindClass(STR("/Script/Dominion.SkillPerkModule_Spell"));
+        if (!skillClass) skillClass = Detail::FindClass(STR("/Script/Dominion.SkillData"));
+        if (!orderClass) orderClass = Detail::FindClass(STR("/Script/Dominion.SkillOrderData"));
         if (!spellClass || !perkClass || !skillClass) return result;
 
         auto* owningPerkProp = CastField<FObjectPropertyBase>(
             spellClass->GetPropertyByNameInChain(STR("OwningPerk")));
+        auto* perkModulesProp = CastField<FArrayProperty>(
+            perkClass->GetPropertyByNameInChain(STR("PerkModules")));
+        auto* perkModuleInner = perkModulesProp ? CastField<FObjectPropertyBase>(perkModulesProp->GetInner()) : nullptr;
+        auto* modSpellDataProp = spellModClass
+            ? CastField<FObjectPropertyBase>(spellModClass->GetPropertyByNameInChain(STR("SpellData")))
+            : nullptr;
         auto* unlockInfoProp = CastField<FStructProperty>(
             perkClass->GetPropertyByNameInChain(STR("PerkUnlockInfo")));
         auto* unlockStruct = unlockInfoProp ? unlockInfoProp->GetStruct().Get() : nullptr;
@@ -154,17 +160,8 @@ inline Result Sync() {
             || assocSkillProp->GetElementSize() != sizeof(UECustom::FSoftObjectPtr))
             throw std::runtime_error("UtilitySpellData/SkillPerkData/SkillData reflection layout changed");
 
-        // Gather all distinct non-Invalid ESkill enum values owned by any loaded UtilitySpellData (vanilla + all mods).
-        std::set<std::int64_t> spellSkills;
-        TArray<UObject*> spells;
-        UECustom::UObjectGlobals::GetObjectsOfClass(spellClass, spells, true);
-        for (auto* spell : spells) {
-            if (!spell || spell->HasAnyFlags(static_cast<EObjectFlags>(
-                RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
-                continue;
-            auto* perk = owningPerkProp->GetObjectPropertyValue(owningPerkProp->ContainerPtrToValuePtr<void>(spell));
-            if (!perk || !perk->IsA(perkClass)) continue;
-
+        const auto resolvePerkSkillEnum = [&](UObject* perk) -> std::int64_t {
+            if (!perk || !perk->IsA(perkClass)) return 0;
             void* infoPtr = unlockInfoProp->ContainerPtrToValuePtr<void>(perk);
             void* softPtr = assocSkillProp->ContainerPtrToValuePtr<void>(infoPtr);
             UObject* skill = assocSkillProp->GetObjectPropertyValue(softPtr);
@@ -177,35 +174,155 @@ inline Result Sync() {
                     skill = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, fullPath.c_str(), false);
                 }
             }
-            if (!skill || !skill->IsA(skillClass)) continue;
-
+            if (!skill || !skill->IsA(skillClass)) return 0;
             std::int64_t skillEnum = 0;
-            if (Detail::ReadEnumInt(skillTypeProp, skillTypeProp->ContainerPtrToValuePtr<void>(skill), skillEnum)
-                && skillEnum != 0) {
-                spellSkills.insert(skillEnum);
+            return (Detail::ReadEnumInt(skillTypeProp, skillTypeProp->ContainerPtrToValuePtr<void>(skill), skillEnum)
+                    && skillEnum > 0)
+                ? skillEnum
+                : 0;
+        };
+
+        // 1. Scan all live SkillPerkData -> SkillPerkModule_Spell -> SpellData first:
+        //    UtilitySpellData.OwningPerk is CPF_Transient and unset on cooked mod spells until back-linked.
+        std::vector<std::int64_t> spellSkillsOrdered;
+        std::set<std::int64_t> spellSkillsSet;
+        const auto addSpellSkill = [&](std::int64_t skillEnum) {
+            if (skillEnum > 0 && spellSkillsSet.insert(skillEnum).second) {
+                spellSkillsOrdered.push_back(skillEnum);
+            }
+        };
+
+        if (spellModClass && perkModulesProp && perkModuleInner && modSpellDataProp) {
+            TArray<UObject*> perks;
+            UECustom::UObjectGlobals::GetObjectsOfClass(perkClass, perks, true);
+            const auto elemSize = perkModuleInner->GetElementSize();
+            for (auto* perk : perks) {
+                if (!perk || perk->HasAnyFlags(static_cast<EObjectFlags>(
+                    RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                    continue;
+                auto* arr = perkModulesProp->ContainerPtrToValuePtr<FScriptArray>(perk);
+                auto* base = arr ? static_cast<std::uint8_t*>(arr->GetData()) : nullptr;
+                if (!base || elemSize <= 0) continue;
+                bool hasSpell = false;
+                for (int32 i = 0; i < arr->Num(); ++i) {
+                    auto* mod = perkModuleInner->GetObjectPropertyValue(base + static_cast<std::size_t>(i) * elemSize);
+                    if (!mod || !mod->IsA(spellModClass)) continue;
+                    auto* spell = modSpellDataProp->GetObjectPropertyValue(modSpellDataProp->ContainerPtrToValuePtr<void>(mod));
+                    if (!spell || !spell->IsA(spellClass)) continue;
+                    hasSpell = true;
+                    void* ownPtr = owningPerkProp->ContainerPtrToValuePtr<void>(spell);
+                    if (!owningPerkProp->GetObjectPropertyValue(ownPtr)) {
+                        owningPerkProp->SetObjectPropertyValue(ownPtr, perk);
+                    }
+                }
+                if (hasSpell) {
+                    addSpellSkill(resolvePerkSkillEnum(perk));
+                }
             }
         }
 
-        // Preserve existing order verbatim; uniquely append any missing spell-bearing skills.
-        UECustom::FScriptArrayHelper orderArray(orderProp->ContainerPtrToValuePtr<void>(orderAsset), orderProp);
-        std::set<std::int64_t> existing;
-        orderArray.ForEachElement([&](void* element) {
-            std::int64_t v = 0;
-            if (Detail::ReadEnumInt(elemProp, element, v)) {
-                existing.insert(v);
-                ++result.Existing;
-            }
-        });
-
-        for (const std::int64_t skillEnum : spellSkills) {
-            if (existing.contains(skillEnum)) continue;
-            UECustom::FManagedValue element;
-            orderArray.InitializeValue(element);
-            if (!Detail::WriteEnumInt(elemProp, element.GetData(), skillEnum))
+        // 2. Also scan all live UtilitySpellData -> OwningPerk (covers vanilla & JSON NewSpells).
+        TArray<UObject*> spells;
+        UECustom::UObjectGlobals::GetObjectsOfClass(spellClass, spells, true);
+        for (auto* spell : spells) {
+            if (!spell || spell->HasAnyFlags(static_cast<EObjectFlags>(
+                RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
                 continue;
-            orderArray.Add(element);
-            existing.insert(skillEnum);
-            ++result.Added;
+            auto* perk = owningPerkProp->GetObjectPropertyValue(owningPerkProp->ContainerPtrToValuePtr<void>(spell));
+            addSpellSkill(resolvePerkSkillEnum(perk));
+        }
+
+        // Collect target SkillOrderData asset(s): DA_SkillOrderData + optional screen->SkillOrderData.
+        std::vector<UObject*> orderAssets;
+        if (auto* globalOrder = Detail::ResolveOrderAsset()) orderAssets.push_back(globalOrder);
+        if (screenObject && IsSpellBookScreen(screenObject)) {
+            if (auto* screenOrderProp = CastField<FObjectPropertyBase>(
+                    screenObject->GetClassPrivate()->GetPropertyByNameInChain(STR("SkillOrderData")))) {
+                auto* screenOrder = screenOrderProp->GetObjectPropertyValue(
+                    screenOrderProp->ContainerPtrToValuePtr<void>(screenObject));
+                if (screenOrder && (!orderClass || screenOrder->IsA(orderClass))
+                    && std::find(orderAssets.begin(), orderAssets.end(), screenOrder) == orderAssets.end()) {
+                    orderAssets.push_back(screenOrder);
+                }
+            }
+        }
+        if (orderAssets.empty()) return result;
+
+        for (std::size_t assetIdx = 0; assetIdx < orderAssets.size(); ++assetIdx) {
+            UObject* orderAsset = orderAssets[assetIdx];
+            auto* orderProp = CastField<FArrayProperty>(
+                orderAsset->GetClassPrivate()->GetPropertyByNameInChain(STR("SkillOrder")));
+            auto* elemProp = orderProp ? orderProp->GetInner() : nullptr;
+            if (!orderProp || !elemProp || elemProp->GetSize() < 1 || elemProp->GetSize() > 8)
+                throw std::runtime_error("SkillOrderData.SkillOrder layout changed");
+
+            auto* rawArray = orderProp->ContainerPtrToValuePtr<FScriptArray>(orderAsset);
+            const int32 elemSize = elemProp->GetSize();
+            const int32 elemAlign = elemProp->GetMinAlignment();
+
+            // Read current entries (skipping any 0 == ESkill::Invalid).
+            // Partition so ALL spell-bearing skills precede 0-spell skills (vanilla DA_SkillOrderData
+            // has retired ESkill::Herblore at [8] before Runecrafting [9], which truncates PopulateSpells
+            // as soon as Herblore is re-enabled by a mod!).
+            std::vector<std::int64_t> currentSpellBearer;
+            std::vector<std::int64_t> currentNoSpells;
+            std::set<std::int64_t> seen;
+            const auto* rawBytes = static_cast<const std::uint8_t*>(rawArray->GetData());
+            for (int32 i = 0; rawBytes && i < rawArray->Num(); ++i) {
+                std::int64_t v = 0;
+                void* elemPtr = const_cast<std::uint8_t*>(rawBytes + static_cast<std::size_t>(i) * elemSize);
+                if (!Detail::ReadEnumInt(elemProp, elemPtr, v) || v <= 0) continue;
+                if (!seen.insert(v).second) continue;
+                if (spellSkillsSet.contains(v)) currentSpellBearer.push_back(v);
+                else currentNoSpells.push_back(v);
+            }
+
+            const int existingCount = static_cast<int>(seen.size());
+            int addedCount = 0;
+            for (const std::int64_t skillEnum : spellSkillsOrdered) {
+                if (seen.insert(skillEnum).second) {
+                    currentSpellBearer.push_back(skillEnum);
+                    ++addedCount;
+                }
+            }
+
+            std::vector<std::int64_t> desired;
+            desired.reserve(currentSpellBearer.size() + currentNoSpells.size());
+            desired.insert(desired.end(), currentSpellBearer.begin(), currentSpellBearer.end());
+            desired.insert(desired.end(), currentNoSpells.begin(), currentNoSpells.end());
+
+            bool needsWrite = (rawArray->Num() != static_cast<int32>(desired.size()));
+            if (!needsWrite && rawBytes) {
+                for (std::size_t i = 0; i < desired.size(); ++i) {
+                    std::int64_t cur = 0;
+                    void* elemPtr = const_cast<std::uint8_t*>(rawBytes + i * static_cast<std::size_t>(elemSize));
+                    if (!Detail::ReadEnumInt(elemProp, elemPtr, cur) || cur != desired[i]) {
+                        needsWrite = true;
+                        break;
+                    }
+                }
+            }
+
+            if (needsWrite) {
+                // Resize FScriptArray directly and write underlying integer bytes; UE4SS v4's
+                // FScriptArrayHelper::Add on FEnumProperty leaves copied bytes as 0 on UE 5.6.
+                const int32 count = static_cast<int32>(desired.size());
+                rawArray->Empty(count, elemSize, elemAlign);
+                if (count > 0) {
+                    rawArray->Add(count, elemSize, elemAlign);
+                    auto* outBytes = static_cast<std::uint8_t*>(rawArray->GetData());
+                    std::memset(outBytes, 0, static_cast<std::size_t>(count) * static_cast<std::size_t>(elemSize));
+                    for (int32 i = 0; i < count; ++i) {
+                        Detail::WriteEnumInt(elemProp, outBytes + static_cast<std::size_t>(i) * elemSize, desired[static_cast<std::size_t>(i)]);
+                    }
+                }
+                orderAsset->SetRootSet();
+            }
+
+            if (assetIdx == 0) {
+                result.Existing = existingCount;
+                result.Added = addedCount;
+            }
         }
         result.Applied = true;
     } catch (const std::exception& error) {

@@ -49,6 +49,15 @@ inline size_t ModTabAt(Point point) {
     return OverviewTab;
 }
 inline Bounds AreaBounds(const MapAreas::Area& area) { return {area.Min, area.Max}; }
+inline Bounds ImageBounds(const MapAreas::Area& area) {
+    if (const auto* layer = area.ActiveLayer()) return {layer->Min, layer->Max};
+    return {area.Min, area.Max};
+}
+inline Bounds CombinedBounds(const MapAreas::Area& area) {
+    const auto a = AreaBounds(area), b = ImageBounds(area);
+    return {{std::min(a.Min.X, b.Min.X), std::min(a.Min.Y, b.Min.Y)},
+            {std::max(a.Max.X, b.Max.X), std::max(a.Max.Y, b.Max.Y)}};
+}
 
 inline size_t PrimaryTab(size_t tab) { return tab >= FirstRegionTab && tab < FirstModTab ? OverviewTab : tab; }
 
@@ -63,16 +72,17 @@ inline Bounds Extent(std::span<const Point> shape) {
 
 inline Bounds Frame(size_t tab) {
     if (tab == OverviewTab) {
-        // The overview widens to every registered area that asks to be on it, so you can scroll there.
+        // The overview widens to every Ashenfall area that asks to be on it, so you can scroll there.
         auto bounds = Mainland;
-        for (const auto& area : Registered) if (area.Overview) {
-            bounds.Min = {std::min(bounds.Min.X, area.Min.X), std::min(bounds.Min.Y, area.Min.Y)};
-            bounds.Max = {std::max(bounds.Max.X, area.Max.X), std::max(bounds.Max.Y, area.Max.Y)};
+        for (const auto& area : Registered) if (area.Overview && MapAreas::SameWorld(area.World, MapAreas::DefaultWorld)) {
+            const auto ext = CombinedBounds(area);
+            bounds.Min = {std::min(bounds.Min.X, ext.Min.X), std::min(bounds.Min.Y, ext.Min.Y)};
+            bounds.Max = {std::max(bounds.Max.X, ext.Max.X), std::max(bounds.Max.Y, ext.Max.Y)};
         }
         return bounds;
     }
     if (tab == ScornedTab) return Scorned;
-    if (tab >= FirstModTab) return IsModTab(tab) ? AreaBounds(ModArea(tab)) : Mainland;
+    if (tab >= FirstModTab) return IsModTab(tab) ? CombinedBounds(ModArea(tab)) : Mainland;
     auto bounds = Extent(SurfaceAreas[tab - FirstRegionTab].Shape);
     const double pad = std::max(4000.0, std::max(bounds.Max.X - bounds.Min.X, bounds.Max.Y - bounds.Min.Y) * .07);
     return {{std::max(Mainland.Min.X, bounds.Min.X - pad), std::max(Mainland.Min.Y, bounds.Min.Y - pad)},

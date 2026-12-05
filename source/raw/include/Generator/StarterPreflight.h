@@ -1,5 +1,6 @@
 #pragma once
 #include "Generator/LoaderTemplate.h"
+#include "Core/MountDefinitions.h"
 #include "Loader/StringReplacementRules.h"
 #include "Loader/HumanNpc.h"
 #include "Core/JsonPatchDirective.h"
@@ -25,6 +26,7 @@ json Check(const std::string& loader,const json& draft,const json& baseline,Look
     auto& errors=report["Errors"];
     if(!draft.is_structured())errors.push_back("Loader document must be an object or array");
     if(loader=="strings")try{DragonWilds::StringReplacementRules::Validate(draft);}catch(const std::exception& e){errors.push_back(e.what());}
+    if(loader=="mounts")try{(void)PS::MountDefinitions::ParseDocument(draft,"StarterMod","preflight.json");}catch(const std::exception& e){errors.push_back(e.what());}
     if(loader=="npc") {
         const auto validate=[&](const json& body){
             if(!body.is_object()) {errors.push_back("NPC entry must be an object");return;}

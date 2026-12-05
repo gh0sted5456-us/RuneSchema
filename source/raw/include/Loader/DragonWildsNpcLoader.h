@@ -59,7 +59,7 @@ namespace DragonWilds {
         void LoadDialogues(const nlohmann::json& data,const RC::StringType& modName);
         void LoadQuests(const nlohmann::json& data,const RC::StringType& mod,const std::string& source="<internal quest>"){m_quests.Load(RC::to_string(mod),data,source);++m_questDocumentCount;}
         Events::Runtime& EventService(){return m_events;}
-        std::function<bool(RC::Unreal::UObject*,std::size_t,const std::string&)> PublishCleanupNotice;
+        std::function<bool(RC::Unreal::UObject*,std::size_t,const std::string&,const std::string&)> PublishCleanupNotice;
         std::function<void(RC::Unreal::UObject*)> NotifyWorldCleanup;
         // Host -> client relay for achievement kills: (credited controller, payload). Set by the main loader.
         std::function<bool(RC::Unreal::UObject*,const std::string&)> PublishPlayerActivity;

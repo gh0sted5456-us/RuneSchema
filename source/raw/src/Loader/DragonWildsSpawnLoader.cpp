@@ -7,6 +7,7 @@
 #include "Core/PlayerCoordinates.h"
 #include "Core/SpawnFootprint.h"
 #include "Core/MapTravel.h"
+#include "Core/ShareableCoordinates.h"
 #include "ScornedTravel.h"
 #include "Runtime/MapRegistry.h"
 #include "SDK/Helper/PlayerVitals.h"
@@ -2292,8 +2293,11 @@ namespace DragonWilds {
             if (binding.Actor.Get() == character) return ResolveAIBinding(binding);
         }
 
-        auto* aiBaseClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, TEXT("/Script/Dominion.DominionAICharacter"));
+        static UClass* aiBaseClass = nullptr;
+        if (!aiBaseClass) {
+            aiBaseClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                nullptr, nullptr, TEXT("/Script/Dominion.DominionAICharacter"));
+        }
         auto* spawnInfoProperty = aiBaseClass
             ? PropertyHelper::GetPropertyByName<FStructProperty>(aiBaseClass, TEXT("SpawnInfo")) : nullptr;
         auto* sourceIdProperty = spawnInfoProperty && spawnInfoProperty->GetStruct()
@@ -2365,9 +2369,17 @@ namespace DragonWilds {
 
     void DragonWildsSpawnLoader::ApplyAIScale(UObject* character)
     {
-        auto* aiBaseClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, TEXT("/Script/Dominion.DominionAICharacter"));
-        if (!character || !aiBaseClass || !character->IsA(aiBaseClass))
+        if (!character || (m_spawns.empty() && m_liveAIBindings.empty()))
+        {
+            return;
+        }
+        static UClass* aiBaseClass = nullptr;
+        if (!aiBaseClass)
+        {
+            aiBaseClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                nullptr, nullptr, TEXT("/Script/Dominion.DominionAICharacter"));
+        }
+        if (!aiBaseClass || !character->IsA(aiBaseClass))
         {
             return;
         }
@@ -2686,19 +2698,19 @@ namespace DragonWilds {
 
     void DragonWildsSpawnLoader::OnHealthBarTextSet(UObject* textBlock)
     {
-        if (!textBlock || m_applyingHealthBarName) return;
+        if (!textBlock || m_applyingHealthBarName || m_liveAIBindings.empty()) return;
         std::erase_if(m_liveAIBindings,
             [](const LiveAIBinding& binding) { return !binding.Actor.Get(); });
         for (const auto& binding : m_liveAIBindings)
         {
             auto* actor = binding.Actor.Get();
             if (!actor) continue;
-            auto* regularText = ResolveAINameTextBlock(actor, false);
-            auto* bossText = ResolveAINameTextBlock(actor, true);
-            if (regularText != textBlock && bossText != textBlock) continue;
             const auto* spawn = ResolveAIBinding(binding);
             if (!spawn
-                || (spawn->DisplayName.empty() && spawn->BossName.empty())) return;
+                || (spawn->DisplayName.empty() && spawn->BossName.empty())) continue;
+            auto* regularText = ResolveAINameTextBlock(actor, false);
+            auto* bossText = (regularText == textBlock) ? nullptr : ResolveAINameTextBlock(actor, true);
+            if (regularText != textBlock && bossText != textBlock) continue;
             const auto& regularValue = spawn->DisplayName.empty()
                 ? spawn->BossName : spawn->DisplayName;
             const auto& selectedValue = bossText == textBlock

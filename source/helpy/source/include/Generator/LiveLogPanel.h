@@ -54,6 +54,23 @@ inline bool RuneSchemaLiveReady=false;
 inline std::uint64_t RevealId=0;
 inline bool SelectRuneSchemaTab=false;
 inline auto Path(size_t index=0){return Streams[index].File.empty()?LiveLog::LogPath(HostServices::ModDirectory(),static_cast<LiveLog::Stream>(index)):Streams[index].File;}
+inline void TrimMemory(bool hidden)noexcept{
+    for(size_t i=2;i<Streams.size();++i){
+        auto& s=Streams[i];
+        if(s.Worker.valid())continue;
+        s.History.Clear();
+        std::vector<LiveLog::Group>().swap(s.Visible);
+        std::deque<std::string>().swap(s.PausedLines);
+        s.PausedBytes=0;s.Cursor={};s.File.clear();s.Selected=0;s.Dirty=true;
+    }
+    if(hidden){
+        for(size_t i=0;i<2;++i){
+            auto& s=Streams[i];
+            std::vector<LiveLog::Group>().swap(s.Visible);
+            s.Dirty=true;
+        }
+    }
+}
 inline void Shutdown(){OnEntry={};OnBackfillEntry={};OnUE4SSEntry={};for(auto& stream:Streams)if(stream.Worker.valid())try{(void)stream.Worker.get();}catch(...){}if(ExportWorker.valid())try{(void)ExportWorker.get();}catch(...){};}
 inline void RestartRuneSchemaRead(){
     auto& state=Streams[0];

@@ -10,6 +10,7 @@
 #include "SaveRuntime.h"
 #include "Store.h"
 #include "RSSavesWorldStore.h"
+#include "GamePassXavCodec.h"
 #include <unordered_set>
 #include <Unreal/UFunctionStructs.hpp>
 #include <Unreal/UObjectGlobals.hpp>
@@ -146,12 +147,18 @@ std::string WorldSlotFromBlobName(const char* name) {
     std::string_view raw(name);
     const auto slash = raw.find_last_of("/\\");
     if (slash != std::string_view::npos) raw.remove_prefix(slash + 1);
-    if (raw.size() > 4) {
-        const auto tail = raw.substr(raw.size() - 4);
-        if ((tail[0] == '.') && (tail[1] == 's' || tail[1] == 'S')
-            && (tail[2] == 'a' || tail[2] == 'A') && (tail[3] == 'v' || tail[3] == 'V'))
-            raw.remove_suffix(4);
-    }
+    auto stripCI = [&](std::string_view suffix) {
+        if (raw.size() <= suffix.size()) return false;
+        const auto tail = raw.substr(raw.size() - suffix.size());
+        for (std::size_t i = 0; i < suffix.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(tail[i])) != std::tolower(static_cast<unsigned char>(suffix[i])))
+                return false;
+        }
+        raw.remove_suffix(suffix.size());
+        return true;
+    };
+    stripCI(".bak") || stripCI("Qbak");
+    stripCI(".sav") || stripCI(".xav") || stripCI("Qxav") || stripCI("Qsav");
     return PS::RSSavesWorldStore::SanitizeSlot(raw);
 }
 
@@ -170,17 +177,24 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
             const std::string_view input(reinterpret_cast<const char*>(data), count);
             characterSave = input.find("\"char_guid\"") != input.npos && input.find("\"GameProgress\"") != input.npos;
         } else if (data && count >= 8 && count <= PS::RSSavesWorldStore::MaximumWorldBytes
-            && std::memcmp(data, "SAVE", 4) == 0 && Enabled()) {
-            // Mirror Game Pass SPUD world saves to %LOCALAPPDATA%\J4SSaves\worlds\ (read-only, never blocks Xbox write).
+            && (std::memcmp(data, "SAVE", 4) == 0 || PS::GamePassXavCodec::IsXavWorldBlob(data, count)) && Enabled()) {
+            // Mirror Game Pass SPUD (.sav or compressed .xav) world saves to %LOCALAPPDATA%\RSDragonwilds\RuneSchema\RSSaves\worlds\.
             try {
                 const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
                 if (!worldsRoot.empty()) {
                     const auto slot = WorldSlotFromBlobName(name);
-                    const auto result = PS::RSSavesWorldStore::MirrorWorld(
-                        worldsRoot, slot, std::string_view(reinterpret_cast<const char*>(data), count), "Save");
+                    std::string decompressed;
+                    std::string_view spudView;
+                    if (std::memcmp(data, "SAVE", 4) == 0) {
+                        spudView = std::string_view(reinterpret_cast<const char*>(data), count);
+                    } else {
+                        decompressed = PS::GamePassXavCodec::DecompressXavToSpud(data, count);
+                        spudView = decompressed;
+                    }
+                    const auto result = PS::RSSavesWorldStore::MirrorWorld(worldsRoot, slot, spudView, "Save");
                     if (result.Mirrored || result.BackupCreated)
-                        Log(std::format("Mirrored Game Pass world '{}' ({} bytes, backup={})",
-                            slot, count, result.BackupCreated ? "created" : "deduplicated"));
+                        Log(std::format("Mirrored Game Pass world '{}' ({} bytes -> {} SPUD bytes, backup={})",
+                            slot, count, spudView.size(), result.BackupCreated ? "created" : "deduplicated"));
                 }
             } catch (const std::exception& e) {
                 Log(std::string("Game Pass world mirror skipped: ") + e.what());

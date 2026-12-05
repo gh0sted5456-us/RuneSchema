@@ -10,6 +10,7 @@
 #include "Core/RuneSchemaDataRoot.h"
 #include "Core/PakDiscovery.h"
 #include "Runtime/PakLoader.h"
+#include "Runtime/GameplayTagsPak.h"
 #include "Runtime/PluginHost.h"
 #include "Core/NativePersistencePolicy.h"
 #include "Core/ModIdentity.h"
@@ -46,6 +47,7 @@
 #include <Unreal/FWorldContext.hpp>
 #include "Unreal/Engine/UDataTable.hpp"
 #include "Core/PersistenceDiagnosticLedger.h"
+#include "SaveCleanupAttribution.h"
 #include "Core/MountedModRegistryOwners.h"
 #include "Core/CookedPakRegistryManifest.h"
 #include "Core/RegistryEnrollment.h"
@@ -98,6 +100,7 @@
 #include "Loader/DragonWildsNiagaraLoader.h"
 #include "Loader/DragonWildsSkillLoader.h"
 #include "Loader/DragonWildsSpellLoader.h"
+#include "Loader/DragonWildsMountLoader.h"
 #include "Loader/DragonWildsRegistryLoader.h"
 #include "Loader/DragonWildsMainLoader.h"
 #include "Loader/ModLoadOrder.h"
@@ -548,10 +551,24 @@ namespace {
                     target.filename().wstring(), restoredCount, remainingKept.size(), backupLabel);
             }
             if (!removedIds.empty()) {
-                WorldCleanupReceipt.Record(slotName, removedIds.size());
+                std::string compactWorldAttr;
+                std::string primaryMod;
+                try {
+                    const auto slotUtf8 = PS::RSSavesWorldStore::WideToUtf8(slotName);
+                    const auto rtStr = std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
+                    const auto bRef = PS::RSSavesWorldStore::WideToUtf8(backupLabel);
+                    const auto worldEv = PS::SaveCleanupAttribution::BuildWorldBuildingEvent(
+                        slotUtf8, slotUtf8, rtStr, persistenceIds,
+                        PS::SaveCleanupAttribution::LoadCatalog(), !removedPieces.empty(), bRef);
+                    primaryMod = PS::SaveCleanupAttribution::PrimaryModForNotice(worldEv.ModCounts);
+                    compactWorldAttr = PS::SaveCleanupAttribution::FormatCompactSummary(worldEv);
+                    PS::SaveCleanupAttribution::RecordCleanupEvent(worldEv);
+                } catch (...) {}
+                WorldCleanupReceipt.Record(slotName, removedIds.size(), primaryMod, compactWorldAttr);
                 PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
-                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | kept={} | backup='{}'.\n"),
-                    target.filename().wstring(), removedIds.size(), removedPieces.size(), backupLabel);
+                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | kept={} | {} | backup='{}'.\n"),
+                    target.filename().wstring(), removedIds.size(), removedPieces.size(),
+                    PS::ToWideSafe(compactWorldAttr.empty() ? "mods=unknown" : compactWorldAttr), backupLabel);
                 for (std::size_t i = 0; i < removedIds.size(); ++i)
                     PS::Log<LogLevel::Verbose>(STR(
                         "[PERSISTENCE-PRUNER][BUILDINGS][REMOVED] world='{}' instance={} PersistenceID='{}' backup='{}'.\n"),
@@ -1114,13 +1131,27 @@ namespace {
                                                     const_cast<void*>(innerArchive)) + 0xA0,
                                                     &repairedLimit, sizeof(repairedLimit));
                                                 RSSavesWorldKeepBuildings(ActiveSpudLoadSlot, repair.removedPieces);
-                                                WorldCleanupReceipt.Record(ActiveSpudLoadSlot,removed.size());
                                                 const auto backupLabel = !backup.empty() ? backup.filename().wstring()
                                                     : (rssavesBackedUp ? L"RSSaves rolling backup" : L"not created");
+                                                std::string compactWorldAttr;
+                                                std::string primaryMod;
+                                                try {
+                                                    const auto slotUtf8 = PS::RSSavesWorldStore::WideToUtf8(ActiveSpudLoadSlot);
+                                                    const auto rtStr = std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
+                                                    const auto bRef = PS::RSSavesWorldStore::WideToUtf8(backupLabel);
+                                                    const auto worldEv = PS::SaveCleanupAttribution::BuildWorldBuildingEvent(
+                                                        slotUtf8, slotUtf8, rtStr, repair.removedPersistenceIds,
+                                                        PS::SaveCleanupAttribution::LoadCatalog(), !repair.removedPieces.empty(), bRef);
+                                                    primaryMod = PS::SaveCleanupAttribution::PrimaryModForNotice(worldEv.ModCounts);
+                                                    compactWorldAttr = PS::SaveCleanupAttribution::FormatCompactSummary(worldEv);
+                                                    PS::SaveCleanupAttribution::RecordCleanupEvent(worldEv);
+                                                } catch (...) {}
+                                                WorldCleanupReceipt.Record(ActiveSpudLoadSlot, removed.size(), primaryMod, compactWorldAttr);
                                                 PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
-                                                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | kept={} | backup='{}'.\n"),
+                                                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | kept={} | {} | backup='{}'.\n"),
                                                     ActiveSpudLoadSlot, removed.size(),
                                                     verified.pieces.size(), repair.removedPieces.size(),
+                                                    PS::ToWideSafe(compactWorldAttr.empty() ? "mods=unknown" : compactWorldAttr),
                                                     backupLabel);
                                             } else {
                                                 PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupBufferChanged,STR(
@@ -1234,6 +1265,8 @@ namespace
     std::vector<PendingAutoReload> PendingAutoReloads;
     RC::Unreal::Hook::GlobalCallbackId AutoReloadCallbackId = RC::Unreal::Hook::ERROR_ID;
     std::atomic<bool> AutoReloadWorkPending{false};
+    bool AutoReloadActive = false;
+    std::function<void()> EnsureAutoReloadTickLocked;
 }
 
 namespace DragonWilds {
@@ -1305,21 +1338,23 @@ namespace DragonWilds {
         m_characterEntryRecovery.Shutdown();
 
         // A callback that is running has swapped its id out; it removes itself.
-        if (AutoReloadCallbackId != Hook::ERROR_ID)
-            Hook::UnregisterCallback(AutoReloadCallbackId);
-        AutoReloadCallbackId = Hook::ERROR_ID;
+        Hook::GlobalCallbackId autoReloadId = Hook::ERROR_ID;
+        {
+            std::scoped_lock lock{AutoReloadMutex};
+            AutoReloadActive = false;
+            EnsureAutoReloadTickLocked = {};
+            autoReloadId = std::exchange(AutoReloadCallbackId, Hook::ERROR_ID);
+            PendingAutoReloads.clear();
+            AutoReloadWorkPending.store(false, std::memory_order_release);
+        }
+        if (autoReloadId != Hook::ERROR_ID)
+            Hook::UnregisterCallback(autoReloadId);
         if (m_coreStartupCallbackId != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_coreStartupCallbackId);
         m_coreStartupCallbackId = Hook::ERROR_ID;
         if (m_dedicatedServerReadyCallbackId != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_dedicatedServerReadyCallbackId);
         m_dedicatedServerReadyCallbackId = Hook::ERROR_ID;
-
-        AutoReloadWorkPending.store(false);
-        {
-            std::scoped_lock lock{AutoReloadMutex};
-            PendingAutoReloads.clear();
-        }
     }
 
     void DragonWildsMainLoader::PreInitialize(bool sisterContentEnabled)
@@ -1412,38 +1447,44 @@ namespace DragonWilds {
         // avoids initializing loaders in on_unreal_init before their target
         // assets/tables are ready, while still completing before a player can
         // select and deserialize a character.
-        Hook::FCallbackOptions startupOptions{};
-        startupOptions.OwnerModName=TEXT("RuneSchema");
-        startupOptions.HookName=TEXT("CoreStartupFallback");
-        m_coreStartupCallbackId=Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
-                // A failure below runs StopAll inside this callback; unregistering
-                // a running callback waits on itself, so hide the id meanwhile.
-                const auto running=std::exchange(m_coreStartupCallbackId,Hook::ERROR_ID);
-                if(m_coreStartupComplete.load(std::memory_order_acquire)
-                    || InitCore()) {
-                    m_coreStartupComplete.store(true,std::memory_order_release);
-                    // GameInstance::Init may already have completed before the
-                    // game-thread readiness fallback finished InitCore.  In
-                    // that race the inline hook cannot fire again, so enter
-                    // the GameInstance loader phase here as well.  The atomic
-                    // once gate keeps the normal hook and this fallback from
-                    // ever running registration twice.
-                    if (!PS::Storefront::IsDedicatedServer()
-                        || m_dedicatedServerWorldReady.load(std::memory_order_acquire))
-                        SetupGameInstanceInitLoadersOnce();
-                    iteration.RemoveSelf();
-                } else if(m_coreStartupFailed.load(std::memory_order_acquire)) {
-                    iteration.RemoveSelf();
-                } else {
-                    m_coreStartupCallbackId=running;
-                }
-            },startupOptions);
-        if(m_coreStartupCallbackId==Hook::ERROR_ID)
-            if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-007","Error","Blocked",
-                "Core startup fallback unavailable","Game-thread startup callback installation failed.",
-                "CoreStartupFallback","Application"))
-                PS::Log<LogLevel::Error>(STR("[DEGRADED][CORE] Game-thread startup fallback could not be installed.\n"));
+        if (m_coreStartupComplete.load(std::memory_order_acquire)) {
+            if (!PS::Storefront::IsDedicatedServer()
+                || m_dedicatedServerWorldReady.load(std::memory_order_acquire))
+                SetupGameInstanceInitLoadersOnce();
+        } else if (!m_coreStartupFailed.load(std::memory_order_acquire)) {
+            Hook::FCallbackOptions startupOptions{};
+            startupOptions.OwnerModName=TEXT("RuneSchema");
+            startupOptions.HookName=TEXT("CoreStartupFallback");
+            m_coreStartupCallbackId=Hook::RegisterEngineTickPostCallback(
+                [this](Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
+                    // A failure below runs StopAll inside this callback; unregistering
+                    // a running callback waits on itself, so hide the id meanwhile.
+                    const auto running=std::exchange(m_coreStartupCallbackId,Hook::ERROR_ID);
+                    if(m_coreStartupComplete.load(std::memory_order_acquire)
+                        || InitCore()) {
+                        m_coreStartupComplete.store(true,std::memory_order_release);
+                        // GameInstance::Init may already have completed before the
+                        // game-thread readiness fallback finished InitCore.  In
+                        // that race the inline hook cannot fire again, so enter
+                        // the GameInstance loader phase here as well.  The atomic
+                        // once gate keeps the normal hook and this fallback from
+                        // ever running registration twice.
+                        if (!PS::Storefront::IsDedicatedServer()
+                            || m_dedicatedServerWorldReady.load(std::memory_order_acquire))
+                            SetupGameInstanceInitLoadersOnce();
+                        iteration.RemoveSelf();
+                    } else if(m_coreStartupFailed.load(std::memory_order_acquire)) {
+                        iteration.RemoveSelf();
+                    } else {
+                        m_coreStartupCallbackId=running;
+                    }
+                },startupOptions);
+            if(m_coreStartupCallbackId==Hook::ERROR_ID)
+                if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-007","Error","Blocked",
+                    "Core startup fallback unavailable","Game-thread startup callback installation failed.",
+                    "CoreStartupFallback","Application"))
+                    PS::Log<LogLevel::Error>(STR("[DEGRADED][CORE] Game-thread startup fallback could not be installed.\n"));
+        }
         PS::StartupTrace::Mark("UE4SS readiness published; awaiting engine lifecycle event");
         SetupAutoReload();
 	}
@@ -1488,6 +1529,8 @@ namespace DragonWilds {
                             == PS::AutoReloadScope::Key(incoming.FilePath, incoming.FolderType, incoming.ModsRoot);
                 });
             AutoReloadWorkPending.store(true, std::memory_order_release);
+            if (AutoReloadActive && EnsureAutoReloadTickLocked)
+                EnsureAutoReloadTickLocked();
         }
 
     }
@@ -1877,12 +1920,12 @@ namespace DragonWilds {
     void DragonWildsMainLoader::CreateLoaders()
     {
         RegisterLoader(std::make_unique<DragonWildsRegistryLoader>(m_registryBridge));
-        RegisterLoader(std::make_unique<DragonWildsEquipmentLoader>());
         RegisterLoader(std::make_unique<DragonWildsGameplayEffectLoader>());
         RegisterLoader(std::make_unique<DragonWildsNiagaraLoader>());
-        // Utility spell and skill declarations are read at GameInstance startup, before the data registrar enrolls them.
+        // Utility spell, skill, and mount declarations are read at GameInstance startup, before the data registrar enrolls them.
         RegisterLoader(std::make_unique<DragonWildsSpellLoader>());
         RegisterLoader(std::make_unique<DragonWildsSkillLoader>());
+        RegisterLoader(std::make_unique<DragonWildsMountLoader>());
         RegisterLoader(std::make_unique<DragonWildsEnumLoader>());
         auto regionLoader = std::make_unique<DragonWildsRegionLoader>();
         m_regionLoader = regionLoader.get();
@@ -1897,6 +1940,9 @@ namespace DragonWilds {
         RegisterLoader(std::move(assets));
 
         RegisterLoader(std::make_unique<DragonWildsBlueprintModLoader>());
+        // Equipment runs after /spells, /assets ($Clone), and /blueprints at GameInstanceInit so custom cloned
+        // runes, projectiles, staves, bows, and spells are materialized before AmmoFamilies and MagicAmmo bind them.
+        RegisterLoader(std::make_unique<DragonWildsEquipmentLoader>());
 
         auto recipes = std::make_unique<DragonWildsRecipeModLoader>();
         auto* recipeService = recipes.get();
@@ -1904,12 +1950,12 @@ namespace DragonWilds {
         RegisterLoader(std::move(recipes));
         auto npcs=std::make_unique<DragonWildsNpcLoader>(recipeService);
         auto* npcService=npcs.get();
-        npcService->PublishCleanupNotice=[this](RC::Unreal::UObject* controller,std::size_t removed,const std::string& mod){return m_registryBridge.PublishCleanupNotice(controller,removed,mod);};
+        npcService->PublishCleanupNotice=[this](RC::Unreal::UObject* controller,std::size_t removed,const std::string& mod,const std::string& summary){return m_registryBridge.PublishCleanupNotice(controller,removed,mod,summary);};
         npcService->PublishPlayerActivity=[this](RC::Unreal::UObject* controller,const std::string& payload){return m_registryBridge.PublishPlayerActivity(controller,payload);};
         npcService->NotifyWorldCleanup=[this](RC::Unreal::UObject* controller){
             auto* world=WorldCleanupReceiptWorld.Get();
             if(controller&&world&&WorldCleanupReceipt.Pending(controller,controller->GetWorld())&&controller->GetWorld()==world
-                &&m_registryBridge.PublishCleanupNotice(controller,WorldCleanupReceipt.Removed,{}))WorldCleanupReceipt.Acknowledge(controller);
+                &&m_registryBridge.PublishCleanupNotice(controller,WorldCleanupReceipt.Removed,WorldCleanupReceipt.Mod,WorldCleanupReceipt.Summary))WorldCleanupReceipt.Acknowledge(controller);
         };
         m_dataRegistrar.SetCharacterRegistryPreparation([this,npcService](RC::Unreal::UObject* context){
             npcService->PrepareQuests(context);
@@ -2034,95 +2080,110 @@ namespace DragonWilds {
         options.OwnerModName = TEXT("RuneSchema");
         options.HookName = TEXT("DragonWildsAutoReload");
 
-        AutoReloadCallbackId = Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
-                if (!AutoReloadWorkPending.load(std::memory_order_acquire)) return;
-                std::vector<PendingAutoReload> pendingAutoReloads;
-                {
-                    // Only entries quiet for the debounce period are taken; the rest wait for a later tick.
-                    std::scoped_lock lock{AutoReloadMutex};
-                    pendingAutoReloads = PS::AutoReloadScope::TakeReady(PendingAutoReloads, std::chrono::steady_clock::now());
-                    AutoReloadWorkPending.store(!PendingAutoReloads.empty(), std::memory_order_release);
-                }
-                // A live edit may sit beside ID.txt/mod.json; the next read sees current files.
-                if (!pendingAutoReloads.empty()) ForgetModMetadata();
-
-                for (const auto& pendingAutoReload : pendingAutoReloads)
-                {
-                    try
-                    {
-                        if (std::find(m_orderedMods.begin(), m_orderedMods.end(), pendingAutoReload.ModName) == m_orderedMods.end()) continue;
-                        if (!PS::PSConfig::Get()->IsLoaderEnabled(pendingAutoReload.FolderType)) continue;
+        {
+            std::scoped_lock lock{AutoReloadMutex};
+            AutoReloadActive = true;
+            EnsureAutoReloadTickLocked = [this, options]() {
+                if (AutoReloadCallbackId != Hook::ERROR_ID) return;
+                AutoReloadCallbackId = Hook::RegisterEngineTickPostCallback(
+                    [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+                        std::vector<PendingAutoReload> pendingAutoReloads;
                         {
-                            std::ifstream f(pendingAutoReload.FilePath);
-                            if (f.peek() == std::ifstream::traits_type::eof()) continue;
-                        }
-                        // Whole-folder loaders reread the section folder, however deep the edited file sits.
-                        auto sectionPath = PS::AutoReloadScope::SectionFolder(pendingAutoReload.FilePath, pendingAutoReload.ModsRoot);
-                        if (sectionPath.empty()) sectionPath = pendingAutoReload.FilePath.parent_path();
-                        bool handled = false;
-                        if (pendingAutoReload.FolderType == "players" && m_spawnLoader)
-                        {
-                            m_spawnLoader->LoadPlayerRules(
-                                sectionPath,
-                                pendingAutoReload.ModName, true);
-                            m_spawnLoader->FinalizePlayerRules();
-                            PS::Log<LogLevel::Normal>(
-                                STR("Auto-reloaded /players for mod {}\n"),
-                                pendingAutoReload.ModName);
-                            handled = true;
-                        }
-                        if (pendingAutoReload.FolderType == "nameplates" && m_spawnLoader)
-                        {
-                            const auto modPath = sectionPath.parent_path();
-                            m_spawnLoader->LoadNameplateDefinitions(
-                                sectionPath, pendingAutoReload.ModName, true);
-                            m_spawnLoader->FinalizeNameplateDefinitions();
-                            const auto playersPath = PS::ModFolderLayout::ResolveLoaderDirectory(modPath,"players");
-                            if (playersPath)
-                                m_spawnLoader->LoadPlayerRules(*playersPath, pendingAutoReload.ModName, true);
-                            m_spawnLoader->FinalizePlayerRules();
-                            PS::Log<LogLevel::Normal>(
-                                STR("Auto-reloaded /nameplates for mod {}\n"),
-                                pendingAutoReload.ModName);
-                            handled = true;
-                        }
-                        for (auto& loader : m_loaders)
-                        {
-                            if (handled) break;
-                            if (PS::ModFolderLayout::EqualsInsensitive(
-                                loader->GetModFolderType(),pendingAutoReload.FolderType))
-                            {
-                                loader->AutoReload(pendingAutoReload.ModName, pendingAutoReload.FilePath);
-                                PS::Log<LogLevel::Normal>(STR("Auto-reloaded mod {}\n"), pendingAutoReload.ModName);
-                                handled = true;
-                                break;
+                            // Only entries quiet for the debounce period are taken; the rest wait for a later tick.
+                            std::scoped_lock lock{AutoReloadMutex};
+                            if (PendingAutoReloads.empty()) {
+                                AutoReloadWorkPending.store(false, std::memory_order_release);
+                                AutoReloadCallbackId = Hook::ERROR_ID;
+                                iteration.RemoveSelf();
+                                return;
+                            }
+                            pendingAutoReloads = PS::AutoReloadScope::TakeReady(PendingAutoReloads, std::chrono::steady_clock::now());
+                            const bool morePending = !PendingAutoReloads.empty();
+                            AutoReloadWorkPending.store(morePending, std::memory_order_release);
+                            if (!morePending) {
+                                AutoReloadCallbackId = Hook::ERROR_ID;
+                                iteration.RemoveSelf();
                             }
                         }
+                        // A live edit may sit beside ID.txt/mod.json; the next read sees current files.
+                        if (!pendingAutoReloads.empty()) ForgetModMetadata();
 
-                    }
-                    catch (const std::exception& e)
-                    {
-                        if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-011","Error","Failed",
-                            "Mod auto-reload failed",e.what(),pendingAutoReload.FolderType,"Reload",
-                            RC::to_string(pendingAutoReload.ModName),
-                            PS::StructuredDiagnosticB2::SourceWithinSection(pendingAutoReload.FilePath,pendingAutoReload.FolderType)))
-                            PS::Log<LogLevel::Error>(STR("Failed to auto-reload mod {} - {}\n"),
-                                pendingAutoReload.ModName, PS::ToWideSafe(e.what()));
-                    }
+                        for (const auto& pendingAutoReload : pendingAutoReloads)
+                        {
+                            try
+                            {
+                                if (std::find(m_orderedMods.begin(), m_orderedMods.end(), pendingAutoReload.ModName) == m_orderedMods.end()) continue;
+                                if (!PS::PSConfig::Get()->IsLoaderEnabled(pendingAutoReload.FolderType)) continue;
+                                {
+                                    std::ifstream f(pendingAutoReload.FilePath);
+                                    if (f.peek() == std::ifstream::traits_type::eof()) continue;
+                                }
+                                // Whole-folder loaders reread the section folder, however deep the edited file sits.
+                                auto sectionPath = PS::AutoReloadScope::SectionFolder(pendingAutoReload.FilePath, pendingAutoReload.ModsRoot);
+                                if (sectionPath.empty()) sectionPath = pendingAutoReload.FilePath.parent_path();
+                                bool handled = false;
+                                if (pendingAutoReload.FolderType == "players" && m_spawnLoader)
+                                {
+                                    m_spawnLoader->LoadPlayerRules(
+                                        sectionPath,
+                                        pendingAutoReload.ModName, true);
+                                    m_spawnLoader->FinalizePlayerRules();
+                                    PS::Log<LogLevel::Normal>(
+                                        STR("Auto-reloaded /players for mod {}\n"),
+                                        pendingAutoReload.ModName);
+                                    handled = true;
+                                }
+                                if (pendingAutoReload.FolderType == "nameplates" && m_spawnLoader)
+                                {
+                                    const auto modPath = sectionPath.parent_path();
+                                    m_spawnLoader->LoadNameplateDefinitions(
+                                        sectionPath, pendingAutoReload.ModName, true);
+                                    m_spawnLoader->FinalizeNameplateDefinitions();
+                                    const auto playersPath = PS::ModFolderLayout::ResolveLoaderDirectory(modPath,"players");
+                                    if (playersPath)
+                                        m_spawnLoader->LoadPlayerRules(*playersPath, pendingAutoReload.ModName, true);
+                                    m_spawnLoader->FinalizePlayerRules();
+                                    PS::Log<LogLevel::Normal>(
+                                        STR("Auto-reloaded /nameplates for mod {}\n"),
+                                        pendingAutoReload.ModName);
+                                    handled = true;
+                                }
+                                for (auto& loader : m_loaders)
+                                {
+                                    if (handled) break;
+                                    if (PS::ModFolderLayout::EqualsInsensitive(
+                                        loader->GetModFolderType(),pendingAutoReload.FolderType))
+                                    {
+                                        loader->AutoReload(pendingAutoReload.ModName, pendingAutoReload.FilePath);
+                                        PS::Log<LogLevel::Normal>(STR("Auto-reloaded mod {}\n"), pendingAutoReload.ModName);
+                                        handled = true;
+                                        break;
+                                    }
+                                }
+
+                            }
+                            catch (const std::exception& e)
+                            {
+                                if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-011","Error","Failed",
+                                    "Mod auto-reload failed",e.what(),pendingAutoReload.FolderType,"Reload",
+                                    RC::to_string(pendingAutoReload.ModName),
+                                    PS::StructuredDiagnosticB2::SourceWithinSection(pendingAutoReload.FilePath,pendingAutoReload.FolderType)))
+                                    PS::Log<LogLevel::Error>(STR("Failed to auto-reload mod {} - {}\n"),
+                                        pendingAutoReload.ModName, PS::ToWideSafe(e.what()));
+                            }
+                        }
+                    },
+                    options);
+                if (AutoReloadCallbackId == Hook::ERROR_ID)
+                {
+                    if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-010","Error","Blocked",
+                        "Automatic reload callback unavailable","Engine tick callback registration failed; automatic file reload cannot run.",
+                        "AutoReload","Application"))
+                        PS::Log<LogLevel::Error>(STR("Failed to register auto-reload engine tick callback.\n"));
                 }
-
-            },
-            options);
-
-        if (AutoReloadCallbackId == Hook::ERROR_ID)
-        {
-
-            if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-010","Error","Blocked",
-                "Automatic reload callback unavailable","Engine tick callback registration failed; automatic file reload cannot run.",
-                "AutoReload","Application"))
-                PS::Log<LogLevel::Error>(STR("Failed to register auto-reload engine tick callback.\n"));
-            return;
+            };
+            if (!PendingAutoReloads.empty())
+                EnsureAutoReloadTickLocked();
         }
 
         auto modsPath = GetModsPath();
@@ -2610,6 +2671,7 @@ namespace DragonWilds {
                     / "PersistenceLedger.json";
                 PS::PersistenceDiagnostics::Write(
                     GetModsPath(), m_orderedMods, output);
+                PS::SaveCleanupAttribution::ScanModsDirectory(GetModsPath());
                 PS::Log<LogLevel::Normal>(
                     STR("Persistence diagnostic ledger written to '{}'. It is not a cleanup authority.\n"),
                     output.native());
@@ -2659,6 +2721,81 @@ namespace DragonWilds {
         }
 
         const auto runeSchemaRoot=fs::path(PS::HostServices::WorkingDirectory())/"Mods"/"RuneSchema";
+        const auto modsRoot=GetModsPath();
+        // Stage custom GameplayTags as a co-pak trio under RuneSchema.RegistryBridge/paks/GameplayTags
+        // before PluginCatalog::DiscoverRuntime enumerates plugin paks so UE5 mounts the unified superset natively.
+        try {
+            std::map<std::string, std::string> customTags;
+            const bool collectEquipmentTags = PS::PSConfig::Get()->IsLoaderEnabled("equipment");
+            const bool collectMountTags = PS::PSConfig::Get()->IsLoaderEnabled("mounts");
+            if (collectEquipmentTags || collectMountTags) {
+                std::vector<RC::StringType> allMods;
+                if (fs::is_directory(modsRoot)) {
+                    for (const auto& entry : fs::directory_iterator(modsRoot))
+                        if (PS::ModFolderLayout::LooksLikeRuneSchemaMod(entry.path()))
+                            allMods.push_back(entry.path().filename().native());
+                }
+                for (const auto& name : ModLoadOrder::Resolve(modsRoot, allMods)) {
+                    const auto modDir = modsRoot / name;
+                    const auto ownerStr = RC::to_string(name);
+                    PS::GameplayTagsPak::CollectGameplayTagsFromModPaks(modDir, ownerStr, customTags);
+                    if (collectEquipmentTags) {
+                        if (const auto eqDir = PS::ModFolderLayout::ResolveLoaderDirectory(modDir, "equipment"))
+                            PS::GameplayTagsPak::CollectEquipmentGameplayTagsFromFolder(*eqDir, ownerStr, customTags);
+                    }
+                    if (collectMountTags) {
+                        if (const auto mtDir = PS::ModFolderLayout::ResolveLoaderDirectory(modDir, "mounts"))
+                            PS::MountDefinitions::CollectMountGameplayTagsFromFolder(*mtDir, ownerStr, customTags);
+                    }
+                }
+                for (const auto& root : SisterContentRoots) {
+                    const auto ownerStr = RC::to_string(root.Name);
+                    PS::GameplayTagsPak::CollectGameplayTagsFromModPaks(root.Content, ownerStr, customTags);
+                    if (collectEquipmentTags) {
+                        if (const auto eqDir = PS::ModFolderLayout::ResolveLoaderDirectory(root.Content, "equipment"))
+                            PS::GameplayTagsPak::CollectEquipmentGameplayTagsFromFolder(*eqDir, ownerStr, customTags);
+                    }
+                    if (collectMountTags) {
+                        if (const auto mtDir = PS::ModFolderLayout::ResolveLoaderDirectory(root.Content, "mounts"))
+                            PS::MountDefinitions::CollectMountGameplayTagsFromFolder(*mtDir, ownerStr, customTags);
+                    }
+                }
+                for (const auto& root : PluginContentRoots) {
+                    const auto ownerStr = RC::to_string(root.Name);
+                    PS::GameplayTagsPak::CollectGameplayTagsFromModPaks(root.Content, ownerStr, customTags);
+                    if (collectEquipmentTags) {
+                        if (const auto eqDir = PS::ModFolderLayout::ResolveLoaderDirectory(root.Content, "equipment"))
+                            PS::GameplayTagsPak::CollectEquipmentGameplayTagsFromFolder(*eqDir, ownerStr, customTags);
+                    }
+                    if (collectMountTags) {
+                        if (const auto mtDir = PS::ModFolderLayout::ResolveLoaderDirectory(root.Content, "mounts"))
+                            PS::MountDefinitions::CollectMountGameplayTagsFromFolder(*mtDir, ownerStr, customTags);
+                    }
+                }
+            }
+            std::error_code cleanEc;
+            const auto legacyAppDataDir = PS::RuneSchemaData::PlatformDirectory(
+                PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection())) / "cache" / "gameplay-tags";
+            if (fs::exists(legacyAppDataDir, cleanEc)) fs::remove_all(legacyAppDataDir, cleanEc);
+            cleanEc.clear();
+            const auto legacyInTreeDir = runeSchemaRoot / "cache" / "gameplay-tags";
+            if (fs::exists(legacyInTreeDir, cleanEc)) fs::remove_all(legacyInTreeDir, cleanEc);
+            cleanEc.clear();
+
+            fs::path registryBridgeRoot = runeSchemaRoot / "dlls" / "plugins" / "RuneSchema.RegistryBridge";
+            if (!fs::is_directory(registryBridgeRoot, cleanEc)) {
+                registryBridgeRoot = runeSchemaRoot / "plugins" / "RuneSchema.RegistryBridge";
+            }
+            if (fs::is_directory(registryBridgeRoot, cleanEc)) {
+                if (PS::GameplayTagsPak::SyncCoPakTrio(registryBridgeRoot / "paks" / "GameplayTags", customTags)) {
+                    PS::Log<LogLevel::Normal>(STR("[PAK-MOUNT][GAMEPLAY-TAGS] {} custom gameplay tag(s) staged in RuneSchema.RegistryBridge co-pak trio.\n"),
+                        customTags.size());
+                }
+            }
+        } catch (const std::exception& error) {
+            PS::Log<LogLevel::Warning>(STR("[PAK-MOUNT][GAMEPLAY-TAGS][SKIPPED] Custom gameplay tag co-pak trio was not staged: {}.\n"),
+                PS::ToWideSafe(error.what()));
+        }
         std::vector<fs::path> pakRoots;
         std::map<fs::path,std::string> pakOwners;
         const auto pluginRootBegin=pakRoots.size();
@@ -2676,7 +2813,7 @@ namespace DragonWilds {
                     "Plugin pak order rejected; no plugin PAK directories were added (fail-closed): {}\n"),
                     PS::ToWideSafe(error.what()));
         }
-        const auto modsRoot=GetModsPath();std::vector<RC::StringType> discovered;
+        std::vector<RC::StringType> discovered;
         PS::MountedModRegistryOwners::Reset();
         if(fs::is_directory(modsRoot))for(const auto& entry:fs::directory_iterator(modsRoot)) {
             if(!entry.is_directory()||entry.is_symlink())continue;

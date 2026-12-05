@@ -101,7 +101,7 @@ struct State {
                 const auto resource=frame.String(L"Resource",290);const auto slash=resource.rfind('/');
                 if(slash==resource.npos||std::find(route->second.ComputeProviders.begin(),route->second.ComputeProviders.end(),resource.substr(0,slash))==route->second.ComputeProviders.end())throw std::runtime_error("Native compute provider is not allowed for this component");
                 const auto generation=frame.Integer(L"Generation");if(generation<=0)throw std::runtime_error("Generation must be positive");
-                const auto ticket=Compute.Submit(session.Owner,key,resource,frame.Array(L"Weights",true).get<std::vector<double>>(),static_cast<uint64_t>(generation));frame.Integer(L"Ticket",ticket);frame.Boolean(L"Accepted",true);return true;
+                const auto ticket=Compute.Submit(session.Owner,key,resource,frame.Array(L"Weights",true).get<std::vector<double>>(),static_cast<uint64_t>(generation));EnsureTick();frame.Integer(L"Ticket",ticket);frame.Boolean(L"Accepted",true);return true;
             }
             if(name==L"RuneSchemaComputePoll"){
                 if(route->second.ComputeProviders.empty())throw std::runtime_error("Native compute is not enabled for this component");
@@ -148,6 +148,15 @@ struct State {
                 .Arg(TEXT("ResourceGeneration"),static_cast<int64_t>(result.ResourceGeneration)).Invoke();
         }catch(const std::exception& error){Warning(error.what());}
     }
+    void EnsureTick(){
+        if(Tick!=Hook::ERROR_ID||Script==Hook::ERROR_ID)return;
+        Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("ModLocalServices");
+        Tick=Hook::RegisterEngineTickPostCallback([this](auto& iteration,auto*,float,bool){
+            try{Complete();}catch(const std::exception& error){Warning(error.what());}
+            if(!Compute.HasActiveWork()){Tick=Hook::ERROR_ID;iteration.RemoveSelf();}
+        },options);
+        if(Tick==Hook::ERROR_ID)Warning("Local service completion hook is unavailable");
+    }
 };
 // Kept alive if late teardown cannot run provider release callbacks on the game thread.
 State& Current(){static auto* state=new State;return *state;}
@@ -159,7 +168,7 @@ int32_t RS_MOD_CALL RegisterResource(void* owner,uint64_t provider,const RuneSch
     if(handle)*handle=0;if(!IsInGameThread()||!resource||!handle)return RS_MOD_INVALID_ARGUMENT;
     try{*handle=Current().Compute.RegisterResource(owner,provider,*resource);return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}
 }
-int32_t RS_MOD_CALL ReleaseResource(void* owner,uint64_t resource){if(!IsInGameThread())return RS_MOD_UNAVAILABLE;try{Current().Compute.Release(owner,resource);return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}}
+int32_t RS_MOD_CALL ReleaseResource(void* owner,uint64_t resource){if(!IsInGameThread())return RS_MOD_UNAVAILABLE;try{auto& state=Current();state.Compute.Release(owner,resource);if(state.Compute.HasActiveWork())state.EnsureTick();return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}}
 int32_t RS_MOD_CALL PublishNetworkSnapshot(void* context,const char* channel,const char* payload,uint32_t bytes){
     if(!IsInGameThread())return RS_MOD_UNAVAILABLE;
     if(!channel||!payload||!bytes||bytes>ModDataRelay::MaxBytes)return RS_MOD_INVALID_ARGUMENT;
@@ -204,8 +213,6 @@ void Start(){
         try{if(state.Handle(source,stack))iteration.PreventOriginalFunctionCall();}catch(const std::exception& error){iteration.PreventOriginalFunctionCall();Warning(error.what());}
     },options);
     if(state.Script==Hook::ERROR_ID){Stop();Warning("Local service script hook is unavailable");return;}
-    if(std::none_of(state.Routes.begin(),state.Routes.end(),[](const auto& row){return !row.second.ComputeProviders.empty();}))return;
-    state.Tick=Hook::RegisterEngineTickPostCallback([&state](auto&,auto*,float,bool){try{state.Complete();}catch(const std::exception& error){Warning(error.what());}},options);
-    if(state.Tick==Hook::ERROR_ID){Stop();Warning("Local service completion hook is unavailable");}
+    if(state.Compute.HasActiveWork())state.EnsureTick();
 }
 }

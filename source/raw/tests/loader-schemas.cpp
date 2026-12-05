@@ -8,7 +8,7 @@
 #define assert(expression) do { if(!(expression)) throw std::runtime_error("Assertion failed: " #expression); } while(false)
 int RunLoaderSchemas(int argc,char** argv) {
     const auto schemas=PS::JsonSchemaGenerator::LoaderSchemas();
-    assert(schemas.size()==25);
+    assert(schemas.size()==26);
     const auto& ownerEntry=schemas.at("registry").at("properties").at("Entries").at("items");
     assert(ownerEntry.at("properties").at("Authority").at("properties").contains("OwnerPresentation"));
     assert(ownerEntry.at("properties").at("Consumer").at("properties").at("Audience").at("enum")==nlohmann::json::array({"World","Owner"}));
@@ -128,7 +128,17 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(props.at("DetectionFX").at("additionalProperties").at("required")==nlohmann::json::array({"Color"}));
         assert(props.at("RequirementText").at("additionalProperties").at("type")=="string");
     }
-    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","nameplates","niagara","players","raw","recipes","regions","skills","spawns","spells","strings","vendors"}) {
+    {
+        const auto& mounts=schemas.at("mounts");
+        assert(mounts.at("anyOf").size()==5);
+        const auto& mprops=mounts.at("properties");
+        assert(mprops.at("NewMounts").at("maxProperties")==64 && mprops.at("NewMounts").at("propertyNames").at("pattern")=="^[A-Za-z0-9_]{1,48}$");
+        assert(mprops.at("NewMounts").at("additionalProperties").at("required")==nlohmann::json::array({"Name"}));
+        assert(mprops.at("Mounts").at("maxProperties")==64);
+        assert(mprops.at("Categories").at("additionalProperties").at("required")==nlohmann::json::array({"HeaderText"}));
+        assert(mprops.at("PlayerComponents").at("maxItems")==32);
+    }
+    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","mounts","nameplates","niagara","players","raw","recipes","regions","skills","spawns","spells","strings","vendors"}) {
         assert(schemas.contains(name));
         assert(schemas[name]["x-runeschema-coverage"]=="structural");
         assert(schemas[name]["$schema"]=="http://json-schema.org/draft-07/schema#");
@@ -336,8 +346,13 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(equipment.at("ShadowveilWearables").at("additionalProperties").at("anyOf").at(1).at("properties").at("PreserveOn").at("maxItems")==5);
         for(const auto* key:{"SurgeEvadeLegs","ShadowveilWearables","ShadowveilAttackEvadeWearables"})
             assert(equipment.at(key).at("propertyNames").at("maxLength")==512);
-        const auto& weapons=equipment.at("AmmoFamilies").at("additionalProperties").at("properties").at("Weapons");
+        const auto& ammoFamilyProps=equipment.at("AmmoFamilies").at("additionalProperties").at("properties");
+        const auto& weapons=ammoFamilyProps.at("Weapons");
         assert(weapons.at("items").at("maxLength")==512 && !weapons.contains("uniqueItems"));
+        assert(ammoFamilyProps.at("Ammo").at("items").at("maxLength")==512);
+        assert(ammoFamilyProps.at("AmmoType").at("enum").size()==6);
+        assert(equipment.contains("MagicAmmo") && equipment.contains("GameplayTags"));
+        assert(equipment.at("MagicAmmo").at("additionalProperties").at("anyOf").size()==5);
     }
     const auto& processing=schemas.at("buildings").at("anyOf").at(0).at("anyOf").at(0)
         .at("patternProperties").at("^[^$]")
@@ -427,6 +442,13 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(body.contains("$Append") && body.contains("$VisualEffect") && body.contains("$RuntimeWidget"));
         assert(body.at("$RuntimeUI").at("patternProperties").at("^[A-Za-z0-9_]{1,64}$").at("required")==nlohmann::json::array({"Root"}));
         assert(body.at("$RuntimeUI").at("patternProperties").at("^[A-Za-z0-9_]{1,64}$").at("properties").at("ZOrder").at("default")==95);
+        // Regions: stackable landmass MapLayer, $MainlandAttachment.Layer, and Atlas/Layer mutual exclusion.
+        const auto& regionEntry=schemas.at("regions").at("patternProperties").at("^[A-Za-z0-9_.-]{1,64}$");
+        assert(regionEntry.at("properties").contains("MapLayer"));
+        assert(regionEntry.at("properties").at("MapLayer").at("required")==nlohmann::json::array({"Texture"}));
+        const auto& mainlandAttachment=regionEntry.at("properties").at("$MainlandAttachment");
+        assert(mainlandAttachment.at("properties").contains("Layer") && mainlandAttachment.at("properties").at("Layer")==regionEntry.at("properties").at("MapLayer"));
+        assert(regionEntry.at("not").at("anyOf").size()==2);
     }
     if(argc==2) {
         std::filesystem::create_directories(argv[1]);

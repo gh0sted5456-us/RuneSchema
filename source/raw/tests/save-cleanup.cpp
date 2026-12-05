@@ -1,5 +1,8 @@
 #include "Core/SaveCleanup.h"
 #include "Generator/ClonePresentation.h"
+#include "SaveCleanupAttribution.h"
+#include "SaveUnlockAnnotations.h"
+#include <filesystem>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -302,6 +305,91 @@ int Run() {
         for(const auto& row:autoClean.Removed)if(row["Kind"]=="Skill"&&row["Id"]=="removed-mod-skill"&&row["Xp"]==250)sawRemovedSkill=true;
         Require(sawRemovedSkill);
         Require(PlanAvailable(autoClean.Save,spellRegistry).Save==autoClean.Save);
+
+        // SaveCleanupAttribution: resolves item/building/skill IDs + asset paths to owning mods, enriches Removed rows, and persists receipts.
+        {
+            const auto tempDir=std::filesystem::temp_directory_path()/("rs-cleanup-attr-test-"+std::to_string(GetCurrentProcessId()));
+            std::filesystem::remove_all(tempDir);
+            std::filesystem::create_directories(tempDir);
+            const auto catPath=tempDir/"attribution-catalog.json";
+            const auto histPath=tempDir/"cleanup-history.json";
+            PS::SaveCleanupAttribution::SaveMergedCatalogEntries({
+                {"removed-mod-spell","ForgottenSkills","Surge of Air","UtilitySpell","/Game/Mods/ForgottenSkills/Spells/DA_SurgeOfAir"},
+                {"removed-mod-skill","ForgottenSkills","Runecrafting","Skill","/Game/Mods/ForgottenSkills/Skills/DA_Runecrafting"},
+                {"bldg-pid-1","CozyHearths","Stone Hearth","Building","/Game/Mods/CozyHearths/Buildings/DA_StoneHearth"}
+            },catPath);
+            const auto catalog=PS::SaveCleanupAttribution::LoadCatalog(catPath);
+            Json removed=autoClean.Removed;
+            std::map<std::string,std::size_t> owners;
+            PS::SaveCleanupAttribution::AnnotateRemovedRows(removed,owners,catalog);
+            Require(owners["ForgottenSkills"]>=2);
+            const auto charEv=PS::SaveCleanupAttribution::BuildCharacterEvent("guid-1","Adventurer","steam",removed,true,"backup-1");
+            Require(charEv.ModCounts.at("ForgottenSkills")>=2);
+            Require(PS::SaveCleanupAttribution::RecordCleanupEvent(charEv,histPath));
+            const auto worldEv=PS::SaveCleanupAttribution::BuildWorldBuildingEvent("Slot01","Ashenfall","steam",{"bldg-pid-1","bldg-pid-1"},catalog,true,"backup-w1");
+            Require(worldEv.TotalRemoved==2&&worldEv.ModCounts.at("CozyHearths")==2&&worldEv.Items.size()==1&&worldEv.Items[0].Count==2&&worldEv.Items[0].Name=="Stone Hearth");
+            Require(PS::SaveCleanupAttribution::RecordCleanupEvent(worldEv,histPath));
+            const auto loadedHist=PS::SaveCleanupAttribution::LoadCleanupHistory(histPath);
+            Require(loadedHist.size()==2&&loadedHist[0].Scope=="World"&&loadedHist[1].Scope=="Character");
+            Require(PS::SaveCleanupAttribution::FormatCompactSummary(worldEv).find("CozyHearths")!=std::string::npos);
+            std::filesystem::remove_all(tempDir);
+        }
+
+        // SaveUnlockAnnotations & RestoreKeptItems: restores unlock/seen flags and suppresses duplicate *New / Unread popups.
+        {
+            Json preCleanup={{"GameProgress",{
+                {"Inventory",{{"0",{{"ItemData","mod-sword"},{"Count",1}}}}},
+                {"Progress",{
+                    {"ItemsPickedUp",{"mod-sword","vanilla-log"}},
+                    {"MilestoneMaterialsPickedUp",{"mod-ingot"}},
+                    {"RecipesUnlocked",{"mod-recipe"}},
+                    {"RecipesNew",Json::array()},
+                    {"BuildingsUnlocked",{"mod-wall"}},
+                    {"BuildingPiecesNew",Json::array()},
+                    {"BuildingsFavourited",{"mod-wall"}},
+                    {"SpellsUnlocked",{"mod-spell"}},
+                    {"SpellsNew",Json::array()}
+                }},
+                {"Journal",{{"UnlockedEntries",{"mod-lore"}},{"UnreadEntries",Json::array()}}},
+                {"RevealedFog",{{"RevealedRegionsBitmap",7}}}
+            }}};
+            Json postRestoreSave={{"GameProgress",{
+                {"Inventory",Json::object()},
+                {"Progress",{
+                    {"ItemsPickedUp",{"vanilla-log"}},
+                    {"RecipesUnlocked",Json::array()},
+                    {"RecipesNew",{"mod-recipe","brand-new-recipe"}},
+                    {"BuildingsUnlocked",Json::array()},
+                    {"BuildingPiecesNew",{"mod-wall"}},
+                    {"SpellsUnlocked",Json::array()},
+                    {"SpellsNew",{"mod-spell"}}
+                }},
+                {"Journal",{{"UnlockedEntries",Json::array()},{"UnreadEntries",{"mod-lore","brand-new-lore"}}}},
+                {"RevealedFog",{{"RevealedRegionsBitmap",2}}}
+            }}};
+            const Json keptRows=Json::array({
+                {{"Section","Inventory"},{"Slot","0"},{"Record",{{"ItemData","mod-sword"},{"Count",1}}}}
+            });
+            auto restoreRegistry=registry;
+            restoreRegistry.Items.insert("mod-sword");
+            const auto restored=RestoreKeptItems(postRestoreSave,keptRows,restoreRegistry);
+            Require(restored.Restored.size()==1&&restored.Remaining.empty());
+            postRestoreSave=restored.Save;
+            const auto& gp=postRestoreSave["GameProgress"];
+            Require(gp["Inventory"].contains("0"));
+            // RestoreKeptItems already annotated mod-sword into ItemsPickedUp without requiring manual pickup!
+            Require(std::find(gp["Progress"]["ItemsPickedUp"].begin(),gp["Progress"]["ItemsPickedUp"].end(),"mod-sword")!=gp["Progress"]["ItemsPickedUp"].end());
+            const auto snap=PS::SaveUnlockAnnotations::ExtractUnlockSnapshot(preCleanup);
+            PS::SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(postRestoreSave,snap);
+            const auto& prog=gp["Progress"];
+            Require(std::find(prog["MilestoneMaterialsPickedUp"].begin(),prog["MilestoneMaterialsPickedUp"].end(),"mod-ingot")!=prog["MilestoneMaterialsPickedUp"].end());
+            Require(std::find(prog["RecipesUnlocked"].begin(),prog["RecipesUnlocked"].end(),"mod-recipe")!=prog["RecipesUnlocked"].end());
+            Require(prog["RecipesNew"]==Json::array({"brand-new-recipe"}));
+            Require(prog["BuildingPiecesNew"].empty());
+            Require(prog["SpellsNew"].empty());
+            Require(gp["Journal"]["UnreadEntries"]==Json::array({"brand-new-lore"}));
+            Require(gp["RevealedFog"]["RevealedRegionsBitmap"]==7);
+        }
     }
     PublishRegistry({});Require(!ReadRegistry() && snapshot->Ready());
     return 0;

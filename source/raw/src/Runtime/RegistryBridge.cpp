@@ -602,6 +602,7 @@ void RegistryBridge::ObserveConsumedItemAuthority(UObject* source,UFunction* fun
         [&](const PendingClientAction& pending){return pending.Caster.Get()==caster&&pending.Key==action.Key;});
     if(duplicate==m_pendingClientActions.end()) {
         m_pendingClientActions.push_back({PS::WeakObjectHandle(caster),action.Key,0.5f,5.0f,DiagnosticOwner(caster),correlation,revision,0,std::chrono::steady_clock::now()});
+        SignalWork();
         Trace("consumable.authority",caster,action.Key,"consume",revision,correlation,"request_queued","pending","bridge_not_ready");
     } else Trace("consumable.authority",caster,action.Key,"consume",duplicate->Revision,duplicate->Correlation,"local_action_deduplicated","accepted","duplicate_observation");
 }
@@ -637,6 +638,7 @@ void RegistryBridge::ObserveInventoryRemoval(UObject* source,UFunction* function
         m_consumedOwnerLedger.Removed(scope,actionAt->second.Key,PS::ConsumedOwnerPresentation::Clock::now());
         m_consumedOwnerPending=true;
     }
+    SignalWork();
     Trace("consumable.authority",caster,actionAt->second.Key,"consume",permit.Revision,permit.Correlation,
         "authoritative_inventory_removal_observed","accepted","inventory_confirmed");
     Trace("consumable.authority",caster,actionAt->second.Key,"consume",permit.Revision,permit.Correlation,
@@ -769,7 +771,7 @@ UObject* RegistryBridge::EnsureBridgeComponent(AActor* actor,bool publishRegistr
         if(!m_appearancePeers.contains(scope)){
             auto* notify=component->GetFunctionByNameInChain(TEXT("ClientRuneSchemaCharacterAppearance"));
             if(notify&&notify->HasAnyFunctionFlags(FUNC_Net)&&notify->HasAnyFunctionFlags(FUNC_NetClient)&&notify->HasAnyFunctionFlags(FUNC_NetReliable)){
-                m_appearancePeers[scope].Component.Assign(component);m_appearancePending=true;
+                m_appearancePeers[scope].Component.Assign(component);m_appearancePending=true;SignalWork();
             }
         }
     }
@@ -831,6 +833,14 @@ void RegistryBridge::ObservePlayerLifecycle(UObject* source,UFunction* function)
     if(name==Names().EndPlay){
         m_helpyPolicyPeers.erase(source);
         if(m_helpyPolicyController.Get()==source)ResetHelpyClientAccess();
+        for(auto at=m_relayPeers.begin();at!=m_relayPeers.end();){
+            auto* comp=at->second.Get();
+            if(!comp||comp->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))||comp->GetOuterPrivate()==source){
+                m_modDataRelay.Remove(at->first);
+                at=m_relayPeers.erase(at);
+            }else ++at;
+        }
+        PruneCharacterAppearances();
         if(m_characterAppearanceRoutes.empty())return;
     }
     auto* playerType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
@@ -845,7 +855,7 @@ void RegistryBridge::ObservePlayerLifecycle(UObject* source,UFunction* function)
     if(authority.Result<bool>())EnsureBridgeComponent(static_cast<AActor*>(source),false);
     else if(!m_characterAppearanceRoutes.empty()){
         m_appearanceClientSubjects[ConsumedOwnerScope(source)].Assign(source);
-        m_appearanceResyncPending=true;m_appearanceResyncAttempts=0;
+        m_appearanceResyncPending=true;m_appearanceResyncAttempts=0;SignalWork();
     }
 }
 
@@ -1039,6 +1049,7 @@ void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,vo
                 if(complete&&ModDataReceived)try{ModDataReceived(*complete);}catch(...){PS::Log<LogLevel::Verbose>(STR("[MOD-DATA][CONSUMER-FAILED] Server consumer rejected completed data; transport receipt remains independent.\n"));}
             }else throw std::runtime_error("Unsupported mod-data relay action");
             m_relayPeers[peer].Assign(source);
+            if(m_modDataRelay.HasPendingWork())SignalWork();
             const auto detail=capacityAware
                 ?PS::ModDataRelay::CapacityReceipt+std::to_string(m_modDataRelay.Route(entity).Limit)
                 :"accepted";
@@ -1158,8 +1169,9 @@ void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,vo
     }catch(const std::exception& error){m_activeRequestRevision=0;m_activeRequestCorrelation.clear();RecordDiagnostic(channel,entity,revision,"rejected",error.what());SendReceipt(source,channel,entity,revision,false,(channel=="mod.data"||channel=="helpy.authority")?std::string(error.what()).substr(0,512):"callback_failed");if(channel=="mod.data"||channel=="helpy.authority")return;throw;}
 }
 
-bool RegistryBridge::PublishCleanupNotice(UObject* controller,std::size_t removed,const std::string& mod) {
-    const nlohmann::json packet={{"Removed",removed},{"Mod",mod}};
+bool RegistryBridge::PublishCleanupNotice(UObject* controller,std::size_t removed,const std::string& mod,const std::string& summary) {
+    nlohmann::json packet={{"Removed",removed},{"Mod",mod}};
+    if(!summary.empty()&&PS::CleanupNotice::SummaryText(summary))packet["Summary"]=summary;
     if(!PS::CleanupNotice::Valid(packet)||!controller)return false;
     if(LocalController(controller)){
         PS::Log<LogLevel::Normal>(STR("[RS-SAVE-006] {}\n"),PS::ToWideSafe(packet.dump()));return true;
@@ -1610,6 +1622,7 @@ bool RegistryBridge::RequestAuthority(const std::string& action,const std::strin
         if(action=="GiveItems"||action=="MapTeleport"||action=="NativeServerAdmin"||action=="SetSkillLevel"){
             m_helpyMutationComponent.Assign(components[0]);m_helpyMutationRevision=revision;m_helpyMutationGeneration=PS::SpawnToolRequests::Generation.load();
             m_helpyMutationDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);m_helpyResultParts.Reset();
+            SignalWork();
         }
         DragonWilds::ActorHelper::FunctionCall request(components[0],rpc);
         request.Arg(TEXT("Channel"),std::string("helpy.authority"))
@@ -1712,6 +1725,7 @@ bool RegistryBridge::Attach(AGameModeBase* mode) {
     try {
         PS::MultiplayerRuntime::Attach(gameState,[this](const std::string& channel,const std::string& payload){
             m_modDataRelay.Publish(channel,payload,++m_outboundRevision);
+            if(m_modDataRelay.HasPendingWork())SignalWork();
         });
     } catch (const std::exception& error) {
         PS::Log<LogLevel::Warning>(STR("Multiplayer policy world attachment unavailable: {}.\n"),PS::ToWideSafe(error.what()));
@@ -1812,6 +1826,7 @@ void RegistryBridge::InvokeAuthorityActionForCaster(UObject* caster,const Author
             if(duplicate==m_pendingAuthorityActions.end()) {
                 m_pendingAuthorityActions.push_back({PS::WeakObjectHandle(caster),action.Key,5.0f,DiagnosticOwner(caster),
                     m_activeRequestCorrelation,m_activeRequestRevision,std::chrono::steady_clock::now()});
+                SignalWork();
                 Trace("consumable.authority",caster,action.Key,"consume",m_activeRequestRevision,m_activeRequestCorrelation,
                     "authority_request_deferred","deferred","inventory_not_confirmed");
             }
@@ -1819,7 +1834,7 @@ void RegistryBridge::InvokeAuthorityActionForCaster(UObject* caster,const Author
         }
         const auto ownerClaim=m_consumedOwnerClaim;const bool nativeAlreadyExecuted=m_consumedOwnerAlreadyNative;
         if(!nativeAlreadyExecuted)InvokeConsumedItemAuthority(caster,action);
-        if(ownerClaim){m_consumedOwnerLedger.BridgeCompleted(ConsumedOwnerScope(caster),ownerClaim,PS::ConsumedOwnerPresentation::Clock::now());m_consumedOwnerPending=true;}
+        if(ownerClaim){m_consumedOwnerLedger.BridgeCompleted(ConsumedOwnerScope(caster),ownerClaim,PS::ConsumedOwnerPresentation::Clock::now());m_consumedOwnerPending=true;SignalWork();}
         TickConsumedOwnerPresentations();PublishActionActivation(caster,action);
         Trace("consumable.authority",caster,action.Key,"consume",m_activeRequestRevision,m_activeRequestCorrelation,
             "activation_published","executed","executed");return;
@@ -1938,7 +1953,7 @@ void RegistryBridge::CatchUpAuthorityWorld() {
         selected=static_cast<AGameModeBase*>(object);
     }
     if(!selected)return;
-    ResetWorld();m_pendingMode.Assign(selected);m_retryElapsed=m_retryInterval=0.0f;
+    ResetWorld();m_pendingMode.Assign(selected);m_retryElapsed=m_retryInterval=0.0f;SignalWork();
     PS::Log<LogLevel::Normal>(STR("[NETWORK][STARTUP-CATCHUP] Existing authoritative world queued for bounded bridge attachment.\n"));
 }
 
@@ -1948,7 +1963,11 @@ void RegistryBridge::StartRetryTick() {
     options.HookName=TEXT("RegistryBridgeDeferredAttach");
     m_retryTick=Hook::RegisterEngineTickPostCallback(
         [this](Hook::TCallbackIterationData<void>&,UEngine*,float deltaSeconds,bool){
-            if(m_authorityComponent){
+            const auto wake=m_workWakeEpoch.load(std::memory_order_acquire);
+            if(!m_hasTimedWork && wake==m_drainedWakeEpoch)return;
+            m_drainedWakeEpoch=wake;
+
+            if(m_authorityComponent && PS::PSConfig::Get()->NeedsHelpyAuthoritySync(m_sentHelpyAuthorityVersion)){
                 const auto version=PS::PSConfig::Get()->RefreshHelpyAuthority();
                 if(version!=m_sentHelpyAuthorityVersion){
                     m_sentHelpyAuthorityVersion=version;
@@ -1964,19 +1983,31 @@ void RegistryBridge::StartRetryTick() {
                 &&m_buildingHandshake.Due(std::chrono::steady_clock::now())){
                 try{SendCompatibilityAck(m_sessionAuthorityFingerprint,false);}catch(...){}
             }
-            PS::MultiplayerRuntime::Tick();
-            TickModDataRelay(deltaSeconds);
+            if(PS::MultiplayerRuntime::HasPendingWork())PS::MultiplayerRuntime::Tick();
+            if(m_modDataRelay.HasPendingWork())TickModDataRelay(deltaSeconds);
             try{TickCharacterAppearances();}catch(const std::exception& error){m_appearancePending=false;RecordDiagnostic("character.appearance","delivery",0,"unavailable",error.what());}
             if(!m_consumptionPermits.empty()||!m_pendingClientActions.empty()||!m_pendingAuthorityActions.empty()||m_consumedOwnerPending)
                 PS::SlowWork::Measure("network.authority",[&]{TickAuthorityActions(deltaSeconds);TickConsumedOwnerPresentations();});
             if(m_pendingMode.Get() && !m_authorityComponent)
                 PS::SlowWork::Measure("network.attach",[&]{RetryAttach(deltaSeconds);});
+
+            m_hasTimedWork=(m_pendingMode.Get()!=nullptr && !m_authorityComponent)
+                || m_helpyMutationRevision!=0
+                || (m_buildingHandshake.Pending && m_buildingHandshake.Attempts<PS::BuildingNetworkGuard::HandshakeRetry::Limit
+                    && m_buildingAuthorityWorld.Get()!=nullptr && !m_sessionAuthorityFingerprint.empty())
+                || PS::MultiplayerRuntime::HasPendingWork()
+                || m_modDataRelay.HasPendingWork()
+                || (!m_characterAppearanceRoutes.empty() && (m_appearancePending || (m_appearanceResyncPending && !Storefront::IsDedicatedServer())))
+                || !m_consumptionPermits.empty()
+                || !m_pendingClientActions.empty()
+                || !m_pendingAuthorityActions.empty()
+                || m_consumedOwnerPending;
         },options);
     if(m_retryTick==Hook::ERROR_ID){Trace("bridge.lifecycle",m_pendingMode.Get(),"player","attach",0,{},"player_bridge_attachment_expired","rejected","bridge_not_ready",0,0,true);m_pendingMode.Reset();PS::Log<LogLevel::Warning>(STR("Registry bridge deferred attachment could not be scheduled.\n"));}
 }
 
 void RegistryBridge::TickModDataRelay(float deltaSeconds){
-    if(m_relayPeers.empty())return;m_relayElapsed+=std::max(0.0f,deltaSeconds);if(m_relayElapsed<0.25f)return;m_relayElapsed=0;
+    if(m_relayPeers.empty()||!m_modDataRelay.HasPendingWork())return;m_relayElapsed+=std::max(0.0f,deltaSeconds);if(m_relayElapsed<0.25f)return;m_relayElapsed=0;
     for(auto at=m_relayPeers.begin();at!=m_relayPeers.end();){auto* component=at->second.Get();
         if(!component||component->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){m_modDataRelay.Remove(at->first);at=m_relayPeers.erase(at);}else ++at;}
     for(const auto& [peer,packet]:m_modDataRelay.Drain(PS::ModDataRelay::MaxDrainPackets,PS::ModDataRelay::Clock::now()))try{
@@ -2015,7 +2046,7 @@ void RegistryBridge::Observe(UObject* source,UFunction* function) {
         m_serverModsAvailable=state.value("serverMods",false);
         const auto buildings=PS::BuildingNetworkGuard::Decode(state.value("buildingRegistry",nlohmann::json::object()));
         if(m_buildingAuthorityWorld.Get()!=source->GetWorld()||registry>m_seenRegistryRevision
-            ||(!buildings.Valid()&&m_buildingAuthority.Valid()))m_buildingHandshake.Begin();
+            ||(!buildings.Valid()&&m_buildingAuthority.Valid())){m_buildingHandshake.Begin();SignalWork();}
         m_buildingAuthority=buildings;
         m_buildingAuthorityWorld.Assign(source->GetWorld());
         const auto& local=m_registrySnapshot;
@@ -2068,7 +2099,7 @@ void RegistryBridge::Observe(UObject* source,UFunction* function) {
             m_sessionAuthorityFingerprint=remote;
         }
         m_seenRegistryRevision=revision;
-        m_sessionAuthorityFingerprint=remote;m_buildingAuthorityWorld.Assign(source->GetWorld());m_buildingHandshake.Begin();
+        m_sessionAuthorityFingerprint=remote;m_buildingAuthorityWorld.Assign(source->GetWorld());m_buildingHandshake.Begin();SignalWork();
         SendCompatibilityAck(remote);
     } else if(name==Names().Activation) {
         const auto revision=static_cast<uint32_t>(ReadInt(source,contract.ActivationRevision));
@@ -2248,7 +2279,7 @@ bool RegistryBridge::BlockBuildingRequest(UObject* component,UFunction* function
         const auto now=std::chrono::steady_clock::now();
         if(m_buildingAckFingerprint!=fingerprint||now-m_buildingAckAt>=std::chrono::seconds(2)){
             m_buildingAckFingerprint=fingerprint;m_buildingAckAt=now;
-            if(!peer.Valid()&&!m_buildingHandshake.Pending)m_buildingHandshake.Begin();
+            if(!peer.Valid()&&!m_buildingHandshake.Pending){m_buildingHandshake.Begin();SignalWork();}
             SendCompatibilityAck(m_sessionAuthorityFingerprint.empty()?"building-placement":m_sessionAuthorityFingerprint,false);
         }
     }
@@ -2266,6 +2297,8 @@ bool RegistryBridge::BlockBuildingRequest(UObject* component,UFunction* function
 
 void RegistryBridge::Start() {
     if(m_started)return;
+    PS::PSConfig::Get()->SetHelpyAuthorityWake([this]{SignalWork();});
+    PS::MultiplayerRuntime::SetWakeCallback([this]{SignalWork();});
     try{LoadAuthorityActions();LoadPresentationRoutes();LoadLocalProfiles();LoadCharacterAppearances();}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("Registry transport manifest unavailable: {}.\n"),PS::ToWideSafe(error.what()));}
     Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");
     options.HookName=TEXT("RegistryBridgeWorldStarting");
@@ -2277,7 +2310,7 @@ void RegistryBridge::Start() {
             m_pendingMode.Reset();return;
         }
         m_pendingMode.Assign(mode);m_retryElapsed=m_retryInterval=0.0f;
-        try{if(!Attach(mode))StartRetryTick();}catch(const std::exception& error){m_pendingMode.Reset();PS::LogStructuredFallback<LogLevel::Warning>(
+        try{if(!Attach(mode)){SignalWork();StartRetryTick();}else SignalWork();}catch(const std::exception& error){m_pendingMode.Reset();PS::LogStructuredFallback<LogLevel::Warning>(
             PS::StructuredDiagnosticB3D::Report("RS-CORE-051","Warning","Partial",
             "Registry bridge attachment failed",error.what(),"RegistryBridge","Application"),
             STR("Registry bridge unavailable: {}.\n"),PS::ToWideSafe(error.what()));}
@@ -2328,6 +2361,8 @@ void RegistryBridge::Start() {
 }
 
 void RegistryBridge::Stop() {
+    PS::PSConfig::Get()->SetHelpyAuthorityWake({});
+    PS::MultiplayerRuntime::SetWakeCallback({});
     PS::SpawnToolRequests::SetNetworkCompletion(0,{});
     for(auto* id:{&m_worldStarting,&m_worldReady,&m_retryTick,&m_authorityPre,&m_processEvent,&m_localProfileHook})if(*id!=Hook::ERROR_ID){Hook::UnregisterCallback(*id);*id=Hook::ERROR_ID;}
     PS::PSConfig::Get()->StopHelpyAuthorityWatch();

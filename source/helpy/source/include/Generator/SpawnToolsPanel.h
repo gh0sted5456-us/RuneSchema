@@ -263,9 +263,12 @@ inline bool DeliverRowsToVault(const std::vector<std::pair<nlohmann::json,int>>&
         e.ItemData=pid;
         e.DisplayName=ItemPresentation::Name(row);
         if(e.DisplayName.empty())e.DisplayName=pid;
+        e.Description=ItemPresentation::Description(row);
         e.ModName=RVF::ExtractModNameFromRow(row,path);
         e.AssetPath=path;
         e.IconPath=ItemGridPicker::IconForRow(row);
+        e.Category=ItemCategory::Resolve(row);
+        e.GameTags=ItemPresentation::Text(row,"Tags");
         e.Count=qty;
         e.Durability=1.0;
         e.OriginCharacterName="Helpy Delivery";
@@ -277,11 +280,18 @@ inline bool DeliverRowsToVault(const std::vector<std::pair<nlohmann::json,int>>&
     try{
         const auto rssRoot=PS::RSSavesVaultSettings::RSSavesRoot();
         std::vector<RVF::CatalogRecord> catRows;catRows.reserve(batch.size());
-        for(const auto& e:batch){
+        for(auto& e:batch){
+            if(!e.IconPath.empty()){
+                int iw=0,ih=0;std::vector<unsigned char> px;
+                if(ItemIconCache::ExportPixels(e.IconPath,iw,ih,px)){
+                    try{e.LedgerIconFile=RVF::RetainVaultIcon(rssRoot,e.IconPath,iw,ih,px);}catch(...){}
+                }
+            }
             if(!e.ItemData.empty()){
                 RVF::CatalogRecord cr;
                 cr.PersistenceId=e.ItemData;cr.Name=(e.DisplayName==e.ItemData)?std::string{}:e.DisplayName;
-                cr.ModName=e.ModName;cr.AssetPath=e.AssetPath;cr.IconPath=e.IconPath;
+                cr.Description=e.Description;cr.ModName=e.ModName;cr.AssetPath=e.AssetPath;cr.IconPath=e.IconPath;
+                cr.LedgerIconFile=e.LedgerIconFile;cr.Category=e.Category;cr.GameTags=e.GameTags;
                 catRows.push_back(std::move(cr));
             }
         }
@@ -884,7 +894,12 @@ inline void RefreshSnapshot(int category,bool force=false) {
     if(force||UiRevision!=prior){
         LazyCatalog::Apply(UiSnapshot,UiRevision);LazyCatalog::ReleaseFailedWindow(UiRevision,UiSnapshot);
         // Passively record seen PersistenceIDs + mod metadata into recovery-catalog.json so removed mod items retain their names.
-        static std::set<std::string> recordedPids;
+        static std::unordered_set<std::string> recordedPids;
+        static uint64_t recordedGen=0;
+        if(recordedGen!=SpawnToolRequests::CurrentGeneration()||recordedPids.size()>8192){
+            recordedGen=SpawnToolRequests::CurrentGeneration();
+            std::unordered_set<std::string>().swap(recordedPids);
+        }
         static PS::ProcessExitFuture<void> catalogSaveWorker;
         if(!catalogSaveWorker.valid()||catalogSaveWorker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
             if(catalogSaveWorker.valid())try{catalogSaveWorker.get();}catch(...){}
@@ -899,10 +914,12 @@ inline void RefreshSnapshot(int category,bool force=false) {
                     rec.PersistenceId=pid;
                     const auto n=ItemPresentation::Name(row);
                     rec.Name=(n==pid)?std::string{}:n;
+                    rec.Description=ItemPresentation::Description(row);
                     rec.AssetPath=ItemPresentation::Text(row,"Path");
                     rec.ModName=PS::RecoveryVaultFile::ExtractModNameFromRow(row,rec.AssetPath);
                     rec.IconPath=ItemGridPicker::IconForRow(row);
-                    rec.Category=ItemPresentation::Text(row,"Category");
+                    rec.Category=ItemCategory::Resolve(row);
+                    rec.GameTags=ItemPresentation::Text(row,"Tags");
                     batch.push_back(std::move(rec));
                     if(batch.size()>=2048)break;
                 }
@@ -1264,5 +1281,12 @@ inline void RenderSessionCleanup() {
     ImGui::EndDisabled();
     if(HelpyImGuiTheme::SoftButton("Clear staged export placements"))SpawnToolRequests::Submit({{"Action","ClearPlacements"}});
     ImGui::TextWrapped("%s",result.value("Status",std::string{}).c_str());
+}
+inline void TrimMemory(bool hidden)noexcept{
+    if(hidden){
+        UiSnapshot={{"Status","Load a world before using runtime tools."}};
+        UiRevision=0;UiCategory=-99;
+        std::map<std::string,nlohmann::json>().swap(InspectedDefinitions);
+    }
 }
 }

@@ -83,6 +83,18 @@ inline void RefreshReport(){
         PendingReportText=group?DiagnosticCenterReport::Issue(PendingReportStore,*group,PendingExportSession,PendingReportOptions):std::string{};
     }else PendingReportText=DiagnosticCenterReport::Session(PendingReportStore,PendingExportSession,PendingReportOptions);
 }
+inline void TrimMemory(bool hidden)noexcept{
+    if(ReportWorker.valid())return;
+    if(ExpandedOperations.size()>256)std::unordered_set<std::uint64_t>().swap(ExpandedOperations);
+    if(!RequestExportPopup){
+        PendingReportStore=DiagnosticCenterModel::Store{};
+        std::string().swap(PendingReportText);
+    }
+    if(hidden||!Historical){
+        ArchivedStore=DiagnosticCenterModel::Store{};
+        if(hidden){Historical=false;ArchivedSessionId.clear();}
+    }
+}
 inline void Shutdown(){
     if(ReportWorker.valid()){
         try{PendingExportStatus=ReportWorker.get();}catch(...){PendingExportStatus="Report export failed during shutdown.";}

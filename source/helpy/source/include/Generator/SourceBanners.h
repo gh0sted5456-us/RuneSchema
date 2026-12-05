@@ -121,5 +121,20 @@ inline void ExportArt(const std::string& owner,bool disabled){
     ImGui::TextWrapped("Recommended: 1280 × 720 (16:9), PNG/JPEG. Up to 20 MiB / 4096 × 4096. Cache exports include a 256 × 144 preview, not the original file or its location.");
     if(!Status.empty())ImGui::TextWrapped("%s",Status.c_str());
 }
+inline void TrimMemory(bool hidden)noexcept{
+    if(Worker.valid())return;
+    if(hidden){
+        for(auto& [owner,image]:Images)if(image.Texture)image.Texture->Release();
+        std::map<std::string,HelpyBackgrounds::Image>().swap(Images);
+        std::map<std::string,std::string>().swap(Digests);
+        std::set<std::string>().swap(Wanted);
+        std::map<std::string,fs::path>().swap(ModCardFiles);
+        Next={};LastSourceRevision=~uint64_t{};LastPresentationEpoch=~uint64_t{};
+        LastWantedCount=0;LastCacheReady=false;Dirty=true;
+    }else if(Images.size()>24){
+        for(auto& [owner,image]:Images)if(image.Texture)image.Texture->Release();
+        Images.clear();Digests.clear();Wanted.clear();Dirty=true;
+    }
+}
 inline void Shutdown(){if(Worker.valid())try{Worker.get();}catch(...){}for(auto& [owner,image]:Images)if(image.Texture)image.Texture->Release();Images.clear();Digests.clear();Wanted.clear();Next={};LastSourceRevision=~uint64_t{};LastPresentationEpoch=~uint64_t{};LastWantedCount=0;LastCacheReady=false;Dirty=true;}
 }

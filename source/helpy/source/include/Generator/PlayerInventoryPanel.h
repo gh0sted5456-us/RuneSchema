@@ -208,10 +208,12 @@ inline void Contents(){
     DestroyDialog();
     if(ChangingGear){
         ImGui::SeparatorText(("Change gear · "+GearLocation).c_str());
-        Json catalog={{"Items",GearRows}};
-        ItemBayBrowser::Controls(Bay,catalog,Revision+GearRevision,BaySearch,sizeof(BaySearch),[]{SelectedBay=Json::object();BaySelected[0]=0;ResetGearCatalog();},false);
+        static Json gearCatalog=Json::object();
+        static uint64_t cachedGearRev=~uint64_t{};
+        if(cachedGearRev!=GearRevision){gearCatalog={{"Items",GearRows}};cachedGearRev=GearRevision;}
+        ItemBayBrowser::Controls(Bay,gearCatalog,Revision+GearRevision,BaySearch,sizeof(BaySearch),[]{SelectedBay=Json::object();BaySelected[0]=0;ResetGearCatalog();},false);
         LazyCatalog::State view;view.Started=true;view.HasMore=GearMore;view.Pending=GearCatalogRequest!=0;
-        const auto result=ItemGridPicker::Render("matching-equipment-bay",catalog,BaySearch,sizeof(BaySearch),BaySelected,sizeof(BaySelected),Bay,Revision+GearRevision,false,false,true,true,false,320,&view);
+        const auto result=ItemGridPicker::Render("matching-equipment-bay",gearCatalog,BaySearch,sizeof(BaySearch),BaySelected,sizeof(BaySelected),Bay,Revision+GearRevision,false,false,true,true,false,320,&view);
         if(result.SelectedRow)SelectedBay=*result.SelectedRow;
         const Json* owned=nullptr;if(ValidSnapshot()&&Snapshot.contains("Items"))for(const auto& row:Snapshot["Items"])if(!SelectedBay.empty()&&ItemPresentation::Text(row,"Path")==ItemPresentation::Text(SelectedBay,"Path")&&row.contains("Instance")){owned=&row;break;}
         ImGui::BeginDisabled(SelectedBay.empty()||!ValidSnapshot()||GearPending||GearMutationUnconfirmed);
@@ -225,10 +227,17 @@ inline void Contents(){
     if(ImGui::BeginTable("##inventory-workbench-panes",wide?2:1,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_BordersInnerV)){
         ImGui::TableNextColumn();Inventory(280);if(wide)ImGui::TableNextColumn();ImGui::PushID("live-item-bay-pane");ImGui::SeparatorText("Item Bay");
         if(!LazyCatalog::For(0).Started&&!LazyCatalog::For(0).Pending)LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());
-        Json catalog=Json::object();LazyCatalog::Overlay(catalog,0);
-        const auto bayRevision=Revision+LazyCatalog::For(0).RowsRevision;
-        ItemBayBrowser::Controls(Bay,catalog,bayRevision,BaySearch,sizeof(BaySearch));
-        const auto result=ItemGridPicker::Render("live-inventory-item-bay",catalog,BaySearch,sizeof(BaySearch),BaySelected,sizeof(BaySelected),Bay,bayRevision,false,false,true,true,false,280);
+        static Json liveBayCatalog=Json::object();
+        static uint64_t liveBayRowsRev=~uint64_t{};
+        const auto curRowsRev=LazyCatalog::For(0).RowsRevision;
+        if(liveBayRowsRev!=curRowsRev||(!liveBayCatalog.contains("Items")&&!LazyCatalog::For(0).Rows.empty())){
+            liveBayCatalog=Json::object();
+            LazyCatalog::Overlay(liveBayCatalog,0);
+            liveBayRowsRev=curRowsRev;
+        }
+        const auto bayRevision=Revision+curRowsRev;
+        ItemBayBrowser::Controls(Bay,liveBayCatalog,bayRevision,BaySearch,sizeof(BaySearch));
+        const auto result=ItemGridPicker::Render("live-inventory-item-bay",liveBayCatalog,BaySearch,sizeof(BaySearch),BaySelected,sizeof(BaySelected),Bay,bayRevision,false,false,true,true,false,280);
         if(result.SelectedRow)SelectedBay=*result.SelectedRow;
         ImGui::BeginDisabled(SelectedBay.empty()||Container||Personal||delivering);if(HelpyImGuiTheme::SoftButton("Stage selected for delivery"))Stage(SelectedBay);ImGui::EndDisabled();ImGui::PopID();ImGui::EndTable();
     }
@@ -243,4 +252,13 @@ inline void Contents(){
     PS::HelpyImGuiTheme::EndPanel();ImGui::PopID();
 }
 inline void RenderDocked(){if(!Open||Detached||HelpyTaskbar::Current.Contains(HelpyTaskbar::Window::Inventory))return;HelpyWindowChrome::Prepare(Chrome);ImGui::SetNextWindowSize({1000,760},ImGuiCond_FirstUseEver);if(ImGui::Begin("Inventory workbench",&Open,ImGuiWindowFlags_NoSavedSettings)){HelpyWindowChrome::Render(Chrome,HelpyTaskbar::Window::Inventory);Contents();}ImGui::End();}
+inline void TrimMemory(bool hidden)noexcept{
+    std::vector<ItemGridPicker::RowSearch>().swap(Bay.Search);
+    std::vector<std::pair<ItemGridPicker::SortKey,size_t>>().swap(Bay.Ordered);
+    std::vector<size_t>().swap(Bay.Matches);
+    Bay.IndexedRows=0;Bay.MatchSignature.clear();Bay.SearchRevision=~uint64_t{};Bay.CatalogRevision=0;
+    if(hidden&&!Open&&!Detached){
+        Snapshot=Json::object();GearRows=Json::array();
+    }
+}
 }

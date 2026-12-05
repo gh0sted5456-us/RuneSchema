@@ -1,6 +1,8 @@
 #include "Loader/DragonWildsRegionLoader.h"
+#include "Core/RegionLegacyLuaMigration.h"
 #include "Helpers/String.hpp"
 #include "RegionDefinitions.h"
+#include "Runtime/HostServices.h"
 #include "Runtime/MapRegistry.h"
 #include "Runtime/PluginHost.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
@@ -99,6 +101,18 @@ namespace DragonWilds {
         // Parse & validate the entire file before mutating the live registry so a malformed reload
         // keeps previously valid regions intact.
         auto parsed = PS::RegionDefinitions::ParseDocument(data, owner);
+        {
+            std::error_code modEc;
+            std::filesystem::path modRoot = PS::HostServices::ModDirectory() / "mods" / std::filesystem::u8path(owner);
+            if (!std::filesystem::is_directory(modRoot, modEc)) {
+                auto candidate = filePath.parent_path();
+                if (candidate.filename() == "regions") candidate = candidate.parent_path();
+                if (std::filesystem::is_directory(candidate, modEc)) modRoot = std::move(candidate);
+            }
+            if (!modRoot.empty()) {
+                PS::RegionLegacyLuaMigration::EnrichAreasFromLegacyLua(modRoot, owner, parsed.Areas);
+            }
+        }
 
         FileRegistrations previous;
         const auto key = FileKey(filePath);

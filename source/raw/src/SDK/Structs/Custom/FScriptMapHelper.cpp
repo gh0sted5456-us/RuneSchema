@@ -120,6 +120,19 @@ namespace UECustom {
         return true;
     }
 
+    void FScriptMapHelper::Empty()
+    {
+        if (!ScriptMap) return;
+        for (int32 Index = 0; Index < ScriptMap->GetMaxIndex(); ++Index)
+        {
+            if (!ScriptMap->IsValidIndex(Index)) continue;
+            auto* Pair = static_cast<uint8*>(ScriptMap->GetData(Index, MapLayout));
+            ValueProperty->DestroyValue(Pair + MapLayout.ValueOffset);
+            KeyProperty->DestroyValue(Pair);
+        }
+        ScriptMap->Empty(0, MapLayout);
+    }
+
     void FScriptMapHelper::InitializePair(UECustom::FManagedValue& PairPtr)
     {
         // Allocate the padded map layout, not key size + value size.

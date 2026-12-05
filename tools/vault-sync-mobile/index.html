@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141210">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json">
+<title>RuneSchema Vault Sync</title>
+<style>
+  :root {
+    --bg: #12100e;
+    --panel: #1c1916;
+    --panel-alt: #25211c;
+    --border: #3c3428;
+    --gold: #d9ac59;
+    --gold-hi: #f0c978;
+    --text: #ece6dc;
+    --muted: #9e9588;
+    --ok: #5ec27e;
+    --warn: #e0a64b;
+    --err: #e06256;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: env(safe-area-inset-top, 12px) 14px env(safe-area-inset-bottom, 24px);
+    background: radial-gradient(circle at top, #1f1a14 0%, var(--bg) 65%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  header { text-align: center; padding: 14px 0 8px; }
+  .mark {
+    display: inline-block; font-weight: 800; letter-spacing: 0.08em;
+    font-size: 1.35rem; color: var(--gold-hi);
+  }
+  .mark span { color: var(--muted); font-weight: 600; }
+  .privacy-pill {
+    display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(94, 194, 126, 0.12); border: 1px solid rgba(94, 194, 126, 0.35);
+    color: var(--ok); font-size: 0.76rem; font-weight: 600;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px; margin: 12px 0; box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+  }
+  h2 { margin: 0 0 8px; font-size: 0.98rem; color: var(--gold); letter-spacing: 0.03em; text-transform: uppercase; }
+  p.sub { margin: 0 0 10px; font-size: 0.84rem; color: var(--muted); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type="text"], input[type="password"] {
+    flex: 1; min-width: 120px; background: var(--panel-alt); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 11px; font-size: 0.94rem;
+  }
+  input:focus { outline: none; border-color: var(--gold); }
+  button, .file-btn {
+    background: var(--panel-alt); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 13px; font-size: 0.9rem; font-weight: 600;
+    cursor: pointer; text-align: center; display: inline-block;
+  }
+  button.primary { background: linear-gradient(180deg, #cda04f, #a97d31); color: #14100a; border-color: var(--gold-hi); }
+  button.danger { color: var(--err); border-color: rgba(224,98,86,0.4); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .pc-item {
+    background: var(--panel-alt); border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px; margin-top: 8px;
+  }
+  .pc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .pc-name { font-weight: 700; font-size: 0.96rem; }
+  .pc-addr { font-size: 0.8rem; color: var(--muted); font-family: ui-monospace, monospace; }
+  .checks { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0; font-size: 0.86rem; }
+  .checks label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .stat-box {
+    background: var(--panel-alt); border-radius: 8px; padding: 10px; font-size: 0.86rem;
+    border: 1px dashed var(--border); margin-bottom: 10px;
+  }
+  #status {
+    padding: 10px 12px; border-radius: 9px; font-size: 0.88rem; margin: 10px 0;
+    background: var(--panel-alt); border-left: 3px solid var(--gold); display: none;
+  }
+  footer { text-align: center; font-size: 0.76rem; color: var(--muted); margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="mark"><span>{</span>RUNESCHEMA<span>}</span> VAULT SYNC</div>
+    <div><span class="privacy-pill">100% Local LAN &middot; Zero Data Collected &middot; Offline Pocket Carrier</span></div>
+  </header>
+
+  <div id="status"></div>
+
+  <div class="card">
+    <h2>1. Pocket Save Carrier (On This Phone)</h2>
+    <p class="sub">Pull your Vault, Worlds, and Characters onto your phone from one PC, then push them to any other PC on your Wi-Fi &mdash; even if the first PC is turned off.</p>
+    <div class="stat-box" id="pocketSummary">Pocket storage is empty. Pull from a computer below or import a bundle file.</div>
+    <div class="checks">
+      <label><input type="checkbox" id="chkVault" checked> Vault &amp; Icons</label>
+      <label><input type="checkbox" id="chkWorlds" checked> Worlds (.sav)</label>
+      <label><input type="checkbox" id="chkChars" checked> Characters (.json)</label>
+    </div>
+    <div class="row">
+      <button onclick="exportBundleFile()" id="btnExport" disabled>Save to Phone Files</button>
+      <label class="file-btn">Load from Files<input type="file" accept=".json,.rsvaultsync" style="display:none" onchange="importBundleFile(event)"></label>
+      <button class="danger" onclick="clearPocket()" id="btnClear" disabled>Clear</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. Computers on Local LAN</h2>
+    <p class="sub">Open <strong>Helpy &rarr; Vault &rarr; Vault Sync</strong> on each PC to view its LAN address and 6-digit PIN.</p>
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="pcHost" placeholder="192.168.1.42:47832">
+      <input type="text" id="pcPin" placeholder="6-digit PIN" inputmode="numeric" maxlength="8" style="max-width:125px">
+      <button class="primary" onclick="addComputer()">Add PC</button>
+    </div>
+    <div id="pcList"></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Direct PC &rarr; PC Relay</h2>
+    <p class="sub">When two computers are on your LAN at the same time, move saves straight from Source PC to Target PC in one tap.</p>
+    <div class="row">
+      <select id="srcPc" style="flex:1;padding:9px;border-radius:8px;background:var(--panel-alt);color:var(--text);border:1px solid var(--border)"></select>
+      <span style="color:var(--gold);font-weight:700">&rarr;</span>
+      <select id="dstPc" style="flex:1;padding:9px;border-radius:8px;background:var(--panel-alt);color:var(--text);border:1px solid var(--border)"></select>
+      <button class="primary" onclick="bridgeComputers()">Sync A &rarr; B</button>
+    </div>
+  </div>
+
+  <footer>
+    No accounts, no cloud servers, no telemetry, no tracking.<br>
+    Data stays strictly in this browser's local IndexedDB and your private LAN.
+  </footer>
+</div>
+
+<script>
+const DB_NAME = 'runeschema_vault_sync_v1';
+let pocketBundle = null;
+let computers = [];
+
+function showStatus(msg, isErr) {
+  const el = document.getElementById('status');
+  el.style.display = 'block';
+  el.style.borderLeftColor = isErr ? 'var(--err)' : 'var(--gold)';
+  el.textContent = msg;
+}
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function dbGet(key) {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction('kv', 'readonly').objectStore('kv').get(key);
+    tx.onsuccess = () => res(tx.result);
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+async function dbSet(key, val) {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put(val, key);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+function normalizeHost(raw) {
+  let h = (raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!h) return '';
+  if (!h.includes(':')) h += ':47832';
+  return h;
+}
+
+function selectedPrefixes() {
+  const out = [];
+  if (document.getElementById('chkVault').checked) out.push('helpy.vault', 'helpy.vault_icons');
+  if (document.getElementById('chkWorlds').checked) out.push('helpy.worlds', 'helpy.portable_worlds');
+  if (document.getElementById('chkChars').checked) out.push('helpy.characters', 'helpy.portable_characters');
+  return out;
+}
+
+function filterBundle(bundle) {
+  const wanted = new Set(selectedPrefixes());
+  const cols = (bundle.Collections || []).filter(c => wanted.has(c.Id) || !c.Id.startsWith('helpy.'));
+  return Object.assign({}, bundle, { Collections: cols });
+}
+
+function renderPocket() {
+  const box = document.getElementById('pocketSummary');
+  const has = !!(pocketBundle && Array.isArray(pocketBundle.Collections));
+  document.getElementById('btnExport').disabled = !has;
+  document.getElementById('btnClear').disabled = !has;
+  if (!has) {
+    box.textContent = 'Pocket storage is empty. Pull from a computer below or import a bundle file.';
+    return;
+  }
+  let files = 0, bytes = 0;
+  const parts = [];
+  for (const c of pocketBundle.Collections) {
+    const n = (c.Files || []).length;
+    files += n;
+    for (const f of (c.Files || [])) bytes += (f.Size || 0);
+    if (n > 0) parts.push(c.Title + ': ' + n);
+  }
+  const kb = (bytes / 1024).toFixed(1);
+  box.innerHTML = '<strong>Holding snapshot from ' + esc(pocketBundle.SourceName || 'PC') + '</strong> (' +
+    files + ' file(s), ' + kb + ' KB)<br><span style="color:var(--muted)">' +
+    esc(parts.join(' · ') || 'No save files in snapshot') + '</span>';
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderComputers() {
+  const list = document.getElementById('pcList');
+  const srcSel = document.getElementById('srcPc');
+  const dstSel = document.getElementById('dstPc');
+  list.innerHTML = '';
+  srcSel.innerHTML = '';
+  dstSel.innerHTML = '';
+  if (!computers.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:0.85rem">No computers added yet.</div>';
+    return;
+  }
+  computers.forEach((pc, idx) => {
+    const div = document.createElement('div');
+    div.className = 'pc-item';
+    div.innerHTML =
+      '<div class="pc-head"><div><div class="pc-name">' + esc(pc.name || 'Computer ' + (idx + 1)) + '</div>' +
+      '<div class="pc-addr">' + esc(pc.host) + '</div></div>' +
+      '<button class="danger" onclick="removeComputer(' + idx + ')">Remove</button></div>' +
+      '<div class="row">' +
+      '<button class="primary" onclick="pullFromPc(' + idx + ')">Pull &rarr; Phone</button>' +
+      '<button onclick="pushToPc(' + idx + ')">Push Phone &rarr; PC</button>' +
+      '<button onclick="checkPc(' + idx + ')">Check</button></div>';
+    list.appendChild(div);
+
+    const optA = new Option((pc.name || pc.host) + ' (' + pc.host + ')', String(idx));
+    const optB = new Option((pc.name || pc.host) + ' (' + pc.host + ')', String(idx));
+    srcSel.add(optA);
+    dstSel.add(optB);
+  });
+  if (computers.length > 1) dstSel.selectedIndex = 1;
+}
+
+async function saveComputers() {
+  await dbSet('computers', computers);
+  renderComputers();
+}
+
+async function addComputer(hostOverride, pinOverride) {
+  const host = normalizeHost(hostOverride || document.getElementById('pcHost').value);
+  const pin = (pinOverride || document.getElementById('pcPin').value || '').trim();
+  if (!host || !pin) { showStatus('Enter both the PC LAN address (ip:47832) and 6-digit PIN.', true); return; }
+  let name = host;
+  try {
+    const r = await fetch('http://' + host + '/api/info', { headers: { 'X-Vault-Pin': pin } });
+    const j = await r.json();
+    if (!r.ok || !j.Ok) throw new Error(j.Message || 'PIN rejected');
+    name = j.Name || host;
+    showStatus('Connected to ' + name + ' (' + host + ').', false);
+  } catch (e) {
+    showStatus('Saved ' + host + ' (could not verify right now: ' + e.message + ').', true);
+  }
+  const existing = computers.findIndex(c => c.host === host);
+  if (existing >= 0) computers[existing] = { host, pin, name };
+  else computers.push({ host, pin, name });
+  document.getElementById('pcHost').value = '';
+  document.getElementById('pcPin').value = '';
+  await saveComputers();
+}
+
+async function removeComputer(idx) {
+  computers.splice(idx, 1);
+  await saveComputers();
+}
+
+async function checkPc(idx) {
+  const pc = computers[idx];
+  if (!pc) return;
+  try {
+    const r = await fetch('http://' + pc.host + '/api/info', { headers: { 'X-Vault-Pin': pc.pin } });
+    const j = await r.json();
+    if (!r.ok || !j.Ok) throw new Error(j.Message || 'Connection refused');
+    pc.name = j.Name || pc.name;
+    await saveComputers();
+    showStatus(pc.name + ' is online (' + (j.GameRunning ? 'Dragonwilds running - read only' : 'ready to sync') + ').', false);
+  } catch (e) {
+    showStatus('Could not reach ' + pc.host + ': ' + e.message, true);
+  }
+}
+
+async function pullFromPc(idx) {
+  const pc = computers[idx];
+  if (!pc) return;
+  showStatus('Pulling saves from ' + (pc.name || pc.host) + '...', false);
+  try {
+    const r = await fetch('http://' + pc.host + '/api/bundle', { headers: { 'X-Vault-Pin': pc.pin } });
+    const j = await r.json();
+    if (!r.ok || !j.Ok) throw new Error(j.Message || 'Pull failed');
+    pocketBundle = j.Bundle;
+    if (j.Bundle && j.Bundle.SourceName) pc.name = j.Bundle.SourceName;
+    await dbSet('pocket', pocketBundle);
+    await saveComputers();
+    renderPocket();
+    showStatus('Pulled saves from ' + (pc.name || pc.host) + ' onto this phone.', false);
+  } catch (e) {
+    showStatus('Pull failed: ' + e.message, true);
+  }
+}
+
+async function pushToPc(idx) {
+  const pc = computers[idx];
+  if (!pc) return;
+  if (!pocketBundle) { showStatus('Pull saves onto your phone first before pushing.', true); return; }
+  const filtered = filterBundle(pocketBundle);
+  showStatus('Pushing selected saves to ' + (pc.name || pc.host) + '...', false);
+  try {
+    const r = await fetch('http://' + pc.host + '/api/bundle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Vault-Pin': pc.pin },
+      body: JSON.stringify(filtered)
+    });
+    const j = await r.json();
+    if (!r.ok || !j.Ok) throw new Error(j.Message || 'Push failed');
+    showStatus('Synced to ' + (pc.name || pc.host) + ': ' + (j.Updated || 0) + ' updated, ' + (j.Merged || 0) + ' merged (backups saved automatically).', false);
+  } catch (e) {
+    showStatus('Push failed: ' + e.message, true);
+  }
+}
+
+async function bridgeComputers() {
+  const a = parseInt(document.getElementById('srcPc').value, 10);
+  const b = parseInt(document.getElementById('dstPc').value, 10);
+  if (isNaN(a) || isNaN(b) || a === b) { showStatus('Choose two different computers.', true); return; }
+  await pullFromPc(a);
+  if (pocketBundle) await pushToPc(b);
+}
+
+function exportBundleFile() {
+  if (!pocketBundle) return;
+  const blob = new Blob([JSON.stringify(filterBundle(pocketBundle), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'RuneSchema-VaultSync-' + (pocketBundle.SourceName || 'Saves') + '.rsvaultsync.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+async function importBundleFile(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  try {
+    const txt = await file.text();
+    const parsed = JSON.parse(txt);
+    const bundle = parsed.Bundle || parsed;
+    if (bundle.Schema !== 'runeschema.vaultsync.bundle.v1') throw new Error('Not a RuneSchema Vault Sync bundle');
+    pocketBundle = bundle;
+    await dbSet('pocket', pocketBundle);
+    renderPocket();
+    showStatus('Loaded bundle from ' + file.name + '.', false);
+  } catch (e) {
+    showStatus('Could not load file: ' + e.message, true);
+  }
+  ev.target.value = '';
+}
+
+async function clearPocket() {
+  pocketBundle = null;
+  await dbSet('pocket', null);
+  renderPocket();
+  showStatus('Cleared phone pocket storage.', false);
+}
+
+(async function init() {
+  try {
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    pocketBundle = await dbGet('pocket') || null;
+    computers = await dbGet('computers') || [];
+    renderPocket();
+    renderComputers();
+
+    const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+    const urlPin = hash.get('pin');
+    if (location.host && urlPin) {
+      history.replaceState(null, '', location.pathname);
+      await addComputer(location.host, urlPin);
+    }
+  } catch (e) {
+    renderPocket();
+    renderComputers();
+  }
+})();
+</script>
+</body>
+</html>

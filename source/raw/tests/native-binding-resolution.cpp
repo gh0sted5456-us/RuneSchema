@@ -217,5 +217,13 @@ int main(int argc, char** argv)
         "native material menus must refresh only active local menus on policy transitions");
     for(const auto* forbidden:{"FindAllOf","PreventOriginalFunctionCall","FuelConsumedOverride","RecipesUnlocked","XPMultiplier","BonusCount"})
         Check(!has(crafting,forbidden),"free crafting must not scan players, replace native validation or edit progression/output/fuel data");
+    const auto runTick=policies.find("void RunTick(");
+    const auto tickDebounce=policies.find("if(elapsed<.1f)return;",runTick);
+    Check(!has(policies,"IsInGameThread")&&!has(policies,"GetGameThreadId")
+        &&runTick!=std::string::npos&&tickDebounce!=std::string::npos
+        &&policies.find("EnsureTick();",policies.find("void Start()"))<runTick
+        &&policies.find("crafting.OnTick();",runTick)<tickDebounce
+        &&policies.find("aiPassivity.CaptureGameThread();",runTick)<tickDebounce,
+        "Bridge::Start runs during on_unreal_init before UGameEngine::Tick initializes GameThreadId; thread capture must happen on the first real engine tick");
     std::cout << "Native binding resolution contract passed.\n";
 }

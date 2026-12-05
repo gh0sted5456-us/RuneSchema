@@ -99,27 +99,33 @@ inline Json Validate(Json request){
 class Session {
     mutable std::mutex gate;
     bool enabled=false,ready=false,active=false,activation=false;
+    std::atomic<bool> activeFast{false},activationFast{false},queuedFast{false};
     uint64_t revision=1,generation=1,inflight=0,lastId=0;
     std::optional<Json> pending,cancellation;
     Json result=Json::object(),history=Json::array();
     std::string status="Authoring is waiting for the runtime.",operation,lastOperation;
     std::deque<uint64_t> admitted;
 public:
-    void Configure(bool allow,bool runtimeReady){std::lock_guard lock(gate);enabled=allow;ready=runtimeReady;++revision;status=!enabled?"Authoring tools are disabled in RuneSchema settings. Enable them and restart.":!ready?"Authoring runtime is unavailable.":"Activate authoring for this session.";}
-    Json Activate(){std::lock_guard lock(gate);if(!enabled||!ready)return {{"Accepted",false},{"Status",status}};activation=true;return {{"Accepted",true}};}
-    bool TickActivation(){std::lock_guard lock(gate);if(activation&&enabled&&ready){activation=false;active=true;status="Authoring ready. Exports do not install content.";++revision;}return active;}
+    void Configure(bool allow,bool runtimeReady){std::lock_guard lock(gate);enabled=allow;ready=runtimeReady;if(!enabled||!ready){active=false;activation=false;activeFast.store(false,std::memory_order_release);activationFast.store(false,std::memory_order_release);}++revision;status=!enabled?"Authoring tools are disabled in RuneSchema settings. Enable them and restart.":!ready?"Authoring runtime is unavailable.":"Activate authoring for this session.";}
+    Json Activate(){std::lock_guard lock(gate);if(!enabled||!ready)return {{"Accepted",false},{"Status",status}};activation=true;activationFast.store(true,std::memory_order_release);return {{"Accepted",true}};}
+    bool TickActivation(){
+        if(!activationFast.load(std::memory_order_acquire))return activeFast.load(std::memory_order_acquire);
+        std::lock_guard lock(gate);
+        if(activation&&enabled&&ready){activation=false;active=true;activationFast.store(false,std::memory_order_release);activeFast.store(true,std::memory_order_release);status="Authoring ready. Exports do not install content.";++revision;}
+        return active;
+    }
     bool Active() const {std::lock_guard lock(gate);return active;}
     Json Submit(Json request){request=Validate(std::move(request));std::lock_guard lock(gate);
         if(!enabled||!ready||!active)return {{"Accepted",false},{"Status",status}};
         if(request["Generation"]!=generation)return {{"Accepted",false},{"Status","World changed; refresh authoring before submitting."}};
         const auto id=request["RequestId"].get<uint64_t>();
         if(std::find(admitted.begin(),admitted.end(),id)!=admitted.end())return {{"Accepted",true},{"Duplicate",true}};
-        if(request["Operation"]=="Cancel"){if(cancellation)return {{"Accepted",false},{"Status","Cancellation is already queued."}};admitted.push_back(id);while(admitted.size()>64)admitted.pop_front();cancellation=std::move(request);++revision;return {{"Accepted",true}};}
+        if(request["Operation"]=="Cancel"){if(cancellation)return {{"Accepted",false},{"Status","Cancellation is already queued."}};admitted.push_back(id);while(admitted.size()>64)admitted.pop_front();cancellation=std::move(request);queuedFast.store(true,std::memory_order_release);++revision;return {{"Accepted",true}};}
         if(pending||inflight||cancellation)return {{"Accepted",false},{"Status","Another authoring operation is still running."}};
-        admitted.push_back(id);while(admitted.size()>64)admitted.pop_front();pending=std::move(request);status="Queued for the game thread.";++revision;return {{"Accepted",true}};
+        admitted.push_back(id);while(admitted.size()>64)admitted.pop_front();pending=std::move(request);queuedFast.store(true,std::memory_order_release);status="Queued for the game thread.";++revision;return {{"Accepted",true}};
     }
-    std::optional<Json> TakeCancellation(){std::lock_guard lock(gate);if(!cancellation)return {};auto value=std::move(cancellation);cancellation.reset();pending.reset();inflight=(*value)["RequestId"];operation="Cancel";return value;}
-    std::optional<Json> Take(){std::lock_guard lock(gate);if(!active||inflight||!pending)return {};auto value=std::move(pending);pending.reset();inflight=(*value)["RequestId"];operation=(*value)["Operation"];return value;}
+    std::optional<Json> TakeCancellation(){if(!queuedFast.load(std::memory_order_acquire))return {};std::lock_guard lock(gate);if(!cancellation)return {};auto value=std::move(cancellation);cancellation.reset();pending.reset();queuedFast.store(false,std::memory_order_release);inflight=(*value)["RequestId"];operation="Cancel";return value;}
+    std::optional<Json> Take(){if(!queuedFast.load(std::memory_order_acquire))return {};std::lock_guard lock(gate);if(!active||inflight||!pending)return {};auto value=std::move(pending);pending.reset();queuedFast.store(cancellation.has_value(),std::memory_order_release);inflight=(*value)["RequestId"];operation=(*value)["Operation"];return value;}
     void Complete(uint64_t id,Json data,std::string message,bool success=true){std::lock_guard lock(gate);if(id!=inflight||!inflight)return;
         // Preserve full exported files, but bound plugin response copying.
         if(data.dump().size()>768*1024)data={{"Truncated",true},{"Status","Result exceeds the desktop preview limit. Export the complete result."}};
@@ -128,7 +134,7 @@ public:
         history.push_back({{"RequestId",id},{"Operation",operation},{"Success",success},{"Status",status}});while(history.size()>24)history.erase(history.begin());
     }
     Json Snapshot(uint64_t prior=0) const {std::lock_guard lock(gate);Json data={{"Enabled",enabled},{"Ready",ready},{"Active",active},{"Busy",pending.has_value()||cancellation.has_value()||inflight!=0},{"Revision",revision},{"Generation",generation},{"Status",status},{"RequestId",lastId},{"Operation",lastOperation}};if(prior!=revision){data["Result"]=result;data["History"]=history;}return data;}
-    void WorldChanged(){std::lock_guard lock(gate);pending.reset();cancellation.reset();inflight=0;lastId=0;result=Json::object();history=Json::array();operation.clear();lastOperation.clear();admitted.clear();++generation;++revision;status="World changed. Previous authoring results were cleared.";}
+    void WorldChanged(){std::lock_guard lock(gate);pending.reset();cancellation.reset();queuedFast.store(false,std::memory_order_release);inflight=0;lastId=0;result=Json::object();history=Json::array();operation.clear();lastOperation.clear();admitted.clear();++generation;++revision;status="World changed. Previous authoring results were cleared.";}
 };
 inline Session Bridge;
 }

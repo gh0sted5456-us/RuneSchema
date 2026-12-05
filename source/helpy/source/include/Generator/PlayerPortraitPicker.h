@@ -122,7 +122,10 @@ inline void Render(){
     Pump();if(OpenWanted){ImGui::OpenPopup("Player portrait");OpenWanted=false;}const auto& t=HelpyImGuiTheme::Current;
     const auto area=ImGui::GetMainViewport()->WorkSize;
     ImGui::SetNextWindowSize({std::min(t.X(620),area.x-t.X(24)),std::min(t.Y(500),area.y-t.Y(24))},ImGuiCond_Appearing);
-    if(!HelpyImGuiTheme::BeginCenteredModal("Player portrait",nullptr,ImGuiWindowFlags_NoSavedSettings))return;
+    if(!HelpyImGuiTheme::BeginCenteredModal("Player portrait",nullptr,ImGuiWindowFlags_NoSavedSettings)){
+        if(!ImportWorker.valid()&&!CropWorker.valid()&&(!Draft.Data.empty()||DraftTexture))ClearDraft();
+        return;
+    }
     NativeJournalCache::Poll();if(JournalRevision!=NativeJournalCache::Revision){
         JournalRevision=NativeJournalCache::Revision;std::set<std::string> merged(Icons.begin(),Icons.end());
         const auto add=[&](const nlohmann::json& rows){for(const auto& row:rows){const auto icon=ItemPresentation::Text(row,"Icon");if(PlayerPortraits::Icon(icon)){merged.insert(icon);Labels[icon]=ItemPresentation::Text(row,"Name");}}};
@@ -158,6 +161,22 @@ inline void Render(){
         ImGui::EndDisabled();if(!DrawCached(icon,a,{a.x+side,a.y+side})&&!icon.starts_with("/HelpyWiki/"))ItemIconCache::Draw(icon,a,{a.x+side,a.y+side},true);
         if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("%s",Labels.contains(icon)?Labels.at(icon).c_str():HelpyWikiIcons::Label(icon).c_str());ImGui::PopID();
     }}PS::HelpyImGuiTheme::EndPanel();ImGui::EndPopup();
+}
+inline void TrimMemory(bool hidden)noexcept{
+    if(OpenWanted||ImportWorker.valid()||CropWorker.valid())return;
+    if(!hidden&&ImGui::GetCurrentContext()&&ImGui::GetFrameCount()-DropFrame<=4)return;
+    CancelScan=true;
+    if(Scan.valid()&&Scan.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{(void)Scan.get();}catch(...){}
+    }
+    ClearDraft();
+    std::vector<std::string>().swap(Icons);
+    std::vector<std::string>().swap(Filtered);
+    std::map<std::string,std::string>().swap(Labels);
+    LastFilter.clear();JournalRevision=0;
+    if(hidden&&!DiskWorker.valid()){
+        ReleaseTextures();
+    }
 }
 inline void Shutdown(){
     CancelScan=true;if(Load.valid())try{Choices=Load.get();Loaded=true;}catch(...){}

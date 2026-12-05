@@ -3,12 +3,19 @@
   "Id": "RuneSchema.RegistryBridge",
   "Name": "RuneSchema Registry Bridge",
   "Version": "1.0.0",
+  "ApiVersion": 1,
   "BuiltForRuneSchema": "1.0.0",
-  "ConsoleMessage": "RuneSchema shared registry bridge content is available.",
+  "EntryPoint": "RuneSchema.RegistryBridge.dll",
+  "ServerCompatible": true,
+  "ConsoleMessage": "RuneSchema shared registry and mount bridge content is available.",
   "Capabilities": [
-    "bridge.registry-content"
+    "bridge.registry-content",
+    "bridge.gameplay-tags",
+    "bridge.mount-runtime"
   ],
   "CookedObjects": [
-    "/RuneSchema/Registry/PDA_RuneSchemaRegistryBridgeBase"
+    "/RuneSchema/Registry/PDA_RuneSchemaRegistryBridgeBase",
+    "/RuneSchemaMountBridge/Blueprints/BP_RuneSchemaMountActor",
+    "/RuneSchemaMountBridge/Blueprints/BPC_RuneSchemaMountBridge"
   ]
 }

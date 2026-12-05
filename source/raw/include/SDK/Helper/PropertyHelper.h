@@ -49,6 +49,12 @@ namespace DragonWilds::PropertyHelper {
 
     int AppendJsonValuesToContainer(void* Container, RC::Unreal::UClass* Class, const nlohmann::json& AppendData);
 
+    int AppendUniqueJsonValuesToContainer(void* Container, RC::Unreal::UClass* Class, const nlohmann::json& AppendData);
+
+    int RemoveJsonValuesFromContainer(void* Container, RC::Unreal::UClass* Class, const nlohmann::json& RemoveData);
+
+    int ClearJsonPropertiesInContainer(void* Container, RC::Unreal::UClass* Class, const nlohmann::json& ClearList);
+
     RC::Unreal::int64 ParseEnumFromJsonValue(RC::Unreal::FEnumProperty* Property, const nlohmann::json& Value);
 
     RC::Unreal::int64 ParseByteFromJsonValue(RC::Unreal::FNumericProperty* Property, const nlohmann::json& Value);

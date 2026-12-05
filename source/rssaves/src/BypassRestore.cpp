@@ -107,6 +107,53 @@ std::size_t MergeLocations(Json& current, const Json& before) {
     }
     return changed;
 }
+// Preserves dismissed notification state for RecipesNew, BuildingPiecesNew, and SpellsNew on already-unlocked
+// entries (mirroring MergeJournal's UnreadEntries rule) and annotates restored inventory/loadout items in ItemsPickedUp.
+std::size_t MergeProgress(Json& current, const Json& before, const std::set<std::string>& heldItemIds) {
+    if (!current.is_object() || !before.is_object()) return 0;
+    std::size_t changed = 0;
+    auto mergeUnlockPair = [&](const char* unlockedKey, const char* newKey) {
+        auto* curNew = Child(current, newKey);
+        const auto* oldUnlocked = Child(before, unlockedKey);
+        const auto* oldNew = Child(before, newKey);
+        if (curNew && oldUnlocked && oldNew && curNew->is_array() && oldUnlocked->is_array() && oldNew->is_array()) {
+            std::set<std::string> knownOld;
+            for (const auto& entry : *oldUnlocked) knownOld.insert(entry.dump());
+            Json kept = Json::array();
+            for (const auto& entry : *curNew)
+                if (!knownOld.count(entry.dump())) kept.push_back(entry);
+            Union(kept, *oldNew);
+            if (kept != *curNew) { *curNew = std::move(kept); ++changed; }
+        }
+        if (auto* curUnl = Child(current, unlockedKey); curUnl && oldUnlocked)
+            changed += Union(*curUnl, *oldUnlocked);
+    };
+    mergeUnlockPair("RecipesUnlocked", "RecipesNew");
+    mergeUnlockPair("BuildingsUnlocked", "BuildingPiecesNew");
+    mergeUnlockPair("SpellsUnlocked", "SpellsNew");
+
+    for (auto it = before.begin(); it != before.end(); ++it) {
+        const auto& k = it.key();
+        if (k == "RecipesNew" || k == "BuildingPiecesNew" || k == "SpellsNew") {
+            if (!Child(current, k.c_str())) { current[k] = it.value(); ++changed; }
+            continue;
+        }
+        auto* mine = Child(current, k.c_str());
+        if (!mine) { current[k] = it.value(); ++changed; continue; }
+        if (mine->is_array()) changed += Union(*mine, it.value());
+        else if (mine->is_object()) changed += MergeObject(*mine, it.value());
+    }
+
+    if (!heldItemIds.empty()) {
+        if (!Child(current, "ItemsPickedUp")) current["ItemsPickedUp"] = Json::array();
+        if (auto* picked = Child(current, "ItemsPickedUp"); picked && picked->is_array()) {
+            Json heldArr = Json::array();
+            for (const auto& id : heldItemIds) heldArr.push_back(id);
+            changed += Union(*picked, heldArr);
+        }
+    }
+    return changed;
+}
 // Unread stays as it was before for entries that existed before; new entries keep the save's state.
 std::size_t MergeJournal(Json& current, const Json& before) {
     std::size_t changed = 0;
@@ -304,7 +351,21 @@ BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before
     RescueLoadoutEquipment(*progress, *oldProgress, present, movedToInventory, movedToPersonal, merge.unplacedLoadout);
     note("equipped items moved to inventory", movedToInventory);
     note("equipped items moved to personal storage", movedToPersonal);
-    for (const char* section : {"Progress", "RevealedLandmarks", "MapCustomization"})
+    std::set<std::string> heldItemIds;
+    for (const char* sec : {"Inventory", "PersonalInventory", "Loadout"}) {
+        if (const auto* container = Child(*progress, sec); container && container->is_object()) {
+            for (const auto& [slot, rec] : container->items()) {
+                if (slot == "MaxSlotIndex" || !rec.is_object() || IsInventoryReferenceOnly(rec)) continue;
+                if (const auto* id = Child(rec, "ItemData"); id && id->is_string() && !id->get<std::string>().empty())
+                    heldItemIds.insert(id->get<std::string>());
+            }
+        }
+    }
+    if (auto* mine = Child(*progress, "Progress")) {
+        if (const auto* theirs = Child(*oldProgress, "Progress")) note("Progress", MergeProgress(*mine, *theirs, heldItemIds));
+        else if (!heldItemIds.empty()) note("Progress", MergeProgress(*mine, Json::object(), heldItemIds));
+    }
+    for (const char* section : {"RevealedLandmarks", "MapCustomization"})
         if (auto* mine = Child(*progress, section)) {
             if (const auto* theirs = Child(*oldProgress, section)) note(section, MergeObject(*mine, *theirs));
         }

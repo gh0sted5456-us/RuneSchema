@@ -187,6 +187,21 @@ if(MSVC)
 endif()
 add_dependencies(${TARGET} RuneSchemaRegionBridgePlugin)
 
+add_library(RuneSchemaRegistryBridgePlugin SHARED
+    plugins/RegistryBridgePlugin.cpp
+    src/SDK/Structs/Custom/FManagedValue.cpp
+    src/SDK/Structs/Custom/FScriptArrayHelper.cpp)
+set_target_properties(RuneSchemaRegistryBridgePlugin PROPERTIES OUTPUT_NAME "RuneSchema.RegistryBridge")
+target_include_directories(RuneSchemaRegistryBridgePlugin PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
+target_link_libraries(RuneSchemaRegistryBridgePlugin PRIVATE UE4SS RuneSchemaJsonCore nlohmann_json::nlohmann_json)
+target_compile_definitions(RuneSchemaRegistryBridgePlugin PRIVATE
+    RS_REGISTRY_BRIDGE_VERSION="${PROJECT_VERSION}" NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_compile_options(RuneSchemaRegistryBridgePlugin PRIVATE /utf-8 /Zc:preprocessor)
+if(MSVC)
+    target_link_options(RuneSchemaRegistryBridgePlugin PRIVATE "/PDBALTPATH:RuneSchema.RegistryBridge.pdb")
+endif()
+add_dependencies(${TARGET} RuneSchemaRegistryBridgePlugin)
+
 # Compile-time isolation for private template acceptance. Empty in ordinary builds.
 set(RUNESCHEMA_PRIVATE_TEMPLATE_TEST_DOCUMENTS "" CACHE PATH "PRIVATE test Documents root; never distribute this build")
 if(RUNESCHEMA_PRIVATE_TEMPLATE_TEST_DOCUMENTS)

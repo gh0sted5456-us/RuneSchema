@@ -14,6 +14,7 @@
 #include "Utility/JsonHelpers.h"
 #include "Utility/Logging.h"
 #include "Utility/StructuredDiagnosticB3C.h"
+#include "Runtime/GameplayTagAutoEnroll.h"
 #include "Runtime/Storefront.h"
 #include <Windows.h>
 #include <safetyhook.hpp>
@@ -193,21 +194,61 @@ void DragonWildsEquipmentLoader::OnLoad(const std::filesystem::path& path, const
 void DragonWildsEquipmentLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
     if (phase == EEngineLifecyclePhase::GameInstanceInit && m_finalized && !m_ammoApplied) {
         m_ammoApplied = true;
-        if (m_rules.ammo.empty()) return;
-        try {
-            const auto ammo = InitializeEquipmentAmmoFamilies(std::move(m_rules.ammo));
-            PS::RoutineLog("equipment", TEXT("ammo families={} listed weapons={} unresolved={} bows/crossbows given their native ammo={} late weapons covered={}.\n"),
-                ammo.families, ammo.listedWeapons, ammo.unresolved, ammo.defaulted, ammo.spawnHook ? TEXT("yes") : TEXT("no"));
-            if (ammo.families || ammo.listedWeapons || ammo.unresolved)
-                PS::LoaderSummary("equipment", ammo.families + ammo.listedWeapons, 0, ammo.listedWeapons, 0, ammo.unresolved);
-        } catch (const std::exception& error) {
-            PS::Log<LogLevel::Error>(TEXT("[loader=equipment] Ammo families were not applied: {}. Other equipment rules remain active.\n"), PS::ToWideSafe(error.what()));
+        m_rules.gameplayTags.clear();
+        if (!m_rules.ammo.empty()) {
+            try {
+                const auto ammo = InitializeEquipmentAmmoFamilies(std::move(m_rules.ammo));
+                PS::RoutineLog("equipment", TEXT("ammo families={} listed weapons={} listed ammo={} unresolved={} weapons given native ammo={} (ranged={} runes={}) late weapons covered={}.\n"),
+                    ammo.families, ammo.listedWeapons, ammo.listedAmmo, ammo.unresolved, ammo.defaulted,
+                    ammo.guardRanged ? TEXT("yes") : TEXT("no"),
+                    ammo.guardRunes ? TEXT("yes") : TEXT("no"),
+                    ammo.spawnHook ? TEXT("yes") : TEXT("no"));
+                if (ammo.families || ammo.listedWeapons || ammo.listedAmmo || ammo.unresolved)
+                    PS::LoaderSummary("equipment", ammo.families + ammo.listedWeapons + ammo.listedAmmo, 0,
+                        ammo.listedWeapons + ammo.listedAmmo, 0, ammo.unresolved);
+            } catch (const std::exception& error) {
+                PS::Log<LogLevel::Error>(TEXT("[loader=equipment] Ammo families were not applied: {}. Other equipment rules remain active.\n"), PS::ToWideSafe(error.what()));
+            }
+            m_rules.ammo.clear();
         }
-        m_rules.ammo.clear();
+        if (!m_rules.magicAmmo.empty()) {
+            try {
+                const auto magic = InitializeEquipmentMagicAmmo(std::move(m_rules.magicAmmo));
+                PS::RoutineLog("equipment", TEXT("magic ammo items={} spell map entries={} unresolved={}.\n"),
+                    magic.items, magic.collections, magic.unresolved);
+                if (magic.items || magic.unresolved)
+                    PS::LoaderSummary("equipment", magic.items, 0,
+                        magic.items > magic.unresolved ? magic.items - magic.unresolved : 0, 0, magic.unresolved);
+            } catch (const std::exception& error) {
+                PS::Log<LogLevel::Error>(TEXT("[loader=equipment] MagicAmmo bindings were not applied: {}. Other equipment rules remain active.\n"), PS::ToWideSafe(error.what()));
+            }
+            m_rules.magicAmmo.clear();
+        }
         return;
     }
     if (phase != EEngineLifecyclePhase::PostEngineInit || m_finalized) return;
     m_finalized = true;
+    PS::GameplayTagAutoEnroll::BindGameThread();
+    {
+        std::map<std::string, std::string> customTags = m_rules.gameplayTags;
+        for (const auto& [familyId, family] : m_rules.ammo) {
+            customTags.try_emplace(family.tag, "RuneSchema ammo family " + familyId);
+        }
+        for (const auto& [ammoPath, binding] : m_rules.magicAmmo) {
+            (void)ammoPath;
+            if (binding.category && !binding.category->empty() && *binding.category != "None")
+                customTags.try_emplace(*binding.category, "RuneSchema magic ammo category");
+        }
+        for (const auto& [itemPath, rule] : m_rules.items) {
+            (void)itemPath;
+            if (!rule.properties.is_object()) continue;
+            for (const char* fieldName : {"Category", "RequiredAmmoCategory", "ExcludedAmmoCategory"}) {
+                if (const auto it = rule.properties.find(fieldName); it != rule.properties.end())
+                    PS::GameplayTagsPak::Detail::ExtractTagFromJsonField(*it, customTags, "RuneSchema equipment tag");
+            }
+        }
+        PS::GameplayTagAutoEnroll::EnsureRegistered(customTags);
+    }
     size_t effectItems=0,errors=0;
     for(const auto& [path,rule]:m_rules.effects)try {
         auto* item=ResolveAsset(path);

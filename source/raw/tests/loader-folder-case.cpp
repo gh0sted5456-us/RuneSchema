@@ -33,6 +33,10 @@ int main()
     {std::ofstream(registryOnly/"Registry"/"declarations.jsonc")<<"{\"SchemaVersion\":1,\"Entries\":[]}";}
     assert(LooksLikeRuneSchemaMod(registryOnly)&&ResolveLoaderDirectory(registryOnly,"registry")->filename()=="Registry");
 
+    const auto mountsOnly=root/"MountsOnly";fs::create_directories(mountsOnly/"Mounts");
+    {std::ofstream(mountsOnly/"Mounts"/"10-mounts.jsonc")<<"{\"Mounts\":{\"/Mod/DA_Mount.DA_Mount\":{}}}";}
+    assert(LooksLikeRuneSchemaMod(mountsOnly)&&ResolveLoaderDirectory(mountsOnly,"mounts")->filename()=="Mounts");
+
     const auto luaOnly=root/"LuaOnlyRuneSchemaMod";
     fs::create_directories(luaOnly/"ue4ss"/"scripts");
     {std::ofstream(luaOnly/"ue4ss"/"scripts"/"main.lua")<<"print('loaded')";}

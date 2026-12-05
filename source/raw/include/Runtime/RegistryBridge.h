@@ -1,6 +1,7 @@
 #pragma once
 #include "Core/HelpyRemoteResult.h"
 
+#include <atomic>
 #include <cstdint>
 #include <chrono>
 #include <functional>
@@ -66,7 +67,7 @@ public:
     // runeschema.server.request: send one plugin request to the server; returns its revision or 0.
     int64_t RequestPluginAction(const std::string& plugin,const std::string& action,const std::string& payload);
     void PublishHelpyResult(RC::Unreal::UObject* player,int64_t revision,const nlohmann::json& result);
-    bool PublishCleanupNotice(RC::Unreal::UObject* controller,std::size_t removed,const std::string& mod);
+    bool PublishCleanupNotice(RC::Unreal::UObject* controller,std::size_t removed,const std::string& mod,const std::string& summary={});
     // Host -> owning client: a confirmed kill for that player's Helpy achievements (channel helpy.activity).
     bool PublishPlayerActivity(RC::Unreal::UObject* controller,const std::string& payload);
     // Publishes an allow-listed presentation event through the replicated
@@ -149,6 +150,11 @@ private:
     uint32_t m_seenActivationRevision = 0;
     uint32_t m_seenPersistentRevision = 0;
     bool m_started = false;
+    std::atomic<uint64_t> m_workWakeEpoch{1};
+    uint64_t m_drainedWakeEpoch = 0;
+    bool m_hasTimedWork = false;
+    void SignalWork() noexcept { m_workWakeEpoch.fetch_add(1, std::memory_order_release); }
+    void PruneCharacterAppearances();
     PS::ModDataRelay::Server m_modDataRelay;
     std::string m_enabledMods=PS::ServerModList::Encode(nlohmann::json::array());
     PS::ModDataRelay::Assembler m_serverModAssembly;

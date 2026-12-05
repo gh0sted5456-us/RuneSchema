@@ -157,6 +157,45 @@ void InitializeEarly(){
         loadingHook=safetyhook::create_inline(screen,reinterpret_cast<void*>(&SuppressLoadingScreen));if(!loadingHook)throw std::runtime_error("Loading-screen hook unavailable");frontend.Arm(GetTickCount64());SetStatus("Armed for native menu load. Hold Shift in the game to cancel.");
     }catch(const std::exception& e){Finish(true,std::string("Not armed: ")+e.what());}
 }
+    std::mutex tickGate;
+    bool EnsureStatusTick(){
+        std::lock_guard lock(tickGate);
+        if(tickHook!=Hook::ERROR_ID)return true;
+        Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("QuickLoadStatus");
+        tickHook=Hook::RegisterEngineTickPostCallback([](auto& iteration,auto*,float,bool){
+            const bool read=refresh.exchange(false);const bool armed=loadingHook&&!finished&&config.Enabled;
+            const bool startup=GameFrameRate::StartupProbe.exchange(false);
+            if(!armed&&!read&&!startup){
+                std::lock_guard lock(tickGate);
+                if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load()){
+                    tickHook=Hook::ERROR_ID;
+                    iteration.RemoveSelf();
+                }
+                return;
+            }
+            if(armed)shift=shift||ShiftInGame();
+            if(shift&&loadingHook&&!finished){Finish(true,requested?"Shift restored the normal loading screen; the game's already requested load is not cancelled.":"Cancelled with Shift; normal startup restored.");return;}
+            if(requested&&GetTickCount64()-started>120000){Finish(true,"Native load timed out; loading screen restored. No retry attempted.");return;}
+            const auto now=GetTickCount64();
+            if(armed&&!requested&&frontend.Expired(now)){Finish(true,"Quick Start could not resolve the saved character/world before its startup deadline; normal menu restored. Check launch status and selected native save names in Quick settings.");return;}
+            const bool start=frontend.Due(now,armed,requested,finished);
+            if(read||start||startup){
+                try{auto* type=static_cast<UClass*>(Find(TEXT("/Script/Dominion.DominionPlayerControllerMenu")));if(type){TArray<UObject*> objects;UECustom::UObjectGlobals::GetObjectsOfClass(type,objects,true);if(objects.Num()<=16){
+                    for(auto* object:objects)if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed))&&object->GetWorld()&&Controller(object->GetWorld())==object){
+                        if(!config.Enabled||finished)GameFrameRate::StartupReady=true;currentController.Assign(object);if(start)Load(object);else if(read){Character(object,"",false);Worlds(object);}break;
+                    }
+                }}}catch(const std::exception& e){if(start)Finish(true,std::string("Quick Start stopped: ")+e.what());else SetStatus(std::string("Native save choices unavailable: ")+e.what());}
+            }
+            if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load()){
+                std::lock_guard lock(tickGate);
+                if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load()){
+                    tickHook=Hook::ERROR_ID;
+                    iteration.RemoveSelf();
+                }
+            }
+        },options);
+        return tickHook!=Hook::ERROR_ID;
+    }
 void Initialize(){
     Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("NativeLoadSessionPolicy");
     mapHook=Hook::RegisterLoadMapPostCallback([](auto&,auto*,FWorldContext& context,auto&&...){
@@ -187,26 +226,22 @@ void Initialize(){
             WorldSlot(controller,config.WorldName);Finish(false,"Native character possession observed; camera fade cleared.",controller);
         }catch(const std::exception& e){Finish(true,std::string("Possession handoff failed: ")+e.what());}
     });
-    options.HookName=TEXT("QuickLoadStatus");tickHook=Hook::RegisterEngineTickPostCallback([](auto&,auto*,float,bool){
-        const bool read=refresh.exchange(false);const bool armed=loadingHook&&!finished&&config.Enabled;
-        const bool startup=GameFrameRate::StartupProbe.exchange(false);
-        if(!armed&&!read&&!startup)return;
-        if(armed)shift=shift||ShiftInGame();
-        if(shift&&loadingHook&&!finished){Finish(true,requested?"Shift restored the normal loading screen; the game's already requested load is not cancelled.":"Cancelled with Shift; normal startup restored.");return;}
-        if(requested&&GetTickCount64()-started>120000){Finish(true,"Native load timed out; loading screen restored. No retry attempted.");return;}
-        const auto now=GetTickCount64();
-        if(armed&&!requested&&frontend.Expired(now)){Finish(true,"Quick Start could not resolve the saved character/world before its startup deadline; normal menu restored. Check launch status and selected native save names in Quick settings.");return;}
-        const bool start=frontend.Due(now,armed,requested,finished);if(!read&&!start&&!startup)return;
-        try{auto* type=static_cast<UClass*>(Find(TEXT("/Script/Dominion.DominionPlayerControllerMenu")));if(!type)return;TArray<UObject*> objects;UECustom::UObjectGlobals::GetObjectsOfClass(type,objects,true);if(objects.Num()>16)return;
-            for(auto* object:objects)if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed))&&object->GetWorld()&&Controller(object->GetWorld())==object){
-                if(!config.Enabled||finished)GameFrameRate::StartupReady=true;currentController.Assign(object);if(start)Load(object);else if(read){Character(object,"",false);Worlds(object);}break;
-            }
-        }catch(const std::exception& e){if(start)Finish(true,std::string("Quick Start stopped: ")+e.what());else SetStatus(std::string("Native save choices unavailable: ")+e.what());}
-    },options);
-    if(mapHook==Hook::ERROR_ID||tickHook==Hook::ERROR_ID||!possessHook)Finish(true,"Native lifecycle callbacks unavailable; automatic loading disabled.");
+    const bool needInitialTick=(loadingHook&&!finished&&config.Enabled);
+    const bool tickOk=!needInitialTick||EnsureStatusTick();
+    if(mapHook==Hook::ERROR_ID||!tickOk||!possessHook)Finish(true,"Native lifecycle callbacks unavailable; automatic loading disabled.");
 }
-void Shutdown()noexcept{NativePersistenceRecovery::ReleaseSessionPolicy(currentController.Get());loadingHook.reset();for(auto id:{mapHook,tickHook})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);mapHook=tickHook=Hook::ERROR_ID;PS::ProcessEventDispatch::Remove(possessHook);}
-Json Read(){std::lock_guard lock(mutex);refresh=true;auto result=QuickLaunchConfiguration::Read(HostServices::SettingsDirectory());
+void WakeProbe()noexcept{
+    if(Storefront::IsDedicatedServer()||mapHook==Hook::ERROR_ID)return;
+    try{EnsureStatusTick();}catch(...){}
+}
+void Shutdown()noexcept{
+    NativePersistenceRecovery::ReleaseSessionPolicy(currentController.Get());loadingHook.reset();
+    Hook::GlobalCallbackId activeTick=Hook::ERROR_ID;
+    {std::lock_guard lock(tickGate);activeTick=std::exchange(tickHook,Hook::ERROR_ID);}
+    for(auto id:{mapHook,activeTick})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);
+    mapHook=Hook::ERROR_ID;PS::ProcessEventDispatch::Remove(possessHook);
+}
+Json Read(){std::lock_guard lock(mutex);refresh=true;WakeProbe();auto result=QuickLaunchConfiguration::Read(HostServices::SettingsDirectory());
     if(!result.value("Ok",false))return result;
     result["Characters"]=characters;result["Worlds"]=worlds;result["Status"]=status;
     result["DedicatedServer"]=Storefront::IsDedicatedServer();result["Storefront"]=Storefront::Name(Storefront::Current());return result;}

@@ -255,7 +255,11 @@ inline void Edit(){
 }
 #include "Generator/CharacterStudioPanel.inl"
 inline void Render(const Json& catalog=Json::object(),uint64_t catalogRevision=0){
-    AuthoringClient::Poll();Apply();const auto& snap=AuthoringClient::Snapshot;
+    AuthoringClient::Poll();
+    if(!AuthoringClient::Snapshot.value("Active",false)&&AuthoringClient::OfflineFallback){
+        AuthoringClient::Activate();
+    }
+    Apply();const auto& snap=AuthoringClient::Snapshot;
     const bool active=snap.value("Active",false);const auto* local=PlayerStatus::LocalCharacter(catalog);
     LiveCharacterGuid=local?PlayerStatus::Cache::Guid(local->at("Guid").get<std::string>()):std::string{};
     LiveCharacterPlatform=local?local->value("Platform",std::string{}):std::string{};

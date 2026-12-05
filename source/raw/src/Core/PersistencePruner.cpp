@@ -14,6 +14,7 @@
 #include "Core/SaveCleanup.h"
 #include "Core/RSSavesKeptRecords.h"
 #include "RSSavesVaultSettings.h"
+#include "SaveCleanupAttribution.h"
 #include "Runtime/PluginHost.h"
 #include "Core/SaveRegistrySnapshot.h"
 #include "Core/SavePruneBackup.h"
@@ -226,8 +227,19 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
             ? source.at("meta_data").value("char_guid", std::string{})
             : std::string{};
         if (characterId.empty()) return 0;
+        const auto characterName = source.contains("meta_data")
+            && source.at("meta_data").is_object()
+            ? source.at("meta_data").value("char_name", std::string{})
+            : std::string{};
         CharacterLoadAudit::BindCharacter(characterId);
         LoadProtectionNotice::Record(characterId,0,0,false,{},true);
+
+        bool restoredUnlocksChanged = false;
+        try {
+            const auto rtName = std::string(Storefront::MappingCachePlatform(Storefront::CurrentDetection()));
+            restoredUnlocksChanged = SaveBackups::ConsumeRestoredUnlocks(
+                SavePruneBackup::Directory(rtName), characterId, source);
+        } catch (...) {}
 
         ReportValidatedSavedItems(source, *registry);
         // Every incoming gameplay payload is checked. One failed attempt or
@@ -249,6 +261,12 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
 
         SaveCleanup::Preview cleaned{source};
         cleaned = SaveCleanup::PlanAvailable(cleaned.Save, *registry);
+        if (!cleaned.Removed.empty()) {
+            try {
+                SaveCleanupAttribution::AnnotateRemovedRows(
+                    cleaned.Removed, cleaned.Owners, SaveCleanupAttribution::LoadCatalog());
+            } catch (...) {}
+        }
         for(const auto& skipped:cleaned.Skipped)Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][SECTION-SKIPPED] {}: {}. Other verified sections continue; native loading is not blocked.\n"),
             ToWideSafe(skipped.at("Section").get<std::string>()),ToWideSafe(skipped.at("Reason").get<std::string>()));
         if(!cleaned.Skipped.empty())LoadProtectionNotice::Record(characterId,0,cleaned.Skipped.size(),false);
@@ -307,7 +325,7 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
             }
         }
 
-        if (cleaned.Removed.empty() && restored.empty() && !kept.ChangedDocument()) {
+        if (cleaned.Removed.empty() && restored.empty() && !kept.ChangedDocument() && !restoredUnlocksChanged) {
             commitKept({}); // retires kept items whose GUID the save already carries
             if(prepared)*prepared=true;
             Log<LogLevel::Verbose>(STR(
@@ -326,7 +344,17 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         Log<LogLevel::Normal>(STR("[PERSISTENCE-BACKUP][VERIFIED] Whole original character load payload saved before pruning: '{}'.\n"),backup.wstring());
         characterJson=std::move(replacement);applied=true;committedRemovals=removed;
         commitKept(cleaned.Removed);
-        LoadProtectionNotice::Record(characterId,removed,0,false,LoadProtectionNotice::UninstalledOwners(cleaned.Removed,cleaned.Owners,SaveBackups::ActiveMods(),HostServices::ModDirectory()/"mods"),true);
+        std::string compactAttribution;
+        if (removed > 0) {
+            try {
+                const auto receiptEv = SaveCleanupAttribution::BuildCharacterEvent(
+                    characterId, characterName, std::string(runtime),
+                    cleaned.Removed, kept.Available, backup.filename().string());
+                compactAttribution = SaveCleanupAttribution::FormatCompactSummary(receiptEv);
+                SaveCleanupAttribution::RecordCleanupEvent(receiptEv);
+            } catch (...) {}
+        }
+        LoadProtectionNotice::Record(characterId,removed,0,false,LoadProtectionNotice::UninstalledOwners(cleaned.Removed,cleaned.Owners,SaveBackups::ActiveMods(),HostServices::ModDirectory()/"mods"),true,compactAttribution);
         if(prepared)*prepared=true;
 
         std::map<std::string, std::size_t> counts;
@@ -339,9 +367,11 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
                 ++orphanCount;
                 ++counts[kind];
                 const auto id = row.value("Id", std::string("<unknown>"));
+                const auto mod = row.value("Mod", std::string("Unknown"));
+                const auto name = row.value("Name", std::string{});
                 Log<LogLevel::Verbose>(STR(
-                    "[PERSISTENCE-PRUNER][ORPHAN-REMOVED] {} persistence ID '{}' did not resolve in its complete applicable live registry.\n"),
-                    ToWideSafe(kind.c_str()), ToWideSafe(id.c_str()));
+                    "[PERSISTENCE-PRUNER][ORPHAN-REMOVED] {} persistence ID '{}' (name='{}', mod='{}') did not resolve in its complete applicable live registry.\n"),
+                    ToWideSafe(kind.c_str()), ToWideSafe(id.c_str()), ToWideSafe(name.c_str()), ToWideSafe(mod.c_str()));
             }
         }
         std::string summary;
@@ -350,8 +380,10 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
             summary += kind + "=" + std::to_string(count);
         }
         PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
-            "[RuneSchema] [summary] Save cleanup | missing character IDs removed={} ({}) | appearance repaired={} | baseline entries restored={} | valid data kept; scope=load-payload transform, not a persisted-save receipt.\n"),
-            orphanCount, ToWideSafe(summary.c_str()), appearanceCount, restored.size());
+            "[RuneSchema] [summary] Save cleanup | missing character IDs removed={} ({}) | {} | appearance repaired={} | baseline entries restored={} | valid data kept; scope=load-payload transform, not a persisted-save receipt.\n"),
+            orphanCount, ToWideSafe(summary.c_str()),
+            ToWideSafe(compactAttribution.empty() ? "mods=none" : compactAttribution.c_str()),
+            appearanceCount, restored.size());
     } catch (const std::exception& error) {
         if(applied)Log<LogLevel::Error>(STR("[PERSISTENCE-PRUNER][APPLIED] Cleanup committed, but its diagnostic report failed: {}.\n"),ToWideSafe(error.what()));
         else Log<LogLevel::Error>(STR(

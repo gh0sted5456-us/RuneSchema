@@ -175,6 +175,29 @@ void TestSyntheticRoundTrip(const fs::path& tempRoot) {
     assert(listed.size() == 1);
     assert(listed[0].Backups.size() >= 2); // before-edit + after-edit snapshots
 
+    // Test CopyWorldToSlot (fresh World GUID + optional world type conversion + collision protection)
+    const auto localDir = steamFile.parent_path();
+    const auto copied = CopyWorldToSlot(
+        mirrorRoot, localDir, steamFile,
+        "TestWorld Creative Copy", "TestWorld_Copy",
+        [] { return true; }, true, false,
+        true, 2, 1); // convert copy to Creative
+    assert(copied.NewSlot == "TestWorld_Copy");
+    assert(fs::is_regular_file(localDir / L"TestWorld_Copy.sav"));
+    assert(fs::is_regular_file(PS::RSSavesWorldStore::MirrorPath(mirrorRoot, "TestWorld_Copy")));
+    const auto copyCfg = ReadWorldSettings(localDir / L"TestWorld_Copy.sav");
+    assert(copyCfg.Loaded && copyCfg.HasPropBlock);
+    assert(copyCfg.WorldName == "TestWorld Creative Copy");
+    assert(copyCfg.SurvivalDifficulty == 2 && copyCfg.HardcoreState == 1);
+    // Copying again to the same slot must be refused (no accidental overwrite)
+    bool collisionBlocked = false;
+    try {
+        (void)CopyWorldToSlot(mirrorRoot, localDir, steamFile, "Dup", "TestWorld_Copy", [] { return true; });
+    } catch (...) {
+        collisionBlocked = true;
+    }
+    assert(collisionBlocked);
+
     fs::remove_all(tempRoot, ec);
 }
 
@@ -240,6 +263,22 @@ void TestRealLocalSavesInMemoryOnly() {
         assert(afterStats.ExploredRegions == beforeStats.ExploredRegions);
         assert(afterStats.SavedObjects == beforeStats.SavedObjects);
         assert(afterStats.WorldGuid == beforeStats.WorldGuid);
+
+        // Also verify DuplicateWorldBytes on real saves: fresh World GUID, new WorldName, changed World Type, buildings intact!
+        const auto dupBytes = DuplicateWorldBytes(raw, cfg.WorldName + " Copy", std::string("CopySlot_") + std::to_string(checked), true, 2, 1);
+        PS::RSSavesWorldStore::ValidateSpudArchive(dupBytes);
+        const auto dupTmp = fs::temp_directory_path() / (std::string("rs-world-dup-verify-") + name);
+        PS::RSSavesWorldStore::WriteAtomicVerified(dupTmp, dupBytes);
+        PS::RSSavesWorldStore::WorldSummary dupStats;
+        PS::RSSavesWorldStore::InspectSpudStats(dupTmp, dupStats);
+        fs::remove(dupTmp, ec);
+        assert(dupStats.StatsLoaded);
+        assert(dupStats.WorldName == cfg.WorldName + " Copy");
+        assert(dupStats.SurvivalDifficulty == 2 && dupStats.HardcoreState == 1);
+        assert(dupStats.BuildingCount == beforeStats.BuildingCount);
+        assert(dupStats.ExploredRegions == beforeStats.ExploredRegions);
+        assert(dupStats.SavedObjects == beforeStats.SavedObjects);
+        assert(!dupStats.WorldGuid.empty() && dupStats.WorldGuid != beforeStats.WorldGuid);
         ++checked;
     }
     if (checked > 0) {

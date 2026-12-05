@@ -50,8 +50,8 @@ inline void Sha1(std::string_view bytes,std::string_view expected){
     BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};
     struct Cleanup {BCRYPT_ALG_HANDLE& A;BCRYPT_HASH_HANDLE& H;~Cleanup(){if(H)BCryptDestroyHash(H);if(A)BCryptCloseAlgorithmProvider(A,0);}} cleanup{algorithm,hash};
     std::array<unsigned char,20> digest{};
-    if(expected.size()!=digest.size()||BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA1_ALGORITHM,nullptr,0)<0||BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)<0
-        ||BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),static_cast<ULONG>(bytes.size()),0)<0||BCryptFinishHash(hash,digest.data(),digest.size(),0)<0
+    if(expected.size()!=digest.size()||bytes.size()>(std::numeric_limits<ULONG>::max)()||BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA1_ALGORITHM,nullptr,0)<0||BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)<0
+        ||BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),static_cast<ULONG>(bytes.size()),0)<0||BCryptFinishHash(hash,digest.data(),static_cast<ULONG>(digest.size()),0)<0
         ||!std::equal(digest.begin(),digest.end(),reinterpret_cast<const unsigned char*>(expected.data())))throw std::runtime_error("Container index SHA-1 mismatch");
 }
 inline bool Selected(std::string_view name,const std::set<std::string>* filenames){return !filenames||filenames->contains(HelpyCacheSources::Lower(std::string(name.substr(name.find_last_of('/')==name.npos?0:name.find_last_of('/')+1))));}

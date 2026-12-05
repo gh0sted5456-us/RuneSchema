@@ -36,11 +36,17 @@ namespace {
             const auto landing=ToolScornedEntrance(world);
             return {landing.Center,landing};
         }
+        const bool directTeleport=request.value("Action",std::string{})=="MapTeleport"&&request.value("DirectCoordinates",false);
+        std::optional<double> zHint;
+        if(value.contains("Z")&&value["Z"].is_number())zHint=value["Z"].get<double>();
+        if(directTeleport)PS::ShareableCoordinates::RequireValid(point.X,point.Y,zHint);
         const auto projection=PS::HelpyMapRuntime::Projection(world);
-        if(projection.Contains(point))return {point,projection};
+        if(projection.Contains(point))return {point,directTeleport?PS::ShareableCoordinates::WidenZForHint(projection,zHint):projection};
         // A mod-registered area (for example an island outside the native map) is a valid target
         // in its own world; ground is still verified inside the area's height range.
-        if(world)if(const auto area=PS::MapRegistry::AreaAt(RC::to_string(world->GetPathName()),point))return {point,area->Project()};
+        if(world)if(const auto area=PS::MapRegistry::AreaAt(RC::to_string(world->GetPathName()),point))
+            return {point,directTeleport?PS::ShareableCoordinates::WidenZForHint(area->Project(),zHint):area->Project()};
+        if(directTeleport)return {point,PS::ShareableCoordinates::LocalProjection(point,projection,zHint)};
         throw std::runtime_error("Selected position is outside the native world map and every registered map area");
     }
     FVector ToolMapGround(UWorld* world,const nlohmann::json& request,AActor* pawn=nullptr){
@@ -1375,7 +1381,7 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             }
             const bool scorned=request->value("ScornedEntrance",false);
             const auto authoredFloor=scorned?std::optional<double>{(projection.MinZ+projection.MaxZ)*.5}:std::nullopt;
-            ToolMapTravelBegin(world,selected,pawn,projection,point,!scorned&&request->value("NearMarker",false),height,authoredFloor);return;
+            ToolMapTravelBegin(world,selected,pawn,projection,point,!scorned&&request->value("NearMarker",false),height,authoredFloor,!scorned&&request->value("DirectCoordinates",false));return;
         }
         if(action=="DismissHelpyNpcs"||(action=="Spawn"&&request->value("NPC",false))) {
             auto* npcs=DragonWildsNpcLoader::HelpyInstance;

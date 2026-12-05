@@ -164,6 +164,7 @@ void EnsurePreviewLifecycle() {
                 try {
                     if(!IsMenuPreview(actor))return;
                     previewActor=PS::WeakObject(actor);
+                    EnsurePreviewLifecycle();
                     TrackPreview(actor);
                 } catch(const std::exception& error) {
                     PS::Log<LogLevel::Warning>(TEXT("Character preview begin-play refresh skipped: {}\n"),
@@ -174,8 +175,9 @@ void EnsurePreviewLifecycle() {
     if(previewTickCallback==Hook::ERROR_ID) {
         options.HookName=TEXT("EquipmentVisualPreviewTick");
         previewTickCallback=Hook::RegisterEngineTickPostCallback(
-            [](Hook::TCallbackIterationData<void>&,UEngine*,float,bool) {
+            [](Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
                 static unsigned cadence{};
+                static unsigned absentPasses{};
                 // WinGDK currently exposes the verified wearable return but
                 // not every Steam-only appearance callback. Keep a bounded,
                 // menu-only refresh alive after discovery so later preview
@@ -187,8 +189,13 @@ void EnsurePreviewLifecycle() {
                 if(!preview)preview=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,
                     TEXT("/Game/Maps/L_FrontEnd.L_FrontEnd:PersistentLevel.BP_PlayerCharacterPreview_C_1"));
                 if(preview) {
+                    absentPasses=0;
                     previewActor=PS::WeakObject(preview);
                     TrackPreview(preview);
+                } else if(++absentPasses>=4) {
+                    absentPasses=0;
+                    previewTickCallback=Hook::ERROR_ID;
+                    iteration.RemoveSelf();
                 }
                 } catch(const std::exception& error) {
                         if(AppearanceEvents::Unavailable() && previewHookWarning)return;

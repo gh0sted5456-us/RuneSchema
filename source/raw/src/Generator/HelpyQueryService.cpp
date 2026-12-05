@@ -2,6 +2,7 @@
 #include "Generator/ToolRequest.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <stdexcept>
@@ -11,7 +12,7 @@ namespace {
 std::mutex Gate;
 std::deque<nlohmann::json> Pending;
 std::array<std::uint64_t,3> LatestCancel{};
-std::uint64_t Revision=1;
+std::atomic<std::uint64_t> Revision{1};
 constexpr std::size_t MaxPending=24;
 int CategoryOf(const nlohmann::json& request){return request.value("Category",-1);}
 int PriorityOf(const nlohmann::json& request){return std::clamp(request.value("Priority",2),0,3);}
@@ -26,8 +27,10 @@ bool Submit(nlohmann::json request) {
     if(!request.is_object()||request.value("Operation",std::string{})!="CatalogWindow")return false;
     const int category=CategoryOf(request);if(category<0||category>2)return false;
     if(request.value("RequestId",std::uint64_t{})==0)return false;
-    const auto cancel=CancelOf(request);const auto query=request.value("Query",std::string{});
-    if(query.size()>(category==0?512:256))return false;
+    const auto cancel=CancelOf(request);
+    const auto qIt=request.find("Query");
+    const std::size_t qLen=(qIt!=request.end()&&qIt->is_string())?qIt->get_ref<const std::string&>().size():0;
+    if(qLen>(category==0?512u:256u))return false;
     const int limit=request.value("Limit",24);if(limit<1||limit>128)return false;
     std::lock_guard lock(Gate);
     auto& newest=LatestCancel[static_cast<std::size_t>(category)];

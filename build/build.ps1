@@ -451,7 +451,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         )
         $configureArgs += '-DRUNESCHEMA_BUILD_MANAGED_UE4SS_HOST=OFF'
         Ensure-CMakeConfigured $RawSource $build $configureArgs 'universal RuneSchema'
-        $targets = if ($OnlyPlugin) { @('RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin','RuneSchemaRecoveryVaultPlugin') } else { @('RuneSchema', 'RuneSchemaMultiplayerPlugin','RuneSchemaRegionBridgePlugin','RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaSaveSyncPlugin','RuneSchemaRecoveryVaultPlugin') }
+        $targets = if ($OnlyPlugin) { @('RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaRecoveryVaultPlugin') } else { @('RuneSchema', 'RuneSchemaMultiplayerPlugin','RuneSchemaRegionBridgePlugin','RuneSchemaRegistryBridgePlugin','RuneSchemaHelpyPlugin','RuneSchemaHudPlugin','HelpyDesktop','HelpyVulkanBootstrap','RuneSchemaModMenuPlugin','RuneSchemaAchievementsPlugin','RuneSchemaWikiPlugin','RuneSchemaWikiGamePlugin','RuneSchemaRecoveryVaultPlugin') }
         Write-Host $(if ($OnlyPlugin) { '=== Compile Helpy plugin only (RuneSchema.dll is untouched) ===' } else { '=== Compile universal RuneSchema ===' }) -ForegroundColor Cyan
         Write-Host 'Ninja auto-regeneration is disabled; build.ps1 owns all CMake reconfiguration.' -ForegroundColor DarkGray
 
@@ -537,7 +537,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         Get-ChildItem -LiteralPath (Join-Path $SourceRoot 'plugins/RuneSchema.Helpy') -Force|ForEach-Object{Copy-Item -LiteralPath $_.FullName -Destination $payload -Recurse -Force}
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'dll')
         Copy-HudPlugin $HelpyDll (Join-Path $runtime 'plugins/RuneSchema.HUD')
-        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync','RuneSchema.RecoveryVault')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $runtime ('plugins/'+$id))}
+        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.RecoveryVault')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $runtime ('plugins/'+$id))}
         & (Join-Path $BuildRoot 'build/package-optional-art.ps1') -PayloadRoot $payload -StagingRoot $DistRoot -RepositoryRoot $BuildRoot
         . (Join-Path $PSScriptRoot 'runtime-layout.ps1')
         Set-RuneSchemaRuntimeLayout $runtime
@@ -689,6 +689,11 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         $regionBridgeRoot = Join-Path $payloadPlugins 'RuneSchema.RegionBridge/dll'
         New-Item -ItemType Directory -Path $regionBridgeRoot -Force | Out-Null
         Copy-Item -LiteralPath $regionBridgeDll -Destination $regionBridgeRoot
+        $registryBridgeDll = Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.RegistryBridge.dll'
+        if (-not (Test-Path -LiteralPath $registryBridgeDll -PathType Leaf)) { throw 'The RuneSchema.RegistryBridge DLL is missing.' }
+        $registryBridgeRoot = Join-Path $payloadPlugins 'RuneSchema.RegistryBridge/dll'
+        New-Item -ItemType Directory -Path $registryBridgeRoot -Force | Out-Null
+        Copy-Item -LiteralPath $registryBridgeDll -Destination $registryBridgeRoot
         New-Item -ItemType Directory -Path (Join-Path $payload 'plugins\RuneSchema.Helpy\dll') -Force | Out-Null
         & (Join-Path $BuildRoot 'build/package-optional-art.ps1') -PayloadRoot (Join-Path $payload 'plugins/RuneSchema.Helpy') -StagingRoot $DistRoot -RepositoryRoot $BuildRoot
 
@@ -696,6 +701,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         # bridges. Reject partial IoStore containers that cannot mount in game.
         foreach ($bridge in @(
             @{ Folder = 'RuneSchema.RegistryBridge\paks\RegistryBridge'; Name = 'RegistryBridge_P' },
+            @{ Folder = 'RuneSchema.RegistryBridge\paks\MountBridge'; Name = 'RuneSchemaMountBridge_P' },
             @{ Folder = 'RSNetworking\paks\Networking'; Name = 'Networking_P' },
             @{ Folder = 'RuneSchema.QuestItems\paks\RuneSchemaQuestItems'; Name = 'RuneSchemaQuestItems_P' }
         )) {
@@ -748,6 +754,20 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             Copy-Item -LiteralPath $regionContentLockPath -Destination (Join-Path $payloadPlugins 'RuneSchema.RegionBridge\CONTENT-RECEIPT.json')
         }
 
+        $mountContentLockPath = Join-Path $SourceRoot 'content\RuneSchemaMountBridge\CONTENT-RECEIPT.json'
+        if (Test-Path -LiteralPath $mountContentLockPath -PathType Leaf) {
+            $mountContentLock = Get-Content -LiteralPath $mountContentLockPath -Raw | ConvertFrom-Json
+            foreach ($container in $mountContentLock.Containers) {
+                if ($container.Name -notmatch '^RuneSchemaMountBridge_P\.(pak|utoc|ucas)$') { throw 'Unexpected shared mount-bridge container name' }
+                $contentFile = Join-Path $payloadPlugins ('RuneSchema.RegistryBridge\paks\MountBridge\' + $container.Name)
+                if (-not (Test-Path -LiteralPath $contentFile -PathType Leaf) -or
+                    (Get-Item -LiteralPath $contentFile).Length -ne $container.Bytes -or (Get-Sha256Hex $contentFile) -ne $container.SHA256) {
+                    throw "Shared mount-bridge content differs from its verified receipt: $contentFile"
+                }
+            }
+            Copy-Item -LiteralPath $mountContentLockPath -Destination (Join-Path $payloadPlugins 'RuneSchema.RegistryBridge\MOUNT-BRIDGE-RECEIPT.json')
+        }
+
         # UE4SS enable marker.
         Set-Content -LiteralPath (Join-Path $payload 'enabled.txt') -Value '' -Encoding ascii
         $mods = Join-Path $payload 'mods'
@@ -779,7 +799,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         Copy-Item -LiteralPath (Join-Path $rssavesSource 'license-jonesing4space.txt') -Destination (Join-Path $rssaves 'license-jonesing4space.txt') -Force
         Copy-HelpyDlls $HelpyDll (Join-Path $payload 'plugins\RuneSchema.Helpy\dll')
         Copy-HudPlugin $HelpyDll (Join-Path $payload 'plugins\RuneSchema.HUD')
-        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.SaveSync','RuneSchema.RecoveryVault')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}
+        foreach($id in @('RuneSchema.ModMenu2','RuneSchema.Achievements','RuneSchema.Wiki','RuneSchema.RecoveryVault')){Copy-HelpyFeaturePlugin $HelpyDll $id (Join-Path $payload ('plugins/'+$id))}
         . (Join-Path $PSScriptRoot "runtime-layout.ps1")
         Set-RuneSchemaRuntimeLayout $payload
         $dlls = @(Get-ChildItem -LiteralPath $payload -Filter '*.dll' -File -Recurse | ForEach-Object FullName)
@@ -864,7 +884,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'static-building-assembly-contract','quest-building-lifecycle-contract','owned-save-cleanup-contract',
                 'world-building-registry-validation','temporary-resource-lifecycle-contract',
                 'resource-additional-drops','resource-scale-idempotence','niagara-preset',
-                'time-of-day-contract','registry-patch-plan','cooked-pak-registry-manifest','registry-manifest-summary','skills-loader','network-identity-plan','registry-bridge-lifecycle-contract',
+                'time-of-day-contract','registry-patch-plan','cooked-pak-registry-manifest','registry-manifest-summary','skills-loader','mounts-loader','starter-preflight','network-identity-plan','registry-bridge-lifecycle-contract',
                 'presentation-transport-contract','summoning-authority-contract','cooked-registry-discovery-contract',
                 'json-document','asset-patch-v2-contract','helpy-instant-open',
                 'auto-reload-scope','row-name-glob','json-value-checks','loader-pass','effect-replacement-check',
@@ -874,7 +894,8 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'equipment-storefront-lane','ammo-family-rules','native-contract','journal-failure-isolation',
                 'journal-wingdk-lane','journal-save-ownership','journal-player-selection','journal-unlock-condition','loader-lifecycle-contract',
                 'recipe-reference-contract','main-menu-log-budget','runtime-widget-contract','ue4ss-companion-bootstrap-contract','config-settings','config-migration',
-                'persistence-mode-contract','preview-refresh-contract','logic-pak-bridge-contract'
+                'persistence-mode-contract','preview-refresh-contract','logic-pak-bridge-contract',
+                'blueprint-path-rules','region-bridge-contract'
             )
         }
         # RSSaves (source/rssaves): the J4SSaves 1.3.2 test suite plus RSSaves' settings.ini test. The three Lua tests run on

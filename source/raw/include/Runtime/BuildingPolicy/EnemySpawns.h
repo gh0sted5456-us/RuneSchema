@@ -61,6 +61,7 @@ class EnemySpawns {
   }return false;
  }
 public:
+ bool Empty()const noexcept{return pending.empty();}
  void SetLogger(std::function<void(const std::string&)> logger){report=std::move(logger);}
  void Begin(UObject* actor){
   if(duplicating||!Live(actor)||!actor->GetWorld()||!HasWorldPolicy(actor->GetWorld(),L"RuneSchemaEnemySpawnMultiplier")||!actor->IsA(Find<UClass>(L"/Script/Dominion.DominionAICharacter")))return;

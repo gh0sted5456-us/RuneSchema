@@ -28,9 +28,9 @@ inline bool EqualsInsensitive(std::string_view left, std::string_view right) {
     return AsciiLower(std::string(left)) == AsciiLower(std::string(right));
 }
 
-inline constexpr std::array<std::string_view,29> ContentDirectories{{
+inline constexpr std::array<std::string_view,30> ContentDirectories{{
     "assets","blueprints","buildings","courses","dialogue","effects","enums",
-    "equipment","events","journal","lore","nameplates","niagara","npc","players",
+    "equipment","events","journal","lore","mounts","nameplates","niagara","npc","players",
     "quests","raw","raws","recipes","regions","registry","skills","spawns","spells","strings","ue4ss","vendors","paks","logicmods"
 }};
 

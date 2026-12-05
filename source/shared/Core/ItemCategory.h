@@ -15,8 +15,14 @@ inline bool Tag(const std::string& tags,std::string_view parent){
         if((at==0||tags[at-1]==' ')&&(end==tags.size()||tags[end]==' '||tags[end]=='.'))return true;
     }return false;
 }
-inline std::string Classify(const std::string& path,const std::string& name,const std::string& internal,const std::string& tags,const std::string& classes){
-    const auto t=Lower(tags),c=Lower(classes);
+inline bool Word(const std::string& words,std::string_view token){
+    for(size_t at=words.find(token);at!=words.npos;at=words.find(token,at+1)){
+        const auto end=at+token.size();
+        if((at==0||words[at-1]==' ')&&(end==words.size()||words[end]==' '))return true;
+    }return false;
+}
+inline std::string Classify(std::string_view path,std::string_view name,std::string_view internal,std::string_view tags,std::string_view classes){
+    const auto t=Lower(std::string(tags));
     const auto tagged=[&](std::initializer_list<std::string_view> parents){for(const auto parent:parents)if(Tag(t,parent))return true;return false;};
     // Native gameplay tags outrank names and mod directories. BuildingResource is a material, not a placeable.
     if(tagged({"item.questitem","itemfilter.type.questitem"}))return "Quest";
@@ -29,19 +35,23 @@ inline std::string Classify(const std::string& path,const std::string& name,cons
     if(tagged({"item.food","item.consumable","itemfilter.type.consumable"}))return "Consumables";
     if(tagged({"item.buildingresource","item.resource","itemfilter.material"}))return "Resources";
     if(tagged({"item.building","item.buildable","item.placeable"}))return "Building";
-    if(c.find("magicammodata")!=c.npos)return "Runes";
-    if(c.find("wearableequipmentdata")!=c.npos||c.find("armourdata")!=c.npos||c.find("armordata")!=c.npos)return "Armor";
-    if(c.find("tooldata")!=c.npos)return "Tools";
-    if(c.find("weapondata")!=c.npos||c.find("weaponequipmentdata")!=c.npos)return "Weapons";
-    if(c.find("ammodata")!=c.npos)return "Ammo";
-    if(c.find("resourcedata")!=c.npos)return "Resources";
-    if(c.find("consumable")!=c.npos)return "Consumables";
-    if(c.find("buildingpiecedata")!=c.npos)return "Building";
+    if(!classes.empty()){
+        const auto c=Lower(std::string(classes));
+        if(c.find("magicammodata")!=c.npos)return "Runes";
+        if(c.find("wearableequipmentdata")!=c.npos||c.find("armourdata")!=c.npos||c.find("armordata")!=c.npos)return "Armor";
+        if(c.find("tooldata")!=c.npos)return "Tools";
+        if(c.find("weapondata")!=c.npos||c.find("weaponequipmentdata")!=c.npos)return "Weapons";
+        if(c.find("ammodata")!=c.npos)return "Ammo";
+        if(c.find("resourcedata")!=c.npos)return "Resources";
+        if(c.find("consumable")!=c.npos)return "Consumables";
+        if(c.find("buildingpiecedata")!=c.npos)return "Building";
+    }
     // Unloaded references have no tags: use whole words from the asset leaf, never a mod's parent folder.
     const auto leaf=path.substr(path.find_last_of("/.")==path.npos?0:path.find_last_of("/.")+1);
-    auto words=Lower(leaf+" "+name+" "+internal);for(auto& ch:words)if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')))ch=' ';
-    words=" "+words+" ";
-    const auto any=[&](std::initializer_list<std::string_view> tokens){for(const auto token:tokens)if(words.find(" "+std::string(token)+" ")!=words.npos)return true;return false;};
+    std::string words;words.reserve(leaf.size()+name.size()+internal.size()+2);
+    words.append(leaf);words.push_back(' ');words.append(name);words.push_back(' ');words.append(internal);
+    for(auto& ch:words){if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch-'A'+'a');else if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')))ch=' ';}
+    const auto any=[&](std::initializer_list<std::string_view> tokens){for(const auto token:tokens)if(Word(words,token))return true;return false;};
     if(any({"quest","questitem"}))return "Quest";
     if(any({"pickaxe","hatchet","fishingrod","hammer","shovel","sickle","tool","tools"}))return "Tools";
     if(any({"armor","armour","helmet","helm","chestplate","cuirass","gauntlet","glove","gloves","boots","greaves","shield","cape"}))return "Armor";
@@ -53,12 +63,15 @@ inline std::string Classify(const std::string& path,const std::string& name,cons
     if(any({"building","buildable","furniture","structure","construction","placeable"}))return "Building";
     return {};
 }
-inline std::string Text(const nlohmann::json& row,const char* key){const auto it=row.find(key);return it!=row.end()&&it->is_string()?it->get<std::string>():std::string{};}
+inline std::string_view TextView(const nlohmann::json& row,const char* key){const auto it=row.is_object()?row.find(key):row.end();return it!=row.end()&&it->is_string()?std::string_view(it->get_ref<const std::string&>()):std::string_view{};}
+inline std::string Text(const nlohmann::json& row,const char* key){return std::string(TextView(row,key));}
 inline std::string Resolve(const nlohmann::json& row){
-    const auto manual=Text(row,"HelpyCategory");if(!manual.empty()&&manual!="All")for(const auto* known:Categories)if(manual==known)return manual;
-    const auto category=Classify(Text(row,"Path"),Text(row,"Name"),Text(row,"InternalName"),Text(row,"Tags"),Text(row,"Class")+" "+Text(row,"Type"));
+    const auto manual=TextView(row,"HelpyCategory");if(!manual.empty()&&manual!="All")for(const auto* known:Categories)if(manual==known)return std::string(manual);
+    const auto cls=TextView(row,"Class"),typ=TextView(row,"Type");
+    std::string combinedClass;if(!cls.empty()||!typ.empty()){combinedClass.reserve(cls.size()+typ.size()+1);combinedClass.append(cls);combinedClass.push_back(' ');combinedClass.append(typ);}
+    const auto category=Classify(TextView(row,"Path"),TextView(row,"Name"),TextView(row,"InternalName"),TextView(row,"Tags"),combinedClass);
     if(!category.empty())return category;
-    const auto previous=Text(row,"Category");for(const auto* known:Categories)if(previous==known&&previous!="All")return previous;
+    const auto previous=TextView(row,"Category");for(const auto* known:Categories)if(previous==known&&previous!="All")return std::string(previous);
     return "Misc";
 }
 inline bool Repair(nlohmann::json& row){

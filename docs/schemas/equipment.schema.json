@@ -1,6 +1,48 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "SurgeEvadeLegs"
+      ]
+    },
+    {
+      "required": [
+        "ShadowveilWearables"
+      ]
+    },
+    {
+      "required": [
+        "ShadowveilAttackEvadeWearables"
+      ]
+    },
+    {
+      "required": [
+        "GrantedEffects"
+      ]
+    },
+    {
+      "required": [
+        "Items"
+      ]
+    },
+    {
+      "required": [
+        "AmmoFamilies"
+      ]
+    },
+    {
+      "required": [
+        "MagicAmmo"
+      ]
+    },
+    {
+      "required": [
+        "GameplayTags"
+      ]
+    }
+  ],
   "description": "Structural authoring hints, not an exhaustive runtime validator. Asset paths, identities, reflected properties and event compatibility must be validated in game.",
   "minProperties": 1,
   "not": {
@@ -10,21 +52,49 @@
     ]
   },
   "properties": {
+    "$Comment": {
+      "type": "string"
+    },
     "AmmoFamilies": {
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "Ammo": {
+            "description": "Optional AmmoData (RangedAmmoData or MagicAmmoData) items belonging to this family. RuneSchema stamps their Category to Tag while keeping ItemFilterTags intact.",
+            "items": {
+              "maxLength": 512,
+              "pattern": "^/(?!.*\\.\\.)[^*?:\\\\ \\x00-\\x1f]*\\.[^*?:\\\\ \\x00-\\x1f]*$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "AmmoType": {
+            "default": "Auto",
+            "description": "Ammo domain guarded by this family. Runes/Magic isolates standard staves and wands to ItemFilter.Type.Equipment.Ammo.Rune; Ranged/Arrows/CrossbowBolts isolates bows and crossbows to Arrow and Bolt; Auto inspects resolved Weapons/Ammo.",
+            "enum": [
+              "Auto",
+              "Ranged",
+              "Arrows",
+              "CrossbowBolts",
+              "Runes",
+              "Magic"
+            ]
+          },
           "Tag": {
-            "description": "Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families.",
+            "description": "Gameplay tag carried by this family's ammo items. Must not be under the native Arrow, Bolt or Bait families. Automatically synthesized into RuneSchema's startup GameplayTags pak.",
             "maxLength": 128,
             "pattern": "^Item\\.Equipment\\.Ammo\\.(?!(?:Arrow|Bolt|Bait)(?:\\.|$))[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$",
             "type": "string"
           },
           "Weapons": {
-            "description": "Weapons (HeldEquipmentData) that fire this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it. Repeated paths are ignored.",
+            "description": "Weapons (HeldEquipmentData) that use this family. Their RequiredAmmoCategory becomes Tag. Optional when the weapons already set it. Repeated paths are ignored.",
             "items": {
               "maxLength": 512,
-              "pattern": "^/[^*?:\\\\ \\x00-\\x1f]*\\.[^*?:\\\\ \\x00-\\x1f]*$",
+              "pattern": "^/(?!.*\\.\\.)[^*?:\\\\ \\x00-\\x1f]*\\.[^*?:\\\\ \\x00-\\x1f]*$",
               "type": "string"
             },
             "maxItems": 256,
@@ -36,13 +106,68 @@
         ],
         "type": "object"
       },
-      "description": "New ranged-ammo families. Once any is registered, every bow and crossbow that leaves RequiredAmmoCategory empty requires its native Arrow or Bolt family, so the new ammo only fits weapons that ask for it.",
+      "description": "Isolated projectile and magic-rune ammo families. Ranged families guard empty bows and crossbows with Arrow/Bolt; Runes families guard empty staves and wands with ItemFilter.Type.Equipment.Ammo.Rune.",
       "maxProperties": 32,
       "minProperties": 1,
       "propertyNames": {
         "pattern": "^[A-Za-z0-9_.-]{1,64}$"
       },
       "type": "object"
+    },
+    "GameplayTags": {
+      "anyOf": [
+        {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_.-]+(?<!\\.)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "$Comment": {
+                    "type": "string"
+                  },
+                  "DevComment": {
+                    "type": "string"
+                  },
+                  "Tag": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_.-]+(?<!\\.)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Tag"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 256,
+          "minProperties": 1,
+          "propertyNames": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_.-]+(?<!\\.)$",
+            "type": "string"
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Optional custom GameplayTag declarations synthesized into RuneSchema's startup GameplayTags pak for Windows, WindowsServer, and WinGDK."
     },
     "GrantedEffects": {
       "additionalProperties": {
@@ -230,6 +355,176 @@
           "pattern": "\\.\\."
         },
         "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$"
+      },
+      "type": "object"
+    },
+    "MagicAmmo": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "AttackCollections"
+                  ]
+                },
+                {
+                  "required": [
+                    "Weapons"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "required": [
+                    "TemplateAmmo"
+                  ]
+                },
+                {
+                  "required": [
+                    "PrimarySpell"
+                  ]
+                },
+                {
+                  "required": [
+                    "SecondarySpell"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "TemplateAmmo"
+            ]
+          },
+          {
+            "required": [
+              "PrimarySpell"
+            ]
+          },
+          {
+            "required": [
+              "SecondarySpell"
+            ]
+          },
+          {
+            "required": [
+              "Category"
+            ]
+          },
+          {
+            "required": [
+              "AmmoVfxElement"
+            ]
+          }
+        ],
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AmmoVfxElement": {
+            "enum": [
+              "None",
+              "Air",
+              "Fire",
+              "Water",
+              "EMagicAmmoVfxElement::None",
+              "EMagicAmmoVfxElement::Air",
+              "EMagicAmmoVfxElement::Fire",
+              "EMagicAmmoVfxElement::Water"
+            ]
+          },
+          "AttackCollections": {
+            "items": {
+              "maxLength": 1024,
+              "not": {
+                "pattern": "\\.\\."
+              },
+              "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
+              "type": "string"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "type": "array"
+          },
+          "Category": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_.-]+(?<!\\.)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "TagName": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_.-]+(?<!\\.)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "TagName"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PrimarySpell": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
+            "type": "string"
+          },
+          "SecondarySpell": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
+            "type": "string"
+          },
+          "TemplateAmmo": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
+            "type": "string"
+          },
+          "Weapons": {
+            "items": {
+              "maxLength": 1024,
+              "not": {
+                "pattern": "\\.\\."
+              },
+              "pattern": "^/[^\\r\\n\\t]*\\.[^\\r\\n\\t]*$",
+              "type": "string"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Registers custom MagicAmmoData items (e.g. $Clone'd or cooked runes, grimoires, or tomes) into PlayerMagicAttackCollection starter-spell maps so staves and wands can cast with them.",
+      "maxProperties": 256,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "pattern": "^/(?!.*\\.\\.)[^*?:\\\\ \\x00-\\x1f]*\\.[^*?:\\\\ \\x00-\\x1f]*$"
       },
       "type": "object"
     },

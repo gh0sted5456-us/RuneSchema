@@ -120,10 +120,11 @@ To stream a non-World-Partition cooked level from your mod's PAK into Ashenfall 
 "$MainlandAttachment": {
   "Level": "/Game/Mods/SkyIsles/Map/L_SkyIsle",
   "Origin": [520000, -140000, 0],
-  "Atlas": {
-    "Texture": "/Game/Mods/SkyIsles/Map/T_CombinedAtlas.T_CombinedAtlas",
-    "Min": [-12000, -118550],
-    "Max": [610000, 301450]
+  "Layer": {
+    "Texture": "/Game/Mods/SkyIsles/Map/T_SkyIsleLayer.T_SkyIsleLayer",
+    "Min": [520000, -140000],
+    "Max": [600000, -60000],
+    "Order": 0
   }
 }
 ```

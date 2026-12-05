@@ -33,6 +33,7 @@ namespace PS::ItemIconCache {
 inline std::function<bool(const std::string&)> RemoteSubmit;
 inline std::function<bool(nlohmann::json&)> RemoteRead;
 inline std::function<void()> RemoteResetAccounting;
+inline std::filesystem::path VaultIconsDirectory;
 inline void ConfigureRemote(std::function<bool(const std::string&)> submit,std::function<bool(nlohmann::json&)> read){RemoteSubmit=std::move(submit);RemoteRead=std::move(read);}
 inline void ClearRemote();
 namespace detail {
@@ -51,6 +52,7 @@ namespace detail {
         std::unordered_map<std::string,std::string> TextureSourceKeys;
         std::unordered_map<std::string,std::string> RequestSourceKeys;
         std::vector<ImTextureData*> RetiredTextures;
+        std::vector<std::string> PendingPixelFree;
         std::unordered_set<std::string> Failed,Queued,Pending,DiskChecked,ReadyTraced;
         std::unordered_map<std::string,int> WantedFrame,Attempts;
         std::unordered_map<std::string,std::chrono::steady_clock::time_point> RetryAt,PendingSince,IconCooldown;
@@ -69,7 +71,7 @@ namespace detail {
     // One persistent reader thread for cached .rsicon files. It never touches ImGui or CacheState;
     // the UI thread hands it batches and collects results under Mutex. Started on first use and
     // stopped by ClearRemote/Shutdown/CleanDiskCache (restarted lazily afterwards).
-    struct DiskBatch {std::vector<DiskRead> Reads;std::filesystem::path Cache;std::vector<std::filesystem::path> FallbackCaches;bool Persistent=false,Offline=false;};
+    struct DiskBatch {std::vector<DiskRead> Reads;std::filesystem::path Cache;std::vector<std::filesystem::path> FallbackCaches;std::filesystem::path VaultIcons;bool Persistent=false,Offline=false;};
     struct DiskReader {
         std::mutex Mutex;std::condition_variable Wake;
         std::deque<DiskBatch> Jobs;std::vector<DiskRead> Done;
@@ -108,6 +110,7 @@ namespace detail {
         for(auto it=state.RetiredTextures.begin();it!=state.RetiredTextures.end();) {
             auto* texture=*it;
             if(!texture){it=state.RetiredTextures.erase(it);continue;}
+            if(texture->Status==ImTextureStatus_WantDestroy&&texture->BackendUserData==nullptr)texture->SetStatus(ImTextureStatus_Destroyed);
             if(texture->Status!=ImTextureStatus_Destroyed){++it;continue;}
             ImGui::UnregisterUserTexture(texture);IM_DELETE(texture);it=state.RetiredTextures.erase(it);
         }
@@ -144,6 +147,7 @@ namespace detail {
         if(!BackendSupportsTextures()){if(HelpyIconTrace::Enabled())HelpyIconTrace::Event("ui-install-fail",iconPath,"reason='no-imgui-context'");return false;}
         auto* texture=IM_NEW(ImTextureData)();texture->Create(ImTextureFormat_RGBA32,width,height);std::memcpy(texture->GetPixels(),pixels.data(),pixels.size());
         texture->UseColors=true;texture->RefCount=1;texture->SetStatus(ImTextureStatus_WantCreate);ImGui::RegisterUserTexture(texture);state.Textures.emplace(iconPath,texture);
+        state.PendingPixelFree.push_back(iconPath);
         state.TextureSourceKeys[iconPath]=result.Presentation?"presentation":HelpySourceCache::Fingerprint(iconPath);
         state.RequestSourceKeys.erase(iconPath);
         if(HelpyIconTrace::Enabled()){
@@ -167,23 +171,59 @@ namespace detail {
     }
     // Offline fallback index over previously captured item-icons/*/*/*.rsicon.json sidecars.
     // Runs strictly on the background disk reader thread; never blocks UI rendering.
+    inline void ClearFallbackSidecarIndex()noexcept;
     inline std::filesystem::path FallbackSidecarIconFile(const std::filesystem::path& primaryIconsDir,
-        const std::vector<std::filesystem::path>& fallbackIconsDirs,const std::string& iconPath){
+        const std::vector<std::filesystem::path>& fallbackIconsDirs,const std::string& iconPath,bool clearOnly=false){
         static std::mutex mutex;
         static std::vector<std::filesystem::path> scannedDirs;
+        static uint64_t scannedStamp=0;
         static std::chrono::steady_clock::time_point nextRefresh{};
         static std::unordered_map<std::string,std::filesystem::path> exactMap,lowerMap;
+        std::lock_guard lock(mutex);
+        if(clearOnly){
+            std::vector<std::filesystem::path>().swap(scannedDirs);
+            scannedStamp=0;nextRefresh={};
+            std::unordered_map<std::string,std::filesystem::path>().swap(exactMap);
+            std::unordered_map<std::string,std::filesystem::path>().swap(lowerMap);
+            return {};
+        }
         auto toLower=[](std::string s){for(char& c:s)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return s;};
 
         std::vector<std::filesystem::path> dirs;
         if(!primaryIconsDir.empty())dirs.push_back(primaryIconsDir);
         for(const auto& d:fallbackIconsDirs)if(!d.empty())dirs.push_back(d);
 
-        std::lock_guard lock(mutex);
         const auto now=std::chrono::steady_clock::now();
-        if(dirs!=scannedDirs||now>=nextRefresh){
+        bool needScan=(dirs!=scannedDirs);
+        if(!needScan&&now>=nextRefresh){
+            nextRefresh=now+std::chrono::seconds(120);
+            uint64_t stamp=1469598103934665603ull;
+            for(const auto& rootDir:dirs){
+                std::error_code ec;
+                if(!std::filesystem::is_directory(rootDir,ec)||ec)continue;
+                stamp^=static_cast<uint64_t>(std::filesystem::last_write_time(rootDir,ec).time_since_epoch().count());
+                stamp*=1099511628211ull;
+                for(std::filesystem::directory_iterator dit(rootDir,ec),dend;!ec&&dit!=dend;dit.increment(ec)){
+                    if(!dit->is_directory(ec)||ec){ec.clear();continue;}
+                    stamp^=static_cast<uint64_t>(dit->last_write_time(ec).time_since_epoch().count());
+                    stamp*=1099511628211ull;
+                }
+            }
+            if(stamp!=scannedStamp){scannedStamp=stamp;needScan=true;}
+        }
+        if(needScan){
             scannedDirs=dirs;
-            nextRefresh=now+std::chrono::seconds(15);
+            nextRefresh=now+std::chrono::seconds(120);
+            if(scannedStamp==0){
+                uint64_t stamp=1469598103934665603ull;
+                for(const auto& rootDir:dirs){
+                    std::error_code ec;
+                    if(!std::filesystem::is_directory(rootDir,ec)||ec)continue;
+                    stamp^=static_cast<uint64_t>(std::filesystem::last_write_time(rootDir,ec).time_since_epoch().count());
+                    stamp*=1099511628211ull;
+                }
+                scannedStamp=stamp;
+            }
             exactMap.clear();
             lowerMap.clear();
             std::unordered_map<std::string,std::filesystem::file_time_type> bestTime;
@@ -230,6 +270,7 @@ namespace detail {
         if(const auto it=lowerMap.find(toLower(iconPath));it!=lowerMap.end())return it->second;
         return {};
     }
+    inline void ClearFallbackSidecarIndex()noexcept{(void)FallbackSidecarIconFile({},{},{},true);}
     // Runs on the reader thread (or inline if it could not start). No ImGui, no CacheState.
     inline void ReadBatch(DiskReader& reader,DiskBatch& batch){
         for(auto& result:batch.Reads){
@@ -254,15 +295,45 @@ namespace detail {
                         const auto bytes=HelpyIconPack::Read(file,16+256*256*4);HelpyIconPack::Pixels(bytes);
                         if(HelpyIconPack::Hash(bytes)!=file.stem().string())throw std::runtime_error("[RS-CACHE-004] Cached picture checksum mismatch.");
                         result.File=file;result.Presentation=true;result.Valid=DecodeThumbnail(bytes.data(),bytes.size(),result.Width,result.Height,result.Pixels);
-                    }else if(batch.Offline){
-                        const auto sidecarFile=FallbackSidecarIconFile(batch.Cache,batch.FallbackCaches,result.Icon);
-                        if(!sidecarFile.empty()){
-                            HelpyIconPack::Safe(sidecarFile);
-                            if(ReadThumbnail(sidecarFile,result.Width,result.Height,result.Pixels)){
-                                result.File=sidecarFile;result.Presentation=true;result.Valid=true;
+                    }else{
+                        // Check persistent Vault Ledger retained icons first (O(1) deterministic hash lookup; works offline & when mods are uninstalled)
+                        bool loadedLedger=false;
+                        if(!batch.VaultIcons.empty()&&!result.Icon.empty()){
+                            try{
+                                HelpyIconPack::Sha256 sha;sha.Add(result.Icon);
+                                const auto ledgerFile=batch.VaultIcons/(sha.Finish().substr(0,24)+".rsicon");
+                                std::error_code ec;
+                                if(std::filesystem::is_regular_file(ledgerFile,ec)&&!ec){
+                                    HelpyIconPack::Safe(ledgerFile);
+                                    if(ReadThumbnail(ledgerFile,result.Width,result.Height,result.Pixels)){
+                                        result.File=ledgerFile;result.Presentation=true;result.Valid=true;loadedLedger=true;
+                                    }
+                                }
+                            }catch(...){}
+                        }
+                        if(!loadedLedger&&batch.Offline){
+                            const auto sidecarFile=FallbackSidecarIconFile(batch.Cache,batch.FallbackCaches,result.Icon);
+                            if(!sidecarFile.empty()){
+                                HelpyIconPack::Safe(sidecarFile);
+                                if(ReadThumbnail(sidecarFile,result.Width,result.Height,result.Pixels)){
+                                    result.File=sidecarFile;result.Presentation=true;result.Valid=true;
+                                }
                             }
                         }
                     }
+                }
+                else if(!batch.VaultIcons.empty()&&!result.Icon.empty()){
+                    try{
+                        HelpyIconPack::Sha256 sha;sha.Add(result.Icon);
+                        const auto ledgerFile=batch.VaultIcons/(sha.Finish().substr(0,24)+".rsicon");
+                        std::error_code ec;
+                        if(std::filesystem::is_regular_file(ledgerFile,ec)&&!ec){
+                            HelpyIconPack::Safe(ledgerFile);
+                            if(ReadThumbnail(ledgerFile,result.Width,result.Height,result.Pixels)){
+                                result.File=ledgerFile;result.Presentation=true;result.Valid=true;
+                            }
+                        }
+                    }catch(...){}
                 }
             }catch(...){result.Valid=false;}
         }
@@ -351,15 +422,17 @@ namespace detail {
         if(batch.Reads.empty())return;
         batch.Cache=HelpySourceCache::Directory(false);batch.Persistent=HelpyRuntimePreferences::IconCacheLimitMB.load()>0;
         batch.Offline=(PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load())||!HelpyEnvironment::NativeIconCaptureAvailable;
+        if(!VaultIconsDirectory.empty()){
+            batch.VaultIcons=VaultIconsDirectory;
+        }else{
+            try{batch.VaultIcons=RuneSchemaData::Directory()/"RSSaves"/"vault-icons";}catch(...){}
+        }
         {
             const auto normPrimary=batch.Cache.empty()?std::filesystem::path{}:batch.Cache.lexically_normal();
             for(const char* plat:{"steam","gamepass"}){
                 try{
                     const auto cand=(RuneSchemaData::PlatformDirectory(plat)/"cache"/"item-icons").lexically_normal();
-                    if(!cand.empty()&&cand!=normPrimary){
-                        std::error_code ec;
-                        if(std::filesystem::is_directory(cand.parent_path(),ec)&&!ec)batch.FallbackCaches.push_back(cand);
-                    }
+                    if(!cand.empty()&&cand!=normPrimary)batch.FallbackCaches.push_back(cand);
                 }catch(...){}
             }
         }
@@ -472,9 +545,16 @@ inline void Update() {
         state.Generation=generation;state.Pending.clear();state.PendingSince.clear();state.IconCooldown.clear();state.High.clear();state.Normal.clear();state.Queued.clear();state.Failed.clear();state.WantedFrame.clear();state.Attempts.clear();state.RetryAt.clear();state.RequestSourceKeys.clear();state.NextSubmit={};
     }
     detail::PollDisk(state); // Bounded uploads; the disk reader thread never touches ImGui.
-    for(auto& [icon,texture]:state.Textures)if(texture&&texture->Status==ImTextureStatus_OK){
-        if(HelpyIconTrace::Enabled()&&state.ReadyTraced.insert(icon).second)HelpyIconTrace::Event("texture-ready",icon);
-        if(texture->Pixels)texture->DestroyPixels();
+    for(auto it=state.PendingPixelFree.begin();it!=state.PendingPixelFree.end();){
+        const auto found=state.Textures.find(*it);
+        if(found==state.Textures.end()||!found->second||found->second->Status==ImTextureStatus_Destroyed){it=state.PendingPixelFree.erase(it);continue;}
+        if(found->second->Status==ImTextureStatus_OK){
+            if(HelpyIconTrace::Enabled()&&state.ReadyTraced.insert(*it).second)HelpyIconTrace::Event("texture-ready",*it);
+            if(found->second->Pixels)found->second->DestroyPixels();
+            it=state.PendingPixelFree.erase(it);
+            continue;
+        }
+        ++it;
     }
     if(RemoteRead) {
         for(int i=0;i<64;++i){nlohmann::json result;if(!RemoteRead(result))break;detail::ApplyResult(state,std::move(result));}
@@ -584,6 +664,40 @@ inline void Queue(const std::string& iconPath,bool highPriority=false) {
     if(trace)HelpyIconTrace::Event("queue",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"'");
     state.Queued.insert(iconPath);(highPriority?state.High:state.Normal).push_back(iconPath);
 }
+inline bool ExportPixels(const std::string& iconPath,int& width,int& height,std::vector<unsigned char>& pixels){
+    if(iconPath.empty())return false;
+    const auto& state=detail::State();
+    const auto it=state.Textures.find(iconPath);
+    if(it!=state.Textures.end()&&it->second){
+        const auto* tex=it->second;
+        if(tex->Pixels&&tex->Width>=1&&tex->Height>=1&&tex->Width<=256&&tex->Height<=256&&tex->BytesPerPixel==4){
+            const std::size_t total=static_cast<std::size_t>(tex->Width)*static_cast<std::size_t>(tex->Height)*4u;
+            width=tex->Width;height=tex->Height;
+            pixels.resize(total);
+            std::memcpy(pixels.data(),tex->Pixels,total);
+            return true;
+        }
+    }
+    try{
+        auto file=detail::DiskFile(iconPath);
+        std::error_code ec;
+        if(!file.empty()&&std::filesystem::is_regular_file(file,ec)&&!ec){
+            HelpyIconPack::Safe(file);
+            if(detail::ReadThumbnail(file,width,height,pixels))return true;
+        }
+        const auto primary=HelpySourceCache::Directory(false);
+        if(!primary.empty()){
+            file=HelpyPresentationCache::IconFile(primary,iconPath);
+            if(!file.empty()&&detail::ReadThumbnail(file,width,height,pixels))return true;
+        }
+        for(const char* plat:{"steam","gamepass"}){
+            const auto cand=RuneSchemaData::PlatformDirectory(plat)/"cache"/"item-icons";
+            file=HelpyPresentationCache::IconFile(cand,iconPath);
+            if(!file.empty()&&detail::ReadThumbnail(file,width,height,pixels))return true;
+        }
+    }catch(...){}
+    return false;
+}
 inline bool Draw(const std::string& iconPath,const ImVec2& minimum,const ImVec2& maximum,bool highPriority=false) {
     if(!ImGui::IsRectVisible(minimum,maximum))return false;
     const bool trace=HelpyIconTrace::Enabled();
@@ -622,6 +736,57 @@ inline bool RemoveDiskFolder(const std::filesystem::path& folder){
     }
     if(ec)return false;std::filesystem::remove_all(target,ec);return !ec;
 }
-inline bool CleanDiskCache(){auto& state=detail::State();detail::ResetDisk(state);detail::StopReader(state);const bool persistent=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons");const bool live=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons-live");
+inline bool CleanDiskCache(){auto& state=detail::State();detail::ResetDisk(state);detail::StopReader(state);detail::ClearFallbackSidecarIndex();const bool persistent=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons");const bool live=RemoveDiskFolder(HostServices::CacheDirectory()/"item-icons-live");
     InvalidateSource();HelpyRuntimePreferences::IconCacheEpoch.fetch_add(1);if(RemoteResetAccounting)RemoteResetAccounting();return persistent&&live;}
+inline void TrimMemory(bool releaseAllTextures)noexcept{
+    auto& state=detail::State();
+    detail::ClearFallbackSidecarIndex();
+    if(releaseAllTextures){
+        detail::ResetDisk(state);
+        detail::StopReader(state);
+        {auto& reader=detail::Reader();std::lock_guard lock(reader.Mutex);std::unordered_set<std::string>().swap(reader.Touched);std::deque<detail::DiskBatch>().swap(reader.Jobs);std::vector<detail::DiskRead>().swap(reader.Done);}
+        for(auto& [key,texture]:state.Textures){
+            if(texture){texture->SetStatus(ImTextureStatus_WantDestroy);state.RetiredTextures.push_back(texture);}
+        }
+        std::unordered_map<std::string,ImTextureData*>().swap(state.Textures);
+        std::unordered_map<std::string,std::string>().swap(state.TextureSourceKeys);
+        std::unordered_map<std::string,std::string>().swap(state.RequestSourceKeys);
+        std::vector<std::string>().swap(state.PendingPixelFree);
+        std::unordered_set<std::string>().swap(state.Failed);
+        std::unordered_set<std::string>().swap(state.Queued);
+        std::unordered_set<std::string>().swap(state.DiskChecked);
+        std::unordered_set<std::string>().swap(state.ReadyTraced);
+        std::unordered_set<std::string>().swap(state.DiskQueued);
+        std::unordered_map<std::string,int>().swap(state.WantedFrame);
+        std::unordered_map<std::string,int>().swap(state.Attempts);
+        std::unordered_map<std::string,std::chrono::steady_clock::time_point>().swap(state.RetryAt);
+        std::unordered_map<std::string,std::chrono::steady_clock::time_point>().swap(state.IconCooldown);
+        std::deque<std::string>().swap(state.High);
+        std::deque<std::string>().swap(state.Normal);
+        std::deque<detail::DiskRead>().swap(state.DiskQueue);
+        std::deque<detail::DiskRead>().swap(state.DiskReady);
+        std::deque<std::pair<int,double>>().swap(state.FrameTimes);
+        detail::ReapRetired(state);
+        return;
+    }
+    const int frame=ImGui::GetFrameCount();
+    for(auto it=state.Textures.begin();it!=state.Textures.end();){
+        auto* texture=it->second;
+        const auto wanted=state.WantedFrame.find(it->first);
+        const int last=wanted==state.WantedFrame.end()?-1000000:wanted->second;
+        if(texture&&texture->Status==ImTextureStatus_OK&&frame-last>180){
+            const auto key=it->first;
+            it=state.Textures.erase(it);
+            state.TextureSourceKeys.erase(key);
+            state.ReadyTraced.erase(key);
+            state.DiskChecked.erase(key);
+            state.WantedFrame.erase(key);
+            texture->SetStatus(ImTextureStatus_WantDestroy);
+            state.RetiredTextures.push_back(texture);
+        }else ++it;
+    }
+    if(state.DiskChecked.size()>8192)std::unordered_set<std::string>().swap(state.DiskChecked);
+    if(state.WantedFrame.size()>4096)std::unordered_map<std::string,int>().swap(state.WantedFrame);
+    detail::ReapRetired(state);
+}
 }

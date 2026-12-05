@@ -15,5 +15,6 @@ std::string Label(const std::string& portrait);
 std::string Journal(const std::string& name);
 std::string Page(const std::string& name);
 void Cancel()noexcept;
+void TrimTextures()noexcept;
 void Shutdown()noexcept;
 }

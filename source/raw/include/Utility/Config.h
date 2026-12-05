@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -36,6 +38,7 @@ namespace PS {
         bool events = false;
         bool journal = false;
         bool lore = false;
+        bool mounts = false;
         bool nameplates = false;
         bool niagara = false;
         bool npc = false;
@@ -64,6 +67,7 @@ namespace PS {
         bool events = true;
         bool journal = true;
         bool lore = true;
+        bool mounts = true;
         bool nameplates = true;
         bool niagara = true;
         bool npc = true;
@@ -291,9 +295,13 @@ namespace PS {
         // Live authority is read and applied only on the game thread.
         const HelpyAuthoritySettings& LiveHelpyAuthority() const { return m_liveHelpyAuthority; }
         uint64_t RefreshHelpyAuthority();
+        bool NeedsHelpyAuthoritySync(uint64_t seenVersion) const noexcept {
+            return m_helpyAuthorityRefresh.load(std::memory_order_acquire) || m_helpyAuthorityVersion != seenVersion;
+        }
+        void SetHelpyAuthorityWake(std::function<void()> wake);
         void StartHelpyAuthorityWatch();
         void StopHelpyAuthorityWatch();
-        void InvalidateHelpyAuthority() noexcept { m_helpyAuthorityRefresh = true; }
+        void InvalidateHelpyAuthority() noexcept;
         bool SaveHelpyPlayerAccess(const HelpyAuthoritySettings& before, const HelpyAuthoritySettings& proposed);
 
         bool Save();
@@ -317,5 +325,7 @@ namespace PS {
         std::filesystem::path m_configFile;
         nlohmann::json m_configDocument = nlohmann::json::object();
         std::unique_ptr<FileWatchWrapper> m_helpyAuthorityWatch;
+        mutable std::mutex m_helpyAuthorityWakeMutex;
+        std::function<void()> m_helpyAuthorityWake;
     };
 }

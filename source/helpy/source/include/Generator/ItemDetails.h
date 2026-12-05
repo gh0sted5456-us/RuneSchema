@@ -50,4 +50,7 @@ inline void Request(const std::string& path,Clock::time_point now=Clock::now()) 
     }
 }
 inline void Reload(const std::string& path){Cache.erase(path);NextRequest={};Request(path);}
+inline void TrimMemory()noexcept{
+    if(!Pending)std::map<std::string,Entry>().swap(Cache);
+}
 }

@@ -66,6 +66,7 @@ enum class TabRole { Settings, Diagnostics, SavedData, Exports };
 struct LoadOrderRow {
     std::string name;
     bool enabled = true;
+    bool installed = true;
     std::vector<size_t> loaders;
     std::vector<std::string> patches;
 };
@@ -94,6 +95,7 @@ constexpr ImVec4 loaderColors[]{
     {0.55f,0.31f,0.22f,1},
     {0.46f,0.39f,0.25f,1},
     {0.42f,0.34f,0.25f,1},
+    {0.51f,0.37f,0.21f,1},
     {0.48f,0.34f,0.58f,1},
     {0.57f,0.32f,0.18f,1},
     {0.35f,0.45f,0.55f,1},
@@ -135,8 +137,9 @@ void RefreshLoadOrderEditor(LoadOrderEditorState& state, const std::filesystem::
         DragonWilds::ModOrderState::Parse(state.snapshot.Contents),discovered);
     for (const auto& entry : plan.Entries) {
         const auto& name=entry.Name;
-        LoadOrderRow row{name, entry.Enabled};
         const auto mod = modsRoot / name;
+        LoadOrderRow row{name, entry.Enabled, std::filesystem::is_directory(mod, ec)};
+        ec.clear();
         for (size_t loader = 0; loader < std::size(KnownLoaders); ++loader) {
             const auto folder = mod / KnownLoaders[loader];
             if (!std::filesystem::is_directory(folder, ec)) { ec.clear(); continue; }
@@ -600,29 +603,55 @@ public:
             if (loadPage == 0) {
                 ImGui::SeparatorText("Installed mods");
                 ImGui::TextWrapped("Server overview: each mod is annotated with the loader folders currently present beneath its mod directory. This page is read-only; use Load Order to control priority.");
+                struct InstalledModSummary { std::string name; std::vector<size_t> loaders; };
+                static std::vector<InstalledModSummary> cachedMods;
+                static std::string cachedScanError;
+                static std::filesystem::path cachedModsRoot;
+                static std::chrono::steady_clock::time_point nextModsScan{};
                 const auto modsRoot = RuneSchemaModsRoot();
-                try {
-                    for (const auto& entry : std::filesystem::directory_iterator(modsRoot)) {
-                        if (!entry.is_directory() || entry.path().filename() == "RuneSchema") continue;
-                        ImGui::PushID(entry.path().filename().string().c_str());
-                        ImGui::SeparatorText(entry.path().filename().string().c_str());
-                        bool found = false;
-                        for (size_t loaderIndex = 0; loaderIndex < std::size(KnownLoaders); ++loaderIndex) {
-                            const auto* loaderName = KnownLoaders[loaderIndex];
-                            if (std::filesystem::exists(entry.path() / loaderName)) {
-                                found = true;
+                const auto now = std::chrono::steady_clock::now();
+                const bool forceScan = ImGui::Button("Refresh installed mods");
+                if (forceScan || modsRoot != cachedModsRoot || now >= nextModsScan) {
+                    cachedModsRoot = modsRoot;
+                    nextModsScan = now + std::chrono::seconds(2);
+                    cachedMods.clear();
+                    cachedScanError.clear();
+                    try {
+                        for (const auto& entry : std::filesystem::directory_iterator(modsRoot)) {
+                            if (!entry.is_directory() || entry.path().filename() == "RuneSchema") continue;
+                            InstalledModSummary mod{entry.path().filename().string(), {}};
+                            for (size_t loaderIndex = 0; loaderIndex < std::size(KnownLoaders); ++loaderIndex) {
+                                std::error_code lec;
+                                if (std::filesystem::exists(entry.path() / KnownLoaders[loaderIndex], lec) && !lec)
+                                    mod.loaders.push_back(loaderIndex);
+                            }
+                            cachedMods.push_back(std::move(mod));
+                        }
+                        std::sort(cachedMods.begin(), cachedMods.end(),
+                            [](const auto& a, const auto& b) { return a.name < b.name; });
+                    } catch (const std::exception& error) {
+                        cachedScanError = error.what();
+                    }
+                }
+                if (!cachedScanError.empty()) {
+                    ImGui::TextWrapped("Could not scan the Mods folder: %s", cachedScanError.c_str());
+                } else {
+                    for (const auto& mod : cachedMods) {
+                        ImGui::PushID(mod.name.c_str());
+                        ImGui::SeparatorText(mod.name.c_str());
+                        if (mod.loaders.empty()) {
+                            ImGui::TextDisabled("No recognized loader folders");
+                        } else {
+                            for (const size_t loaderIndex : mod.loaders) {
                                 ImGui::SameLine();
                                 const auto color = settings.colorCodeLoaderAnnotations
                                     ? (loaderIndex < std::size(loaderColors) ? loaderColors[loaderIndex] : niagaraColor)
                                     : ImVec4(.75f, .75f, .75f, 1);
-                                ImGui::TextColored(color, "/%s", loaderName);
+                                ImGui::TextColored(color, "/%s", KnownLoaders[loaderIndex]);
                             }
                         }
-                        if (!found) ImGui::TextDisabled("No recognized loader folders");
                         ImGui::PopID();
                     }
-                } catch (const std::exception& error) {
-                    ImGui::TextWrapped("Could not scan the Mods folder: %s", error.what());
                 }
             } else if (loadPage == 1) {
             ImGui::SeparatorText("Loader controls and authoring map");
@@ -639,6 +668,7 @@ public:
                 &settings.loaders.events,
                 &settings.loaders.journal,
                 &settings.loaders.lore,
+                &settings.loaders.mounts,
                 &settings.loaders.nameplates,
                 &settings.loaders.niagara,
                 &settings.loaders.npc,
@@ -665,6 +695,7 @@ public:
                 &settings.loaderLogging.events,
                 &settings.loaderLogging.journal,
                 &settings.loaderLogging.lore,
+                &settings.loaderLogging.mounts,
                 &settings.loaderLogging.nameplates,
                 &settings.loaderLogging.niagara,
                 &settings.loaderLogging.npc,
@@ -841,7 +872,7 @@ public:
             if (ImGui::Checkbox("##enabled", &row.enabled)) editor.dirty = true;
             ImGui::SameLine();
             ImGui::TextUnformatted(row.name.c_str());
-            if(!std::filesystem::is_directory(modsRoot/row.name)) {ImGui::SameLine();ImGui::TextDisabled("(not installed; choice retained)");}
+            if (!row.installed) { ImGui::SameLine(); ImGui::TextDisabled("(not installed; choice retained)"); }
             for (const auto loader : row.loaders) {
                 ImGui::SameLine();
                 const auto color = settings.colorCodeLoaderAnnotations

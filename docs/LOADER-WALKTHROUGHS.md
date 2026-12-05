@@ -15,6 +15,7 @@ remove safely.
 | Add a recipe to a crafting/processing station | `recipes` | `assets` only if the item also needs tuning. |
 | Add a custom skill with XP hooks &amp; perks *(1.0 pre-release)* | `skills` (JSON `NewSkills` or cooked `SkillData` in `paks`) | Follow [Custom skills &amp; perks](modders/custom-skills.md); pair with `spells` for spell perks. |
 | Add or tune a UtilityMagic spell, combination, or detection FX *(1.0 pre-release)* | `spells` (`NewSpells`, `UtilitySpells`, `Combinations`, `DetectionFX`, `RequirementText`) | Follow [Utility spells](modders/utility-spells.md); add `paks` only for custom cooked GEs/BPs. |
+| Add a custom mount variant, cooked creature mount, or 3D flight mount *(1.0 pre-release)* | `mounts` (`NewMounts`, `Mounts`, `Categories`, `PlayerComponents`) | Follow [Custom mounts](modders/custom-mounts.md); add `paks` for custom meshes/AnimBPs/flight components. |
 | Add a custom world region, map tab, or island level *(1.0 pre-release)* | `regions` (+ `RegionBridge` far-region NavMesh, weather &amp; UtilityMagic) | Follow [Custom regions &amp; maps](modders/custom-regions.md); reference in `quests`/`journal`/`spawns`. |
 | Add a quest-driven character | `quests`, `npc`, and `dialogue` | `events`, `spawns`, `journal`, or `lore`. |
 | Offer craftable quest contracts on a Quest Board | `quests`, `assets`, and `recipes` | Follow [Quests &amp; Quest Boards](modders/quests-and-questboards.md). |
@@ -36,11 +37,11 @@ between replacement, `$Append`, and `$Patch`.
     <input id="rs-loader-search" class="rs-table-filter__input" type="search" placeholder="Filter by folder name, feature, or category…" autocomplete="off">
   </div>
   <div class="rs-filter-bar" role="group" aria-label="Filter loaders by category">
-    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (28)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="all" aria-pressed="true">All (29)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="content" aria-pressed="false">Content (7)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="world" aria-pressed="false">World (8)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="stories" aria-pressed="false">Stories (4)</button>
-    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (6)</button>
+    <button type="button" class="rs-chip" data-rs-filter-cat="presentation" aria-pressed="false">Presentation &amp; Skills (7)</button>
     <button type="button" class="rs-chip" data-rs-filter-cat="companions" aria-pressed="false">Companions (3)</button>
   </div>
   <p class="rs-table-filter__status" role="status" aria-live="polite"></p>
@@ -79,6 +80,7 @@ between replacement, `$Append`, and `$Patch`.
     <tr data-rs-cat="stories"><td><code>quests</code></td><td><span class="rs-badge rs-badge--info">Stories</span></td><td>Quest definitions and objectives</td><td><a href="../reference/loaders/quests/">Guide</a> · <a href="../schemas/quests.schema.json">Schema</a></td></tr>
 
     <tr data-rs-cat="presentation"><td><code>enums</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Named enum value additions</td><td><a href="../reference/loaders/enums/">Guide</a> · <a href="../schemas/enums.schema.json">Schema</a></td></tr>
+    <tr data-rs-cat="presentation"><td><code>mounts</code></td><td><span class="rs-badge rs-badge--amber">1.0 Pre-release</span></td><td>JSON &amp; cooked MountDataAsset enrollment, Spellbook mount categories, unlocker items &amp; player components</td><td><a href="../experimental/reference/loaders/mounts/">1.0 guide</a> · <a href="../modders/custom-mounts/">How-to</a> · <a href="../schemas/mounts.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>nameplates</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>In-world nameplate displays</td><td><a href="../reference/loaders/nameplates/">Guide</a> · <a href="../schemas/nameplates.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>niagara</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Niagara visual-effect settings</td><td><a href="../reference/loaders/niagara/">Guide</a> · <a href="../schemas/niagara.schema.json">Schema</a></td></tr>
     <tr data-rs-cat="presentation"><td><code>players</code></td><td><span class="rs-badge rs-badge--amber">Presentation</span></td><td>Player profiles and appearance rules</td><td><a href="../reference/loaders/players/">Guide</a> · <a href="../schemas/players.schema.json">Schema</a></td></tr>
@@ -123,7 +125,7 @@ and review [cooked registry lanes &amp; limits](COOKED-PAK-REGISTRY-MANIFEST.md)
 - **Content**: [assets](reference/loaders/assets.md), [blueprints](reference/loaders/blueprints.md), [equipment](reference/loaders/equipment.md), [raw tables](reference/loaders/raw.md), [recipes](reference/loaders/recipes.md), [registry](reference/loaders/registry.md), [strings](reference/loaders/strings.md).
 - **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [regions (1.0 pre-release)](experimental/reference/loaders/regions.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
 - **Stories**: [dialogue](reference/loaders/dialogue.md), [journal](reference/loaders/journal.md), [lore](reference/loaders/lore.md), [quests](reference/loaders/quests.md).
-- **Presentation, Skills &amp; Spells**: [enums](reference/loaders/enums.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), [skills (1.0 pre-release)](experimental/reference/loaders/skills.md), and [spells (1.0 pre-release)](experimental/reference/loaders/spells.md).
+- **Presentation, Mounts, Skills &amp; Spells**: [enums](reference/loaders/enums.md), [mounts (1.0 pre-release)](experimental/reference/loaders/mounts.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), [skills (1.0 pre-release)](experimental/reference/loaders/skills.md), and [spells (1.0 pre-release)](experimental/reference/loaders/spells.md).
 
 ## File order &amp; compatibility patches
 

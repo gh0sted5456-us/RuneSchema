@@ -294,6 +294,7 @@ std::string ReferencePath(UObject* object,const char* name) {
 UClass* Class(const std::string& loader) {
     const auto* path=loader=="raw"?TEXT("/Script/Engine.DataTable"):loader=="blueprints"?TEXT("/Script/Engine.BlueprintGeneratedClass"):
         loader=="players"?TEXT("/Script/Engine.PlayerState"):loader=="buildings"?TEXT("/Script/Dominion.BuildingPieceData"):
+        loader=="mounts"?TEXT("/Script/Dominion.MountDataAsset"):
         TEXT("/Script/Dominion.ItemData");
     auto* cls=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,path);
     if(!cls)throw std::runtime_error("Type unavailable. Enter a world first.");return cls;
@@ -1101,6 +1102,8 @@ json Capture(const json& entry,const std::string& loader,bool readValues) {
     }
     json fields=json::object();
     if(readValues)for(const auto* name:loader=="buildings"?std::vector<const char*>{"DisplayName","Description","DisplayIcon","ConstructionXPOnBuild"}:
+        loader=="mounts"?std::vector<const char*>{"DisplayName","Description","MountIcon","AttachSocketName","bAttachImmediately",
+            "JumpZVelocity","GravityScale","MaxAccelerationScale","AirControlScale","BrakingDecelerationScale","bCanWalkOnWater","CarryWeight"}:
         std::vector<const char*>{"Name","FlavourText","Icon","MaxStackSize","Weight","bGoIntoHotbarOnPickup","bDropOnDeath",
             "RecipesToUnlock","BuildingPieceToUnlock","ArmorWeight","bIsMasterworkItem","MasterworkType",
             "BuffDatas","GrantedEffects","bSoftDeleted"}) {

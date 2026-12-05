@@ -72,7 +72,10 @@ int main(int argc, char** argv) try {
     // Unions.
     CHECK(Has(g["Progress"]["RecipesUnlocked"], "r2") && Has(g["Progress"]["RecipesUnlocked"], "r9"));
     CHECK(g["Progress"]["RecipesUnlocked"].size() == 4);
-    CHECK(Has(g["Progress"]["KilledOnceAIs"], "boss") && g["Progress"]["ItemsPickedUp"].size() == 2);
+    CHECK(Has(g["Progress"]["KilledOnceAIs"], "boss")
+        && Has(g["Progress"]["ItemsPickedUp"], "i1") && Has(g["Progress"]["ItemsPickedUp"], "i2")
+        && Has(g["Progress"]["ItemsPickedUp"], "k") && Has(g["Progress"]["ItemsPickedUp"], "h")
+        && g["Progress"]["ItemsPickedUp"].size() == 8);
     CHECK(Has(g["Journal"]["UnlockedEntries"], "j2") && Has(g["Journal"]["UnlockedEntries"], "j9"));
     CHECK(!Has(g["Journal"]["UnreadEntries"], "j1"));   // read before the bypass stays read
     CHECK(Has(g["Journal"]["UnreadEntries"], "j2") && Has(g["Journal"]["UnreadEntries"], "j9"));

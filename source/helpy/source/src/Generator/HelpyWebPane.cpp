@@ -407,6 +407,17 @@ void Hide(Pane& pane) {
     if (!pane.Showing) return;
     pane.Showing = false;
     if (pane.Controller) pane.Controller->put_IsVisible(FALSE);
+    if (pane.Page) {
+        ComPtr<ICoreWebView2_19> page19;
+        if (SUCCEEDED(pane.Page.As(&page19)) && page19) {
+            page19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+        ComPtr<ICoreWebView2_3> page3;
+        if (SUCCEEDED(pane.Page.As(&page3)) && page3) {
+            page3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+                [](HRESULT, BOOL) -> HRESULT { return S_OK; }).Get());
+        }
+    }
     if (pane.Window) ShowWindow(pane.Window, SW_HIDE);
 }
 
@@ -420,7 +431,19 @@ void Show(const std::shared_ptr<Pane>& pane, RECT screen, HWND order) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
         pane->Placed = screen;
     }
-    if (!pane->Showing && pane->Controller) pane->Controller->put_IsVisible(TRUE);
+    if (!pane->Showing) {
+        if (pane->Page) {
+            ComPtr<ICoreWebView2_19> page19;
+            if (SUCCEEDED(pane->Page.As(&page19)) && page19) {
+                page19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+            ComPtr<ICoreWebView2_3> page3;
+            if (SUCCEEDED(pane->Page.As(&page3)) && page3) {
+                page3->Resume();
+            }
+        }
+        if (pane->Controller) pane->Controller->put_IsVisible(TRUE);
+    }
     pane->Showing = true;
 }
 
@@ -763,6 +786,38 @@ bool Owns(HWND window) {
 void Suspend() {
     for (auto& [_,pane]:state.Panes) if (pane) Hide(*pane);
     Visible.store(nullptr);
+}
+
+void Trim(bool releaseAll) {
+    bool anyPluginController = false;
+    bool anyBrowserController = false;
+    for (auto& [_, pane] : state.Panes) {
+        if (!pane) continue;
+        if (!releaseAll && pane->Showing) {
+            if (pane->Controller || pane->Starting) {
+                if (pane->Browser) anyBrowserController = true;
+                else anyPluginController = true;
+            }
+            continue;
+        }
+        if (pane->Showing) Hide(*pane);
+        if (!pane->Current.empty()) pane->Pending = pane->Current;
+        else if (pane->Pending.empty() && !pane->Home.empty()) pane->Pending = pane->Home;
+        Destroy(*pane);
+    }
+    if (!anyPluginController && !state.Pages.Starting) {
+        state.Pages = {};
+    }
+    if (!anyBrowserController && !state.Browser.Starting && !state.ExtensionBusy) {
+        state.Browser = {};
+        state.Applied.clear();
+        state.AppliedOnce = false;
+    }
+    if (!anyPluginController && !anyBrowserController) {
+        state.CaptureDevice = nullptr;
+        state.CaptureDeviceFor = nullptr;
+        Visible.store(nullptr);
+    }
 }
 
 void Close() {

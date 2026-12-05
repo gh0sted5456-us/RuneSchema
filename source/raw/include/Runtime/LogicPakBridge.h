@@ -35,6 +35,8 @@ private:
     LogicPaks::WorldActivationGate m_gate;
     WeakObjectHandle m_world;
     RC::Unreal::Hook::GlobalCallbackId m_beginPlay = RC::Unreal::Hook::ERROR_ID;
+    RC::Unreal::Hook::GlobalCallbackId m_loadMap = RC::Unreal::Hook::ERROR_ID;
+    RC::Unreal::Hook::GlobalCallbackId m_initWorld = RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId m_tick = RC::Unreal::Hook::ERROR_ID;
     unsigned m_tickCadence{};
     bool m_started{};

@@ -23,6 +23,8 @@
 #include "Generator/RuntimeDetailsPanel.h"
 #if defined(HELPY_PREVIEW)
 #include "../../tests/AuthoringPreviewFixture.h"
+#else
+#include "Generator/OfflineSaveEditor.h"
 #endif
 #include "Generator/LazyCatalog.h"
 #include "Generator/HelpyCachedCatalog.h"
@@ -87,6 +89,7 @@
 #include <algorithm>
 #include "Generator/SaveRecoveryPanel.h"
 #include "Generator/RecoveryVaultPanel.h"
+#include "Generator/HelpyMemory.h"
 #include "Core/HelpyWindowPlacement.h"
 #include <string>
 #include <vector>
@@ -163,6 +166,8 @@ bool FocusAuthoringTools=false;
 std::array<std::string,HelpyNavigation::Pages.size()> PageErrors;
 ID3D11ShaderResourceView* BrandTexture=nullptr;
 ID3D11ShaderResourceView* BrandAccentTexture=nullptr;
+ID3D11ShaderResourceView* BrandWordmarkStackedTexture=nullptr;
+ID3D11ShaderResourceView* BrandWordmarkWideTexture=nullptr;
 ID3D11ShaderResourceView* GameBrandTexture=nullptr;
 ID3D11ShaderResourceView* LoadingRingTexture=nullptr;
 ID3D11ShaderResourceView* ScornedReferenceTexture=nullptr;
@@ -739,7 +744,6 @@ bool ReadBrandPixels(const char* asset,UINT& width,UINT& height,std::vector<unsi
     ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> converter;
     if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return false;
     ComPtr<IWICStream> bundled;
-    auto opened=factory->CreateDecoderFromFilename(HelpyPaths::Asset(asset).c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder);
     const auto bundledId=std::string_view(asset)=="nexus.png"?IDR_NEXUS_ICON:std::string_view(asset)=="loading-ring.png"?IDR_LOADING_WHEEL:
         std::string_view(asset)=="Scorned-Art.png"?IDR_SCORNED_ART:
         std::string_view(asset)=="nav-mods.png"?IDR_NAV_MODS:
@@ -755,14 +759,32 @@ bool ReadBrandPixels(const char* asset,UINT& width,UINT& height,std::vector<unsi
         std::string_view(asset)=="world-mode-standard.png"?IDR_WORLD_MODE_STANDARD:
         std::string_view(asset)=="world-mode-creative.png"?IDR_WORLD_MODE_CREATIVE:
         std::string_view(asset)=="world-mode-custom.png"?IDR_WORLD_MODE_CUSTOM:
-        std::string_view(asset)=="world-mode-hardcore.png"?IDR_WORLD_MODE_HARDCORE:0;
-    if(FAILED(opened)&&bundledId){
-        const auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(bundledId),RT_RCDATA);
-        const auto loaded=resource?LoadResource(nullptr,resource):nullptr;const auto size=resource?SizeofResource(nullptr,resource):0;
-        auto* data=loaded?static_cast<BYTE*>(LockResource(loaded)):nullptr;
-        if(data&&size&&size<1024*1024&&SUCCEEDED(factory->CreateStream(&bundled))&&SUCCEEDED(bundled->InitializeFromMemory(data,size)))
-            opened=factory->CreateDecoderFromStream(bundled.Get(),nullptr,WICDecodeMetadataCacheOnLoad,&decoder);
-    }
+        std::string_view(asset)=="world-mode-hardcore.png"?IDR_WORLD_MODE_HARDCORE:
+        std::string_view(asset)=="runeschema-wordmark-stacked.png"?IDR_BRAND_WORDMARK_STACKED:
+        std::string_view(asset)=="runeschema-wordmark.png"?IDR_BRAND_WORDMARK_WIDE:
+        std::string_view(asset)=="runeschema-icon.png"?IDR_BRAND_ICON:0;
+    const bool preferBundled=bundledId==IDR_BRAND_ICON||bundledId==IDR_BRAND_WORDMARK_STACKED||bundledId==IDR_BRAND_WORDMARK_WIDE;
+    auto openBundled=[&]()->HRESULT{
+        if(!bundledId)return E_FAIL;
+        HMODULE selfModule=nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&ReadBrandPixels),&selfModule);
+        for(HMODULE mod:{selfModule,static_cast<HMODULE>(nullptr)}){
+            const auto resource=FindResourceW(mod,MAKEINTRESOURCEW(bundledId),RT_RCDATA);
+            if(!resource)continue;
+            const auto loaded=LoadResource(mod,resource);
+            const auto size=SizeofResource(mod,resource);
+            auto* data=loaded?static_cast<BYTE*>(LockResource(loaded)):nullptr;
+            if(data&&size&&size<2*1024*1024&&SUCCEEDED(factory->CreateStream(&bundled))&&SUCCEEDED(bundled->InitializeFromMemory(data,size)))
+                return factory->CreateDecoderFromStream(bundled.Get(),nullptr,WICDecodeMetadataCacheOnLoad,&decoder);
+        }
+        return E_FAIL;
+    };
+    HRESULT opened=preferBundled?openBundled():E_FAIL;
+    if(FAILED(opened))
+        opened=factory->CreateDecoderFromFilename(HelpyPaths::Asset(asset).c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder);
+    if(FAILED(opened)&&!preferBundled)
+        opened=openBundled();
     if(FAILED(opened)||FAILED(decoder->GetFrame(0,&frame))||FAILED(factory->CreateFormatConverter(&converter))||
        FAILED(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom)))return false;
     if(FAILED(converter->GetSize(&width,&height))||!width||!height||width>4096||height>4096)return false;
@@ -779,7 +801,7 @@ ID3D11ShaderResourceView* UploadBrandPixels(ID3D11Device* device,UINT width,UINT
     if(SUCCEEDED(device->CreateTexture2D(&desc,&data,&texture)))device->CreateShaderResourceView(texture.Get(),nullptr,&view);
     return view;
 }
-ID3D11ShaderResourceView* LoadBrand(ID3D11Device* device,const char* asset="RuneSchema.png",bool monochrome=false,int logoLayer=0,bool darkForeground=false) {
+ID3D11ShaderResourceView* LoadBrand(ID3D11Device* device,const char* asset="runeschema-icon.png",bool monochrome=false,int logoLayer=0,bool darkForeground=false) {
     UINT width=0,height=0;std::vector<unsigned char> pixels;if(!ReadBrandPixels(asset,width,height,pixels))return nullptr;
     if(monochrome)for(size_t index=0;index<pixels.size();index+=4)HelpyBranding::MonochromeMask(pixels.data()+index,darkForeground);
     if(logoLayer)for(size_t index=0;index<pixels.size();index+=4)HelpyBranding::LogoLayer(pixels.data()+index,static_cast<unsigned>(index/4%width),width,logoLayer==2);
@@ -804,9 +826,22 @@ HelpyDiagnosticOverlay::StartupPng ReadStartupPng(const char* asset,bool game=fa
     return result;
 }
 
+bool BrandTexturesLoaded=false;
+ID3D11Device* ActiveMemoryDevice=nullptr;
+ID3D11DeviceContext* ActiveMemoryContext=nullptr;
+
+void EnsureStartupLogos() {
+    if(StartupOverlay.HasStartupLogos())return;
+    auto rsStartup=ReadStartupPng("runeschema-icon.png");
+    if(rsStartup.Pixels.empty())rsStartup=ReadStartupPng("RuneSchema.png");
+    StartupOverlay.StartupLogos(std::move(rsStartup),ReadStartupPng("dragonwilds.png",true),ReadStartupPng("loading-ring.png"));
+}
+
 void LoadBrandTextures(ID3D11Device* device) {
     (void)PS::RSSavesRoot::Root(true);
-    if(!StartupOverlay.HasStartupLogos())StartupOverlay.StartupLogos(ReadStartupPng("RuneSchema.png"),ReadStartupPng("dragonwilds.png",true),ReadStartupPng("loading-ring.png"));
+#if defined(HELPY_PREVIEW)
+    EnsureStartupLogos();
+#endif
     const auto vortex=HelpyModManager::FindVortex();RuntimeDetailsPanel::VortexInstalled=!vortex.empty();
     if(!vortex.empty()){
         HICON icon{};if(ExtractIconExW(vortex.c_str(),0,nullptr,&icon,1)&&icon){
@@ -832,6 +867,8 @@ void LoadBrandTextures(ID3D11Device* device) {
     };
     HelpyBackgrounds::Upload=[device](const HelpyBackgrounds::Pixels& pixels){return UploadBrandPixels(device,pixels.Width,pixels.Height,pixels.Data);};
     GameBrandTexture=LoadBrand(device,"dragonwilds.png");
+    BrandWordmarkStackedTexture=LoadBrand(device,"runeschema-wordmark-stacked.png");
+    BrandWordmarkWideTexture=LoadBrand(device,"runeschema-wordmark.png");
     HomeBannerTexture=LoadBrand(device,"home-banner.png");
     MapPanel::LoadScornedArtwork=[device,attempted=false]() mutable{
         if(!attempted){attempted=true;ScornedReferenceTexture=LoadBrand(device,"Scorned-Art.png");}
@@ -855,20 +892,26 @@ void LoadBrandTextures(ID3D11Device* device) {
     }
     RuntimeDetailsPanel::GameLogo=ImTextureRef(GameBrandTexture);
     LoadingRingTexture=LoadBrand(device,"loading-ring.png",true);HelpyLoadingIndicator::Texture=ImTextureRef(LoadingRingTexture);
-    BrandTexture=LoadBrand(device,"RuneSchema.png",false,1);
-    BrandAccentTexture=LoadBrand(device,"RuneSchema.png",false,2);
-    if(!BrandTexture||!BrandAccentTexture){
-        if(BrandTexture){BrandTexture->Release();BrandTexture=nullptr;}
-        if(BrandAccentTexture){BrandAccentTexture->Release();BrandAccentTexture=nullptr;}
-        BrandTexture=LoadBrand(device);
+    BrandTexture=LoadBrand(device,"runeschema-icon.png");
+    BrandAccentTexture=nullptr;
+    bool usingBundledIcon=BrandTexture!=nullptr;
+    if(!BrandTexture){
+        BrandTexture=LoadBrand(device,"RuneSchema.png",false,1);
+        BrandAccentTexture=LoadBrand(device,"RuneSchema.png",false,2);
+        if(!BrandTexture||!BrandAccentTexture){
+            if(BrandTexture){BrandTexture->Release();BrandTexture=nullptr;}
+            if(BrandAccentTexture){BrandAccentTexture->Release();BrandAccentTexture=nullptr;}
+            BrandTexture=LoadBrand(device);
+        }
     }
     UINT logoWidth=0,logoHeight=0;std::vector<unsigned char> logoPixels;
-    if(ReadBrandPixels("RuneSchema.png",logoWidth,logoHeight,logoPixels)){
+    const bool splitBundled=usingBundledIcon&&ReadBrandPixels("runeschema-icon.png",logoWidth,logoHeight,logoPixels);
+    if(splitBundled||ReadBrandPixels("RuneSchema.png",logoWidth,logoHeight,logoPixels)){
         auto parts=HelpySplash::SplitLogo(logoPixels,static_cast<int>(logoWidth),static_cast<int>(logoHeight));
         for(size_t i=0;i<parts.size();++i){auto& p=parts[i];if(!p.Width||!p.Height)continue;
-            // Center keeps the neutral R edging; its gold uses the existing
-            // theme-tinted accent texture. Brackets keep their original colors.
-            if(i==1)for(size_t pixel=0;pixel<p.Pixels.size();pixel+=4)HelpyBranding::LogoLayer(p.Pixels.data()+pixel,p.X+static_cast<unsigned>(pixel/4%p.Width),logoWidth,false);
+            // Legacy RuneSchema.png recolors its central gold R via BrandAccentTexture;
+            // the consolidated stone-and-gold icon renders directly in full color.
+            if(!splitBundled&&i==1)for(size_t pixel=0;pixel<p.Pixels.size();pixel+=4)HelpyBranding::LogoLayer(p.Pixels.data()+pixel,p.X+static_cast<unsigned>(pixel/4%p.Width),logoWidth,false);
             SplashSprites[i].Texture=UploadBrandPixels(device,p.Width,p.Height,p.Pixels);
             SplashSprites[i].Bounds={float(p.X)/logoWidth,float(p.Y)/logoHeight,float(p.X+p.Width)/logoWidth,float(p.Y+p.Height)/logoHeight};
         }
@@ -896,8 +939,13 @@ void LoadBrandTextures(ID3D11Device* device) {
     SaveEditorPanel::SteamIcon=ImTextureRef(SteamTexture);SaveEditorPanel::EpicIcon=ImTextureRef(EpicTexture);SaveEditorPanel::XboxIcon=ImTextureRef(XboxTexture);
     PartyMemberView::SteamIcon=ImTextureRef(SteamTexture);PartyMemberView::EpicIcon=ImTextureRef(EpicTexture);PartyMemberView::XboxIcon=ImTextureRef(XboxTexture);
     ItemGridPicker::ModLogo=ImTextureRef(BrandTexture);ItemGridPicker::ModLogoAccent=ImTextureRef(BrandAccentTexture);
+    BrandTexturesLoaded=true;
+}
+void EnsureBrandTextures(ID3D11Device* device) {
+    if(!BrandTexturesLoaded&&device)LoadBrandTextures(device);
 }
 void ReleaseBrandTextures(bool shutdownBackgrounds=true) {
+    BrandTexturesLoaded=false;
     MapPanel::LoadScornedArtwork={};MapPanel::ReleaseAreaImages();
     if(ScornedReferenceTexture){ScornedReferenceTexture->Release();ScornedReferenceTexture=nullptr;}
     if(RuntimeDetailsPanel::ModManagerIcon.GetTexID()){reinterpret_cast<ID3D11ShaderResourceView*>(RuntimeDetailsPanel::ModManagerIcon.GetTexID())->Release();RuntimeDetailsPanel::ModManagerIcon={};}
@@ -910,7 +958,7 @@ void ReleaseBrandTextures(bool shutdownBackgrounds=true) {
     for(auto& part:SplashSprites){if(part.Texture)part.Texture->Release();part={};}
     ItemGridPicker::ModLogo={};ItemGridPicker::ModLogoAccent={};HelpyLoadingIndicator::Texture={};RuntimeDetailsPanel::GameLogo={};
     SaveRecoveryPanel::ModeIcons={};
-    for(auto** view:{&BrandTexture,&BrandAccentTexture,&GameBrandTexture,&LoadingRingTexture,&HomeBannerTexture,&SteamTexture,&EpicTexture,&XboxTexture,&NavModsTexture,&NavNotificationsTexture,&NavToolsTexture,&NavDiagnosticsTexture,&NavWorldTexture,&NavBugReportTexture,&NavItemsTexture,&NavSaveRecoveryTexture,&NavSettingsTexture,&NavServerTexture,&WorldModeStandardTexture,&WorldModeCreativeTexture,&WorldModeCustomTexture,&WorldModeHardcoreTexture})if(*view){(*view)->Release();*view=nullptr;}
+    for(auto** view:{&BrandTexture,&BrandAccentTexture,&BrandWordmarkStackedTexture,&BrandWordmarkWideTexture,&GameBrandTexture,&LoadingRingTexture,&HomeBannerTexture,&SteamTexture,&EpicTexture,&XboxTexture,&NavModsTexture,&NavNotificationsTexture,&NavToolsTexture,&NavDiagnosticsTexture,&NavWorldTexture,&NavBugReportTexture,&NavItemsTexture,&NavSaveRecoveryTexture,&NavSettingsTexture,&NavServerTexture,&WorldModeStandardTexture,&WorldModeCreativeTexture,&WorldModeCustomTexture,&WorldModeHardcoreTexture})if(*view){(*view)->Release();*view=nullptr;}
 }
 void DrawThemedLogo(ImDrawList* draw,ImVec2 a,ImVec2 b,const HelpyImGuiTheme::Theme& theme,float opacity=1){
     if(!BrandTexture){
@@ -1061,28 +1109,54 @@ ImVec2 RuntimeBadgeSize(const HelpyImGuiTheme::Theme& t,float logicalSize=HelpyB
     const float size=std::min(t.Y(logicalSize),t.X(logicalSize));
     return { (HelpyEnvironment::SharedStoreBadge()?size*1.8f+t.X(3):size)+(RuntimeConnectionPanel::Read().Host?t.X(16):0),size };
 }
-// A plugin's Home tile: the same size, focus and two-line label as Helpy's own tiles.
-void RenderPluginTile(const HelpyPluginNavigation::Tab& tab,float tile,const HelpyImGuiTheme::Theme& theme,ImDrawList* draw){
+bool IsExternalPluginTab(const HelpyPluginNavigation::Tab& tab){
+    return !tab.Owner.empty()&&!tab.Owner.starts_with("RuneSchema.");
+}
+std::string ExternalPluginTagline(const HelpyPluginNavigation::Tab& tab){
+    if(tab.Owner=="GrandExchange"||tab.Title.find("Grand Exchange")!=std::string::npos)
+        return "Cross-world player market";
+    return "Community companion";
+}
+// A plugin's Home tile: the same size, focus and two-line label as Helpy's own tiles, plus a tagline for External Plugins.
+void RenderPluginTile(const HelpyPluginNavigation::Tab& tab,float tile,const HelpyImGuiTheme::Theme& theme,ImDrawList* draw,bool external=false){
     ImGui::PushID(tab.Route.c_str());const auto origin=ImGui::GetCursorScreenPos();
     ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0,0,0,0));ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0,0,0,0));ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(0,0,0,0));
     ImGui::BeginDisabled(HomeExit.Active);const bool activated=HelpyImGuiTheme::SoftButton("##plugin-tile",{tile,tile});ImGui::EndDisabled();ImGui::PopStyleColor(3);
     const bool hover=ImGui::IsItemHovered()||(ImGui::IsItemFocused()&&ImGui::GetIO().NavVisible);
+    const std::string tagline=external?ExternalPluginTagline(tab):std::string{};
+    if(external){
+        draw->AddRectFilled(origin,{origin.x+tile,origin.y+tile},ImGui::GetColorU32(ImVec4(theme.panelAlt.x,theme.panelAlt.y,theme.panelAlt.z,hover?.52f:.30f)),theme.X(6));
+        draw->AddRect(origin,{origin.x+tile,origin.y+tile},ImGui::GetColorU32(hover?theme.accent:theme.border),theme.X(6));
+    }
     if(hover){
-        PS::HelpyImGuiTheme::BeginDetailsTooltip(200);ImGui::PushTextWrapPos(-1);
+        PS::HelpyImGuiTheme::BeginDetailsTooltip(210);ImGui::PushTextWrapPos(-1);
         const auto iconAt=ImGui::GetCursorScreenPos();const float iconWidth=ImGui::GetContentRegionAvail().x;
         HelpyPluginIcons::Draw(ImGui::GetWindowDrawList(),tab,{iconAt.x+iconWidth*.5f,iconAt.y+theme.Y(16)},theme.Y(28),theme.accent);ImGui::Dummy({iconWidth,theme.Y(32)});
         ImGui::PushStyleColor(ImGuiCol_Text,theme.accent);CenterHomeLines(tab.Title.c_str());ImGui::PopStyleColor();
+        if(!tagline.empty()){ImGui::PushStyleColor(ImGuiCol_Text,theme.textDisabled);CenterHomeLines(tagline.c_str());ImGui::PopStyleColor();}
         ImGui::Separator();CenterHomeLines(tab.Description.empty()?"A plugin workspace.":tab.Description.c_str());ImGui::Dummy({0,0});
         ImGui::PopTextWrapPos();PS::HelpyImGuiTheme::EndDetailsTooltip();
         HelpyFocusHighlight::Draw(draw,origin,{origin.x+tile,origin.y+tile},ImGui::GetColorU32(theme.accent),theme.X(5),false);
     }
     const auto tint=hover?theme.accent:theme.text;
-    const bool labels=tile>=theme.Y(100);
-    HelpyPluginIcons::Draw(draw,tab,{origin.x+tile*.5f,origin.y+tile*(labels?.38f:.5f)},theme.Y(36),tint);
-    const auto line=[&](const std::string& text,float y){const auto size=ImGui::CalcTextSize(text.c_str());draw->AddText({origin.x+(tile-size.x)*.5f,y},ImGui::GetColorU32(tint),text.c_str());};
-    const float labelY=origin.y+tile*.66f;const auto split=tab.Title.find(' ');
-    if(labels&&split!=std::string::npos&&ImGui::CalcTextSize(tab.Title.c_str()).x>tile-theme.X(12)){line(tab.Title.substr(0,split),labelY);line(tab.Title.substr(split+1),labelY+ImGui::GetTextLineHeight());}
-    else if(labels)line(tab.Title,labelY);
+    const bool labels=tile>=theme.Y(96);
+    HelpyPluginIcons::Draw(draw,tab,{origin.x+tile*.5f,origin.y+tile*(labels?(external?.33f:.38f):.5f)},theme.Y(external?33:36),tint);
+    const auto line=[&](const std::string& text,float y,ImU32 col){const auto size=ImGui::CalcTextSize(text.c_str());draw->AddText({origin.x+(tile-size.x)*.5f,y},col,text.c_str());};
+    const float labelY=origin.y+tile*(external?.58f:.66f);const auto split=tab.Title.find(' ');
+    float nextY=labelY+ImGui::GetTextLineHeight();
+    if(labels&&split!=std::string::npos&&ImGui::CalcTextSize(tab.Title.c_str()).x>tile-theme.X(12)){
+        line(tab.Title.substr(0,split),labelY,ImGui::GetColorU32(tint));
+        line(tab.Title.substr(split+1),nextY,ImGui::GetColorU32(tint));
+        nextY+=ImGui::GetTextLineHeight();
+    }else if(labels){
+        line(tab.Title,labelY,ImGui::GetColorU32(tint));
+    }
+    if(external&&tile>=theme.Y(112)&&!tagline.empty()&&nextY+ImGui::GetTextLineHeight()<=origin.y+tile-theme.Y(3)){
+        std::string sub=tagline;
+        while(sub.size()>6&&ImGui::CalcTextSize(sub.c_str()).x>tile-theme.X(10)){sub.pop_back();}
+        if(sub.size()<tagline.size()&&sub.size()>2){sub.replace(sub.size()-2,2,"..");}
+        line(sub,nextY+theme.Y(1),ImGui::GetColorU32(theme.textDisabled));
+    }
     if(activated&&!HomeExit.Active){CurrentPluginRoute=tab.Route;CurrentPage=Page::Home;}
     ImGui::PopID();
 }
@@ -1099,34 +1173,59 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     for(auto page:NavigationOrder::Pages("home",homePages))for(size_t index=0;index<HomeDestinations.size();++index)
         if(HomeDestinations[index].Target==page&&HelpyNavigation::Available(page,theme.workspaces,HelpyEnvironment::Server()))enabled.push_back(index);
     if(std::find(enabled.begin(),enabled.end(),HomeFocused)==enabled.end())HomeFocused=enabled.front();
+    std::vector<HelpyPluginNavigation::Tab> corePlugins,externalPlugins;
+    bool hasGrandExchange=false;
+    for(const auto& tab:plugins){
+        if(IsExternalPluginTab(tab)){
+            if(tab.Owner=="GrandExchange"||tab.Title.find("Grand Exchange")!=std::string::npos)hasGrandExchange=true;
+            externalPlugins.push_back(tab);
+        }else{
+            corePlugins.push_back(tab);
+        }
+    }
 #if defined(HELPY_PREVIEW)
     PreviewHomeTiles.fill({});
     PreviewHomeHoverDetails=false;
 #endif
     const bool compact=ImGui::GetContentRegionAvail().y<theme.Y(500);
-    const auto at=ImGui::GetCursorScreenPos();const float width=ImGui::GetContentRegionAvail().x,height=theme.Y(compact?90:164);const ImVec2 center{at.x+width*.5f,at.y+height*.5f};
+    const auto at=ImGui::GetCursorScreenPos();const float width=ImGui::GetContentRegionAvail().x,height=theme.Y(compact?90:152);const ImVec2 center{at.x+width*.5f,at.y+height*.5f};
 #if defined(HELPY_PREVIEW)
     PreviewHomeCenter=center.x;
 #endif
     auto* draw=ImGui::GetWindowDrawList();
     // Home's chosen application background remains continuous behind the mark.
     // The supplied community banner belongs only to Discord's details card.
-    if(BrandTexture){const float size=height-theme.Y(12);const ImVec2 a{center.x-size*.5f,center.y-size*.5f},b{a.x+size,a.y+size};if(HomeExit.Active)DrawRuneExit(draw,a,b,theme,HomeExit.At(ImGui::GetTime(),animate!=FALSE,HelpyUiMotion::HomeExitSeconds));else DrawThemedLogo(draw,a,b,theme);}
+    auto* homeWordmark=compact&&BrandWordmarkWideTexture?BrandWordmarkWideTexture:BrandWordmarkStackedTexture;
+    if(homeWordmark){
+        constexpr float wordmarkAspect=341.f/1024.f;
+        const float maxW=std::min(theme.X(compact?360:460),width*.82f);
+        const float maxH=std::max(1.f,height-theme.Y(10));
+        const float drawH=std::min(maxH,maxW*wordmarkAspect);
+        const float drawW=drawH/wordmarkAspect;
+        const float fade=HomeExit.Active?HomeExit.At(ImGui::GetTime(),animate!=FALSE,HelpyUiMotion::HomeExitSeconds).Fade:1.f;
+        const ImVec2 a{center.x-drawW*.5f,center.y-drawH*.5f},b{a.x+drawW,a.y+drawH};
+        draw->AddImage(ImTextureRef(homeWordmark),a,b,{0,0},{1,1},ImGui::GetColorU32(ImVec4(1,1,1,fade)));
+    }else if(BrandTexture){const float size=height-theme.Y(12);const ImVec2 a{center.x-size*.5f,center.y-size*.5f},b{a.x+size,a.y+size};if(HomeExit.Active)DrawRuneExit(draw,a,b,theme,HomeExit.At(ImGui::GetTime(),animate!=FALSE,HelpyUiMotion::HomeExitSeconds));else DrawThemedLogo(draw,a,b,theme);}
     ImGui::Dummy({width,height});
     ImGui::Spacing();
     const float gap=theme.X(12),minimum=theme.X(84);
-    const size_t total=enabled.size()+plugins.size(); // plugin tiles follow Helpy's own
-    const int columns=std::min(int(total),std::clamp(int((width+gap)/(minimum+gap)),1,6));
-    const int rows=(int(total)+columns-1)/columns;
+    const size_t total=enabled.size()+corePlugins.size();
+    const int maxCols=std::clamp(int((width+gap)/(minimum+gap)),1,6);
+    const int columns=std::min(int(std::max<size_t>(1,total)),maxCols);
+    const int primaryRows=(int(total)+columns-1)/columns;
+    const int extCols=externalPlugins.empty()?1:std::min(int(externalPlugins.size()),maxCols);
+    const int extRows=externalPlugins.empty()?0:(int(externalPlugins.size())+extCols-1)/extCols;
+    const int totalRows=std::max(1,primaryRows+extRows);
     const auto runtimeSize=RuntimeBadgeSize(theme);const float runtimeGap=theme.Y(12);
-    const float footerReserve=theme.Y(268)+(NotificationsPanel::Inbox.Unread()?ImGui::GetFrameHeightWithSpacing():0)+runtimeSize.y+runtimeGap;
-    const float heightBudget=std::max(theme.Y(44),(ImGui::GetContentRegionAvail().y-footerReserve-gap*(rows-1))/rows);
-    const float tile=std::min({theme.X(138),(width-gap*(columns-1))/columns,heightBudget});
+    const float extHeaderReserve=externalPlugins.empty()?0.f:theme.Y(54);
+    const float footerReserve=theme.Y(194)+extHeaderReserve+runtimeSize.y+runtimeGap;
+    const float heightBudget=std::max(theme.Y(44),(ImGui::GetContentRegionAvail().y-footerReserve-gap*(totalRows-1))/totalRows);
+    const float tile=std::min({theme.X(134),(width-gap*(columns-1))/columns,heightBudget});
     for(size_t first=0;first<total;first+=columns){
         const int count=std::min(size_t(columns),total-first);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-(tile*count+gap*(count-1)))*.5f));
         for(int col=0;col<count;++col){
-            if(first+col>=enabled.size()){if(col)ImGui::SameLine(0,gap);RenderPluginTile(plugins[first+col-enabled.size()],tile,theme,draw);continue;}
+            if(first+col>=enabled.size()){if(col)ImGui::SameLine(0,gap);RenderPluginTile(corePlugins[first+col-enabled.size()],tile,theme,draw,false);continue;}
             const auto index=enabled[first+col];const auto& destination=HomeDestinations[index];
             if(col)ImGui::SameLine(0,gap);
             ImGui::PushID(int(index));const auto origin=ImGui::GetCursorScreenPos();
@@ -1156,6 +1255,14 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
             if(selected)HelpyFocusHighlight::Draw(draw,origin,{origin.x+tile,origin.y+tile},ImGui::GetColorU32(theme.accent),theme.X(5),false);
             const bool labels=tile>=theme.Y(100);
             DrawPageIcon(draw,destination.Target,{origin.x+tile*.5f,origin.y+tile*(labels?.38f:.5f)},theme.Y(33),tint);
+            if(destination.Target==Page::Notifications&&NotificationsPanel::Inbox.Unread()>0){
+                const std::string unreadTxt=std::to_string(NotificationsPanel::Inbox.Unread());
+                const ImVec2 bsz=ImGui::CalcTextSize(unreadTxt.c_str());
+                const ImVec2 bpad{theme.X(5.f),theme.Y(1.5f)};
+                const ImVec2 bpos{origin.x+tile-bsz.x-bpad.x*2.f-theme.X(6.f),origin.y+theme.Y(6.f)};
+                draw->AddRectFilled(bpos,{bpos.x+bsz.x+bpad.x*2.f,bpos.y+bsz.y+bpad.y*2.f},ImGui::GetColorU32(theme.accent),theme.X(7.f));
+                draw->AddText({bpos.x+bpad.x,bpos.y+bpad.y},ImGui::GetColorU32(theme.onAccent),unreadTxt.c_str());
+            }
             const std::string label=destination.Label;const auto split=label.find(' ');
             const auto line=[&](const std::string& text,float y){const auto size=ImGui::CalcTextSize(text.c_str());draw->AddText({origin.x+(tile-size.x)*.5f,y},ImGui::GetColorU32(tint),text.c_str());};
             const float labelY=origin.y+tile*.66f;
@@ -1166,6 +1273,27 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
             ImGui::PopID();
         }
         if(first+columns<total)ImGui::SetCursorPosY(ImGui::GetCursorPosY()+std::max(0.f,gap-ImGui::GetStyle().ItemSpacing.y));
+    }
+    if(!externalPlugins.empty()){
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text,theme.accent);
+        CenterHomeLines("External Plugins");
+        ImGui::PopStyleColor();
+        ImGui::PushStyleColor(ImGuiCol_Text,theme.textDisabled);
+        CenterHomeLines(hasGrandExchange
+            ? "Community companion services & cross-world extensions — Trade & browse on the Grand Exchange."
+            : "Community companion services & player-driven extensions.");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+        for(size_t first=0;first<externalPlugins.size();first+=extCols){
+            const int count=std::min(size_t(extCols),externalPlugins.size()-first);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-(tile*count+gap*(count-1)))*.5f));
+            for(int col=0;col<count;++col){
+                if(col)ImGui::SameLine(0,gap);
+                RenderPluginTile(externalPlugins[first+col],tile,theme,draw,true);
+            }
+            if(first+extCols<externalPlugins.size())ImGui::SetCursorPosY(ImGui::GetCursorPosY()+std::max(0.f,gap-ImGui::GetStyle().ItemSpacing.y));
+        }
     }
     ImGui::Spacing();ImGui::Separator();ImGui::Spacing();
     // Secondary tools stay below the main choices; explanatory controls are on demand.
@@ -1210,25 +1338,24 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
         ImGui::EndPopup();
     }
     ImGui::Spacing();
-    const float cacheWidth=std::min(width,theme.X(248));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-cacheWidth)*.5f));
-    ImGui::BeginDisabled(NotificationsPanel::Busy()||ModsPanel::Dirty||ModsPanel::SnapshotGeneration!=SpawnToolRequests::CurrentGeneration()||!ModsPanel::Snapshot.contains("Root"));
-    if(HelpyImGuiTheme::SoftButton("Build enabled mod caches",{cacheWidth,0}))NotificationsPanel::BuildEnabled();
+    const bool cacheDisabled=NotificationsPanel::Busy()||ModsPanel::Dirty||ModsPanel::SnapshotGeneration!=SpawnToolRequests::CurrentGeneration()||!ModsPanel::Snapshot.contains("Root");
+    const float buildBtnW=std::min(width*.55f,std::max(theme.X(178),ImGui::CalcTextSize("Build enabled mod caches").x+ImGui::GetStyle().FramePadding.x*2+theme.X(12)));
+    const float resyncBtnW=std::min(width*.38f,std::max(theme.X(96),ImGui::CalcTextSize("Full resync").x+ImGui::GetStyle().FramePadding.x*2+theme.X(12)));
+    const float cacheRowW=buildBtnW+gap+resyncBtnW;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-cacheRowW)*.5f));
+    ImGui::BeginDisabled(cacheDisabled);
+    if(HelpyImGuiTheme::SoftButton("Build enabled mod caches",{buildBtnW,0}))NotificationsPanel::BuildEnabled();
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::AuthoringButtons["Home cache build"]=HelpyPreviewHooks::LastRect();
 #endif
     ImGui::EndDisabled();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)||ImGui::IsItemFocused())HelpyImGuiTheme::Tooltip("Read enabled mods one at a time with the game open or closed. Uses a separate PAK worker, keeps previous caches in AppData, and supports Pause / Stop in Tools.");
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-cacheWidth)*.5f));
-    ImGui::BeginDisabled(NotificationsPanel::Busy()||ModsPanel::Dirty||ModsPanel::SnapshotGeneration!=SpawnToolRequests::CurrentGeneration()||!ModsPanel::Snapshot.contains("Root"));
-    if(HelpyImGuiTheme::SoftButton("Full resync",{cacheWidth,0}))NotificationsPanel::FullResync();
+    ImGui::SameLine(0,gap);
+    ImGui::BeginDisabled(cacheDisabled);
+    if(HelpyImGuiTheme::SoftButton("Full resync",{resyncBtnW,0}))NotificationsPanel::FullResync();
     ImGui::EndDisabled();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)||ImGui::IsItemFocused())HelpyImGuiTheme::Tooltip("Rebuild every cache: the game's own files first, then each enabled mod, with their pictures. Current caches stay in use until each new one is ready; the item list reloads at the end.");
-    if(NotificationsPanel::Inbox.Unread()){
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-cacheWidth)*.5f));
-        if(HelpyImGuiTheme::SoftButton(("Notifications ("+std::to_string(NotificationsPanel::Inbox.Unread())+")").c_str(),{cacheWidth,0}))CurrentPage=Page::Notifications;
-    }
-    ImGui::Dummy({0,theme.Y(12)});
+    ImGui::Dummy({0,theme.Y(8)});
     const auto& items=LazyCatalog::For(0);
     if(items.StartupBrowse&&items.Rows.empty()&&!HelpyCachedCatalog::Check)ItemGridPicker::PopulationProgress(items,{},false,true);
     ImGui::Spacing();
@@ -1536,10 +1663,22 @@ void RenderSplash(const HelpyImGuiTheme::Theme& theme){
             draw->AddImage(ImTextureRef(GameBrandTexture),{a.x,seam+down},{b.x,b.y+down},{G::Left,G::Split},{G::Right,G::Bottom},color);
         }else draw->AddImage(ImTextureRef(GameBrandTexture),a,b,{G::Left,G::Top},{G::Right,G::Bottom},color);
     }
-    if(runeAlpha>0){const float size=artHeight;const ImVec2 a{center.x-size*.5f,center.y-size*.5f},b{a.x+size,a.y+size};
-        if(SplashExit.Active&&SplashExit.Kind==HelpySplash::ExitKind::RuneSchema&&SplashSprites[0].Texture&&SplashSprites[1].Texture&&SplashSprites[2].Texture){
-            DrawRuneExit(draw,a,b,theme,exit,runeAlpha);
-        }else DrawThemedLogo(draw,a,b,theme,runeAlpha*(SplashExit.Active?exit.Fade:1));
+    if(runeAlpha>0){
+        if(BrandWordmarkStackedTexture){
+            constexpr float wordmarkAspect=341.f/1024.f;
+            const float maxW=std::min(theme.X(540),available.x*.84f);
+            const float drawH=std::min(artHeight,maxW*wordmarkAspect);
+            const float drawW=drawH/wordmarkAspect;
+            const float scale=SplashExit.Active?(1.f+0.08f*exit.Travel):1.f;
+            const float sw=drawW*scale,sh=drawH*scale;
+            const ImVec2 a{center.x-sw*.5f,center.y-sh*.5f},b{a.x+sw,a.y+sh};
+            draw->AddImage(ImTextureRef(BrandWordmarkStackedTexture),a,b,{0,0},{1,1},ImGui::GetColorU32(ImVec4(1,1,1,runeAlpha*(SplashExit.Active?exit.Fade:1.f))));
+        }else{
+            const float size=artHeight;const ImVec2 a{center.x-size*.5f,center.y-size*.5f},b{a.x+size,a.y+size};
+            if(SplashExit.Active&&SplashExit.Kind==HelpySplash::ExitKind::RuneSchema&&SplashSprites[0].Texture&&SplashSprites[1].Texture&&SplashSprites[2].Texture){
+                DrawRuneExit(draw,a,b,theme,exit,runeAlpha);
+            }else DrawThemedLogo(draw,a,b,theme,runeAlpha*(SplashExit.Active?exit.Fade:1));
+        }
     }
     if(platformAlpha>0&&hasPlatform){
         auto tint=theme.accent;tint.w=platformAlpha*(SplashExit.Active?exit.Fade:1.f);
@@ -1815,6 +1954,26 @@ std::string CachePurgeStatusText(){
 void PurgeStaleHelpyCache(){
     CachePurgeLastStatus.clear();
     (void)HelpyModCacheBuilder::PruneStorage(2,2,64ull*1024*1024);
+    try{
+        namespace fs=std::filesystem;
+        std::error_code ec;
+        std::set<std::string> installedOwners;
+        const auto rsRoot=HostServices::ModDirectory();
+        for(const auto& base:{rsRoot/"mods",rsRoot.parent_path()}){
+            if(!fs::is_directory(base,ec)||ec){ec.clear();continue;}
+            for(const auto& e:fs::directory_iterator(base,ec)){
+                if(ec)break;
+                if(e.is_directory(ec)&&!e.is_symlink(ec)){
+                    installedOwners.insert(MapPanel::LowerAsciiMap(e.path().filename().string()));
+                }
+            }
+            ec.clear();
+        }
+        if(ModMapCacheStore::PruneUninstalledMods(HostServices::CacheDirectory(),installedOwners)>0){
+            MapPanel::ReleaseAreaImages();
+            MapPanel::SyncRegistered(true);
+        }
+    }catch(...){}
     HelpyCachedCatalog::PruneStaleNow();
     PushToast("Scanning for stale cache items and orphaned files...",2.5);
 }
@@ -1829,10 +1988,12 @@ void PurgeAllHelpyCache(){
     bool ok=ItemIconCache::CleanDiskCache();
     const auto cacheDir=HostServices::CacheDirectory();
     ok=HelpyPresentationCache::Clean(cacheDir/"item-icons")&&ok;
-    for(const auto* sub:{"content-bundles","item-catalogues","cache-builder"}){
+    for(const auto* sub:{"content-bundles","item-catalogues","cache-builder","mod-maps"}){
         std::error_code ec;const auto p=cacheDir/sub;
         if(std::filesystem::exists(p,ec)){RuneSchemaData::Safe(p);std::filesystem::remove_all(p,ec);if(ec)ok=false;}
     }
+    MapPanel::ReleaseAreaImages();
+    MapPanel::SyncRegistered(true);
     {
         std::error_code ec;const auto sourcesFile=cacheDir/"sources.json";
         if(std::filesystem::exists(sourcesFile,ec)){RuneSchemaData::Safe(sourcesFile);std::filesystem::remove(sourcesFile,ec);if(ec)ok=false;}
@@ -1895,6 +2056,31 @@ void RenderIconCacheSettings(bool advanced,bool expanded=false) {
         }
         const auto purgeStatus=CachePurgeStatusText();
         if(!purgeStatus.empty())ImGui::TextDisabled("%s",purgeStatus.c_str());
+    }HelpyImGuiTheme::EndCard();
+    if(HelpyImGuiTheme::BeginCard("##helpy-memory-card","Memory optimization","Reclaims inactive catalog copies, GPU textures, WebView2 browser pages, and working-set memory.")){
+        auto& theme=HelpyImGuiTheme::Current;
+        if(HelpyImGuiTheme::Toggle("Reclaim memory when hidden to tray",&theme.reclaimMemoryWhenHidden))HelpyImGuiTheme::SaveCurrent();
+        const auto liveMem=HelpyMemory::SampleProcess();
+        ImGui::Text("Helpy live footprint: %s working set · %s private",
+            HelpyMemory::FormatMiB(liveMem.WorkingSetBytes).c_str(),
+            HelpyMemory::FormatMiB(liveMem.PrivateBytes).c_str());
+        ImGui::SameLine();
+        if(ImGui::SmallButton("Optimize memory now")){
+            HelpyMemory::ActiveRoutes routes{};
+            routes.Splash=!SplashEntered;
+            routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
+            routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
+            routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
+            routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home");
+            routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
+            routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
+            routes.Diagnostics=CurrentPage==Page::LiveLog;
+            routes.LiveLog=CurrentPage==Page::LiveLog;
+            routes.Journal=CurrentPage==Page::Journal||CurrentPage==Page::Spawns;
+            routes.Settings=CurrentPage==Page::Settings;
+            PushToast(HelpyMemory::TrimNow(ActiveMemoryDevice,ActiveMemoryContext,false,routes,true),4.0);
+        }
+        if(!HelpyMemory::LastStatus.empty())ImGui::TextDisabled("%s",HelpyMemory::LastStatus.c_str());
     }HelpyImGuiTheme::EndCard();
     HelpyIconPacks::Render(SpawnToolsPanel::UiSnapshot.value("_CatalogIndexing",false));
 }
@@ -2068,6 +2254,25 @@ void RenderDiagnosticsSettings(const HelpyImGuiTheme::Theme& t) {
             ImGui::TextWrapped("Private memory: Helpy %s; Dragonwilds %s. Sample age %.1f seconds.",memory(sample->Helpy.PrivateBytes).c_str(),memory(sample->Game.PrivateBytes).c_str(),std::max(0.0,WindowsResourceSample::Now()-sample->At));
             ImGui::TextWrapped("GPU: %s",sample->GpuStatus.c_str());
         }else ImGui::TextWrapped(theme.resourceDiagnostics?"Waiting for the first resource sample.":"Resource sampling is disabled.");
+        ImGui::SeparatorText("Helpy memory optimization");
+        changed|=HelpyImGuiTheme::Toggle("Reclaim memory when hidden to tray",&theme.reclaimMemoryWhenHidden);
+        {
+            const auto liveMem=HelpyMemory::SampleProcess();
+            ImGui::Text("Current Helpy process: %s working set · %s private",
+                HelpyMemory::FormatMiB(liveMem.WorkingSetBytes).c_str(),
+                HelpyMemory::FormatMiB(liveMem.PrivateBytes).c_str());
+            if(HelpyImGuiTheme::SoftButton("Optimize Helpy memory now")){
+                HelpyMemory::ActiveRoutes routes{};
+                routes.Splash=!SplashEntered;
+                routes.Items=ItemGridPicker::DetachedBay;
+                routes.Map=WorkspaceDetached(0);
+                routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
+                routes.Recipes=WorkspaceDetached(1);
+                routes.Settings=true;
+                (void)HelpyMemory::TrimNow(ActiveMemoryDevice,ActiveMemoryContext,false,routes,true);
+            }
+            if(!HelpyMemory::LastStatus.empty())ImGui::TextDisabled("%s",HelpyMemory::LastStatus.c_str());
+        }
         ImGui::TextWrapped("Unavailable or warming counters are not zero usage. Private-memory growth can reflect normal loading or caching; it does not establish a leak. High GPU use can be expected during gameplay.");
         ImGui::SeparatorText("Stock UE4SS evidence");changed|=HelpyImGuiTheme::Toggle("UE4SS activity diagnostics",&theme.ue4ssDiagnostics);
         threshold("Log-message budget / read window","##lua-budget",theme.ue4ssLogBudget,10,5000);
@@ -2308,7 +2513,7 @@ void RenderSettings(const HelpyImGuiTheme::Theme& t) {
 }
 char ServerPin[65]{};
 void RenderServerAccess(bool hostConfiguration=true){
-    if(!ModsPanel::UpdateServerComparison()){ImGui::TextWrapped("Server status unavailable: %s",ModsPanel::ServerError.c_str());return;}const auto access=ModsPanel::ServerSnapshot.value("RemoteAccess",nlohmann::json::object());
+    if(!ModsPanel::UpdateServerComparison()){ImGui::TextWrapped("Server status unavailable: %s",ModsPanel::ServerError.c_str());return;}const auto access=ModsPanel::ServerSnapshot.is_object()?ModsPanel::ServerSnapshot.value("RemoteAccess",nlohmann::json::object()):nlohmann::json::object();
     ImGui::TextWrapped("A host can authorize your character directly, or provide a world PIN. The server executes every request and keeps its quantity and ground checks.");
     ImGui::TextUnformatted("World PIN");ImGui::SetNextItemWidth(std::min(300.f,ImGui::GetContentRegionAvail().x));
     HelpyTextInput::InputText("##world-pin",ServerPin,sizeof(ServerPin),ImGuiInputTextFlags_Password);
@@ -2348,7 +2553,7 @@ void RenderServerAccess(bool hostConfiguration=true){
 }
 void RenderServerAccessPrompt(){
     static HelpyServerAccess::Prompt prompt;if(!ModsPanel::UpdateServerComparison())return;
-    const auto access=ModsPanel::ServerSnapshot.value("RemoteAccess",nlohmann::json::object());
+    const auto access=ModsPanel::ServerSnapshot.is_object()?ModsPanel::ServerSnapshot.value("RemoteAccess",nlohmann::json::object()):nlohmann::json::object();
     const auto generation=SpawnToolRequests::CurrentGeneration();if(prompt.Generation!=generation)SecureZeroMemory(ServerPin,sizeof(ServerPin));
     if(prompt.Observe(generation,access))ImGui::OpenPopup("Connect to server authority");
     const auto& t=HelpyImGuiTheme::Current;
@@ -2398,6 +2603,7 @@ void RenderHelpyTopics(){
         if(HelpyImGuiTheme::SoftButton("Save and backup settings"))RuneSchemaSettingsPanel::QuickSection=4;
         if(HelpyImGuiTheme::SoftButton("Open Vault — Worlds & Backups"))OpenVaultWorkspace(1);
         if(HelpyImGuiTheme::SoftButton("Open Vault — Character & Saves"))OpenVaultWorkspace(2);
+        if(HelpyImGuiTheme::SoftButton("Open Vault — Vault Sync (LAN & Phone)"))OpenVaultWorkspace(4);
         break;
     }
     if(changed)HelpyImGuiTheme::SaveCurrent();
@@ -2549,7 +2755,10 @@ void RenderVaultLivePlayers(){
     if(table)ImGui::EndTable();
 }
 void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
-    if(auto requested=HelpyPluginNavigation::TakePendingRoute();!requested.empty()){CurrentPage=Page::Home;CurrentPluginRoute=std::move(requested);}
+    if(auto requested=HelpyPluginNavigation::TakePendingRoute();!requested.empty()){
+        if(requested=="RuneSchema.SaveSync.home"){OpenVaultWorkspace(4);}
+        else{CurrentPage=Page::Home;CurrentPluginRoute=std::move(requested);}
+    }
     if(CurrentPage!=Page::Home)CurrentPluginRoute.clear();
     PollWorldMods();
     const auto pluginTabsHolder=HelpyPluginNavigation::ReadSnapshot();
@@ -2590,16 +2799,34 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
 #endif
         RenderSplash(t);return;
     }
+    static std::string lastVaultRoute;
     if(!CurrentPluginRoute.empty()) {
         RenderPluginTopNavigation(t,pluginTabs);
-        if(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"){
-            SaveEditorPanel::OpenDeliveriesSettings=[]{CurrentPluginRoute.clear();CurrentPage=Page::Settings;SettingsCategory=8;};
-            RecoveryVaultPanel::RenderWorldsBackups=[]{SaveRecoveryPanel::Render(true);};
-            RecoveryVaultPanel::RenderCharacterSaves=[]{SpawnToolsPanel::RefreshSnapshot(0);SaveEditorPanel::Render(SpawnToolsPanel::UiSnapshot,SpawnToolsPanel::UiRevision);};
-            RecoveryVaultPanel::RenderLivePlayers=RenderVaultLivePlayers;
+        if(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home"){
+            if(lastVaultRoute!=CurrentPluginRoute){
+                if(CurrentPluginRoute=="RuneSchema.SaveSync.home")RecoveryVaultPanel::OpenSection(4);
+                else if(lastVaultRoute=="RuneSchema.SaveSync.home")RecoveryVaultPanel::OpenSection(0);
+                lastVaultRoute=CurrentPluginRoute;
+            }
+            if(!SaveEditorPanel::OpenDeliveriesSettings)SaveEditorPanel::OpenDeliveriesSettings=[]{CurrentPluginRoute.clear();CurrentPage=Page::Settings;SettingsCategory=8;};
+#if !defined(HELPY_PREVIEW)
+            if(!AuthoringClient::OfflineFallback){
+                AuthoringClient::OfflineFallback=[](const nlohmann::json& req,nlohmann::json& rep){
+                    const auto act=req.value("Action",std::string{});
+                    if(act=="AuthoringSnapshot"){rep=OfflineSaveEditor::Snapshot();return true;}
+                    if(act=="AuthoringSubmit"&&req.contains("Request")){rep=OfflineSaveEditor::Submit(req["Request"]);return true;}
+                    if(act=="AuthoringActivate"){rep={{"Accepted",true}};return true;}
+                    return false;
+                };
+            }
+#endif
+            if(!RecoveryVaultPanel::RenderWorldsBackups)RecoveryVaultPanel::RenderWorldsBackups=[]{SaveRecoveryPanel::Render(true);};
+            if(!RecoveryVaultPanel::RenderCharacterSaves)RecoveryVaultPanel::RenderCharacterSaves=[]{SpawnToolsPanel::RefreshSnapshot(0);SaveEditorPanel::Render(SpawnToolsPanel::UiSnapshot,SpawnToolsPanel::UiRevision);};
+            if(!RecoveryVaultPanel::RenderLivePlayers)RecoveryVaultPanel::RenderLivePlayers=RenderVaultLivePlayers;
             RecoveryVaultPanel::Render();
             return;
         }
+        lastVaultRoute.clear();
         HelpyCompanionSurface::ActiveRoute=CurrentPluginRoute;
         const RuneSchemaNavUiV1 ui{sizeof(RuneSchemaNavUiV1),nullptr,
             [](void*,const char* text){if(text&&strnlen_s(text,16385)<=16384)ImGui::TextWrapped("%s",text);},
@@ -2616,6 +2843,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
         if(HelpyCompanionSurface::Current.ReturnHome){HelpyCompanionSurface::Current.ReturnHome=false;CurrentPluginRoute.clear();HelpyCompanionSurface::ActiveRoute.clear();}
         return;
     }
+    lastVaultRoute.clear();
     if(!HelpyCompanionSurface::ActiveRoute.empty()&&HelpyCompanionSurface::Active)HelpyCompanionSurface::Active->Suspend();
     HelpyCompanionSurface::ActiveRoute.clear();
     ItemGridPicker::ItemAction=[](const ItemGridPicker::Result& action){
@@ -2694,14 +2922,14 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
         const auto text=ImGui::CalcTextSize(PageTitle(page),nullptr,false,std::max(1.f,ImGui::GetContentRegionAvail().x-t.X(46)));
         return std::max(t.Y(t.navigationItemHeight),text.y+t.Y(18))+spacing;
     };
-    float routeHeight=pluginTabs.size()*(t.Y(t.navigationItemHeight)+spacing),lowerHeight=0;for(auto page:routes)routeHeight+=rowHeight(page);for(auto page:lowerRoutes)lowerHeight+=rowHeight(page);
+    const bool hasSidebarExternal=std::any_of(pluginTabs.begin(),pluginTabs.end(),IsExternalPluginTab);
+    float routeHeight=pluginTabs.size()*(t.Y(t.navigationItemHeight)+spacing)+(hasSidebarExternal&&!collapsed?t.Y(34):0),lowerHeight=0;for(auto page:routes)routeHeight+=rowHeight(page);for(auto page:lowerRoutes)lowerHeight+=rowHeight(page);
     const float budget=std::max(1.f,ImGui::GetContentRegionAvail().y-t.Y(84)-t.Y(8)-spacing*3);
     lowerHeight=std::min(lowerHeight,budget*(routes.empty()?1.f:.5f));
     const float routeLimit=std::max(1.f,budget-lowerHeight);
     if(HelpyImGuiTheme::BeginPanel("##helpy-destinations",ImVec2(0,std::max(1.f,std::min(routeHeight,routeLimit))),false)) {
         for(auto page:routes)NavItem(page,t,sidebarDefaults,reveal);
-        for(const auto& tab:pluginTabs) {
-            // Same row as Helpy's own pages: the plugin's icon, then its title.
+        const auto drawSidebarPlugin=[&](const HelpyPluginNavigation::Tab& tab){
             ImGui::PushID(tab.Route.c_str());
             const bool active=CurrentPluginRoute==tab.Route;const float w=ImGui::GetContentRegionAvail().x;const bool compact=collapsed||w<t.X(120.0f);
             const float h=t.Y(t.navigationItemHeight);const auto at=ImGui::GetCursorScreenPos();
@@ -2715,6 +2943,15 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                 ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(a.x+t.X(36.0f),a.y+(h-textSize.y)*.5f),ImGui::GetColorU32(active?t.text:t.textDisabled),tab.Title.c_str(),nullptr,textWidth);}
             else if(ImGui::IsItemHovered()||ImGui::IsItemFocused())PS::HelpyImGuiTheme::Tooltip("%s",tab.Title.c_str());
             ImGui::PopID();
+        };
+        for(const auto& tab:pluginTabs)if(!IsExternalPluginTab(tab))drawSidebarPlugin(tab);
+        if(hasSidebarExternal){
+            if(!collapsed){
+                ImGui::Spacing();
+                ImGui::TextColored(t.accent,"External Plugins");
+                ImGui::TextDisabled("Cross-world market & companions");
+            }
+            for(const auto& tab:pluginTabs)if(IsExternalPluginTab(tab))drawSidebarPlugin(tab);
         }
     }
     PS::HelpyImGuiTheme::EndPanel();
@@ -2985,6 +3222,18 @@ void HelpyStandaloneWindow::ClosePopup(){
     if(m_cacheWindow)ShowWindow(m_cacheWindow,SW_HIDE);
     for(auto& panel:m_workspaces)if(panel.Window)ShowWindow(panel.Window,SW_HIDE);
     if(OwnsWindow(GetCapture())){ReleaseCapture();if(ImGui::GetCurrentContext())ImGui::GetIO().AddMouseButtonEvent(0,false);}
+#if !defined(HELPY_PREVIEW)
+    if(HelpyImGuiTheme::Current.reclaimMemoryWhenHidden){
+        const auto minimized=HelpyTaskbar::Current;
+        DestroyItemBay();DestroyIconCache();
+        for(size_t i=0;i<m_workspaces.size();++i)DestroyWorkspacePanel(i);
+        HelpyTaskbar::Current=minimized;
+        if(BrandTexturesLoaded)ReleaseBrandTextures(true);
+        HelpyMemory::ActiveRoutes routes{};
+        routes.Minimap=HelpyFeatureSettings::Hud.Minimap&&PluginRuntimeServices::GameProcessId.load()!=0;
+        (void)HelpyMemory::TrimNow(m_device,m_context,true,routes,true);
+    }
+#endif
     if(returnToGame)SetForegroundWindow(m_gameWindow);
 }
 
@@ -3079,7 +3328,8 @@ void HelpyStandaloneWindow::ThreadMain() {
     static std::string layoutIni;const auto ini=HostServices::StateDirectory()/"window-layout.ini";CacheBundleIO::Safe(ini);std::filesystem::create_directories(ini.parent_path());const auto iniUtf8=ini.u8string();layoutIni.assign(iniUtf8.begin(),iniUtf8.end());io.IniFilename=layoutIni.c_str();
     HelpyImGuiTheme::Poll();
     LoadUiFontFamilies(io);
-    LoadBrandTextures(m_device);
+    ActiveMemoryDevice=m_device;ActiveMemoryContext=m_context;
+    if(!PluginRuntimeServices::StartHidden)EnsureBrandTextures(m_device);
     ImGui::StyleColorsDark();ImGui_ImplWin32_Init(m_hwnd);ImGui_ImplDX11_Init(m_device,m_context);ShowWindow(m_hwnd,SW_HIDE);UpdateWindow(m_hwnd);
     m_publishedWindow=m_hwnd;
     // A dedicated host has no UnrealWindow/shortcut entry point. Expose a normal
@@ -3313,8 +3563,38 @@ void HelpyStandaloneWindow::ThreadMain() {
         }
 #if !defined(HELPY_PREVIEW)
         HelpyUpdates::Tick(HelpyImGuiTheme::Current.automaticUpdateChecks,HelpyEnvironment::UpdateChecksAvailable,HelpyEnvironment::RuneSchemaVersion);
-        if(NotificationsPanel::Poll())PushToast("RuneSchema and Helpy update available. See Notifications.",6.0);
-        HelpyCachedCatalog::WarmStartup(HelpyIconPacks::ReferencesRevision);
+        if(renderable&&SplashEntered){
+            if(NotificationsPanel::Poll())PushToast("RuneSchema and Helpy update available. See Notifications.",6.0);
+            const bool itemWorkspaceActive=ItemGridPicker::DetachedBay||WorkspaceDetached(1)||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::Recipes||CurrentPage==Page::SaveEditor||CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home";
+            if(itemWorkspaceActive)HelpyCachedCatalog::WarmStartup(HelpyIconPacks::ReferencesRevision);
+        }
+        static bool wasRenderableForTrim=false;
+        static auto hiddenTrimDue=std::chrono::steady_clock::time_point{};
+        if(renderable){
+            wasRenderableForTrim=true;
+            hiddenTrimDue={};
+        }else if(wasRenderableForTrim){
+            wasRenderableForTrim=false;
+            if(HelpyImGuiTheme::Current.reclaimMemoryWhenHidden){
+                hiddenTrimDue=std::chrono::steady_clock::now()+std::chrono::milliseconds(1800);
+            }
+        }else if(hiddenTrimDue!=std::chrono::steady_clock::time_point{}&&std::chrono::steady_clock::now()>=hiddenTrimDue){
+            if(HelpyCachedCatalog::Files.Busy()||HelpyMapCache::Busy()||ModsPanel::Worker.valid()){
+                hiddenTrimDue=std::chrono::steady_clock::now()+std::chrono::milliseconds(500);
+            }else{
+                hiddenTrimDue={};
+                if(HelpyImGuiTheme::Current.reclaimMemoryWhenHidden){
+                    const auto minimized=HelpyTaskbar::Current;
+                    DestroyItemBay();DestroyIconCache();
+                    for(size_t i=0;i<m_workspaces.size();++i)DestroyWorkspacePanel(i);
+                    HelpyTaskbar::Current=minimized;
+                    if(BrandTexturesLoaded)ReleaseBrandTextures(true);
+                    HelpyMemory::ActiveRoutes routes{};
+                    routes.Minimap=HelpyFeatureSettings::Hud.Minimap&&PluginRuntimeServices::GameProcessId.load()!=0;
+                    (void)HelpyMemory::TrimNow(m_device,m_context,true,routes,true);
+                }
+            }
+        }
 #endif
         const auto health=HealthSettings();static double nextHealthStatus=0;static bool observedGameplay=false;static uint32_t observedPid=0;
         const auto healthNow=WindowsResourceSample::Now();const auto gamePid=PluginRuntimeServices::GameProcessId.load();
@@ -3339,10 +3619,13 @@ void HelpyStandaloneWindow::ThreadMain() {
         CoordinatesOverlay.Update(m_module,gameFocused?foreground:nullptr,noGameToasts,performance,gameToasts&&coordinates&&!m_nativeOverlay.NotificationsVisible(),HelpyCoordinates::Label,{},HelpyDiagnosticOverlay::Mode::Coordinates,HelpyFeatureSettings::Hud);
         // Keep the Win32 startup fallback visible until the native HUD has actually composited a frame (Reading >= 0), eliminating handoff flicker.
         const bool nativeStartupLive=m_nativeOverlay.NotificationsPresented();
+        const bool showWin32Startup=startupFocused&&!renderable&&starting&&!nativeStartupLive;
+        if(showWin32Startup)EnsureStartupLogos();
+        else if(!starting&&StartupOverlay.HasStartupLogos())StartupOverlay.StartupLogos({},{},{});
         const double startupPresented=HelpyStartupProgress::PresentedElapsed();
         const float startupRawIn=startupPresented>=0.?float(std::clamp(startupPresented/.30,0.,1.)):1.f;
         const HelpyDiagnosticOverlay::StartupSync startupSync{HelpyStartupProgress::Elapsed(),HelpyStartupProgress::ReadyElapsed(),HelpyStartupProgress::ReadySeconds,startupRawIn*startupRawIn*(3.f-2.f*startupRawIn),HelpyBranding::ReadyLabel};
-        StartupOverlay.Update(m_module,startupTarget,noGameToasts,performance,startupFocused&&!renderable&&starting&&!nativeStartupLive,HelpyStartupProgress::Label(),{},HelpyDiagnosticOverlay::Mode::Startup,HelpyFeatureSettings::Hud,startupSync);
+        StartupOverlay.Update(m_module,startupTarget,noGameToasts,performance,showWin32Startup,HelpyStartupProgress::Label(),{},HelpyDiagnosticOverlay::Mode::Startup,HelpyFeatureSettings::Hud,startupSync);
         if(starting&&(nativeStartupLive||StartupOverlay.Showing()))HelpyStartupProgress::MarkPresented();
         // Mod achievements: read the core's gameplay feed, then raise unlocks from the bottom of the game window.
         const bool achievementGame=gamePid&&!HelpyEnvironment::Server();
@@ -3394,7 +3677,9 @@ void HelpyStandaloneWindow::RenderFrame() {
     HelpyPreviewHooks::MenuTabs.clear();
 #endif
     if(!m_device||!m_context||!m_swapChain||!m_target){SetError("Helpy render surface is unavailable after a display change; reopen Helpy after the display is ready.");ClosePopup();return;}
+    ActiveMemoryDevice=m_device;ActiveMemoryContext=m_context;
     if(m_nativeOverlay.NotificationsVisible()){
+        if(HelpyStartupProgress::Visible()||AchievementOverlay.Animating())EnsureBrandTextures(m_device);
         ImGui_ImplDX11_NewFrame();ImGui_ImplWin32_NewFrame();auto& io=ImGui::GetIO();const auto* page=m_nativeOverlay.Page();
         io.DisplaySize={float(page->Width),float(page->Height)};io.DisplayFramebufferScale={1,1};io.MouseDrawCursor=false;
         io.ClearInputKeys();io.ClearInputMouse();io.AddMousePosEvent(-FLT_MAX,-FLT_MAX);
@@ -3413,8 +3698,44 @@ void HelpyStandaloneWindow::RenderFrame() {
     if(PluginRuntimeServices::ProfileChanged.exchange(false)){
         RuneSchemaProfile::Load(HostServices::StateDirectory());HelpyPersonalization::Load(RuneSchemaProfile::Ready?RuneSchemaProfile::Data("labels.json"):HostServices::StateDirectory()/"personalization.json");
     }
+    EnsureBrandTextures(m_device);
     HelpyDownloads::Initialize();
-    HelpyMapCache::Initialize();HelpyMapCache::Poll();HelpyWikiIcons::Initialize();
+#if defined(HELPY_PREVIEW)
+    HelpyMapCache::Initialize();HelpyMapCache::Poll();
+    HelpyWikiIcons::Initialize();
+#else
+    if(CurrentPage==Page::Map||WorkspaceDetached(0)||HelpyFeatureSettings::Hud.Minimap||PendingWikiInitialAssets||!SplashEntered){
+        if(CurrentPage==Page::Map||WorkspaceDetached(0)||HelpyFeatureSettings::Hud.Minimap||PendingWikiInitialAssets){
+            HelpyMapCache::Initialize();HelpyMapCache::Poll();
+        }
+    }
+    if(CurrentPage==Page::Journal||CurrentPage==Page::Spawns||CurrentPage==Page::Map||PendingWikiInitialAssets)HelpyWikiIcons::Initialize();
+#endif
+    static Page lastTrimPage=CurrentPage;
+    static std::string lastTrimPlugin=CurrentPluginRoute;
+    static bool lastSplashEntered=SplashEntered;
+    static auto trimSettleAt=std::chrono::steady_clock::time_point{};
+    if(lastTrimPage!=CurrentPage||lastTrimPlugin!=CurrentPluginRoute||lastSplashEntered!=SplashEntered){
+        lastTrimPage=CurrentPage;lastTrimPlugin=CurrentPluginRoute;lastSplashEntered=SplashEntered;
+        trimSettleAt=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    }else if(trimSettleAt!=std::chrono::steady_clock::time_point{}&&std::chrono::steady_clock::now()>=trimSettleAt){
+        trimSettleAt={};
+#if !defined(HELPY_PREVIEW)
+        HelpyMemory::ActiveRoutes routes{};
+        routes.Splash=!SplashEntered;
+        routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
+        routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
+        routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
+        routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home");
+        routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
+        routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
+        routes.Diagnostics=CurrentPage==Page::LiveLog;
+        routes.LiveLog=CurrentPage==Page::LiveLog;
+        routes.Journal=CurrentPage==Page::Journal||CurrentPage==Page::Spawns;
+        routes.Settings=CurrentPage==Page::Settings;
+        (void)HelpyMemory::TrimNow(m_device,m_context,false,routes,false);
+#endif
+    }
     if(PendingWikiInitialAssets&&!HelpyMapCache::Busy()&&HelpyMapCache::Current().Data&&!HelpyWikiIcons::Busy()){
         PendingWikiInitialAssets=false;HelpyWikiIcons::Start(MapPanel::WikiNames(),HelpyMapCache::Current().CachedBuild);
     }
@@ -3821,23 +4142,32 @@ bool HelpyStandaloneWindow::CreateDevice(const LUID* requestedAdapter) {
 void HelpyStandaloneWindow::RebindNativeDevice(const LUID& adapter){
     for(auto* texture:ImGui::GetPlatformIO().Textures)if(texture->BackendUserData&&texture->RefCount!=1){m_nativeOverlay.Fail("A shared UI texture prevented graphics-adapter alignment");return;}
     ItemIconCache::InvalidateSource();std::string mapFile;
-    if(MapPanel::Data.Texture&&!MapPanel::Data.Texture->Pixels){mapFile=MapPanel::Data.ImageFile;MapPanel::Data.Texture->SetStatus(ImTextureStatus_WantDestroy);MapPanel::Data.Retired.push_back(MapPanel::Data.Texture);MapPanel::Data.Texture=nullptr;MapPanel::Data.ImageFile.clear();}
-    std::vector<ImTextureData*> retained;
-    for(auto* texture:ImGui::GetPlatformIO().Textures){
-        if(texture->RefCount==1&&texture->Status!=ImTextureStatus_WantDestroy&&texture->Status!=ImTextureStatus_Destroyed&&texture->GetPixels())retained.push_back(texture);
-    }
+    if(MapPanel::Data.Texture){mapFile=MapPanel::Data.ImageFile;MapPanel::Data.Texture->SetStatus(ImTextureStatus_WantDestroy);MapPanel::Data.Retired.push_back(MapPanel::Data.Texture);MapPanel::Data.Texture=nullptr;MapPanel::Data.ImageFile.clear();}
+    HelpyMiniMap::Poll(false);
+    HelpyWikiIcons::TrimTextures();
+    MapPanel::ReleaseAreaImages(false);
+    HelpyBackgrounds::TrimMemory(true);
+    SourceBanners::TrimMemory(true);
+    PlayerPortraitPicker::ReleaseTextures();
     m_nativeOverlay.AdapterChanged();const auto minimized=HelpyTaskbar::Current;
     DestroyItemBay();DestroyIconCache();for(size_t i=0;i<m_workspaces.size();++i)DestroyWorkspacePanel(i);HelpyTaskbar::Current=minimized;
-    m_context->ClearState();m_context->Flush();ImGui_ImplDX11_Shutdown();ImGui::GetPlatformIO().Textures.clear();ItemIconCache::ReleaseTextures();MapPanel::Reap();ReleaseBrandTextures();DestroyDevice();
+    m_context->ClearState();m_context->Flush();ImGui_ImplDX11_Shutdown();
+    ItemIconCache::ReleaseTextures();MapPanel::Reap();HelpyMiniMap::Reap();HelpyWikiIcons::TrimTextures();
+    ReleaseBrandTextures();DestroyDevice();
     bool aligned=CreateDevice(&adapter);
     if(!aligned){DestroyDevice();if(!CreateDevice())throw std::runtime_error("Helpy's graphics device could not be restored");}
     if(!ImGui_ImplDX11_Init(m_device,m_context))throw std::runtime_error("Helpy's renderer could not be restored");
-    for(auto* texture:retained)if(!texture->BackendUserData)texture->SetStatus(ImTextureStatus_WantCreate);
+    if(auto* fonts=ImGui::GetIO().Fonts){
+        for(auto* texture:fonts->TexList){
+            if(texture&&!texture->BackendUserData&&!texture->WantDestroyNextFrame&&texture->Pixels!=nullptr)
+                texture->SetStatus(ImTextureStatus_WantCreate);
+        }
+    }
     LoadBrandTextures(m_device);
     if(!mapFile.empty())try{MapPanel::LoadImage({{"File",mapFile},{"Status","Ready"}},false);}catch(const std::exception& error){SetError(std::string("Map image reload: ")+error.what());}
     if(!aligned)m_nativeOverlay.Fail("The game's graphics adapter is unavailable; desktop presentation remains available");
 }
-void HelpyStandaloneWindow::DestroyDevice(){HelpySupportPage::ReleaseImages();HelpyPluginIcons::Release();HelpyPluginIcons::Device=nullptr;DestroyTarget();m_composition.Reset();if(m_swapChain){m_swapChain->Release();m_swapChain=nullptr;}if(m_context){m_context->Release();m_context=nullptr;}if(m_device){m_device->Release();m_device=nullptr;}}
+void HelpyStandaloneWindow::DestroyDevice(){ActiveMemoryDevice=nullptr;ActiveMemoryContext=nullptr;HelpySupportPage::ReleaseImages();HelpyPluginIcons::Release();HelpyPluginIcons::Device=nullptr;DestroyTarget();m_composition.Reset();if(m_swapChain){m_swapChain->Release();m_swapChain=nullptr;}if(m_context){m_context->Release();m_context=nullptr;}if(m_device){m_device->Release();m_device=nullptr;}}
 void HelpyStandaloneWindow::CreateTarget(){if(m_swapChain)AcquireRenderTarget(m_device,m_swapChain,&m_target);}
 void HelpyStandaloneWindow::DestroyTarget(){if(m_target){m_target->Release();m_target=nullptr;}}
 
@@ -3920,7 +4250,11 @@ LRESULT CALLBACK HelpyStandaloneWindow::WndProc(HWND hwnd,UINT msg,WPARAM wParam
                 if(FAILED(result))self->SetError(GraphicsFailure(surface,"resize",result));
             }return 0;
         }
-        if(self&&(HelpyEnvironment::Server()||PluginRuntimeServices::ExternalDesktop))self->m_visible=wParam!=SIZE_MINIMIZED;
+        if(self&&(HelpyEnvironment::Server()||PluginRuntimeServices::ExternalDesktop)){
+            const bool nowVisible=(wParam!=SIZE_MINIMIZED);
+            const bool wasVisible=self->m_visible.exchange(nowVisible);
+            if(wasVisible&&!nowVisible){self->ClosePopup();return 0;}
+        }
         if(self&&self->m_device&&self->m_context&&self->m_swapChain&&wParam!=SIZE_MINIMIZED){
             const auto result=ResizeRenderTarget(self->m_device,self->m_context,self->m_swapChain,self->m_target,LOWORD(lParam),HIWORD(lParam));
             if(FAILED(result))self->SetError(GraphicsFailure(L"Helpy main window","resize",result));

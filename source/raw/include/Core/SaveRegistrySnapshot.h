@@ -12,8 +12,8 @@ struct RegistrySnapshot {
     struct Binding {std::string Asset,Class,Owner;bool operator==(const Binding&)const=default;};
     std::map<std::string,Binding> Bindings; // Exact live kind:ID -> asset/class/provider; recovery only, never pruning authority.
     std::unordered_map<std::string,std::string> ItemAssets; // Live item PersistenceID -> UObject path (Recovery Vault claim lookup).
-    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells,Buildings;
-    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false,BuildingsComplete=false;
+    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells,Buildings,Mounts;
+    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false,BuildingsComplete=false,MountsComplete=false;
     bool ItemsComplete=true,RecipesComplete=true;
     std::optional<int64_t> QuestCompletedState;
     bool Ready()const{return RegistryEnrollment::Healthy()&&ItemsComplete&&RecipesComplete&&Items.size()>=500 && Recipes.size()>=300;}
@@ -28,7 +28,7 @@ struct RegistrySnapshot {
         // The base game registers 30+ utility spells; fewer than 10 means UtilitySpellDataSubsystem was incomplete.
         case RegistryEnrollment::IdentityKind::UtilitySpell:return SpellsComplete&&Spells.size()>=10;}return false;
     }
-    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell);}
+    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)||(MountsComplete&&Mounts.size()>=5);}
 };
 inline std::mutex RegistryMutex;
 inline std::shared_ptr<const RegistrySnapshot> CurrentRegistry;

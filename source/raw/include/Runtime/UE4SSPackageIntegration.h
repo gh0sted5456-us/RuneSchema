@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/RegionLegacyLuaMigration.h"
 #include "Core/UE4SSPackages.h"
 #include "Runtime/BPModLoaderIntegration.h"
 #include <windows.h>
@@ -15,10 +16,14 @@ inline std::vector<std::string> Prepare(const std::filesystem::path& ue4ss){
     if(!BPModLoaderIntegration::AtomicWrite(manifest,header))throw std::runtime_error("Cannot clear the UE4SS package manifest; Lua companions will not run");
     std::vector<RC::StringType> discovered;
     if(fs::is_directory(mods))for(const auto& entry:fs::directory_iterator(mods))if(ModFolderLayout::LooksLikeRuneSchemaMod(entry.path()))discovered.push_back(entry.path().filename().native());
+    const bool regionBridgeActive=RegionLegacyLuaMigration::IsRegionBridgePluginEnabled(rune);
     std::set<std::string> identities;
     for(const auto& owner:DragonWilds::ModLoadOrder::Resolve(mods,discovered))try {
         for(auto package:UE4SSPackages::Discover(mods/owner,RC::to_string(owner))) {
             if(!package.Enabled)continue;
+            if(regionBridgeActive&&package.Native.empty()&&RegionLegacyLuaMigration::IsRetiredRegionLuaPackageName(package.Name)){
+                continue;
+            }
             const auto id=ModFolderLayout::FoldAscii(package.Name);
             if(!identities.insert(id).second){diagnostics.push_back("[REJECTED] Duplicate UE4SS package identity: "+package.Name);continue;}
             if(fs::exists(ue4ss/"Mods"/RC::to_generic_string(package.Name))){diagnostics.push_back("[REJECTED] UE4SS sibling already claims '"+package.Name+"'; remove the duplicate installation deliberately");continue;}

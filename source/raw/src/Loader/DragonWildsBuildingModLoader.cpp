@@ -2463,21 +2463,6 @@ namespace DragonWilds {
                 STR("Building post-initialization unlock callback could not be registered; native progress callbacks remain active.\n"));
         }
 
-        Hook::FCallbackOptions retryOptions{};
-        retryOptions.OwnerModName = TEXT("RuneSchema");
-        retryOptions.HookName = TEXT("BuildingLoaderBoundedRecovery");
-        m_recoveryTickCallbackId = Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>&, UEngine*,
-                float deltaSeconds, bool) {
-                if (m_pendingWorldContext.Get()) PS::SlowWork::Measure("buildings.recovery",[&]{RetryWorldRecovery(deltaSeconds);});
-            },
-            retryOptions);
-        if (m_recoveryTickCallbackId == Hook::ERROR_ID)
-        {
-            PS::Log<LogLevel::Warning>(STR(
-                "Building bounded recovery could not be scheduled; normal world and player callbacks remain active.\n"));
-        }
-
         m_hooksRegistered = true;
     }
 
@@ -2635,6 +2620,29 @@ namespace DragonWilds {
         m_recoveryElapsed = 0.0f;
         m_recoveryInterval = 0.0f;
         m_lastRecoveryFailure.clear();
+
+        if (m_recoveryTickCallbackId == Hook::ERROR_ID)
+        {
+            Hook::FCallbackOptions retryOptions{};
+            retryOptions.OwnerModName = TEXT("RuneSchema");
+            retryOptions.HookName = TEXT("BuildingLoaderBoundedRecovery");
+            m_recoveryTickCallbackId = Hook::RegisterEngineTickPostCallback(
+                [this](Hook::TCallbackIterationData<void>& iteration, UEngine*,
+                    float deltaSeconds, bool) {
+                    if (m_pendingWorldContext.Get()) PS::SlowWork::Measure("buildings.recovery",[&]{RetryWorldRecovery(deltaSeconds);});
+                    if (!m_pendingWorldContext.Get())
+                    {
+                        m_recoveryTickCallbackId = Hook::ERROR_ID;
+                        iteration.RemoveSelf();
+                    }
+                },
+                retryOptions);
+            if (m_recoveryTickCallbackId == Hook::ERROR_ID)
+            {
+                PS::Log<LogLevel::Warning>(STR(
+                    "Building bounded recovery could not be scheduled; normal world and player callbacks remain active.\n"));
+            }
+        }
     }
 
     bool DragonWildsBuildingModLoader::TryWorldRecovery(

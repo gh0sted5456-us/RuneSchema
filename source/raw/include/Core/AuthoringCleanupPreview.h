@@ -1,5 +1,6 @@
 #pragma once
 #include "Core/SaveCleanup.h"
+#include "../../../shared/SaveCleanupAttribution.h"
 
 namespace PS::SaveCleanup {
 // A preview binds consent to the source, options and complete registry used to
@@ -24,7 +25,8 @@ public:
         if(owners.empty()&&!prune)throw std::runtime_error("Select owners or registry cleanup before preview");
         if(prune&&(!live||!live->Ready()||!live->QuestsComplete||!live->JournalsComplete))
             throw std::runtime_error("Complete item, recipe, quest and journal registries are required for invalid-ID cleanup");
-        const auto plan=Plan(source,owners,arguments.value("EraseProgress",false),prune?live.get():nullptr,false,prune);
+        auto plan=Plan(source,owners,arguments.value("EraseProgress",false),prune?live.get():nullptr,false,prune);
+        try{SaveCleanupAttribution::AnnotateRemovedRows(plan.Removed,plan.Owners,SaveCleanupAttribution::LoadCatalog());}catch(...){}
         options=arguments;removed=plan.Removed;registry=std::move(live);
         token="cleanup-"+std::to_string(++sequence);
         return {{"Token",token},{"Removed",removed},{"Count",removed.size()},{"Status","Review these exact removals before exporting a new copy."}};
@@ -36,6 +38,7 @@ public:
         const bool prune=options.value("PruneInvalid",false);
         if(prune&&(!live||!live->Ready()||!live->QuestsComplete||!live->JournalsComplete||!registry||!SameRegistry(*live,*registry)))throw std::runtime_error("Registry changed; preview again");
         auto plan=Plan(source,options.value("Owners",std::set<std::string>{}),options.value("EraseProgress",false),prune?live.get():nullptr,false,prune);
+        try{SaveCleanupAttribution::AnnotateRemovedRows(plan.Removed,plan.Owners,SaveCleanupAttribution::LoadCatalog());}catch(...){}
         if(plan.Removed.empty()||plan.Removed!=removed)throw std::runtime_error("No unchanged, nonempty preview is available");
         return plan;
     }

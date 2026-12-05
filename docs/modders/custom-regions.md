@@ -110,17 +110,18 @@ To stream a non-World-Partition cooked level from your mod's PAK into Ashenfall 
 "$MainlandAttachment": {
   "Level": "/Game/Mods/SkyIsles/Map/L_SkyIsle",
   "Origin": [520000, -140000, 0],
-  "Atlas": {
-    "Texture": "/Game/Mods/SkyIsles/Map/T_CombinedAtlas.T_CombinedAtlas",
-    "Min": [-12000, -118550],
-    "Max": [610000, 301450]
+  "Layer": {
+    "Texture": "/Game/Mods/SkyIsles/Map/T_SkyIsleLayer.T_SkyIsleLayer",
+    "Min": [520000, -140000],
+    "Max": [600000, -60000],
+    "Order": 0
   }
 }
 ```
 
 - Keep the exact same cooked PAK on both host and all connecting clients.
-- `Level` must live under `/Game/Mods/<YourMod>/`.
-- Omit `Atlas` to keep the vanilla in-game map texture while still showing your `Image` tile in Helpy.
+- `Level` and `Layer.Texture` must live under `/Game/Mods/<YourMod>/`.
+- `Layer` (or top-level `MapLayer`) registers a stackable, transparent landmass tile on the native map while keeping stock `T_WorldMap_Landmass` intact so multiple world mods coexist cleanly. Legacy full-atlas `Atlas` remains supported when needed.
 
 ---
 

@@ -10,7 +10,7 @@ struct LoaderCapability {
     bool AuthoredSearch, StarterPatch, Clone, Append;
     const char* Purpose;
 };
-inline constexpr std::array<LoaderCapability,25> LoaderCapabilities{{
+inline constexpr std::array<LoaderCapability,26> LoaderCapabilities{{
     {"assets","Assets",false,true,true,true,"Edit or clone item data, icons, stats and supported appearance metadata."},
     {"blueprints","Blueprints",false,true,false,true,"Edit reflected class/component defaults and supported appearance rules; no Blueprint class cloning."},
     {"buildings","Buildings",false,false,true,false,"Register or clone BuildingPieceData and patch authored definitions; not a workstation Blueprint compiler."},
@@ -22,6 +22,7 @@ inline constexpr std::array<LoaderCapability,25> LoaderCapabilities{{
     {"events","Events",false,false,false,false,"Server-authoritative temporary AI waves using EventOnly /spawns templates. Dialogue starts or cancels; event identity supports quest kill credit. Requires npc, dialogue and spawns. Restart to apply."},
     {"journal","Journal",true,false,false,false,"Add or patch journal definitions and discovery pages."},
     {"lore","Lore",true,false,false,false,"Create or edit native lore entries, text pages and images using the shared journal registry."},
+    {"mounts","Mounts",false,false,false,false,"Create or enroll MountDataAsset variants, Spellbook mount categories, unlocker items and player runtime components. Restart to apply."},
     {"nameplates","Nameplates",true,false,false,false,"Reusable player nameplate definitions, icons, states and activity events referenced by /players."},
     {"niagara","Niagara",true,false,false,false,"Reusable cooked Niagara attachments and user parameters referenced by visual effects. Restart to apply changes."},
     {"npc","NPCs",true,false,false,false,"Persistent AI, Human or Resource visuals. DialogueID starts Talk; an optional VendorID binds the shop its dialogue can open. VendorID alone opens Trade. Restart to apply."},

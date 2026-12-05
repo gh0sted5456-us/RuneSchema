@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -122,11 +123,33 @@ struct WorldConfig {
     bool Loaded = false;
     bool HasPropBlock = false;
     std::string WorldName;
+    std::string SlotNameOverride;         // Optional: updates DomPersistence PROP[3] when duplicating/renaming slot
     bool FriendlyFire = false;
     std::uint32_t SurvivalDifficulty = 0; // 0=Normal, 1=Hard, 2=Creative, 3=Custom
     std::uint32_t HardcoreState = 1;      // 1=Inactive, 2=Active, 3=Failed, 4=Succeeded
+    bool HasWorldGuid = false;
+    std::array<std::uint32_t, 4> WorldGuid{0, 0, 0, 0}; // GUID_A..D (CINF + DomPersistence PROP[1])
+    bool HasSessionPrivacy = false;
+    std::uint32_t SessionPrivacy = 0;
+    bool HasCrossplay = false;
+    bool CrossplayEnabled = false;
     std::map<std::string, float> CustomSettings;
 };
+
+inline std::array<std::uint32_t, 4> GenerateFreshWorldGuid(const std::array<std::uint32_t, 4>& avoid = {0, 0, 0, 0}) {
+    std::array<std::uint32_t, 4> guid{0, 0, 0, 0};
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(guid.data()), sizeof(guid), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+            std::random_device rd;
+            for (auto& w : guid) w = rd();
+        }
+        const bool allZero = (guid[0] == 0 && guid[1] == 0 && guid[2] == 0 && guid[3] == 0);
+        if (!allZero && guid != avoid) return guid;
+    }
+    guid[0] ^= 0x9E3779B9u;
+    if (guid == avoid) ++guid[1];
+    return guid;
+}
 
 namespace detail {
 inline std::uint32_t ReadU32(const std::uint8_t* p, std::size_t at, std::size_t end) {
@@ -367,9 +390,15 @@ inline WorldConfig ReadWorldSettingsFromBytes(std::string_view bytes) {
                 const std::size_t ve = valBase + offs[k + 1];
                 const auto& name = keys[k];
                 if (name == "WorldName") cfg.WorldName = detail::ReadFString(data, vc, ve);
+                else if (name == "GUID_A" && ve - vc == 4) { cfg.WorldGuid[0] = detail::ReadU32(data, vc, ve); cfg.HasWorldGuid = true; }
+                else if (name == "GUID_B" && ve - vc == 4) { cfg.WorldGuid[1] = detail::ReadU32(data, vc, ve); cfg.HasWorldGuid = true; }
+                else if (name == "GUID_C" && ve - vc == 4) { cfg.WorldGuid[2] = detail::ReadU32(data, vc, ve); cfg.HasWorldGuid = true; }
+                else if (name == "GUID_D" && ve - vc == 4) { cfg.WorldGuid[3] = detail::ReadU32(data, vc, ve); cfg.HasWorldGuid = true; }
                 else if (name == "FriendlyFire" && ve - vc == 1) cfg.FriendlyFire = (data[vc] != 0);
                 else if (name == "SurvivalDifficulty" && ve - vc == 4) cfg.SurvivalDifficulty = detail::ReadU32(data, vc, ve);
                 else if (name == "HardcoreState" && ve - vc == 4) cfg.HardcoreState = detail::ReadU32(data, vc, ve);
+                else if (name == "SessionPrivacy" && ve - vc == 4) { cfg.SessionPrivacy = detail::ReadU32(data, vc, ve); cfg.HasSessionPrivacy = true; }
+                else if (name == "CrossplayEnabled" && ve - vc == 4) { cfg.CrossplayEnabled = (detail::ReadU32(data, vc, ve) != 0); cfg.HasCrossplay = true; }
                 else if (name.starts_with("Difficulty.") && ve - vc == 4) {
                     const float fv = detail::ReadF32(data, vc, ve);
                     if (std::isfinite(fv)) cfg.CustomSettings[name] = fv;
@@ -451,9 +480,16 @@ inline std::string PatchWorldSettingsBytes(std::string_view inputBytes, const Wo
                     for (std::uint32_t i = 0; i < nProps; ++i) {
                         propBlobs[i].assign(out.data() + valBase + offs[i], offs[i + 1] - offs[i]);
                     }
-                    // Update Prop[2] WorldName, Prop[5] bFriendlyFire, Prop[6] SurvivalDifficulty,
-                    // Prop[7] HardcoreState, Prop[8] CustomDifficultySettings
+                    // Update Prop[1] WorldGuid (optional), Prop[2] WorldName, Prop[3] SlotName (optional),
+                    // Prop[5] bFriendlyFire, Prop[6] SurvivalDifficulty, Prop[7] HardcoreState, Prop[8] CustomDifficultySettings
+                    if (cfg.HasWorldGuid && propBlobs[1].size() == 16) {
+                        propBlobs[1].clear();
+                        for (std::uint32_t w : cfg.WorldGuid) detail::AppendU32(propBlobs[1], w);
+                    }
                     propBlobs[2] = detail::EncodeFStringAscii(cfg.WorldName);
+                    if (!cfg.SlotNameOverride.empty()) {
+                        propBlobs[3] = detail::EncodeFStringAscii(cfg.SlotNameOverride);
+                    }
                     propBlobs[5].assign(1, cfg.FriendlyFire ? '\x01' : '\x00');
                     propBlobs[6].clear(); detail::AppendU16(propBlobs[6], static_cast<std::uint16_t>(cfg.SurvivalDifficulty));
                     propBlobs[7].clear(); detail::AppendU16(propBlobs[7], static_cast<std::uint16_t>(cfg.HardcoreState));
@@ -545,12 +581,24 @@ inline std::string PatchWorldSettingsBytes(std::string_view inputBytes, const Wo
             std::string val(out.data() + valBase + offs[k], offs[k + 1] - offs[k]);
             if (name == "WorldName") {
                 val = detail::EncodeFStringAscii(cfg.WorldName);
+            } else if (cfg.HasWorldGuid && name == "GUID_A") {
+                val.clear(); detail::AppendU32(val, cfg.WorldGuid[0]);
+            } else if (cfg.HasWorldGuid && name == "GUID_B") {
+                val.clear(); detail::AppendU32(val, cfg.WorldGuid[1]);
+            } else if (cfg.HasWorldGuid && name == "GUID_C") {
+                val.clear(); detail::AppendU32(val, cfg.WorldGuid[2]);
+            } else if (cfg.HasWorldGuid && name == "GUID_D") {
+                val.clear(); detail::AppendU32(val, cfg.WorldGuid[3]);
             } else if (name == "FriendlyFire") {
                 val.assign(1, cfg.FriendlyFire ? '\x01' : '\x00');
             } else if (name == "SurvivalDifficulty") {
                 val.clear(); detail::AppendU32(val, cfg.SurvivalDifficulty);
             } else if (name == "HardcoreState") {
                 val.clear(); detail::AppendU32(val, cfg.HardcoreState);
+            } else if (cfg.HasSessionPrivacy && name == "SessionPrivacy") {
+                val.clear(); detail::AppendU32(val, cfg.SessionPrivacy);
+            } else if (cfg.HasCrossplay && name == "CrossplayEnabled") {
+                val.clear(); detail::AppendU32(val, cfg.CrossplayEnabled ? 1u : 0u);
             }
             entries.emplace_back(name, std::move(val));
             if (name == "HardcoreState") pushCustom();
@@ -603,6 +651,78 @@ inline void SaveWorldSettingsToFile(const fs::path& mirrorRoot, std::string_view
     if (alsoMirror && !mirrorRoot.empty()) {
         try { (void)RSSavesWorldStore::MirrorWorld(mirrorRoot, slot, patched, "World settings edited"); } catch (...) {}
     }
+}
+
+// Duplicates a SPUD world archive with a new WorldName, new SlotName, fresh 128-bit WorldGuid
+// (in both INFO/CINF and DomPersistence PROP[1]), and optional world type override.
+inline std::string DuplicateWorldBytes(std::string_view inputBytes, std::string_view newWorldName,
+    std::string_view newSlotName, bool overrideWorldType = false,
+    std::uint32_t newSurvivalDifficulty = 0, std::uint32_t newHardcoreState = 1) {
+    RSSavesWorldStore::ValidateSpudArchive(inputBytes);
+    const auto slot = RSSavesWorldStore::RequireSlot(newSlotName);
+    if (newWorldName.empty() || newWorldName.size() > 128)
+        throw std::runtime_error("Copied world name must be 1 to 128 characters.");
+    auto cfg = ReadWorldSettingsFromBytes(inputBytes);
+    cfg.WorldName = std::string(newWorldName);
+    cfg.SlotNameOverride = slot;
+    cfg.WorldGuid = GenerateFreshWorldGuid(cfg.WorldGuid);
+    cfg.HasWorldGuid = true;
+    if (overrideWorldType) {
+        cfg.SurvivalDifficulty = newSurvivalDifficulty;
+        cfg.HardcoreState = newHardcoreState;
+    }
+    return PatchWorldSettingsBytes(inputBytes, cfg);
+}
+
+struct CopyWorldResult {
+    std::string NewSlot;
+    std::string NewWorldName;
+    fs::path LocalSavFile;
+    fs::path MirrorSavFile;
+    bool QueuedGamePass = false;
+};
+
+// Safely copies an existing world .sav to a brand-new slot with a unique World GUID.
+// Never overwrites an existing world slot; writes atomically to Steam SaveGames and/or RSSaves mirror.
+inline CopyWorldResult CopyWorldToSlot(const fs::path& mirrorRoot, const fs::path& localSaveGamesDir,
+    const fs::path& sourceSavPath, std::string_view newWorldName, std::string_view newSlotName,
+    const std::function<bool()>& gameStopped,
+    bool writeToLocalSaveGames = true, bool queueForGamePass = false,
+    bool overrideWorldType = false, std::uint32_t newSurvivalDifficulty = 0, std::uint32_t newHardcoreState = 1) {
+    if ((writeToLocalSaveGames || queueForGamePass) && (!gameStopped || !gameStopped()))
+        throw std::runtime_error("Close Dragonwilds before copying a world into SaveGames or Game Pass queue.");
+    const auto slot = RSSavesWorldStore::RequireSlot(newSlotName);
+    const fs::path localTarget = (!localSaveGamesDir.empty() && writeToLocalSaveGames)
+        ? (localSaveGamesDir / (RSSavesWorldStore::Utf8ToWide(slot) + L".sav"))
+        : fs::path{};
+    const fs::path mirrorTarget = !mirrorRoot.empty() ? RSSavesWorldStore::MirrorPath(mirrorRoot, slot) : fs::path{};
+
+    std::error_code ec;
+    if (!localTarget.empty() && fs::exists(localTarget, ec))
+        throw std::runtime_error("A Steam/Epic world named '" + slot + "' already exists. Choose a different slot name.");
+    if (!mirrorTarget.empty() && fs::exists(mirrorTarget, ec))
+        throw std::runtime_error("A world mirror named '" + slot + "' already exists. Choose a different slot name.");
+
+    const auto sourceBytes = RSSavesWorldStore::ReadBinary(sourceSavPath);
+    const auto copiedBytes = DuplicateWorldBytes(sourceBytes, newWorldName, slot,
+        overrideWorldType, newSurvivalDifficulty, newHardcoreState);
+
+    CopyWorldResult res;
+    res.NewSlot = slot;
+    res.NewWorldName = std::string(newWorldName);
+    if (!localTarget.empty()) {
+        RSSavesWorldStore::WriteAtomicVerified(localTarget, copiedBytes);
+        res.LocalSavFile = localTarget;
+    }
+    if (!mirrorRoot.empty()) {
+        const auto m = RSSavesWorldStore::MirrorWorld(mirrorRoot, slot, copiedBytes, "Copied world");
+        res.MirrorSavFile = m.MirrorFile;
+        if (queueForGamePass) {
+            RSSavesWorldStore::QueueWorldImport(mirrorRoot, slot, m.MirrorFile, gameStopped);
+            res.QueuedGamePass = true;
+        }
+    }
+    return res;
 }
 
 } // namespace PS::RSSavesWorldSettings

@@ -48,17 +48,25 @@ int main()
         "fingerprint wire format changed across a multi-digit row index");
 
     bool duplicateRejected = false;
+    std::string duplicateDetail;
     try
     {
         const std::vector<Candidate> duplicate{
-            {"same", "/Game/A", 0}, {"same", "/Game/B", 1}};
+            {"UlNTRFdm2hAtbM_947LkuA", "/Game/Mods/MoreSkills/Thieving/HEED_MoreSkills_VenomousBlade.HEED_MoreSkills_VenomousBlade", 0},
+            {"UlNTRFdm2hAtbM_947LkuA", "/Game/Mods/ForgottenSkills/Gameplay/GameplayEffects/Thieving/HEED_MoreSkills_VenomousBlade.HEED_MoreSkills_VenomousBlade", 1}};
         (void)PS::NetworkIdentityPlan::Canonicalize(duplicate, 0);
     }
-    catch (const std::runtime_error&)
+    catch (const std::runtime_error& error)
     {
         duplicateRejected = true;
+        duplicateDetail = error.what();
     }
     Need(duplicateRejected, "duplicate persistence identity was accepted");
+    Need(duplicateDetail.find("UlNTRFdm2hAtbM_947LkuA") != std::string::npos
+        && duplicateDetail.find("owner='Game/Mods/ForgottenSkills'") != std::string::npos
+        && duplicateDetail.find("owner='Game/Mods/MoreSkills'") != std::string::npos
+        && duplicateDetail.find("HEED_MoreSkills_VenomousBlade") != std::string::npos,
+        "duplicate persistence identity rejection omitted conflicting owner or asset attribution");
 
     const auto rejected=[](const std::vector<Candidate>& rows,
         std::size_t prefix, const std::string& expected) {

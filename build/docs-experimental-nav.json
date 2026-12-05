@@ -130,6 +130,9 @@
         "UE4SS sister content": "experimental/UE4SS-SISTER-CONTENT.md"
       },
       {
+        "Mounts loader": "experimental/reference/loaders/mounts.md"
+      },
+      {
         "Regions loader": "experimental/reference/loaders/regions.md"
       },
       {
@@ -145,6 +148,9 @@
   },
   {
     "Creator how-tos (1.0)": [
+      {
+        "Custom mounts how-to": "experimental/modders/custom-mounts.md"
+      },
       {
         "Utility spells how-to": "experimental/modders/utility-spells.md"
       },

@@ -16,8 +16,22 @@ void RegistryBridge::LoadCharacterAppearances(){
         if(entry.at("key")!=route.Key||!routes.emplace(route.Key,route).second)throw std::runtime_error("Character appearance registry route is duplicated or inconsistent");
     }
     m_characterAppearanceRoutes=std::move(routes);m_characterAppearances.Clear();m_appearanceSubjects.clear();m_appearancePeers.clear();
-    m_appearanceClientSeen.clear();m_appearanceResyncAttempts=0;m_appearanceResyncPending=!m_characterAppearanceRoutes.empty();
+    m_appearanceClientSeen.clear();m_appearanceResyncAttempts=0;m_appearanceResyncPending=!m_characterAppearanceRoutes.empty()&&m_authorityComponent!=nullptr;
+    if(m_appearanceResyncPending)SignalWork();
     m_appearanceClientSubjects.clear();m_appearanceAdvertisedSubjects.clear();m_appearanceLocalBridge.Reset();
+}
+
+void RegistryBridge::PruneCharacterAppearances(){
+    if(m_characterAppearanceRoutes.empty())return;
+    for(auto at=m_appearanceSubjects.begin();at!=m_appearanceSubjects.end();)if(!at->second.Get()||at->second.Get()->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){m_characterAppearances.Remove(at->first);at=m_appearanceSubjects.erase(at);}else ++at;
+    for(auto at=m_appearancePeers.begin();at!=m_appearancePeers.end();)if(!at->second.Component.Get()
+        ||at->second.Component.Get()->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){
+        m_requestWindows.erase(at->first+"|appearance.subject");at=m_appearancePeers.erase(at);
+    }else ++at;
+    for(auto& [_,peer]:m_appearancePeers){std::erase_if(peer.Delivery.Seen,[&](const auto& row){return !m_characterAppearances.Snapshot().contains(row.first);});std::erase_if(peer.Delivery.Known,[&](const auto& scope){return !m_appearanceSubjects.contains(scope);});}
+    std::erase_if(m_appearanceClientSubjects,[](const auto& row){return !row.second.Get();});
+    std::erase_if(m_appearanceAdvertisedSubjects,[&](const auto& scope){return !m_appearanceClientSubjects.contains(scope);});
+    std::erase_if(m_appearanceClientSeen,[&](const auto& row){return !m_appearanceSubjects.contains(row.first.first);});
 }
 
 void RegistryBridge::HandleCharacterAppearance(UObject* source,UObject* pawn,UFunction* function,const std::string& key,const std::string& action,const std::string& payload,int64_t revision){
@@ -28,10 +42,11 @@ void RegistryBridge::HandleCharacterAppearance(UObject* source,UObject* pawn,UFu
     auto* notification=source->GetFunctionByNameInChain(TEXT("ClientRuneSchemaCharacterAppearance"));
     if(!notification||!notification->HasAnyFunctionFlags(FUNC_Net)||!notification->HasAnyFunctionFlags(FUNC_NetClient)||!notification->HasAnyFunctionFlags(FUNC_NetReliable))
         throw std::runtime_error("Character appearance requires the matching cooked RSNetworking trio");
+    PruneCharacterAppearances();
     m_appearancePeers[peerScope].Component.Assign(source);
     if(action=="resync"){
         if(key!="all"&&!m_characterAppearanceRoutes.contains(key))throw std::runtime_error("Character appearance resync route is unavailable");
-        m_appearancePeers[peerScope].Delivery.Seen.clear();m_appearancePending=true;
+        m_appearancePeers[peerScope].Delivery.Seen.clear();m_appearancePending=true;SignalWork();
     }else{
         const auto route=m_characterAppearanceRoutes.find(key);
         if(route==m_characterAppearanceRoutes.end())throw std::runtime_error("Character appearance route is not enabled on this server");
@@ -42,7 +57,7 @@ void RegistryBridge::HandleCharacterAppearance(UObject* source,UObject* pawn,UFu
         const auto subject=ConsumedOwnerScope(pawn),guid=ConsumedCharacterGuid(pawn);
         (void)m_characterAppearances.Put(route->second,subject,guid,payload,action=="reset");
         delivery.Published[key]=revision;
-        m_appearanceSubjects[subject].Assign(pawn);m_appearancePending=true;
+        m_appearanceSubjects[subject].Assign(pawn);m_appearancePending=true;SignalWork();
     }
     SendReceipt(source,"character.appearance",key,revision,true,"accepted");
 }
@@ -63,8 +78,9 @@ void RegistryBridge::SetCharacterAppearanceSubject(UObject* source,UFunction* fu
     const auto now=std::chrono::steady_clock::now();auto& window=m_requestWindows[ConsumedOwnerScope(source)+"|appearance.subject"];
     if(window.Started.time_since_epoch().count()==0||now-window.Started>=std::chrono::seconds(1)){window.Started=now;window.Count=0;}
     if(++window.Count>MaxRequestsPerSecond)throw std::runtime_error("Character appearance visibility requests exceeded their rate limit");
+    PruneCharacterAppearances();
     const auto scope=ConsumedOwnerScope(subject);auto& peer=m_appearancePeers[ConsumedOwnerScope(source)];peer.Component.Assign(source);
-    peer.Delivery.Subject(scope,present);if(present)m_appearanceSubjects[scope].Assign(subject);m_appearancePending=true;
+    peer.Delivery.Subject(scope,present);if(present)m_appearanceSubjects[scope].Assign(subject);m_appearancePending=true;SignalWork();
 }
 
 void RegistryBridge::AdvertiseCharacterAppearanceSubject(UObject* subject,bool present){
@@ -101,8 +117,10 @@ void RegistryBridge::RequestCharacterAppearances(UObject* component){
 
 void RegistryBridge::TickCharacterAppearances(){
     if(m_characterAppearanceRoutes.empty())return;
+    const bool wantResync=m_appearanceResyncPending&&!Storefront::IsDedicatedServer();
+    if(!wantResync&&!m_appearancePending)return;
     const auto now=std::chrono::steady_clock::now();
-    if(m_appearanceResyncPending&&!Storefront::IsDedicatedServer()&&now>=m_appearanceResyncAt){
+    if(wantResync&&now>=m_appearanceResyncAt){
         m_appearanceResyncAt=now+(m_appearanceLocalBridge.Get()?std::chrono::milliseconds(250):std::chrono::milliseconds(2000));
         if(++m_appearanceResyncAttempts>16){m_appearanceResyncPending=false;RecordDiagnostic("character.appearance","all",0,"unavailable","Character appearance snapshot retry expired; another character spawn or explicit resync can retry.");}
         else try{
@@ -121,19 +139,8 @@ void RegistryBridge::TickCharacterAppearances(){
             }
         }catch(const std::exception& error){if(m_appearanceResyncAttempts==16)RecordDiagnostic("character.appearance","all",0,"unavailable",error.what());}
     }
-    if(now>=m_appearanceMaintenance){
-        m_appearanceMaintenance=now+std::chrono::seconds(1);
-        for(auto at=m_appearanceSubjects.begin();at!=m_appearanceSubjects.end();)if(!at->second.Get()||at->second.Get()->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){m_characterAppearances.Remove(at->first);at=m_appearanceSubjects.erase(at);}else ++at;
-        for(auto at=m_appearancePeers.begin();at!=m_appearancePeers.end();)if(!at->second.Component.Get()
-            ||at->second.Component.Get()->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){
-            m_requestWindows.erase(at->first+"|appearance.subject");at=m_appearancePeers.erase(at);
-        }else ++at;
-        for(auto& [_,peer]:m_appearancePeers){std::erase_if(peer.Delivery.Seen,[&](const auto& row){return !m_characterAppearances.Snapshot().contains(row.first);});std::erase_if(peer.Delivery.Known,[&](const auto& scope){return !m_appearanceSubjects.contains(scope);});}
-        std::erase_if(m_appearanceClientSubjects,[](const auto& row){return !row.second.Get();});
-        std::erase_if(m_appearanceAdvertisedSubjects,[&](const auto& scope){return !m_appearanceClientSubjects.contains(scope);});
-        std::erase_if(m_appearanceClientSeen,[&](const auto& row){return !m_appearanceSubjects.contains(row.first.first);});
-    }
     if(!m_appearancePending)return;
+    PruneCharacterAppearances();
     size_t sent=0;m_appearancePending=false;
     for(auto& [_,peer]:m_appearancePeers){
       auto* component=peer.Component.Get();if(!component)continue;
@@ -170,7 +177,7 @@ void RegistryBridge::ReceiveCharacterAppearance(UObject* source,UFunction* funct
     if(DragonWilds::ReflectedContract::Count(function)!=6)
         throw std::runtime_error("Character appearance subject parameter changed");
     auto* subject=field->GetObjectPropertyValue(field->ContainerPtrToValuePtr<void>(parameters));
-    if(!subject){m_appearanceResyncPending=true;return;}
+    if(!subject){m_appearanceResyncPending=true;SignalWork();return;}
     auto* playerType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
     if(!playerType||!subject->IsA(playerType)||subject->GetWorld()!=owner->GetWorld())throw std::runtime_error("Character appearance subject is not a player in this world");
     if(owner->GetWorld()!=m_appearanceClientWorld.Get()){m_appearanceClientSeen.clear();m_appearanceClientWorld.Assign(owner->GetWorld());}

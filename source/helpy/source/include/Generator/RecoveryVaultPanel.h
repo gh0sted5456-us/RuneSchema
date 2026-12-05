@@ -7,6 +7,7 @@
 // Bottom pane: Item Details with origin character & mod provenance + Confirm Transfer bar.
 
 #include "RecoveryVaultFile.h"
+#include "CrossPlatformSaveConverter.h"
 #include "Core/CacheBundleStore.h"
 #include "Core/HelpyGameProcess.h"
 #include "Core/HelpyItemDestroy.h"
@@ -20,6 +21,8 @@
 #include "Generator/ItemIconCache.h"
 #include "Generator/LazyCatalog.h"
 #include "Generator/ToolRequest.h"
+#include "Runtime/RuneSchemaPluginApi.h"
+#include <commdlg.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <array>
@@ -29,6 +32,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -57,9 +62,12 @@ struct LeftItem {
     std::string Slot;
     std::string ItemData;     // PersistenceID
     std::string DisplayName;
+    std::string Description;
     std::string ModName;
     std::string AssetPath;    // For live items
     std::string IconPath;
+    std::string Category;
+    std::string GameTags;
     std::string ItemGuid;
     int Count = 1;
     double Durability = 1.0;
@@ -70,11 +78,16 @@ struct LeftItem {
 struct SelectedDetails {
     bool Valid = false;
     bool FromVault = false;
+    bool IsSharedVault = false;
     std::string SelectedKey;  // LeftItem::Key or VaultEntry::VaultId
     int VaultBox = -1;
     int VaultSlot = -1;
     std::string DisplayName;
+    std::string Description;
     std::string ModName;
+    std::string Category;
+    std::string GameTags;
+    std::vector<std::string> CustomTags;
     std::string ItemData;
     std::string AssetPath;
     std::string ItemGuid;
@@ -93,10 +106,14 @@ struct SelectedDetails {
 struct LiveTransferState {
     bool Active = false;
     bool SubmittingWithdraw = false;
+    bool SubmittingTrashTake = false;
     std::vector<LeftItem> PendingDeposits;
+    std::vector<LeftItem> PendingTrashLeft;
     int DefaultDepositBox = 0;
     std::vector<std::pair<RVF::VaultEntry, std::string>> PendingWithdraws; // entry + resolved assetPath
+    std::vector<RVF::VaultEntry> PendingTrashVault;
     std::size_t DepositCursor = 0;
+    std::size_t TrashCursor = 0;
     uint64_t PendingReqId = 0;
     std::chrono::steady_clock::time_point Started{};
     std::chrono::steady_clock::time_point StepWaitStarted{};
@@ -107,6 +124,7 @@ struct LiveTransferState {
     uint64_t Generation = 0;
     std::size_t ConfirmedDeposits = 0;
     std::size_t ConfirmedWithdraws = 0;
+    std::size_t ConfirmedTrashed = 0;
     std::string FirstError;
 };
 
@@ -130,19 +148,55 @@ inline fs::file_time_type LastVaultFileMtime{};
 inline bool HasVaultFileMtime = false;
 
 inline std::vector<LivePlayer> Players;
-inline std::map<std::string, Json> CatalogByPid;   // PersistenceID -> full catalog row
-inline std::map<std::string, Json> CatalogByPath;  // Asset Path -> full catalog row
+inline std::unordered_map<std::string, std::shared_ptr<const Json>> CatalogByPid;   // PersistenceID -> shared catalog row
+inline std::unordered_map<std::string, std::shared_ptr<const Json>> CatalogByPath;  // Asset Path -> shared catalog row
 inline std::map<std::string, RVF::CatalogRecord> PersistenceCatalog; // Persistent recovery-catalog.json fallback
 inline std::vector<RVF::CatalogRecord> PendingCatalogUpdates;
 inline ProcessExitFuture<std::vector<Json>> OfflineCatalogWork;
+inline ProcessExitFuture<bool> CatalogFlushWork;
+inline ProcessExitFuture<void> IconRetentionWork;
 inline bool OfflineCatalogScanned = false;
+inline uint64_t LastSyncedCatalogGen = 0;
+inline std::size_t LastSyncedLazyRows = 0;
+inline uint64_t VaultDataRevision = 1;
 inline std::vector<RVF::SaveSource> SaveSources;
 inline std::string SelectedLeftSourceId; // "live:<path>" or SaveSource::Id
 inline std::vector<LeftItem> LeftItems;
 inline RVF::UnifiedVault Vault;
 
-inline std::set<std::string> StagedDepositKeys; // LeftItem::Key
-inline std::set<std::string> StagedWithdrawIds; // VaultEntry::VaultId
+struct CachedCard {
+    std::string DisplayName;
+    std::string Description;
+    std::string ModName;
+    std::string Category;
+    std::string GameTags;
+    std::string AssetPath;
+    std::string IconPath;
+    bool ReadyLive = false;
+    std::string LowerHaystack;
+    std::vector<std::string> LowerCustomTags;
+    Json PlacardRow = Json::object();
+};
+
+struct VaultPresentationCache {
+    uint64_t BuiltRevision = 0;
+    std::set<std::string> AllVaultMods;
+    std::map<std::string, int> AllVaultTagCounts;
+    std::vector<CachedCard> SharedCards;
+    std::vector<CachedCard> RecoveryCards;
+    std::vector<CachedCard> LeftCards;
+};
+inline VaultPresentationCache ViewCache;
+
+inline std::set<std::string> StagedDepositKeys;   // LeftItem::Key
+inline std::set<std::string> StagedWithdrawIds;   // VaultEntry::VaultId
+inline std::set<std::string> StagedTrashLeftKeys; // LeftItem::Key queued for Trash
+inline std::set<std::string> StagedTrashVaultIds; // VaultEntry::VaultId queued for Trash
+inline bool MultiSelectMode = false;
+inline std::set<std::string> SelectedLeftKeys;
+inline std::string LastClickedLeftKey;
+inline std::set<std::string> SelectedVaultIds;
+inline std::string LastClickedVaultId;
 inline SelectedDetails Details;
 inline LiveTransferState LiveTransfer;
 inline bool PendingDeleteOpen = false;
@@ -150,6 +204,15 @@ inline RVF::VaultEntry PendingDeleteEntry;
 inline std::string Status = "Open or refresh to load your character and Vault.";
 inline char LeftSearch[129]{};
 inline char RightSearch[129]{};
+inline std::string LeftCategoryFilter = "All";
+inline std::string VaultCategoryFilter = "All";
+inline std::string VaultSourceFilter = "All";
+inline std::string VaultTagFilter = "All";
+inline char NewTagInput[65]{};
+inline char RenameBoxInput[65]{};
+inline std::unordered_map<std::string, std::string> RetainedVaultIcons;
+inline std::unordered_set<std::string> AttemptedVaultIcons;
+inline std::vector<std::string> PendingVaultIconRetentions;
 
 inline std::string LowerAscii(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -176,49 +239,200 @@ inline const RVF::SaveSource* FindSaveSource(const std::string& sourceId) {
     return nullptr;
 }
 
+inline void UpdateVaultMtimeCache(const fs::path& root) {
+    std::error_code ec;
+    const auto vPath = RVF::VaultFilePath(root);
+    if (fs::is_regular_file(vPath, ec) && !ec) {
+        LastVaultFileMtime = fs::last_write_time(vPath, ec);
+        HasVaultFileMtime = !ec;
+    } else {
+        HasVaultFileMtime = false;
+    }
+}
+
+inline void ReloadSharedVaultOnly(const fs::path& root) {
+    Vault.Shared = RVF::ReadSharedVault(root);
+    if (Vault.Shared.BoxCount < 1) Vault.Shared.BoxCount = 1;
+    ActiveVaultBox = std::clamp(ActiveVaultBox, 0, Vault.Shared.BoxCount - 1);
+    Vault.Items.clear();
+    Vault.Items.reserve(Vault.Shared.Items.size() + Vault.RecoveryItems.size());
+    Vault.Items.insert(Vault.Items.end(), Vault.Shared.Items.begin(), Vault.Shared.Items.end());
+    Vault.Items.insert(Vault.Items.end(), Vault.RecoveryItems.begin(), Vault.RecoveryItems.end());
+    UpdateVaultMtimeCache(root);
+    ++VaultDataRevision;
+}
+
+inline std::string RetainVaultIconIfLoaded(const fs::path& root, const std::string& iconPath) {
+    if (root.empty() || iconPath.empty()) return {};
+    if (const auto hit = RetainedVaultIcons.find(iconPath); hit != RetainedVaultIcons.end()) return hit->second;
+    const auto existing = RVF::ResolveVaultIconPath(root, iconPath, {});
+    if (!existing.empty()) {
+        auto fname = RSSavesWorldStore::WideToUtf8(existing.filename().wstring());
+        RetainedVaultIcons[iconPath] = fname;
+        return fname;
+    }
+    int w = 0, h = 0;
+    std::vector<unsigned char> px;
+    if (!ItemIconCache::ExportPixels(iconPath, w, h, px)) return {};
+    try {
+        const auto saved = RVF::RetainVaultIcon(root, iconPath, w, h, px);
+        if (!saved.empty()) {
+            if (RetainedVaultIcons.size() > 8192) RetainedVaultIcons.clear();
+            RetainedVaultIcons[iconPath] = saved;
+        }
+        return saved;
+    } catch (...) {
+        return {};
+    }
+}
+
+inline void QueueBackgroundIconRetention(const std::string& iconPath) {
+    if (iconPath.empty() || AttemptedVaultIcons.contains(iconPath)) return;
+    if (AttemptedVaultIcons.size() > 16384) AttemptedVaultIcons.clear();
+    AttemptedVaultIcons.insert(iconPath);
+    if (PendingVaultIconRetentions.size() < 512) PendingVaultIconRetentions.push_back(iconPath);
+}
+
 inline void IndexCatalogRow(const Json& row) {
     if (!row.is_object()) return;
     const auto pid = ItemPresentation::Text(row, "PersistenceID");
     const auto path = ItemPresentation::Text(row, "Path");
+    if (pid.empty() && path.empty()) return;
+    auto sharedRow = std::make_shared<const Json>(row);
+    bool changed = false;
     if (!pid.empty()) {
-        CatalogByPid[pid] = row;
+        if (CatalogByPid.size() >= 24576 && !CatalogByPid.contains(pid)) CatalogByPid.clear();
+        const bool newPid = !CatalogByPid.contains(pid);
+        CatalogByPid[pid] = sharedRow;
+        if (newPid) changed = true;
         const auto name = ItemPresentation::Name(row);
+        const auto desc = ItemPresentation::Description(row);
         const auto modName = RVF::ExtractModNameFromRow(row, path);
         const auto icon = ItemGridPicker::IconForRow(row);
-        const auto category = ItemPresentation::Text(row, "Category");
+        const auto category = ItemCategory::Resolve(row);
+        const auto gameTags = ItemPresentation::Text(row, "Tags");
         const auto it = PersistenceCatalog.find(pid);
         const bool needsRecord = (it == PersistenceCatalog.end())
             || (!name.empty() && name != pid && it->second.Name != name)
+            || (!desc.empty() && it->second.Description != desc)
             || (!modName.empty() && it->second.ModName != modName)
             || (!path.empty() && it->second.AssetPath != path)
-            || (!icon.empty() && it->second.IconPath != icon);
-        if (needsRecord && PendingCatalogUpdates.size() < 4096) {
+            || (!icon.empty() && it->second.IconPath != icon)
+            || (!category.empty() && it->second.Category != category)
+            || (!gameTags.empty() && it->second.GameTags != gameTags);
+        if (needsRecord) {
             RVF::CatalogRecord rec;
             rec.PersistenceId = pid;
             rec.Name = (name == pid) ? std::string{} : name;
+            rec.Description = desc;
             rec.ModName = modName;
             rec.AssetPath = path;
             rec.IconPath = icon;
             rec.Category = category;
-            PendingCatalogUpdates.push_back(std::move(rec));
+            rec.GameTags = gameTags;
+            PersistenceCatalog[pid] = rec;
+            changed = true;
+            if (PendingCatalogUpdates.size() < 4096) {
+                PendingCatalogUpdates.push_back(std::move(rec));
+            }
         }
     }
-    if (!path.empty()) CatalogByPath[path] = row;
+    if (!path.empty()) {
+        if (CatalogByPath.size() >= 24576 && !CatalogByPath.contains(path)) CatalogByPath.clear();
+        if (!CatalogByPath.contains(path)) changed = true;
+        CatalogByPath[path] = std::move(sharedRow);
+    }
+    if (changed) ++VaultDataRevision;
 }
 
 inline void FlushPersistenceCatalog(const fs::path& root) {
-    if (PendingCatalogUpdates.empty()) return;
-    try {
-        (void)RVF::MergePersistenceCatalog(root, PendingCatalogUpdates, &PersistenceCatalog);
-    } catch (...) {}
+    if (PendingCatalogUpdates.empty() || root.empty()) return;
+    if (CatalogFlushWork.valid() && CatalogFlushWork.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return; // Coalesce until in-flight flush completes
+    if (CatalogFlushWork.valid()) try { (void)CatalogFlushWork.get(); } catch (...) {}
+    auto batch = std::move(PendingCatalogUpdates);
     PendingCatalogUpdates.clear();
+    CatalogFlushWork = std::async(std::launch::async, [root, batch = std::move(batch)]() -> bool {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        try {
+            std::map<std::string, RVF::CatalogRecord> merged;
+            const auto changed = RVF::MergePersistenceCatalog(root, batch, &merged);
+            if (changed > 0) {
+                return RVF::EnrichVaultLedgerFromCatalog(root, merged) > 0;
+            }
+        } catch (...) {}
+        return false;
+    });
+}
+
+inline void PollAsyncVaultWorkers(const fs::path& root) {
+    if (CatalogFlushWork.valid() && CatalogFlushWork.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        bool vaultTouched = false;
+        try { vaultTouched = CatalogFlushWork.get(); } catch (...) {}
+        if (vaultTouched) UpdateVaultMtimeCache(root);
+        if (!PendingCatalogUpdates.empty()) FlushPersistenceCatalog(root);
+    }
+    if (IconRetentionWork.valid() && IconRetentionWork.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try { IconRetentionWork.get(); } catch (...) {}
+    }
+    if (!PendingVaultIconRetentions.empty() && !IconRetentionWork.valid() && !root.empty()) {
+        auto icons = std::move(PendingVaultIconRetentions);
+        PendingVaultIconRetentions.clear();
+        std::vector<fs::path> cacheDirs;
+        try {
+            const auto primary = HelpySourceCache::Directory(false);
+            if (!primary.empty()) cacheDirs.push_back(primary);
+        } catch (...) {}
+        for (const char* plat : {"steam", "gamepass"}) {
+            try { cacheDirs.push_back(RuneSchemaData::PlatformDirectory(plat) / "cache" / "item-icons"); } catch (...) {}
+        }
+        IconRetentionWork = std::async(std::launch::async, [root, icons = std::move(icons), cacheDirs = std::move(cacheDirs)]() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            for (const auto& iconPath : icons) {
+                try {
+                    if (!RVF::ResolveVaultIconPath(root, iconPath, {}).empty()) continue;
+                    int w = 0, h = 0;
+                    std::vector<unsigned char> px;
+                    bool decoded = false;
+                    const auto direct = ItemIconCache::detail::DiskFile(iconPath);
+                    std::error_code ec;
+                    if (!direct.empty() && fs::is_regular_file(direct, ec) && !ec) {
+                        HelpyIconPack::Safe(direct);
+                        decoded = ItemIconCache::detail::ReadThumbnail(direct, w, h, px);
+                    }
+                    for (const auto& cd : cacheDirs) {
+                        if (decoded) break;
+                        const auto pres = HelpyPresentationCache::IconFile(cd, iconPath);
+                        if (!pres.empty()) decoded = ItemIconCache::detail::ReadThumbnail(pres, w, h, px);
+                    }
+                    if (!decoded && !cacheDirs.empty()) {
+                        std::vector<fs::path> fb(cacheDirs.begin() + 1, cacheDirs.end());
+                        const auto sc = ItemIconCache::detail::FallbackSidecarIconFile(cacheDirs.front(), fb, iconPath);
+                        if (!sc.empty()) {
+                            HelpyIconPack::Safe(sc);
+                            decoded = ItemIconCache::detail::ReadThumbnail(sc, w, h, px);
+                        }
+                    }
+                    if (decoded) (void)RVF::RetainVaultIcon(root, iconPath, w, h, px);
+                } catch (...) {}
+            }
+        });
+    }
 }
 
 inline void SyncCatalogIndex() {
     const auto gen = SpawnToolRequests::CurrentGeneration();
-    if (SpawnToolRequests::IsAvailable() && !LazyCatalog::For(0).Started && !LazyCatalog::For(0).Pending) {
+    const auto& cat0 = LazyCatalog::For(0);
+    if (SpawnToolRequests::IsAvailable() && !cat0.Started && !cat0.Pending) {
         LazyCatalog::FirstOpen(gen);
     }
+    const std::size_t lazyCount = cat0.Rows.size();
+    if (gen == LastSyncedCatalogGen && lazyCount == LastSyncedLazyRows) {
+        if (!PendingCatalogUpdates.empty()) FlushPersistenceCatalog(PS::RSSavesVaultSettings::RSSavesRoot());
+        return;
+    }
+    LastSyncedCatalogGen = gen;
+    LastSyncedLazyRows = lazyCount;
     LazyCatalog::ForEachKnownItem(gen, [](const Json& rows) {
         if (!rows.is_array()) return;
         for (const auto& row : rows) IndexCatalogRow(row);
@@ -236,18 +450,29 @@ inline void EnrichLeftItemsFromCatalog() {
             const auto name = ItemPresentation::Name(*cat);
             if (!name.empty() && (item.DisplayName.empty() || item.DisplayName == item.ItemData))
                 item.DisplayName = name;
+            if (item.Description.empty()) item.Description = ItemPresentation::Description(*cat);
             if (item.AssetPath.empty()) item.AssetPath = ItemPresentation::Text(*cat, "Path");
             if (item.IconPath.empty()) item.IconPath = ItemGridPicker::IconForRow(*cat);
             if (item.ModName.empty()) item.ModName = RVF::ExtractModNameFromRow(*cat, item.AssetPath);
+            if (item.Category.empty()) item.Category = ItemCategory::Resolve(*cat);
+            if (item.GameTags.empty()) item.GameTags = ItemPresentation::Text(*cat, "Tags");
         } else if (const auto* saved = LookupSavedRecord(item.ItemData)) {
             if (!saved->Name.empty() && (item.DisplayName.empty() || item.DisplayName == item.ItemData))
                 item.DisplayName = saved->Name;
+            if (item.Description.empty()) item.Description = saved->Description;
             if (item.AssetPath.empty()) item.AssetPath = saved->AssetPath;
             if (item.IconPath.empty()) item.IconPath = saved->IconPath;
             if (item.ModName.empty()) item.ModName = saved->ModName;
+            if (item.Category.empty()) item.Category = saved->Category;
+            if (item.GameTags.empty()) item.GameTags = saved->GameTags;
         }
         if (item.DisplayName.empty()) item.DisplayName = item.ItemData;
+        if (item.Category.empty()) {
+            item.Category = ItemCategory::Classify(item.AssetPath, item.DisplayName, {}, item.GameTags, {});
+            if (item.Category.empty()) item.Category = "Misc";
+        }
     }
+    ++VaultDataRevision;
 }
 
 // Loads offline metadata (DisplayName, ModName, AssetPath, Icon) for ALL cached modded + vanilla items
@@ -386,13 +611,14 @@ inline void PollOfflineCatalog() {
         return;
     try {
         auto rows = OfflineCatalogWork.get();
-        for (const auto& row : rows) {
+        for (auto& row : rows) {
             const auto pid = ItemPresentation::Text(row, "PersistenceID");
             const auto path = ItemPresentation::Text(row, "Path");
             if (!pid.empty() && !CatalogByPid.contains(pid)) {
                 IndexCatalogRow(row);
             } else if (!path.empty() && !CatalogByPath.contains(path)) {
-                CatalogByPath[path] = row;
+                if (CatalogByPath.size() >= 24576) CatalogByPath.clear();
+                CatalogByPath[path] = std::make_shared<const Json>(std::move(row));
             }
         }
         FlushPersistenceCatalog(PS::RSSavesVaultSettings::RSSavesRoot());
@@ -402,10 +628,10 @@ inline void PollOfflineCatalog() {
 
 inline const Json* LookupCatalogRow(const std::string& pid, const std::string& assetPath) {
     if (!pid.empty()) {
-        if (const auto it = CatalogByPid.find(pid); it != CatalogByPid.end()) return &it->second;
+        if (const auto it = CatalogByPid.find(pid); it != CatalogByPid.end() && it->second) return it->second.get();
     }
     if (!assetPath.empty()) {
-        if (const auto it = CatalogByPath.find(assetPath); it != CatalogByPath.end()) return &it->second;
+        if (const auto it = CatalogByPath.find(assetPath); it != CatalogByPath.end() && it->second) return it->second.get();
     }
     return nullptr;
 }
@@ -459,8 +685,93 @@ inline std::string ResolveModName(const RVF::VaultEntry& entry) {
     return RVF::InferModNameFromPath(ResolveAssetPath(entry));
 }
 
+inline std::string ResolveDescription(const RVF::VaultEntry& entry) {
+    if (const auto* row = LookupCatalogRow(entry.ItemData, entry.AssetPath)) {
+        const auto d = ItemPresentation::Description(*row);
+        if (!d.empty()) return d;
+    }
+    if (!entry.Description.empty()) return entry.Description;
+    if (const auto* saved = LookupSavedRecord(entry.ItemData)) {
+        if (!saved->Description.empty()) return saved->Description;
+    }
+    return {};
+}
+
+inline std::string ResolveGameTags(const RVF::VaultEntry& entry) {
+    if (const auto* row = LookupCatalogRow(entry.ItemData, entry.AssetPath)) {
+        const auto t = ItemPresentation::Text(*row, "Tags");
+        if (!t.empty()) return t;
+    }
+    if (!entry.GameTags.empty()) return entry.GameTags;
+    if (const auto* saved = LookupSavedRecord(entry.ItemData)) {
+        if (!saved->GameTags.empty()) return saved->GameTags;
+    }
+    return {};
+}
+
+inline std::string ResolveCategory(const RVF::VaultEntry& entry) {
+    if (const auto* row = LookupCatalogRow(entry.ItemData, entry.AssetPath)) {
+        const auto c = ItemCategory::Resolve(*row);
+        if (!c.empty()) return c;
+    }
+    if (!entry.Category.empty() && entry.Category != "All") return entry.Category;
+    if (const auto* saved = LookupSavedRecord(entry.ItemData)) {
+        if (!saved->Category.empty() && saved->Category != "All") return saved->Category;
+    }
+    const auto inferred = ItemCategory::Classify(ResolveAssetPath(entry), ResolveDisplayName(entry), {}, ResolveGameTags(entry), {});
+    return inferred.empty() ? std::string("Misc") : inferred;
+}
+
+inline std::string ResolveIconPath(const RVF::VaultEntry& entry) {
+    if (!entry.IconPath.empty()) return entry.IconPath;
+    if (const auto* row = LookupCatalogRow(entry.ItemData, entry.AssetPath)) {
+        const auto ic = ItemGridPicker::IconForRow(*row);
+        if (!ic.empty()) return ic;
+    }
+    if (const auto* saved = LookupSavedRecord(entry.ItemData)) {
+        if (!saved->IconPath.empty()) return saved->IconPath;
+    }
+    return {};
+}
+
+inline bool HasActiveVaultFilters(const std::string& qRight) {
+    return !qRight.empty() || VaultCategoryFilter != "All" || VaultSourceFilter != "All" || VaultTagFilter != "All";
+}
+
+inline bool MatchesVaultFilters(const RVF::VaultEntry& entry, const std::string& qRight) {
+    if (VaultCategoryFilter != "All") {
+        if (ResolveCategory(entry) != VaultCategoryFilter) return false;
+    }
+    const std::string modName = ResolveModName(entry);
+    if (VaultSourceFilter == "Base Game") {
+        if (!modName.empty() && modName != "Dragonwilds") return false;
+    } else if (VaultSourceFilter == "All Modded") {
+        if (modName.empty() || modName == "Dragonwilds") return false;
+    } else if (VaultSourceFilter != "All") {
+        if (modName != VaultSourceFilter) return false;
+    }
+    if (VaultTagFilter != "All") {
+        const std::string wantedLow = LowerAscii(VaultTagFilter);
+        bool hasTag = false;
+        for (const auto& t : entry.CustomTags) {
+            if (LowerAscii(t) == wantedLow) { hasTag = true; break; }
+        }
+        if (!hasTag) return false;
+    }
+    if (!qRight.empty()) {
+        std::string hay = ResolveDisplayName(entry) + " " + ResolveDescription(entry) + " " + modName + " "
+            + ResolveCategory(entry) + " " + ResolveGameTags(entry) + " " + entry.ItemData + " "
+            + entry.OriginCharacterName + " " + entry.OriginSection;
+        for (const auto& t : entry.CustomTags) { hay += " "; hay += t; }
+        if (LowerAscii(hay).find(qRight) == std::string::npos) return false;
+    }
+    return true;
+}
+
 inline Json BuildPlacardRow(const std::string& pid, const std::string& assetPath,
-    const std::string& displayName, const std::string& iconPath, int count, const Json* liveRow = nullptr) {
+    const std::string& displayName, const std::string& iconPath, int count, const Json* liveRow = nullptr,
+    const std::string& description = {}, const std::string& category = {},
+    const std::string& gameTags = {}) {
     Json row;
     if (liveRow && liveRow->is_object() && !liveRow->empty()) {
         row = *liveRow;
@@ -470,6 +781,7 @@ inline Json BuildPlacardRow(const std::string& pid, const std::string& assetPath
         row = Json::object();
         if (const auto* saved = LookupSavedRecord(pid)) {
             if (!saved->Name.empty()) row["Name"] = saved->Name;
+            if (!saved->Description.empty()) row["Description"] = saved->Description;
             if (!saved->AssetPath.empty()) row["Path"] = saved->AssetPath;
             if (!saved->IconPath.empty()) row["Icon"] = saved->IconPath;
             if (!saved->ModName.empty()) {
@@ -477,6 +789,7 @@ inline Json BuildPlacardRow(const std::string& pid, const std::string& assetPath
                 if (saved->ModName != "Dragonwilds") row["SourceKind"] = "modded";
             }
             if (!saved->Category.empty()) row["Category"] = saved->Category;
+            if (!saved->GameTags.empty()) row["Tags"] = saved->GameTags;
         }
     }
     if (!pid.empty() && (!row.contains("PersistenceID") || row["PersistenceID"].get<std::string>().empty()))
@@ -485,15 +798,114 @@ inline Json BuildPlacardRow(const std::string& pid, const std::string& assetPath
         row["Path"] = assetPath;
     if (!displayName.empty() && (!row.contains("Name") || row["Name"].get<std::string>().empty()))
         row["Name"] = displayName;
+    if (!description.empty() && (!row.contains("Description") || row["Description"].get<std::string>().empty()))
+        row["Description"] = description;
     if (!iconPath.empty() && (!row.contains("Icon") || row["Icon"].get<std::string>().empty()))
         row["Icon"] = iconPath;
+    if (!category.empty() && (!row.contains("Category") || row["Category"].get<std::string>().empty()))
+        row["Category"] = category;
+    if (!gameTags.empty() && (!row.contains("Tags") || row["Tags"].get<std::string>().empty()))
+        row["Tags"] = gameTags;
     row["Count"] = std::clamp(count, 1, 10000);
+    return row;
+}
 
-    const auto icon = ItemGridPicker::IconForRow(row);
+inline void QueuePlacardIcon(const std::string& icon) {
     if (!icon.empty() && !ItemIconCache::Get(icon) && !ItemIconCache::Failed(icon)) {
         ItemIconCache::Queue(icon, false);
     }
-    return row;
+}
+
+inline CachedCard BuildVaultCachedCard(const RVF::VaultEntry& entry) {
+    CachedCard c;
+    c.DisplayName = ResolveDisplayName(entry);
+    c.Description = ResolveDescription(entry);
+    c.ModName = ResolveModName(entry);
+    c.Category = ResolveCategory(entry);
+    c.GameTags = ResolveGameTags(entry);
+    c.AssetPath = ResolveAssetPath(entry);
+    c.IconPath = ResolveIconPath(entry);
+    c.ReadyLive = IsLiveModLoadedForEntry(entry);
+    c.PlacardRow = BuildPlacardRow(entry.ItemData, c.AssetPath, c.DisplayName, c.IconPath, entry.Count,
+        nullptr, c.Description, c.Category, c.GameTags);
+    const auto resolvedIcon = ItemGridPicker::IconForRow(c.PlacardRow);
+    if (!resolvedIcon.empty()) c.IconPath = resolvedIcon;
+    QueueBackgroundIconRetention(c.IconPath);
+
+    std::string hay;
+    hay.reserve(c.DisplayName.size() + c.Description.size() + c.ModName.size() + c.Category.size()
+        + c.GameTags.size() + entry.ItemData.size() + entry.OriginCharacterName.size() + entry.OriginSection.size() + 32);
+    hay = c.DisplayName + " " + c.Description + " " + c.ModName + " " + c.Category + " " + c.GameTags
+        + " " + entry.ItemData + " " + entry.OriginCharacterName + " " + entry.OriginSection;
+    c.LowerCustomTags.reserve(entry.CustomTags.size());
+    for (const auto& t : entry.CustomTags) {
+        hay.push_back(' ');
+        hay.append(t);
+        c.LowerCustomTags.push_back(LowerAscii(t));
+    }
+    c.LowerHaystack = LowerAscii(std::move(hay));
+    return c;
+}
+
+inline void EnsureVaultViewCache() {
+    if (ViewCache.BuiltRevision == VaultDataRevision
+        && ViewCache.SharedCards.size() == Vault.Shared.Items.size()
+        && ViewCache.RecoveryCards.size() == Vault.RecoveryItems.size()
+        && ViewCache.LeftCards.size() == LeftItems.size()) {
+        return;
+    }
+    ViewCache.BuiltRevision = VaultDataRevision;
+    ViewCache.AllVaultMods.clear();
+    ViewCache.AllVaultTagCounts.clear();
+    ViewCache.SharedCards.clear();
+    ViewCache.SharedCards.reserve(Vault.Shared.Items.size());
+    for (const auto& entry : Vault.Shared.Items) {
+        auto card = BuildVaultCachedCard(entry);
+        if (!card.ModName.empty() && card.ModName != "Dragonwilds") ViewCache.AllVaultMods.insert(card.ModName);
+        for (const auto& t : entry.CustomTags) ++ViewCache.AllVaultTagCounts[t];
+        ViewCache.SharedCards.push_back(std::move(card));
+    }
+    ViewCache.RecoveryCards.clear();
+    ViewCache.RecoveryCards.reserve(Vault.RecoveryItems.size());
+    for (const auto& entry : Vault.RecoveryItems) {
+        ViewCache.RecoveryCards.push_back(BuildVaultCachedCard(entry));
+    }
+    ViewCache.LeftCards.clear();
+    ViewCache.LeftCards.reserve(LeftItems.size());
+    for (const auto& item : LeftItems) {
+        CachedCard c;
+        c.DisplayName = item.DisplayName;
+        c.Description = item.Description;
+        c.ModName = item.ModName;
+        c.Category = item.Category;
+        c.GameTags = item.GameTags;
+        c.AssetPath = item.AssetPath;
+        c.IconPath = item.IconPath;
+        c.PlacardRow = BuildPlacardRow(item.ItemData, item.AssetPath, item.DisplayName, item.IconPath,
+            item.Count, item.Live ? &item.RawLiveRow : nullptr, item.Description, item.Category, item.GameTags);
+        const auto resolvedIcon = ItemGridPicker::IconForRow(c.PlacardRow);
+        if (!resolvedIcon.empty()) c.IconPath = resolvedIcon;
+        c.LowerHaystack = LowerAscii(item.DisplayName + " " + item.Description + " " + item.ModName + " "
+            + item.Category + " " + item.GameTags + " " + item.ItemData + " " + item.Section + " " + item.Group);
+        ViewCache.LeftCards.push_back(std::move(c));
+    }
+}
+
+inline bool MatchesCachedVaultFilters(const CachedCard& card, const std::string& qRight, const std::string& wantedTagLow) {
+    if (VaultCategoryFilter != "All" && card.Category != VaultCategoryFilter) return false;
+    if (VaultSourceFilter == "Base Game") {
+        if (!card.ModName.empty() && card.ModName != "Dragonwilds") return false;
+    } else if (VaultSourceFilter == "All Modded") {
+        if (card.ModName.empty() || card.ModName == "Dragonwilds") return false;
+    } else if (VaultSourceFilter != "All") {
+        if (card.ModName != VaultSourceFilter) return false;
+    }
+    if (!wantedTagLow.empty()) {
+        if (std::find(card.LowerCustomTags.begin(), card.LowerCustomTags.end(), wantedTagLow) == card.LowerCustomTags.end())
+            return false;
+    }
+    if (!qRight.empty() && card.LowerHaystack.find(qRight) == std::string::npos) return false;
+    return true;
 }
 
 inline void DrawBadgePill(ImDrawList* draw, const ImVec2& pos, const char* text, ImU32 bgCol, ImU32 txtCol) {
@@ -539,8 +951,16 @@ inline void RebuildLeftItemsFromLiveSnapshot() {
             item.AssetPath = row.value("Path", std::string{});
             item.DisplayName = ItemPresentation::Name(row);
             if (item.DisplayName.empty()) item.DisplayName = item.ItemData.empty() ? item.AssetPath : item.ItemData;
+            item.Description = ItemPresentation::Description(row);
             item.ModName = RVF::ExtractModNameFromRow(row, item.AssetPath);
             item.IconPath = ItemGridPicker::IconForRow(row);
+            item.Category = ItemCategory::Resolve(row);
+            item.GameTags = ItemPresentation::Text(row, "Tags");
+            if (const auto* cat = LookupCatalogRow(item.ItemData, item.AssetPath)) {
+                if (item.Description.empty()) item.Description = ItemPresentation::Description(*cat);
+                if (item.GameTags.empty()) item.GameTags = ItemPresentation::Text(*cat, "Tags");
+                if (item.Category.empty() || item.Category == "Misc") item.Category = ItemCategory::Resolve(*cat);
+            }
             item.Count = std::clamp(row.value("Count", 1), 1, 10000);
             item.Durability = 1.0;
             try { item.ItemGuid = HelpyItemDestroy::InstanceText(row.value("Instance", Json())); } catch (...) {}
@@ -550,6 +970,7 @@ inline void RebuildLeftItemsFromLiveSnapshot() {
     };
     addRows("Items", false);
     if (!LivePersonalTab) addRows("Loadout", true);
+    ++VaultDataRevision;
     FlushPersistenceCatalog(PS::RSSavesVaultSettings::RSSavesRoot());
 }
 
@@ -569,22 +990,33 @@ inline void LoadOfflineLeftItems() {
             item.ItemData = row.ItemData;
             if (const auto* cat = LookupCatalogRow(row.ItemData, {})) {
                 item.DisplayName = ItemPresentation::Name(*cat);
+                item.Description = ItemPresentation::Description(*cat);
                 item.AssetPath = ItemPresentation::Text(*cat, "Path");
                 item.IconPath = ItemGridPicker::IconForRow(*cat);
                 item.ModName = RVF::ExtractModNameFromRow(*cat, item.AssetPath);
+                item.Category = ItemCategory::Resolve(*cat);
+                item.GameTags = ItemPresentation::Text(*cat, "Tags");
             } else if (const auto* saved = LookupSavedRecord(row.ItemData)) {
                 item.DisplayName = saved->Name;
+                item.Description = saved->Description;
                 item.AssetPath = saved->AssetPath;
                 item.IconPath = saved->IconPath;
                 item.ModName = saved->ModName;
+                item.Category = saved->Category;
+                item.GameTags = saved->GameTags;
             }
             if (item.DisplayName.empty()) item.DisplayName = row.ItemData;
+            if (item.Category.empty()) {
+                item.Category = ItemCategory::Classify(item.AssetPath, item.DisplayName, {}, item.GameTags, {});
+                if (item.Category.empty()) item.Category = "Misc";
+            }
             item.ItemGuid = row.ItemGuid;
             item.Count = row.Count;
             item.Durability = row.Durability;
             item.RawSaveRow = row;
             LeftItems.push_back(std::move(item));
         }
+        ++VaultDataRevision;
     } catch (const std::exception& e) {
         Status = std::string("Could not read save file: ") + e.what();
     }
@@ -592,6 +1024,7 @@ inline void LoadOfflineLeftItems() {
 
 inline void StartLiveInventoryRead() {
     LeftItems.clear();
+    ++VaultDataRevision;
     LiveInvSnapshot = Json::object();
     LiveInvOffset = 0;
     LiveInvReqId = 0;
@@ -602,24 +1035,25 @@ inline void StartLiveInventoryRead() {
 
 inline void RefreshAll() {
     const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
+    ItemIconCache::VaultIconsDirectory = RVF::VaultIconsDir(root);
     GameStopped = HelpyGameProcess::GameStopped();
     HoldInVault = PS::RSSavesVaultSettings::HoldItemsInVault(root);
     PersistenceCatalog = RVF::LoadPersistenceCatalog(root);
     StagedDepositKeys.clear();
     StagedWithdrawIds.clear();
+    StagedTrashLeftKeys.clear();
+    StagedTrashVaultIds.clear();
+    SelectedLeftKeys.clear();
+    SelectedVaultIds.clear();
+    LastClickedLeftKey.clear();
+    LastClickedVaultId.clear();
     Details = {};
 
     try {
         Vault = RVF::LoadUnifiedVault(root);
         SaveSources = RVF::DiscoverSaveSources(root);
-        std::error_code ec;
-        const auto vPath = RVF::VaultFilePath(root);
-        if (fs::is_regular_file(vPath, ec)) {
-            LastVaultFileMtime = fs::last_write_time(vPath, ec);
-            HasVaultFileMtime = !ec;
-        } else {
-            HasVaultFileMtime = false;
-        }
+        UpdateVaultMtimeCache(root);
+        ++VaultDataRevision;
     } catch (const std::exception& e) {
         Status = std::string("Vault scan failed: ") + e.what();
         return;
@@ -746,6 +1180,101 @@ inline void PollLiveInventory() {
     }
 }
 
+inline std::string PackDragIds(const std::vector<std::string>& ids) {
+    std::string out;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i].empty()) continue;
+        if (!out.empty()) out.push_back('\n');
+        out += ids[i];
+    }
+    return out;
+}
+
+inline std::vector<std::string> UnpackDragIds(const ImGuiPayload* payload) {
+    std::vector<std::string> out;
+    if (!payload || !payload->Data || payload->DataSize <= 1) return out;
+    const auto* raw = static_cast<const char*>(payload->Data);
+    if (raw[payload->DataSize - 1] != '\0') return out;
+    std::string_view sv(raw, static_cast<std::size_t>(payload->DataSize - 1));
+    std::size_t pos = 0;
+    while (pos <= sv.size()) {
+        const std::size_t nl = sv.find('\n', pos);
+        const auto token = nl == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, nl - pos);
+        if (!token.empty()) out.emplace_back(token);
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
+inline void ClearStagedAndSelections() {
+    StagedDepositKeys.clear();
+    StagedWithdrawIds.clear();
+    StagedTrashLeftKeys.clear();
+    StagedTrashVaultIds.clear();
+    SelectedLeftKeys.clear();
+    SelectedVaultIds.clear();
+    LastClickedLeftKey.clear();
+    LastClickedVaultId.clear();
+}
+
+inline void EnrichImportedEntry(const fs::path& root, RVF::VaultEntry& e) {
+    if (const auto* cat = LookupCatalogRow(e.ItemData, {})) {
+        e.DisplayName = ItemPresentation::Name(*cat);
+        e.Description = ItemPresentation::Description(*cat);
+        e.AssetPath = ItemPresentation::Text(*cat, "Path");
+        e.IconPath = ItemGridPicker::IconForRow(*cat);
+        e.ModName = RVF::ExtractModNameFromRow(*cat, e.AssetPath);
+        e.Category = ItemCategory::Resolve(*cat);
+        e.GameTags = ItemPresentation::Text(*cat, "Tags");
+    } else if (const auto* saved = LookupSavedRecord(e.ItemData)) {
+        e.DisplayName = saved->Name;
+        e.Description = saved->Description;
+        e.AssetPath = saved->AssetPath;
+        e.IconPath = saved->IconPath;
+        e.ModName = saved->ModName;
+        e.Category = saved->Category;
+        e.GameTags = saved->GameTags;
+    }
+    if (e.DisplayName.empty()) e.DisplayName = e.ItemData;
+    if (e.Category.empty()) {
+        e.Category = ItemCategory::Classify(e.AssetPath, e.DisplayName, {}, e.GameTags, {});
+        if (e.Category.empty()) e.Category = "Misc";
+    }
+    if (!e.IconPath.empty()) {
+        e.LedgerIconFile = RetainVaultIconIfLoaded(root, e.IconPath);
+    }
+}
+
+inline void BrowseAndImportSaveFileToVault(const fs::path& root) {
+    wchar_t fileBuf[32768]{};
+    std::wstring initialDir;
+    std::error_code ec;
+    const auto saveCharsDir = PS::RSSavesRoot::LocalSaveCharactersDir(root);
+    if (fs::is_directory(saveCharsDir, ec)) initialDir = saveCharsDir.wstring();
+    OPENFILENAMEW dlg{};
+    dlg.lStructSize = sizeof(dlg);
+    dlg.hwndOwner = GetActiveWindow();
+    dlg.lpstrFile = fileBuf;
+    dlg.nMaxFile = static_cast<DWORD>(std::size(fileBuf));
+    dlg.lpstrFilter = L"Character Save Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0";
+    if (!initialDir.empty()) dlg.lpstrInitialDir = initialDir.c_str();
+    dlg.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+    if (!GetOpenFileNameW(&dlg)) return;
+    try {
+        const auto res = RVF::ImportSaveFileToVault(root, fs::path(fileBuf), ActiveVaultBox,
+            [&](RVF::VaultEntry& e) { EnrichImportedEntry(root, e); });
+        if (res.Imported > 0) {
+            ActiveVaultBox = res.FirstBox;
+            ReloadSharedVaultOnly(root);
+            EnsureVaultViewCache();
+        }
+        Status = res.Message;
+    } catch (const std::exception& e) {
+        Status = std::string("Save import failed: ") + e.what();
+    }
+}
+
 inline void AdvanceLiveTransfer() {
     if (!LiveTransfer.Active) return;
     const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
@@ -756,7 +1285,16 @@ inline void AdvanceLiveTransfer() {
         if (SpawnToolRequests::TakeCompleted(LiveTransfer.PendingReqId, receipt)) {
             LiveTransfer.PendingReqId = 0;
             LiveTransfer.StepWaitStarted = std::chrono::steady_clock::now();
-            if (!LiveTransfer.SubmittingWithdraw) {
+            if (LiveTransfer.SubmittingTrashTake) {
+                // Finished one live Trash removal (VaultTakeItem without depositing to Vault)
+                const auto vrIt = receipt.find("VaultTakeResult");
+                if (vrIt != receipt.end() && vrIt->is_object() && vrIt->value("State", std::string{}) == "Confirmed") {
+                    ++LiveTransfer.ConfirmedTrashed;
+                } else if (LiveTransfer.FirstError.empty()) {
+                    LiveTransfer.FirstError = receipt.value("Status", std::string("Trash removal was not confirmed."));
+                }
+                ++LiveTransfer.TrashCursor;
+            } else if (!LiveTransfer.SubmittingWithdraw) {
                 // Finished one live Deposit (VaultTakeItem via native RemoveFromSlot + SavePlayerState)
                 const auto& item = LiveTransfer.PendingDeposits[LiveTransfer.DepositCursor];
                 const auto vrIt = receipt.find("VaultTakeResult");
@@ -772,8 +1310,14 @@ inline void AdvanceLiveTransfer() {
                     entry.ItemData = !confirmedPid.empty() ? confirmedPid
                         : (!item.ItemData.empty() ? item.ItemData : entry.AssetPath);
                     entry.DisplayName = item.DisplayName;
+                    entry.Description = item.Description;
                     entry.ModName = item.ModName;
                     entry.IconPath = item.IconPath;
+                    entry.Category = item.Category;
+                    entry.GameTags = item.GameTags;
+                    if (!entry.IconPath.empty()) {
+                        entry.LedgerIconFile = RetainVaultIconIfLoaded(root, entry.IconPath);
+                    }
                     entry.Count = confirmedCount;
                     entry.Durability = confirmedDur;
                     entry.ItemGuid = !confirmedInst.empty() ? confirmedInst : item.ItemGuid;
@@ -790,11 +1334,15 @@ inline void AdvanceLiveTransfer() {
                         RVF::CatalogRecord catRec;
                         catRec.PersistenceId = entry.ItemData;
                         catRec.Name = (entry.DisplayName == entry.ItemData) ? std::string{} : entry.DisplayName;
+                        catRec.Description = entry.Description;
                         catRec.ModName = entry.ModName;
                         catRec.AssetPath = entry.AssetPath;
                         catRec.IconPath = entry.IconPath;
+                        catRec.LedgerIconFile = entry.LedgerIconFile;
+                        catRec.Category = entry.Category;
+                        catRec.GameTags = entry.GameTags;
+                        PersistenceCatalog[entry.ItemData] = catRec;
                         PendingCatalogUpdates.push_back(std::move(catRec));
-                        FlushPersistenceCatalog(root);
                     }
                     try {
                         (void)RVF::DepositToSharedVault(root, std::move(entry), LiveTransfer.DefaultDepositBox, -1, true);
@@ -870,6 +1418,7 @@ inline void AdvanceLiveTransfer() {
             };
             if (SpawnToolRequests::TrySubmit(req)) {
                 LiveTransfer.SubmittingWithdraw = false;
+                LiveTransfer.SubmittingTrashTake = false;
                 LiveTransfer.PendingReqId = reqId;
                 LiveTransfer.Started = std::chrono::steady_clock::now();
                 Status = "Depositing '" + item.DisplayName + "' (" + std::to_string(LiveTransfer.DepositCursor + 1)
@@ -884,6 +1433,51 @@ inline void AdvanceLiveTransfer() {
             if (LiveTransfer.FirstError.empty()) LiveTransfer.FirstError = e.what();
         }
         ++LiveTransfer.DepositCursor;
+        LiveTransfer.StepWaitStarted = std::chrono::steady_clock::now();
+    }
+
+    // 2b. Submit next live Trash removal (VaultTakeItem without depositing to Vault)
+    while (LiveTransfer.TrashCursor < LiveTransfer.PendingTrashLeft.size()) {
+        if (SpawnToolRequests::IsWaiting()) {
+            if (std::chrono::steady_clock::now() - LiveTransfer.StepWaitStarted > std::chrono::seconds(10)) {
+                if (LiveTransfer.FirstError.empty()) LiveTransfer.FirstError = "Game runtime stayed busy";
+                break;
+            }
+            return;
+        }
+        const auto& item = LiveTransfer.PendingTrashLeft[LiveTransfer.TrashCursor];
+        try {
+            const int slotNum = item.RawLiveRow.value("Slot", std::stoi(item.Slot));
+            const uint64_t reqId = ++RequestSeq;
+            const Json req = {
+                {"Action", "VaultTakeItem"},
+                {"_Source", "HelpyRecoveryVault"},
+                {"_RequestId", reqId},
+                {"Player", LiveTransfer.PlayerPath},
+                {"PlayerGuid", LiveTransfer.PlayerRawGuid},
+                {"Generation", LiveTransfer.Generation},
+                {"Personal", item.Personal},
+                {"Slot", slotNum},
+                {"Count", std::clamp(item.Count, 1, 10000)},
+                {"Item", item.AssetPath},
+                {"Instance", item.ItemGuid}
+            };
+            if (SpawnToolRequests::TrySubmit(req)) {
+                LiveTransfer.SubmittingWithdraw = false;
+                LiveTransfer.SubmittingTrashTake = true;
+                LiveTransfer.PendingReqId = reqId;
+                LiveTransfer.Started = std::chrono::steady_clock::now();
+                Status = "Trashing '" + item.DisplayName + "' (" + std::to_string(LiveTransfer.TrashCursor + 1)
+                    + "/" + std::to_string(LiveTransfer.PendingTrashLeft.size()) + ")...";
+                return;
+            }
+            if (std::chrono::steady_clock::now() - LiveTransfer.StepWaitStarted <= std::chrono::seconds(5))
+                return;
+            if (LiveTransfer.FirstError.empty()) LiveTransfer.FirstError = "Game runtime busy";
+        } catch (const std::exception& e) {
+            if (LiveTransfer.FirstError.empty()) LiveTransfer.FirstError = e.what();
+        }
+        ++LiveTransfer.TrashCursor;
         LiveTransfer.StepWaitStarted = std::chrono::steady_clock::now();
     }
 
@@ -906,6 +1500,7 @@ inline void AdvanceLiveTransfer() {
         };
         if (SpawnToolRequests::TrySubmit(req)) {
             LiveTransfer.SubmittingWithdraw = true;
+            LiveTransfer.SubmittingTrashTake = false;
             LiveTransfer.PendingReqId = reqId;
             LiveTransfer.Started = std::chrono::steady_clock::now();
             Status = "Delivering " + std::to_string(LiveTransfer.PendingWithdraws.size())
@@ -918,33 +1513,78 @@ inline void AdvanceLiveTransfer() {
         LiveTransfer.PendingWithdraws.clear();
     }
 
+    if (!LiveTransfer.PendingTrashVault.empty()) {
+        try {
+            RVF::RetireUnifiedEntries(root, LiveTransfer.PendingTrashVault);
+            LiveTransfer.ConfirmedTrashed += LiveTransfer.PendingTrashVault.size();
+        } catch (const std::exception& e) {
+            if (LiveTransfer.FirstError.empty()) LiveTransfer.FirstError = e.what();
+        }
+        LiveTransfer.PendingTrashVault.clear();
+    }
+
     // 4. Transfer finished!
+    FlushPersistenceCatalog(root);
     const auto dep = LiveTransfer.ConfirmedDeposits;
     const auto wit = LiveTransfer.ConfirmedWithdraws;
+    const auto trs = LiveTransfer.ConfirmedTrashed;
     const auto err = LiveTransfer.FirstError;
     LiveTransfer = {};
     RefreshAll();
-    Status = "Transfer finished: " + std::to_string(dep) + " deposited to Vault, "
-        + std::to_string(wit) + " delivered to inventory."
+    Status = "Confirmed: " + std::to_string(dep) + " deposited to Vault, "
+        + std::to_string(wit) + " delivered to inventory"
+        + (trs > 0 ? (", " + std::to_string(trs) + " trashed.") : ".")
         + (err.empty() ? "" : (" Note: " + err));
 }
 
 inline void ConfirmTransfer() {
     if (LiveTransfer.Active) return;
-    if (StagedDepositKeys.empty() && StagedWithdrawIds.empty()) return;
+    if (StagedDepositKeys.empty() && StagedWithdrawIds.empty()
+        && StagedTrashLeftKeys.empty() && StagedTrashVaultIds.empty()) return;
 
+    const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
     std::vector<LeftItem> deposits;
-    for (const auto& item : LeftItems)
+    std::vector<LeftItem> trashLeft;
+    for (const auto& item : LeftItems) {
         if (StagedDepositKeys.contains(item.Key)) deposits.push_back(item);
+        else if (StagedTrashLeftKeys.contains(item.Key)) trashLeft.push_back(item);
+    }
     std::vector<RVF::VaultEntry> withdraws;
-    for (const auto& entry : Vault.Items)
+    std::vector<RVF::VaultEntry> trashVault;
+    for (const auto& entry : Vault.Items) {
         if (StagedWithdrawIds.contains(entry.VaultId)) withdraws.push_back(entry);
+        else if (StagedTrashVaultIds.contains(entry.VaultId)) trashVault.push_back(entry);
+    }
+
+    // Fast path when ONLY Vault/Recovery items are staged for Trash (works anytime, online or offline!)
+    if (deposits.empty() && withdraws.empty() && trashLeft.empty() && !trashVault.empty()) {
+        try {
+            RVF::RetireUnifiedEntries(root, trashVault);
+            const std::size_t n = trashVault.size();
+            ClearStagedAndSelections();
+            Vault = RVF::LoadUnifiedVault(root);
+            if (Vault.Shared.BoxCount < 1) Vault.Shared.BoxCount = 1;
+            ActiveVaultBox = std::clamp(ActiveVaultBox, 0, Vault.Shared.BoxCount - 1);
+            UpdateVaultMtimeCache(root);
+            ++VaultDataRevision;
+            Details = {};
+            Status = "Trashed " + std::to_string(n) + " Vault item(s).";
+        } catch (const std::exception& e) {
+            Status = std::string("Trash failed: ") + e.what();
+        }
+        return;
+    }
 
     if (const auto* lp = FindLivePlayer(SelectedLeftSourceId)) {
         std::vector<LeftItem> validDeposits;
         for (const auto& d : deposits) {
             if (d.Equipped) { Status = "Unequip '" + d.DisplayName + "' before depositing it into the Vault."; return; }
             validDeposits.push_back(d);
+        }
+        std::vector<LeftItem> validTrashLeft;
+        for (const auto& t : trashLeft) {
+            if (t.Equipped) { Status = "Unequip '" + t.DisplayName + "' before trashing it."; return; }
+            validTrashLeft.push_back(t);
         }
         std::vector<std::pair<RVF::VaultEntry, std::string>> validWithdraws;
         for (const auto& w : withdraws) {
@@ -963,16 +1603,17 @@ inline void ConfirmTransfer() {
         LiveTransfer = {};
         LiveTransfer.Active = true;
         LiveTransfer.PendingDeposits = std::move(validDeposits);
+        LiveTransfer.PendingTrashLeft = std::move(validTrashLeft);
         LiveTransfer.DefaultDepositBox = ActiveVaultBox;
         LiveTransfer.PendingWithdraws = std::move(validWithdraws);
+        LiveTransfer.PendingTrashVault = std::move(trashVault);
         LiveTransfer.PlayerPath = lp->Path;
         LiveTransfer.PlayerName = lp->Name;
         LiveTransfer.PlayerRawGuid = lp->RawGuid;
         LiveTransfer.PlayerGuid = lp->Guid;
         LiveTransfer.Generation = LiveInvGeneration;
         LiveTransfer.StepWaitStarted = std::chrono::steady_clock::now();
-        StagedDepositKeys.clear();
-        StagedWithdrawIds.clear();
+        ClearStagedAndSelections();
         AdvanceLiveTransfer();
         return;
     }
@@ -983,20 +1624,35 @@ inline void ConfirmTransfer() {
             for (const auto& d : deposits) {
                 auto row = d.RawSaveRow;
                 row.DisplayName = d.DisplayName;
+                row.Description = d.Description;
                 row.ModName = d.ModName;
                 row.AssetPath = d.AssetPath;
                 row.IconPath = d.IconPath;
+                row.LedgerIconFile = RetainVaultIconIfLoaded(root, d.IconPath);
+                row.Category = d.Category;
+                row.GameTags = d.GameTags;
                 saveDeposits.push_back(std::move(row));
             }
+            std::vector<RVF::SaveItemRow> saveTrash;
+            for (const auto& t : trashLeft) saveTrash.push_back(t.RawSaveRow);
             const std::string targetGuid = src->CharacterGuid;
             const auto allowOfflineWrite = [targetGuid]() -> bool {
                 return HelpyGameProcess::GameStopped() || !IsCharacterLoadedLive(targetGuid);
             };
-            const auto res = RVF::ExecuteOfflineTransfer(
-                PS::RSSavesVaultSettings::RSSavesRoot(), *src, saveDeposits, withdraws,
-                allowOfflineWrite, ActiveVaultBox);
+            std::string msg;
+            if (!saveDeposits.empty() || !withdraws.empty() || !saveTrash.empty()) {
+                const auto res = RVF::ExecuteOfflineTransfer(
+                    root, *src, saveDeposits, withdraws,
+                    allowOfflineWrite, ActiveVaultBox, {}, saveTrash);
+                msg = res.Message;
+            }
+            if (!trashVault.empty()) {
+                RVF::RetireUnifiedEntries(root, trashVault);
+                if (msg.empty()) msg = "Trashed " + std::to_string(trashVault.size()) + " Vault item(s).";
+                else msg += " Also trashed " + std::to_string(trashVault.size()) + " Vault item(s).";
+            }
             RefreshAll();
-            Status = res.Message;
+            Status = msg;
         } catch (const std::exception& e) {
             Status = std::string("Transfer blocked: ") + e.what();
         }
@@ -1007,9 +1663,13 @@ inline void SelectLeftDetails(const LeftItem& item, const std::string& charName,
     Details = {};
     Details.Valid = true;
     Details.FromVault = false;
+    Details.IsSharedVault = false;
     Details.SelectedKey = item.Key;
     Details.DisplayName = item.DisplayName;
+    Details.Description = item.Description;
     Details.ModName = item.ModName;
+    Details.Category = item.Category;
+    Details.GameTags = item.GameTags;
     Details.ItemData = item.ItemData;
     Details.AssetPath = item.AssetPath;
     Details.ItemGuid = item.ItemGuid;
@@ -1028,11 +1688,16 @@ inline void SelectVaultDetails(const RVF::VaultEntry& entry) {
     Details = {};
     Details.Valid = true;
     Details.FromVault = true;
+    Details.IsSharedVault = (entry.Storage == RVF::StorageKind::SharedVaultFile);
     Details.SelectedKey = entry.VaultId;
-    Details.VaultBox = entry.Storage == RVF::StorageKind::SharedVaultFile ? entry.Box : -1;
-    Details.VaultSlot = entry.Storage == RVF::StorageKind::SharedVaultFile ? entry.Slot : -1;
+    Details.VaultBox = Details.IsSharedVault ? entry.Box : -1;
+    Details.VaultSlot = Details.IsSharedVault ? entry.Slot : -1;
     Details.DisplayName = ResolveDisplayName(entry);
+    Details.Description = ResolveDescription(entry);
     Details.ModName = ResolveModName(entry);
+    Details.Category = ResolveCategory(entry);
+    Details.GameTags = ResolveGameTags(entry);
+    Details.CustomTags = entry.CustomTags;
     Details.ItemData = entry.ItemData;
     Details.AssetPath = ResolveAssetPath(entry);
     Details.ItemGuid = entry.ItemGuid;
@@ -1050,20 +1715,21 @@ inline void SelectVaultDetails(const RVF::VaultEntry& entry) {
     Details.SelectedIsStaged = StagedWithdrawIds.contains(entry.VaultId);
 }
 
-inline int ActiveSection = 0; // 0=Vault & Recovery, 1=Worlds & Backups, 2=Character & Saves, 3=Live Players
+inline int ActiveSection = 0; // 0=Vault & Recovery, 1=Worlds & Backups, 2=Character & Saves, 3=Live Players, 4=Vault Sync, 5=Save Converter
 inline std::function<void()> RenderWorldsBackups;
 inline std::function<void()> RenderCharacterSaves;
 inline std::function<void()> RenderLivePlayers;
-inline void OpenSection(int section) { ActiveSection = std::clamp(section, 0, 3); }
+inline void OpenSection(int section) { ActiveSection = std::clamp(section, 0, 5); }
 
 inline void RenderVaultAndRecovery() {
     if (!Initialized) { Initialized = true; RefreshAll(); }
+    const auto& theme = HelpyImGuiTheme::Current;
+    const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
     PollLiveInventory();
     AdvanceLiveTransfer();
     PollOfflineCatalog();
+    PollAsyncVaultWorkers(root);
 
-    const auto& theme = HelpyImGuiTheme::Current;
-    const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
     const bool busy = LiveTransfer.Active || LiveInvReqId != 0;
 
     // Periodically pick up newly indexed LazyCatalog rows, GameStopped state & external recovery-vault.json updates (e.g. Helpy Cart -> Vault)
@@ -1072,7 +1738,8 @@ inline void RenderVaultAndRecovery() {
         NextVaultWatchCheck = now + std::chrono::seconds(2);
         GameStopped = HelpyGameProcess::GameStoppedCached(PluginRuntimeServices::GameProcessId.load());
         if (SpawnToolRequests::IsAvailable()) SyncCatalogIndex();
-        if (!busy && StagedDepositKeys.empty() && StagedWithdrawIds.empty()) {
+        if (!busy && StagedDepositKeys.empty() && StagedWithdrawIds.empty()
+            && StagedTrashLeftKeys.empty() && StagedTrashVaultIds.empty()) {
             std::error_code ec;
             const auto vPath = RVF::VaultFilePath(root);
             if (fs::is_regular_file(vPath, ec)) {
@@ -1084,11 +1751,14 @@ inline void RenderVaultAndRecovery() {
                         Vault = RVF::LoadUnifiedVault(root);
                         if (Vault.Shared.BoxCount < 1) Vault.Shared.BoxCount = 1;
                         ActiveVaultBox = std::clamp(ActiveVaultBox, 0, Vault.Shared.BoxCount - 1);
+                        ++VaultDataRevision;
                     } catch (...) {}
                 }
             }
         }
     }
+
+    EnsureVaultViewCache();
 
     const auto* livePlayer = FindLivePlayer(SelectedLeftSourceId);
     const auto* saveSource = FindSaveSource(SelectedLeftSourceId);
@@ -1100,10 +1770,24 @@ inline void RenderVaultAndRecovery() {
     // Deferred UI actions executed cleanly after iteration
     std::string pendingMoveVaultId;
     int pendingMoveBox = -1, pendingMoveSlot = -1;
-    std::string pendingRecoveryToVaultId;
+    std::vector<std::string> pendingBatchMoveVaultIds;
+    int pendingBatchMoveBox = -1;
+    std::vector<std::string> pendingRecoveryToVaultIds;
+    std::vector<std::string> pendingAddTagVaultIds;
+    std::string pendingAddTagValue;
+    std::vector<std::string> pendingRemoveTagVaultIds;
+    std::string pendingRemoveTagValue;
+    int pendingRenameBoxIdx = -1;
+    std::string pendingRenameBoxValue;
     const ImGuiPayload* activeDrag = ImGui::GetDragDropPayload();
     const bool draggingDeposit = activeDrag && activeDrag->IsDataType("RV_DEPOSIT");
     const bool draggingVaultItem = activeDrag && activeDrag->IsDataType("RV_VAULT_ITEM");
+
+    const auto& allVaultMods = ViewCache.AllVaultMods;
+    const auto& allVaultTagCounts = ViewCache.AllVaultTagCounts;
+    if (VaultTagFilter != "All" && !allVaultTagCounts.contains(VaultTagFilter)) VaultTagFilter = "All";
+    if (VaultSourceFilter != "All" && VaultSourceFilter != "Base Game" && VaultSourceFilter != "All Modded"
+        && !allVaultMods.contains(VaultSourceFilter)) VaultSourceFilter = "All";
 
     // Top control strip
     ImGui::BeginDisabled(busy);
@@ -1117,13 +1801,62 @@ inline void RenderVaultAndRecovery() {
         std::error_code ec; fs::create_directories(root, ec);
         ShellExecuteW(nullptr, L"open", root.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
+    ImGui::SameLine();
+    if (HelpyImGuiTheme::SoftButton("Import Save to Vault...##rv-import-save-btn")) {
+        SaveSources = RVF::DiscoverSaveSources(root);
+        ImGui::OpenPopup("##rv-import-save-popup");
+    }
+    if (ImGui::IsItemHovered()) {
+        HelpyImGuiTheme::Tooltip("Copy all inventory items from any Steam, Game Pass, or backup character save directly into your Vault");
+    }
+    ImGui::SameLine();
+    HelpyImGuiTheme::Toggle("Select multiple##rv-multi-toggle", &MultiSelectMode);
+    if (SelectedLeftKeys.size() > 1 || SelectedVaultIds.size() > 1) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%zu char, %zu vault selected)", SelectedLeftKeys.size(), SelectedVaultIds.size());
+    }
     ImGui::EndDisabled();
 
-    ImGui::TextWrapped("Drag placards between your character (left) and your PC-wide Vault or Recovery tab (right), then click Confirm Transfer.");
+    if (ImGui::BeginPopup("##rv-import-save-popup")) {
+        ImGui::TextUnformatted("Import Character Save Inventory into Vault");
+        ImGui::TextDisabled("Copies all items into Box %d+ without modifying the source save file.", ActiveVaultBox + 1);
+        ImGui::Separator();
+        if (HelpyImGuiTheme::SoftButton("Browse Save File (.json)...##rv-browse-save-import")) {
+            ImGui::CloseCurrentPopup();
+            BrowseAndImportSaveFileToVault(root);
+        }
+        if (!SaveSources.empty()) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Discovered Steam, Xbox / Game Pass & Mirror Saves:");
+            for (const auto& s : SaveSources) {
+                ImGui::PushID(("IMP:" + s.Id).c_str());
+                const std::string itemLbl = "Import " + s.Label;
+                if (ImGui::Selectable(itemLbl.c_str(), false)) {
+                    try {
+                        const auto res = RVF::ImportSaveSourceToVault(root, s, ActiveVaultBox,
+                            [&](RVF::VaultEntry& e) { EnrichImportedEntry(root, e); });
+                        if (res.Imported > 0) {
+                            ActiveVaultBox = res.FirstBox;
+                            ReloadSharedVaultOnly(root);
+                            EnsureVaultViewCache();
+                        }
+                        Status = res.Message;
+                    } catch (const std::exception& e) {
+                        Status = std::string("Save import failed: ") + e.what();
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::TextWrapped("Drag placards between your character (left), Vault (right), or Trash (bottom), or right-click any item — then click Confirm.");
     if (!Status.empty()) ImGui::TextWrapped("%s%s", busy ? "Working · " : "", Status.c_str());
 
-    const float footerHeight = theme.Y(152.0f);
-    const float panesHeight = std::max(theme.Y(260.0f), ImGui::GetContentRegionAvail().y - footerHeight);
+    const float footerHeight = theme.Y(228.0f);
+    const float panesHeight = std::max(theme.Y(240.0f), ImGui::GetContentRegionAvail().y - footerHeight);
 
     // Two symmetric side-by-side placard panes
     if (ImGui::BeginTable("##rv-split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchSame, {0, panesHeight})) {
@@ -1143,8 +1876,9 @@ inline void RenderVaultAndRecovery() {
             }
             if (!busy && !leftReadOnly && ImGui::BeginDragDropTargetCustom(leftDropRect, ImGui::GetID("##rv-drop-left-outer"))) {
                 if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
-                    if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                        StagedWithdrawIds.insert(std::string(static_cast<const char*>(payload->Data)));
+                    for (const auto& vid : UnpackDragIds(payload)) {
+                        StagedTrashVaultIds.erase(vid);
+                        StagedWithdrawIds.insert(vid);
                     }
                 }
                 ImGui::EndDragDropTarget();
@@ -1161,8 +1895,7 @@ inline void RenderVaultAndRecovery() {
                     ImGui::PushID(id.c_str());
                     if (ImGui::Selectable(lbl.c_str(), SelectedLeftSourceId == id)) {
                         SelectedLeftSourceId = id;
-                        StagedDepositKeys.clear();
-                        StagedWithdrawIds.clear();
+                        ClearStagedAndSelections();
                         StartLiveInventoryRead();
                     }
                     ImGui::PopID();
@@ -1171,8 +1904,7 @@ inline void RenderVaultAndRecovery() {
                     ImGui::PushID(s.Id.c_str());
                     if (ImGui::Selectable(s.Label.c_str(), SelectedLeftSourceId == s.Id)) {
                         SelectedLeftSourceId = s.Id;
-                        StagedDepositKeys.clear();
-                        StagedWithdrawIds.clear();
+                        ClearStagedAndSelections();
                         NeedLiveInventoryRead = false;
                         LiveInvReqId = 0;
                         LoadOfflineLeftItems();
@@ -1215,13 +1947,23 @@ inline void RenderVaultAndRecovery() {
             }
             ImGui::EndDisabled();
 
-            ImGui::SetNextItemWidth(-1);
+            const float leftCatW = theme.X(118.0f);
+            ImGui::SetNextItemWidth(std::max(theme.X(100.0f), ImGui::GetContentRegionAvail().x - leftCatW - ImGui::GetStyle().ItemSpacing.x));
             HelpyTextInput::InputTextWithHint("##rv-left-filter", "Search character items...", LeftSearch, sizeof(LeftSearch));
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(leftCatW);
+            if (ImGui::BeginCombo("##rv-left-cat", LeftCategoryFilter.c_str())) {
+                for (const char* cat : ItemCategory::Categories) {
+                    if (ImGui::Selectable(cat, LeftCategoryFilter == cat)) LeftCategoryFilter = cat;
+                }
+                ImGui::EndCombo();
+            }
             const std::string qLeft = LowerAscii(LeftSearch);
 
-            std::vector<const LeftItem*> visibleLeft;
-            visibleLeft.reserve(LeftItems.size());
-            for (const auto& item : LeftItems) {
+            std::vector<std::size_t> visibleLeftIdx;
+            visibleLeftIdx.reserve(LeftItems.size());
+            for (std::size_t i = 0; i < LeftItems.size(); ++i) {
+                const auto& item = LeftItems[i];
                 if (livePlayer) {
                     if (LiveGroupTab == "All") {
                         if (item.Equipped) continue;
@@ -1233,9 +1975,51 @@ inline void RenderVaultAndRecovery() {
                         continue;
                     }
                 }
-                if (!qLeft.empty() && LowerAscii(item.DisplayName + " " + item.ModName + " " + item.ItemData + " " + item.Section + " " + item.Group).find(qLeft) == std::string::npos)
+                if (LeftCategoryFilter != "All" && item.Category != LeftCategoryFilter) continue;
+                if (!qLeft.empty() && ViewCache.LeftCards[i].LowerHaystack.find(qLeft) == std::string::npos)
                     continue;
-                visibleLeft.push_back(&item);
+                visibleLeftIdx.push_back(i);
+            }
+
+            if ((saveSource && !LeftItems.empty()) || MultiSelectMode || SelectedLeftKeys.size() > 1) {
+                ImGui::BeginDisabled(busy);
+                bool needSameLine = false;
+                if (saveSource && !LeftItems.empty()) {
+                    if (ImGui::SmallButton("Import Copy of Save -> Vault##rv-imp-cur-save")) {
+                        try {
+                            const auto res = RVF::ImportSaveSourceToVault(root, *saveSource, ActiveVaultBox,
+                                [&](RVF::VaultEntry& e) { EnrichImportedEntry(root, e); });
+                            if (res.Imported > 0) {
+                                ActiveVaultBox = res.FirstBox;
+                                ReloadSharedVaultOnly(root);
+                                EnsureVaultViewCache();
+                            }
+                            Status = res.Message;
+                        } catch (const std::exception& e) {
+                            Status = std::string("Save import failed: ") + e.what();
+                        }
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        HelpyImGuiTheme::Tooltip("Copy this save's entire inventory into your Vault without removing items from the save file");
+                    }
+                    needSameLine = true;
+                }
+                if (!visibleLeftIdx.empty() && (MultiSelectMode || SelectedLeftKeys.size() > 1)) {
+                    if (needSameLine) ImGui::SameLine();
+                    if (ImGui::SmallButton("Select visible##rv-left-sel-all")) {
+                        for (std::size_t idx : visibleLeftIdx) SelectedLeftKeys.insert(LeftItems[idx].Key);
+                    }
+                    needSameLine = true;
+                }
+                if (!SelectedLeftKeys.empty() && (MultiSelectMode || SelectedLeftKeys.size() > 1)) {
+                    if (needSameLine) ImGui::SameLine();
+                    const std::string clrLbl = "Clear (" + std::to_string(SelectedLeftKeys.size()) + ")##rv-left-clr";
+                    if (ImGui::SmallButton(clrLbl.c_str())) {
+                        SelectedLeftKeys.clear();
+                        LastClickedLeftKey.clear();
+                    }
+                }
+                ImGui::EndDisabled();
             }
 
             if (ImGui::BeginChild("##rv-left-placards", {0, 0}, false)) {
@@ -1246,39 +2030,77 @@ inline void RenderVaultAndRecovery() {
                 const int cols = ItemBayLayout::Columns(availW, theme.X(theme.gridMinCardWidth), gap, theme.itemGridColumns);
                 const float cardW = std::max(1.0f, (availW - gap * (cols - 1)) / cols);
                 const float cardH = theme.Y(theme.gridCardHeight);
+                const bool showLeftChecks = MultiSelectMode || SelectedLeftKeys.size() > 1;
+                const float leftFooterInset = showLeftChecks ? (ImGui::GetFrameHeight() + theme.X(12.0f)) : 0.0f;
 
                 auto* draw = ImGui::GetWindowDrawList();
                 ImGuiListClipper clip;
-                clip.Begin(static_cast<int>((visibleLeft.size() + cols - 1) / cols), cardH + ImGui::GetStyle().ItemSpacing.y);
+                clip.Begin(static_cast<int>((visibleLeftIdx.size() + cols - 1) / cols), cardH + ImGui::GetStyle().ItemSpacing.y);
                 while (clip.Step()) {
                     for (int line = clip.DisplayStart; line < clip.DisplayEnd; ++line) {
                         for (int col = 0; col < cols; ++col) {
                             const std::size_t idx = static_cast<std::size_t>(line) * cols + col;
-                            if (idx >= visibleLeft.size()) break;
-                            const auto& item = *visibleLeft[idx];
+                            if (idx >= visibleLeftIdx.size()) break;
+                            const std::size_t itemIdx = visibleLeftIdx[idx];
+                            const auto& item = LeftItems[itemIdx];
+                            const auto& card = ViewCache.LeftCards[itemIdx];
                             if (col) ImGui::SameLine();
 
                             ImGui::PushID(("L:" + item.Key).c_str());
                             const bool staged = StagedDepositKeys.contains(item.Key);
-                            const bool selected = Details.Valid && !Details.FromVault && Details.SelectedKey == item.Key;
-                            const Json placardRow = BuildPlacardRow(item.ItemData, item.AssetPath, item.DisplayName,
-                                item.IconPath, item.Count, item.Live ? &item.RawLiveRow : nullptr);
+                            const bool stagedTrash = StagedTrashLeftKeys.contains(item.Key);
+                            const bool inMulti = SelectedLeftKeys.contains(item.Key);
+                            const bool selected = inMulti || (Details.Valid && !Details.FromVault && Details.SelectedKey == item.Key);
+                            QueuePlacardIcon(card.IconPath);
+                            const Json& placardRow = card.PlacardRow;
 
                             const ImVec2 a = ImGui::GetCursorScreenPos();
                             const ImVec2 b(a.x + cardW, a.y + cardH);
-                            if (ImGui::InvisibleButton("##left-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav)) {
+                            const bool clicked = ImGui::InvisibleButton("##left-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav);
+                            const bool hovered = ImGui::IsItemHovered();
+
+                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged || stagedTrash, hovered, leftFooterInset);
+                            if (stagedTrash) {
+                                draw->AddRect(a, b, ImGui::GetColorU32(theme.error), theme.X(theme.childRounding), 0, theme.X(2.0f));
+                            }
+                            const bool checkHovered = showLeftChecks && ItemGridPicker::SelectionCheck(
+                                {a.x + theme.X(6), b.y - theme.Y(42) + std::max(0.0f, (theme.Y(42) - ImGui::GetFrameHeight()) * 0.5f)},
+                                inMulti);
+
+                            if (clicked) {
+                                const bool shift = ImGui::GetIO().KeyShift;
+                                const bool additive = ImGui::GetIO().KeyCtrl || MultiSelectMode || checkHovered;
+                                if (shift && !LastClickedLeftKey.empty()) {
+                                    std::size_t aPos = idx, bPos = idx;
+                                    for (std::size_t k = 0; k < visibleLeftIdx.size(); ++k) {
+                                        if (LeftItems[visibleLeftIdx[k]].Key == LastClickedLeftKey) { aPos = k; break; }
+                                    }
+                                    if (aPos > bPos) std::swap(aPos, bPos);
+                                    for (std::size_t k = aPos; k <= bPos; ++k) SelectedLeftKeys.insert(LeftItems[visibleLeftIdx[k]].Key);
+                                } else if (additive) {
+                                    if (inMulti) SelectedLeftKeys.erase(item.Key);
+                                    else SelectedLeftKeys.insert(item.Key);
+                                    LastClickedLeftKey = item.Key;
+                                } else {
+                                    SelectedLeftKeys.clear();
+                                    SelectedLeftKeys.insert(item.Key);
+                                    LastClickedLeftKey = item.Key;
+                                }
                                 SelectLeftDetails(item, leftCharName, leftCharGuid);
                             }
-                            const bool hovered = ImGui::IsItemHovered();
+
                             if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !busy && (!item.Live || !item.Equipped)) {
+                                StagedTrashLeftKeys.erase(item.Key);
                                 if (staged) StagedDepositKeys.erase(item.Key);
                                 else StagedDepositKeys.insert(item.Key);
                                 SelectLeftDetails(item, leftCharName, leftCharGuid);
                             }
 
-                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged, hovered);
                             DrawCountOverlay(draw, a, cardW, item.Count);
-                            if (staged) {
+                            if (stagedTrash) {
+                                DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Trash",
+                                    ImGui::GetColorU32(theme.error), ImGui::GetColorU32(theme.onAccent));
+                            } else if (staged) {
                                 DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "-> Vault",
                                     ImGui::GetColorU32(theme.warning), ImGui::GetColorU32(theme.onAccent));
                             } else if (item.Equipped) {
@@ -1289,39 +2111,164 @@ inline void RenderVaultAndRecovery() {
                             // IMPORTANT: BeginDragDropSource MUST run immediately after InvisibleButton (BEFORE context menu / tooltip!)
                             if (!busy && (!item.Live || !item.Equipped)
                                 && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID | ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
-                                ImGui::SetDragDropPayload("RV_DEPOSIT", item.Key.c_str(), item.Key.size() + 1);
-                                ItemGridPicker::HeldItem(placardRow, "Deposit -> Vault");
+                                std::vector<std::string> dragKeys;
+                                if (SelectedLeftKeys.size() > 1 && SelectedLeftKeys.contains(item.Key)) {
+                                    for (const auto& li : LeftItems) {
+                                        if (SelectedLeftKeys.contains(li.Key) && (!li.Live || !li.Equipped))
+                                            dragKeys.push_back(li.Key);
+                                    }
+                                }
+                                if (dragKeys.empty()) dragKeys.push_back(item.Key);
+                                const std::string packed = PackDragIds(dragKeys);
+                                ImGui::SetDragDropPayload("RV_DEPOSIT", packed.c_str(), packed.size() + 1);
+                                if (dragKeys.size() > 1) {
+                                    const std::string tip = std::to_string(dragKeys.size()) + " items selected";
+                                    ItemGridPicker::HeldItem(placardRow, tip.c_str());
+                                } else {
+                                    ItemGridPicker::HeldItem(placardRow, "Drag -> Vault or Trash");
+                                }
                                 ImGui::EndDragDropSource();
                             }
 
                             if (!busy && ImGui::BeginPopupContextItem("##rv-left-ctx")) {
-                                ImGui::TextUnformatted(item.DisplayName.c_str());
-                                ImGui::Separator();
-                                const bool canDeposit = !item.Live || !item.Equipped;
-                                if (ImGui::MenuItem(staged ? "Undo Deposit" : "Stage -> Vault", nullptr, false, canDeposit)) {
-                                    if (staged) StagedDepositKeys.erase(item.Key);
-                                    else StagedDepositKeys.insert(item.Key);
-                                    SelectLeftDetails(item, leftCharName, leftCharGuid);
+                                if (!SelectedLeftKeys.contains(item.Key)) {
+                                    SelectedLeftKeys.clear();
+                                    SelectedLeftKeys.insert(item.Key);
+                                    LastClickedLeftKey = item.Key;
                                 }
+                                SelectLeftDetails(item, leftCharName, leftCharGuid);
+                                std::vector<const LeftItem*> targetItems;
+                                std::vector<const LeftItem*> eligibleItems;
+                                for (const auto& li : LeftItems) {
+                                    if (SelectedLeftKeys.contains(li.Key)) {
+                                        targetItems.push_back(&li);
+                                        if (!li.Live || !li.Equipped) eligibleItems.push_back(&li);
+                                    }
+                                }
+                                const bool multiCtx = targetItems.size() > 1;
+                                if (multiCtx) {
+                                    ImGui::Text("%zu Character Items Selected", targetItems.size());
+                                } else {
+                                    ImGui::TextUnformatted(item.DisplayName.c_str());
+                                }
+                                ImGui::Separator();
+
+                                bool allStagedDep = !eligibleItems.empty();
+                                for (const auto* li : eligibleItems) if (!StagedDepositKeys.contains(li->Key)) { allStagedDep = false; break; }
+                                const std::string depMenuLbl = multiCtx
+                                    ? (allStagedDep ? "Undo Deposit (" + std::to_string(eligibleItems.size()) + ")"
+                                                    : "Stage " + std::to_string(eligibleItems.size()) + " Selected -> Vault")
+                                    : (staged ? "Undo Deposit" : "Stage -> Vault");
+                                if (ImGui::MenuItem(depMenuLbl.c_str(), nullptr, false, !eligibleItems.empty())) {
+                                    for (const auto* li : eligibleItems) {
+                                        StagedTrashLeftKeys.erase(li->Key);
+                                        if (allStagedDep) StagedDepositKeys.erase(li->Key);
+                                        else StagedDepositKeys.insert(li->Key);
+                                    }
+                                }
+
+                                if (saveSource && !targetItems.empty()) {
+                                    const std::string copyLbl = multiCtx
+                                        ? ("Import Copy (" + std::to_string(targetItems.size()) + ") -> Vault")
+                                        : "Import Copy -> Vault";
+                                    if (ImGui::MenuItem(copyLbl.c_str())) {
+                                        try {
+                                            std::vector<RVF::VaultEntry> copies;
+                                            copies.reserve(targetItems.size());
+                                            for (const auto* li : targetItems) {
+                                                RVF::VaultEntry e;
+                                                e.Storage = RVF::StorageKind::SharedVaultFile;
+                                                e.VaultId = RVF::NewVaultId();
+                                                e.ItemData = li->ItemData;
+                                                e.DisplayName = li->DisplayName;
+                                                e.Description = li->Description;
+                                                e.ModName = li->ModName;
+                                                e.AssetPath = li->AssetPath;
+                                                e.IconPath = li->IconPath;
+                                                e.LedgerIconFile = RetainVaultIconIfLoaded(root, li->IconPath);
+                                                e.Category = li->Category;
+                                                e.GameTags = li->GameTags;
+                                                e.Count = li->Count;
+                                                e.Durability = li->Durability;
+                                                e.ItemGuid = RVF::NewRandomHexGuid();
+                                                e.OriginCharacterName = leftCharName;
+                                                e.OriginCharacterGuid = leftCharGuid;
+                                                e.OriginSection = saveSource->KindLabel + " Copy (" + li->Section + ")";
+                                                e.OriginSlot = li->Slot;
+                                                e.Record = li->RawSaveRow.Record;
+                                                if (e.Record.is_object()) e.Record["GUID"] = e.ItemGuid;
+                                                copies.push_back(std::move(e));
+                                            }
+                                            const auto batch = RVF::DepositBatchToVault(root, std::move(copies), ActiveVaultBox, true);
+                                            if (batch.Deposited > 0) {
+                                                ActiveVaultBox = batch.FirstBox;
+                                                ReloadSharedVaultOnly(root);
+                                                EnsureVaultViewCache();
+                                                Status = "Imported " + std::to_string(batch.Deposited) + " item copy(s) into Vault Box "
+                                                    + std::to_string(batch.FirstBox + 1) + ".";
+                                            }
+                                        } catch (const std::exception& e) {
+                                            Status = std::string("Import copy failed: ") + e.what();
+                                        }
+                                    }
+                                }
+
+                                ImGui::Separator();
+                                if (ImGui::MenuItem("Select All Visible", nullptr, false, !visibleLeftIdx.empty())) {
+                                    for (std::size_t vIdx : visibleLeftIdx) SelectedLeftKeys.insert(LeftItems[vIdx].Key);
+                                }
+                                if (SelectedLeftKeys.size() > 1 && ImGui::MenuItem("Clear Selection")) {
+                                    SelectedLeftKeys.clear();
+                                    LastClickedLeftKey.clear();
+                                }
+
+                                const bool canTrashLeft = !eligibleItems.empty() && (livePlayer != nullptr || (saveSource && saveSource->Writable && !saveCharIsLive));
+                                bool allStagedTrash = !eligibleItems.empty();
+                                for (const auto* li : eligibleItems) if (!StagedTrashLeftKeys.contains(li->Key)) { allStagedTrash = false; break; }
+                                ImGui::Separator();
+                                ImGui::PushStyleColor(ImGuiCol_Text, theme.error);
+                                const std::string trashLbl = multiCtx
+                                    ? (allStagedTrash ? "Undo Trash (" + std::to_string(eligibleItems.size()) + ")"
+                                                      : "Move " + std::to_string(eligibleItems.size()) + " Selected to Trash")
+                                    : (stagedTrash ? "Undo Trash" : "Move to Trash");
+                                if (ImGui::MenuItem(trashLbl.c_str(), nullptr, false, canTrashLeft)) {
+                                    for (const auto* li : eligibleItems) {
+                                        StagedDepositKeys.erase(li->Key);
+                                        if (allStagedTrash) StagedTrashLeftKeys.erase(li->Key);
+                                        else StagedTrashLeftKeys.insert(li->Key);
+                                    }
+                                }
+                                ImGui::PopStyleColor();
                                 ImGui::EndPopup();
                             }
 
                             if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                                 ImGui::BeginTooltip();
+                                ImGui::PushTextWrapPos(theme.X(340.0f));
                                 ImGui::Text("%s  (\xC3\x97%d)", item.DisplayName.c_str(), item.Count);
-                                if (!item.ModName.empty()) ImGui::TextDisabled("Mod: %s", item.ModName.c_str());
+                                if (!item.Category.empty() || !item.ModName.empty()) {
+                                    ImGui::TextDisabled("%s%s%s",
+                                        item.Category.c_str(),
+                                        (!item.Category.empty() && !item.ModName.empty()) ? " · " : "",
+                                        item.ModName.empty() ? "" : ("Mod: " + item.ModName).c_str());
+                                }
+                                if (!item.Description.empty()) {
+                                    ImGui::Spacing();
+                                    ImGui::TextWrapped("%s", item.Description.c_str());
+                                }
                                 ImGui::TextDisabled("%s · Slot #%s", item.Section.c_str(), item.Slot.c_str());
                                 if (item.Live && item.Equipped)
-                                    ImGui::TextColored(theme.warning, "Unequip before depositing into Vault");
+                                    ImGui::TextColored(theme.warning, "Unequip before depositing or trashing");
                                 else
-                                    ImGui::TextDisabled("Drag right to deposit · Double-click to stage -> Vault");
+                                    ImGui::TextDisabled("Ctrl/Shift-click to multi-select · Drag to Vault or Trash · Right-click for actions");
+                                ImGui::PopTextWrapPos();
                                 ImGui::EndTooltip();
                             }
                             ImGui::PopID();
                         }
                     }
                 }
-                if (visibleLeft.empty()) {
+                if (visibleLeftIdx.empty()) {
                     ImGui::TextDisabled(LiveInvReqId || NeedLiveInventoryRead
                         ? "Reading live inventory..."
                         : (livePlayer ? "No items in this tab." : "No character items found."));
@@ -1330,8 +2277,9 @@ inline void RenderVaultAndRecovery() {
                 // Drop target on entire left placard viewport for Right -> Left withdrawals
                 if (!busy && !leftReadOnly && ImGui::BeginDragDropTargetCustom(ImRect(dropMin, {dropMin.x + dropSize.x, dropMin.y + dropSize.y}), ImGui::GetID("##rv-drop-left"))) {
                     if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
-                        if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                            StagedWithdrawIds.insert(std::string(static_cast<const char*>(payload->Data)));
+                        for (const auto& vid : UnpackDragIds(payload)) {
+                            StagedTrashVaultIds.erase(vid);
+                            StagedWithdrawIds.insert(vid);
                         }
                     }
                     ImGui::EndDragDropTarget();
@@ -1353,8 +2301,9 @@ inline void RenderVaultAndRecovery() {
             }
             if (!busy && ImGui::BeginDragDropTargetCustom(rightDropRect, ImGui::GetID("##rv-drop-right-outer"))) {
                 if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT")) {
-                    if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                        StagedDepositKeys.insert(std::string(static_cast<const char*>(payload->Data)));
+                    for (const auto& lkey : UnpackDragIds(payload)) {
+                        StagedTrashLeftKeys.erase(lkey);
+                        StagedDepositKeys.insert(lkey);
                     }
                 }
                 ImGui::EndDragDropTarget();
@@ -1367,14 +2316,14 @@ inline void RenderVaultAndRecovery() {
                     ActiveVaultBox = std::clamp(ActiveVaultBox, 0, boxCount - 1);
 
                     // Collect items belonging to ActiveVaultBox, sorted by Slot
-                    std::vector<const RVF::VaultEntry*> boxItems;
-                    for (const auto& entry : Vault.Shared.Items) {
-                        if (entry.Box == ActiveVaultBox) boxItems.push_back(&entry);
+                    std::vector<std::size_t> boxItemIndices;
+                    for (std::size_t i = 0; i < Vault.Shared.Items.size(); ++i) {
+                        if (Vault.Shared.Items[i].Box == ActiveVaultBox) boxItemIndices.push_back(i);
                     }
-                    std::sort(boxItems.begin(), boxItems.end(), [](const RVF::VaultEntry* a, const RVF::VaultEntry* b) {
-                        return a->Slot < b->Slot;
+                    std::sort(boxItemIndices.begin(), boxItemIndices.end(), [&](std::size_t a, std::size_t b) {
+                        return Vault.Shared.Items[a].Slot < Vault.Shared.Items[b].Slot;
                     });
-                    const int usedInBox = static_cast<int>(boxItems.size());
+                    const int usedInBox = static_cast<int>(boxItemIndices.size());
 
                     // Pagination controls + "+ New 60-Slot Box"
                     ImGui::BeginDisabled(busy || ActiveVaultBox <= 0);
@@ -1382,15 +2331,10 @@ inline void RenderVaultAndRecovery() {
                     ImGui::EndDisabled();
                     if (!busy && ActiveVaultBox > 0 && ImGui::BeginDragDropTarget()) {
                         if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
-                            if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                                const auto freeSlot = RVF::FindFirstFreeSlot(Vault.Shared, ActiveVaultBox - 1, -1);
-                                if (freeSlot.first == ActiveVaultBox - 1) {
-                                    pendingMoveVaultId = static_cast<const char*>(payload->Data);
-                                    pendingMoveBox = freeSlot.first;
-                                    pendingMoveSlot = freeSlot.second;
-                                } else {
-                                    Status = "Box " + std::to_string(ActiveVaultBox) + " is full.";
-                                }
+                            auto ids = UnpackDragIds(payload);
+                            if (!ids.empty()) {
+                                pendingBatchMoveVaultIds = std::move(ids);
+                                pendingBatchMoveBox = ActiveVaultBox - 1;
                             }
                         }
                         ImGui::EndDragDropTarget();
@@ -1410,15 +2354,10 @@ inline void RenderVaultAndRecovery() {
                     ImGui::EndDisabled();
                     if (!busy && ActiveVaultBox + 1 < boxCount && ImGui::BeginDragDropTarget()) {
                         if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
-                            if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                                const auto freeSlot = RVF::FindFirstFreeSlot(Vault.Shared, ActiveVaultBox + 1, -1);
-                                if (freeSlot.first == ActiveVaultBox + 1) {
-                                    pendingMoveVaultId = static_cast<const char*>(payload->Data);
-                                    pendingMoveBox = freeSlot.first;
-                                    pendingMoveSlot = freeSlot.second;
-                                } else {
-                                    Status = "Box " + std::to_string(ActiveVaultBox + 2) + " is full.";
-                                }
+                            auto ids = UnpackDragIds(payload);
+                            if (!ids.empty()) {
+                                pendingBatchMoveVaultIds = std::move(ids);
+                                pendingBatchMoveBox = ActiveVaultBox + 1;
                             }
                         }
                         ImGui::EndDragDropTarget();
@@ -1426,52 +2365,151 @@ inline void RenderVaultAndRecovery() {
 
                     ImGui::SameLine();
                     ImGui::BeginDisabled(busy || boxCount >= RVF::MaxBoxes);
-                    if (HelpyImGuiTheme::SoftButton("+ New 60-Slot Box##rv-new-box")) {
+                    if (HelpyImGuiTheme::SoftButton("+ New Box##rv-new-box")) {
                         try {
                             const int newBox = RVF::AddVaultBox(root);
                             ActiveVaultBox = newBox;
-                            RefreshAll();
+                            ReloadSharedVaultOnly(root);
+                            EnsureVaultViewCache();
                             Status = "Created Box " + std::to_string(newBox + 1) + " (60 slots).";
                         } catch (const std::exception& e) {
                             Status = e.what();
                         }
                     }
                     ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(busy);
+                    if (HelpyImGuiTheme::SoftButton("Rename##rv-rename-box-btn")) {
+                        std::snprintf(RenameBoxInput, sizeof(RenameBoxInput), "%s", boxName.c_str());
+                        ImGui::OpenPopup("##rv-rename-box-popup");
+                    }
+                    ImGui::EndDisabled();
+                    if (ImGui::BeginPopup("##rv-rename-box-popup")) {
+                        ImGui::TextDisabled("Rename %s", boxName.c_str());
+                        ImGui::SetNextItemWidth(theme.X(180.0f));
+                        const bool enter = HelpyTextInput::InputTextWithHint("##rv-rename-box-in", "Box name...", RenameBoxInput, sizeof(RenameBoxInput), ImGuiInputTextFlags_EnterReturnsTrue);
+                        ImGui::SameLine();
+                        if (enter || HelpyImGuiTheme::SoftButton("Save##rv-rename-save")) {
+                            pendingRenameBoxIdx = ActiveVaultBox;
+                            pendingRenameBoxValue = RenameBoxInput;
+                            ImGui::CloseCurrentPopup();
+                        }
+                        ImGui::EndPopup();
+                    }
 
                     ImGui::SetNextItemWidth(-1);
-                    HelpyTextInput::InputTextWithHint("##rv-right-filter", "Search Vault items or origin character...", RightSearch, sizeof(RightSearch));
+                    HelpyTextInput::InputTextWithHint("##rv-right-filter", "Search Vault items, descriptions, tags, or character...", RightSearch, sizeof(RightSearch));
                     const std::string qRight = LowerAscii(RightSearch);
 
-                    if (!qRight.empty()) {
+                    // Game filters (Category + Source/Mod) + Custom Tag filter bar
+                    {
+                        const bool anyFilter = HasActiveVaultFilters(qRight);
+                        const float clearW = anyFilter ? (theme.X(52.0f) + ImGui::GetStyle().ItemSpacing.x) : 0.0f;
+                        const float gap = ImGui::GetStyle().ItemSpacing.x;
+                        const float comboW = std::max(theme.X(72.0f), (ImGui::GetContentRegionAvail().x - clearW - gap * 2.0f) / 3.0f);
+
+                        ImGui::SetNextItemWidth(comboW);
+                        const std::string catPreview = VaultCategoryFilter == "All" ? "Category: All" : VaultCategoryFilter;
+                        if (ImGui::BeginCombo("##rv-vcat", catPreview.c_str())) {
+                            for (const char* cat : ItemCategory::Categories) {
+                                if (ImGui::Selectable(cat, VaultCategoryFilter == cat)) VaultCategoryFilter = cat;
+                            }
+                            ImGui::EndCombo();
+                        }
+
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(comboW);
+                        const std::string srcPreview = VaultSourceFilter == "All" ? "Source: All" : VaultSourceFilter;
+                        if (ImGui::BeginCombo("##rv-vsrc", srcPreview.c_str())) {
+                            if (ImGui::Selectable("All", VaultSourceFilter == "All")) VaultSourceFilter = "All";
+                            if (ImGui::Selectable("Base Game", VaultSourceFilter == "Base Game")) VaultSourceFilter = "Base Game";
+                            if (ImGui::Selectable("All Modded", VaultSourceFilter == "All Modded")) VaultSourceFilter = "All Modded";
+                            if (!allVaultMods.empty()) {
+                                ImGui::Separator();
+                                for (const auto& m : allVaultMods) {
+                                    if (ImGui::Selectable(m.c_str(), VaultSourceFilter == m)) VaultSourceFilter = m;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(comboW);
+                        const std::string tagPreview = VaultTagFilter == "All" ? "Tag: All" : ("#" + VaultTagFilter);
+                        if (ImGui::BeginCombo("##rv-vtag", tagPreview.c_str())) {
+                            if (ImGui::Selectable("All Tags", VaultTagFilter == "All")) VaultTagFilter = "All";
+                            if (!allVaultTagCounts.empty()) {
+                                ImGui::Separator();
+                                for (const auto& [t, cnt] : allVaultTagCounts) {
+                                    const std::string lbl = "#" + t + " (" + std::to_string(cnt) + ")##vtag-" + t;
+                                    if (ImGui::Selectable(lbl.c_str(), VaultTagFilter == t)) VaultTagFilter = t;
+                                }
+                            } else {
+                                ImGui::TextDisabled("No custom tags yet — select an item below to add tags");
+                            }
+                            ImGui::EndCombo();
+                        }
+
+                        if (anyFilter) {
+                            ImGui::SameLine();
+                            if (HelpyImGuiTheme::SoftButton("Clear##rv-clear-filters")) {
+                                RightSearch[0] = '\0';
+                                VaultCategoryFilter = "All";
+                                VaultSourceFilter = "All";
+                                VaultTagFilter = "All";
+                            }
+                        }
+                    }
+
+                    const std::string wantedTagLow = VaultTagFilter == "All" ? std::string{} : LowerAscii(VaultTagFilter);
+                    if (HasActiveVaultFilters(qRight)) {
                         std::map<int, int> matchesByBox;
-                        for (const auto& entry : Vault.Shared.Items) {
-                            const std::string name = ResolveDisplayName(entry);
-                            const std::string modName = ResolveModName(entry);
-                            if (LowerAscii(name + " " + modName + " " + entry.ItemData + " " + entry.OriginCharacterName + " " + entry.OriginSection).find(qRight) != std::string::npos)
-                                ++matchesByBox[entry.Box];
+                        for (std::size_t i = 0; i < Vault.Shared.Items.size(); ++i) {
+                            if (MatchesCachedVaultFilters(ViewCache.SharedCards[i], qRight, wantedTagLow))
+                                ++matchesByBox[Vault.Shared.Items[i].Box];
                         }
                         if (!matchesByBox.empty()) {
                             ImGui::TextDisabled("Matches:");
                             for (const auto& [b, cnt] : matchesByBox) {
                                 ImGui::SameLine();
-                                const std::string jump = "Box " + std::to_string(b + 1) + " (" + std::to_string(cnt) + ")##rv-jmp-" + std::to_string(b);
+                                const std::string bLbl = (b < static_cast<int>(Vault.Shared.BoxNames.size()) && !Vault.Shared.BoxNames[b].empty())
+                                    ? Vault.Shared.BoxNames[b] : ("Box " + std::to_string(b + 1));
+                                const std::string jump = bLbl + " (" + std::to_string(cnt) + ")##rv-jmp-" + std::to_string(b);
                                 if (ImGui::SmallButton(jump.c_str())) ActiveVaultBox = b;
                             }
                         }
                     }
 
                     // Filter visible stored items in this box + gather staged incoming deposits as preview placards
-                    std::vector<const RVF::VaultEntry*> visibleBoxItems;
-                    for (const auto* entry : boxItems) {
-                        const std::string name = ResolveDisplayName(*entry);
-                        const std::string modName = ResolveModName(*entry);
-                        if (!qRight.empty() && LowerAscii(name + " " + modName + " " + entry->ItemData + " " + entry->OriginCharacterName + " " + entry->OriginSection).find(qRight) == std::string::npos)
-                            continue;
-                        visibleBoxItems.push_back(entry);
+                    std::vector<std::size_t> visibleBoxIndices;
+                    visibleBoxIndices.reserve(boxItemIndices.size());
+                    for (std::size_t itemIdx : boxItemIndices) {
+                        if (!MatchesCachedVaultFilters(ViewCache.SharedCards[itemIdx], qRight, wantedTagLow)) continue;
+                        visibleBoxIndices.push_back(itemIdx);
                     }
-                    std::vector<const LeftItem*> stagedIncoming;
-                    for (const auto& item : LeftItems) {
-                        if (StagedDepositKeys.contains(item.Key)) stagedIncoming.push_back(&item);
+                    std::vector<std::size_t> stagedIncomingIdx;
+                    for (std::size_t i = 0; i < LeftItems.size(); ++i) {
+                        if (StagedDepositKeys.contains(LeftItems[i].Key)) stagedIncomingIdx.push_back(i);
+                    }
+
+                    if ((MultiSelectMode || SelectedVaultIds.size() > 1) && (!visibleBoxIndices.empty() || !SelectedVaultIds.empty())) {
+                        ImGui::BeginDisabled(busy);
+                        bool needSameLine = false;
+                        if (!visibleBoxIndices.empty()) {
+                            if (ImGui::SmallButton("Select box##rv-vault-sel-box")) {
+                                for (std::size_t idx : visibleBoxIndices) SelectedVaultIds.insert(Vault.Shared.Items[idx].VaultId);
+                            }
+                            needSameLine = true;
+                        }
+                        if (!SelectedVaultIds.empty()) {
+                            if (needSameLine) ImGui::SameLine();
+                            const std::string clrLbl = "Clear (" + std::to_string(SelectedVaultIds.size()) + ")##rv-vault-clr";
+                            if (ImGui::SmallButton(clrLbl.c_str())) {
+                                SelectedVaultIds.clear();
+                                LastClickedVaultId.clear();
+                            }
+                        }
+                        ImGui::EndDisabled();
                     }
 
                     // Identical placard grid to Left Panel (no empty placeholder boxes!)
@@ -1483,12 +2521,14 @@ inline void RenderVaultAndRecovery() {
                         const int cols = ItemBayLayout::Columns(availW, theme.X(theme.gridMinCardWidth), gap, theme.itemGridColumns);
                         const float cardW = std::max(1.0f, (availW - gap * (cols - 1)) / cols);
                         const float cardH = theme.Y(theme.gridCardHeight);
+                        const bool showVaultChecks = MultiSelectMode || SelectedVaultIds.size() > 1;
+                        const float vaultFooterInset = showVaultChecks ? (ImGui::GetFrameHeight() + theme.X(12.0f)) : 0.0f;
                         auto* draw = ImGui::GetWindowDrawList();
 
-                        const std::size_t totalCards = visibleBoxItems.size() + stagedIncoming.size();
+                        const std::size_t totalCards = visibleBoxIndices.size() + stagedIncomingIdx.size();
                         if (totalCards == 0) {
                             ImGui::Spacing();
-                            ImGui::TextDisabled("%s is empty (0 / %d). Drag item placards here from the left to deposit them, or use Send to Vault in Helpy Cart.",
+                            ImGui::TextDisabled("%s is empty (0 / %d). Drag item placards here from the left to deposit them, or click Import Save to Vault above.",
                                 boxName.c_str(), RVF::SlotsPerBox);
                         } else {
                             ImGuiListClipper clip;
@@ -1503,49 +2543,108 @@ inline void RenderVaultAndRecovery() {
                                         const ImVec2 a = ImGui::GetCursorScreenPos();
                                         const ImVec2 b(a.x + cardW, a.y + cardH);
 
-                                        if (idx < visibleBoxItems.size()) {
-                                            const RVF::VaultEntry* entry = visibleBoxItems[idx];
+                                        if (idx < visibleBoxIndices.size()) {
+                                            const std::size_t entryIdx = visibleBoxIndices[idx];
+                                            const RVF::VaultEntry* entry = &Vault.Shared.Items[entryIdx];
+                                            const auto& card = ViewCache.SharedCards[entryIdx];
                                             ImGui::PushID(("V:" + entry->VaultId).c_str());
 
-                                            const std::string name = ResolveDisplayName(*entry);
-                                            const std::string modName = ResolveModName(*entry);
-                                            const std::string asset = ResolveAssetPath(*entry);
-                                            const bool readyLive = IsLiveModLoadedForEntry(*entry);
+                                            const std::string& name = card.DisplayName;
+                                            const std::string& desc = card.Description;
+                                            const std::string& modName = card.ModName;
+                                            const std::string& cat = card.Category;
+                                            const bool readyLive = card.ReadyLive;
                                             const bool staged = StagedWithdrawIds.contains(entry->VaultId);
-                                            const bool selected = Details.Valid && Details.FromVault && Details.SelectedKey == entry->VaultId;
-                                            const Json placardRow = BuildPlacardRow(entry->ItemData, asset, name, entry->IconPath, entry->Count);
+                                            const bool stagedTrash = StagedTrashVaultIds.contains(entry->VaultId);
+                                            const bool inMulti = SelectedVaultIds.contains(entry->VaultId);
+                                            const bool selected = inMulti || (Details.Valid && Details.FromVault && Details.SelectedKey == entry->VaultId);
+                                            QueuePlacardIcon(card.IconPath);
+                                            const Json& placardRow = card.PlacardRow;
 
-                                            if (ImGui::InvisibleButton("##vault-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav)) {
+                                            const bool clicked = ImGui::InvisibleButton("##vault-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav);
+                                            const bool hovered = ImGui::IsItemHovered();
+
+                                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged || stagedTrash, hovered, vaultFooterInset);
+                                            if (stagedTrash) {
+                                                draw->AddRect(a, b, ImGui::GetColorU32(theme.error), theme.X(theme.childRounding), 0, theme.X(2.0f));
+                                            }
+                                            const bool checkHovered = showVaultChecks && ItemGridPicker::SelectionCheck(
+                                                {a.x + theme.X(6), b.y - theme.Y(42) + std::max(0.0f, (theme.Y(42) - ImGui::GetFrameHeight()) * 0.5f)},
+                                                inMulti);
+
+                                            if (clicked) {
+                                                const bool shift = ImGui::GetIO().KeyShift;
+                                                const bool additive = ImGui::GetIO().KeyCtrl || MultiSelectMode || checkHovered;
+                                                if (shift && !LastClickedVaultId.empty()) {
+                                                    std::size_t aPos = idx, bPos = idx;
+                                                    for (std::size_t k = 0; k < visibleBoxIndices.size(); ++k) {
+                                                        if (Vault.Shared.Items[visibleBoxIndices[k]].VaultId == LastClickedVaultId) { aPos = k; break; }
+                                                    }
+                                                    if (aPos > bPos) std::swap(aPos, bPos);
+                                                    for (std::size_t k = aPos; k <= bPos; ++k) SelectedVaultIds.insert(Vault.Shared.Items[visibleBoxIndices[k]].VaultId);
+                                                } else if (additive) {
+                                                    if (inMulti) SelectedVaultIds.erase(entry->VaultId);
+                                                    else SelectedVaultIds.insert(entry->VaultId);
+                                                    LastClickedVaultId = entry->VaultId;
+                                                } else {
+                                                    SelectedVaultIds.clear();
+                                                    SelectedVaultIds.insert(entry->VaultId);
+                                                    LastClickedVaultId = entry->VaultId;
+                                                }
                                                 SelectVaultDetails(*entry);
                                             }
-                                            const bool hovered = ImGui::IsItemHovered();
+
                                             if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)
                                                 && !busy && !leftReadOnly && (!livePlayer || readyLive)) {
+                                                StagedTrashVaultIds.erase(entry->VaultId);
                                                 if (staged) StagedWithdrawIds.erase(entry->VaultId);
                                                 else StagedWithdrawIds.insert(entry->VaultId);
                                                 SelectVaultDetails(*entry);
                                             }
 
-                                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged, hovered);
                                             DrawCountOverlay(draw, a, cardW, entry->Count);
-                                            if (staged) {
+                                            if (stagedTrash) {
+                                                DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Trash",
+                                                    ImGui::GetColorU32(theme.error), ImGui::GetColorU32(theme.onAccent));
+                                            } else if (staged) {
                                                 DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "<- Claim",
                                                     ImGui::GetColorU32(theme.accent), ImGui::GetColorU32(theme.onAccent));
                                             } else if (Online && !readyLive) {
                                                 DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Mod missing",
                                                     ImGui::GetColorU32(theme.panel), ImGui::GetColorU32(theme.warning));
+                                            } else if (!entry->CustomTags.empty()) {
+                                                std::string tagLbl = "#" + entry->CustomTags.front();
+                                                if (tagLbl.size() > 11) tagLbl = tagLbl.substr(0, 10) + "..";
+                                                if (entry->CustomTags.size() > 1) tagLbl += " +" + std::to_string(entry->CustomTags.size() - 1);
+                                                DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, tagLbl.c_str(),
+                                                    ImGui::GetColorU32(ImVec4(theme.accent.x, theme.accent.y, theme.accent.z, 0.28f)),
+                                                    ImGui::GetColorU32(theme.text));
                                             }
 
                                             // IMPORTANT: Drag source + swap target MUST run immediately after InvisibleButton!
                                             if (!busy && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID | ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
-                                                ImGui::SetDragDropPayload("RV_VAULT_ITEM", entry->VaultId.c_str(), entry->VaultId.size() + 1);
-                                                ItemGridPicker::HeldItem(placardRow, "Vault Item");
+                                                std::vector<std::string> dragIds;
+                                                if (SelectedVaultIds.size() > 1 && SelectedVaultIds.contains(entry->VaultId)) {
+                                                    for (const auto& ve : Vault.Items) {
+                                                        if (SelectedVaultIds.contains(ve.VaultId)) dragIds.push_back(ve.VaultId);
+                                                    }
+                                                }
+                                                if (dragIds.empty()) dragIds.push_back(entry->VaultId);
+                                                const std::string packed = PackDragIds(dragIds);
+                                                ImGui::SetDragDropPayload("RV_VAULT_ITEM", packed.c_str(), packed.size() + 1);
+                                                if (dragIds.size() > 1) {
+                                                    const std::string tip = std::to_string(dragIds.size()) + " Vault items selected";
+                                                    ItemGridPicker::HeldItem(placardRow, tip.c_str());
+                                                } else {
+                                                    ItemGridPicker::HeldItem(placardRow, "Vault Item");
+                                                }
                                                 ImGui::EndDragDropSource();
                                             }
                                             if (!busy && ImGui::BeginDragDropTarget()) {
                                                 if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
-                                                    if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                                                        pendingMoveVaultId = static_cast<const char*>(payload->Data);
+                                                    const auto ids = UnpackDragIds(payload);
+                                                    if (ids.size() == 1) {
+                                                        pendingMoveVaultId = ids.front();
                                                         pendingMoveBox = entry->Box;
                                                         pendingMoveSlot = entry->Slot;
                                                     }
@@ -1554,34 +2653,113 @@ inline void RenderVaultAndRecovery() {
                                             }
 
                                             if (!busy && ImGui::BeginPopupContextItem("##rv-slot-ctx")) {
-                                                ImGui::TextUnformatted(name.c_str());
-                                                ImGui::Separator();
-                                                const bool canWithdraw = !leftReadOnly && (!livePlayer || readyLive);
-                                                if (ImGui::MenuItem(staged ? "Undo Withdraw" : ("Stage Withdraw -> " + leftCharName).c_str(), nullptr, false, canWithdraw)) {
-                                                    if (staged) StagedWithdrawIds.erase(entry->VaultId);
-                                                    else StagedWithdrawIds.insert(entry->VaultId);
-                                                    SelectVaultDetails(*entry);
+                                                if (!SelectedVaultIds.contains(entry->VaultId)) {
+                                                    SelectedVaultIds.clear();
+                                                    SelectedVaultIds.insert(entry->VaultId);
+                                                    LastClickedVaultId = entry->VaultId;
                                                 }
-                                                if (boxCount > 1 && ImGui::BeginMenu("Move to Box")) {
+                                                SelectVaultDetails(*entry);
+                                                std::vector<const RVF::VaultEntry*> targetEntries;
+                                                std::vector<const RVF::VaultEntry*> withdrawableEntries;
+                                                for (const auto& ve : Vault.Shared.Items) {
+                                                    if (SelectedVaultIds.contains(ve.VaultId)) {
+                                                        targetEntries.push_back(&ve);
+                                                        if (!leftReadOnly && (!livePlayer || IsLiveModLoadedForEntry(ve)))
+                                                            withdrawableEntries.push_back(&ve);
+                                                    }
+                                                }
+                                                const bool multiCtx = targetEntries.size() > 1;
+                                                if (multiCtx) ImGui::Text("%zu Vault Items Selected", targetEntries.size());
+                                                else ImGui::TextUnformatted(name.c_str());
+                                                ImGui::Separator();
+
+                                                bool allStagedWit = !withdrawableEntries.empty();
+                                                for (const auto* ve : withdrawableEntries) if (!StagedWithdrawIds.contains(ve->VaultId)) { allStagedWit = false; break; }
+                                                const std::string witLbl = multiCtx
+                                                    ? (allStagedWit ? "Undo Withdraw (" + std::to_string(withdrawableEntries.size()) + ")"
+                                                                    : ("Stage " + std::to_string(withdrawableEntries.size()) + " Selected -> " + leftCharName))
+                                                    : (staged ? "Undo Withdraw" : ("Stage Withdraw -> " + leftCharName));
+                                                if (ImGui::MenuItem(witLbl.c_str(), nullptr, false, !withdrawableEntries.empty())) {
+                                                    for (const auto* ve : withdrawableEntries) {
+                                                        StagedTrashVaultIds.erase(ve->VaultId);
+                                                        if (allStagedWit) StagedWithdrawIds.erase(ve->VaultId);
+                                                        else StagedWithdrawIds.insert(ve->VaultId);
+                                                    }
+                                                }
+
+                                                if (ImGui::BeginMenu("Tags")) {
+                                                    if (!allVaultTagCounts.empty()) {
+                                                        for (const auto& [tag, cnt] : allVaultTagCounts) {
+                                                            const bool has = std::any_of(entry->CustomTags.begin(), entry->CustomTags.end(),
+                                                                [&](const std::string& t) { return LowerAscii(t) == LowerAscii(tag); });
+                                                            const std::string tLbl = "#" + tag + "##ctx-t-" + tag;
+                                                            if (ImGui::MenuItem(tLbl.c_str(), nullptr, has)) {
+                                                                if (has) {
+                                                                    for (const auto* ve : targetEntries) pendingRemoveTagVaultIds.push_back(ve->VaultId);
+                                                                    pendingRemoveTagValue = tag;
+                                                                } else {
+                                                                    for (const auto* ve : targetEntries) pendingAddTagVaultIds.push_back(ve->VaultId);
+                                                                    pendingAddTagValue = tag;
+                                                                }
+                                                            }
+                                                        }
+                                                        ImGui::Separator();
+                                                    }
+                                                    ImGui::SetNextItemWidth(theme.X(140.0f));
+                                                    if (HelpyTextInput::InputTextWithHint("##ctx-new-tag", "New tag + Enter...", NewTagInput, sizeof(NewTagInput), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                                                        if (NewTagInput[0] != '\0') {
+                                                            for (const auto* ve : targetEntries) pendingAddTagVaultIds.push_back(ve->VaultId);
+                                                            pendingAddTagValue = NewTagInput;
+                                                            NewTagInput[0] = '\0';
+                                                            ImGui::CloseCurrentPopup();
+                                                        }
+                                                    }
+                                                    ImGui::EndMenu();
+                                                }
+                                                if (ImGui::BeginMenu("Move to Box")) {
                                                     for (int bIdx = 0; bIdx < boxCount; ++bIdx) {
                                                         if (bIdx == ActiveVaultBox) continue;
-                                                        const std::string bLabel = "Box " + std::to_string(bIdx + 1);
+                                                        const std::string bLabel = (bIdx < static_cast<int>(Vault.Shared.BoxNames.size()) && !Vault.Shared.BoxNames[bIdx].empty())
+                                                            ? Vault.Shared.BoxNames[bIdx] : ("Box " + std::to_string(bIdx + 1));
                                                         if (ImGui::MenuItem(bLabel.c_str())) {
-                                                            const auto freeSlot = RVF::FindFirstFreeSlot(Vault.Shared, bIdx, -1);
-                                                            if (freeSlot.first == bIdx) {
-                                                                pendingMoveVaultId = entry->VaultId;
-                                                                pendingMoveBox = bIdx;
-                                                                pendingMoveSlot = freeSlot.second;
-                                                            } else {
-                                                                Status = bLabel + " is full.";
-                                                            }
+                                                            for (const auto* ve : targetEntries) pendingBatchMoveVaultIds.push_back(ve->VaultId);
+                                                            pendingBatchMoveBox = bIdx;
+                                                        }
+                                                    }
+                                                    if (boxCount < RVF::MaxBoxes) {
+                                                        if (boxCount > 1) ImGui::Separator();
+                                                        if (ImGui::MenuItem("+ New Box")) {
+                                                            for (const auto* ve : targetEntries) pendingBatchMoveVaultIds.push_back(ve->VaultId);
+                                                            pendingBatchMoveBox = boxCount;
                                                         }
                                                     }
                                                     ImGui::EndMenu();
                                                 }
                                                 ImGui::Separator();
+                                                if (ImGui::MenuItem("Select All in Box", nullptr, false, !visibleBoxIndices.empty())) {
+                                                    for (std::size_t vIdx : visibleBoxIndices) SelectedVaultIds.insert(Vault.Shared.Items[vIdx].VaultId);
+                                                }
+                                                if (SelectedVaultIds.size() > 1 && ImGui::MenuItem("Clear Selection")) {
+                                                    SelectedVaultIds.clear();
+                                                    LastClickedVaultId.clear();
+                                                }
+
+                                                bool allTrash = !targetEntries.empty();
+                                                for (const auto* ve : targetEntries) if (!StagedTrashVaultIds.contains(ve->VaultId)) { allTrash = false; break; }
+                                                ImGui::Separator();
                                                 ImGui::PushStyleColor(ImGuiCol_Text, theme.error);
-                                                if (ImGui::MenuItem("Delete...")) {
+                                                const std::string trLbl = multiCtx
+                                                    ? (allTrash ? "Undo Trash (" + std::to_string(targetEntries.size()) + ")"
+                                                                : ("Move " + std::to_string(targetEntries.size()) + " Selected to Trash"))
+                                                    : (stagedTrash ? "Undo Trash" : "Move to Trash");
+                                                if (ImGui::MenuItem(trLbl.c_str())) {
+                                                    for (const auto* ve : targetEntries) {
+                                                        StagedWithdrawIds.erase(ve->VaultId);
+                                                        if (allTrash) StagedTrashVaultIds.erase(ve->VaultId);
+                                                        else StagedTrashVaultIds.insert(ve->VaultId);
+                                                    }
+                                                }
+                                                if (!multiCtx && ImGui::MenuItem("Delete Immediately...")) {
                                                     PendingDeleteEntry = *entry;
                                                     PendingDeleteOpen = true;
                                                 }
@@ -1591,22 +2769,40 @@ inline void RenderVaultAndRecovery() {
 
                                             if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                                                 ImGui::BeginTooltip();
+                                                ImGui::PushTextWrapPos(theme.X(340.0f));
                                                 ImGui::Text("%s  (\xC3\x97%d)", name.c_str(), entry->Count);
-                                                if (!modName.empty()) ImGui::TextDisabled("Mod: %s", modName.c_str());
+                                                ImGui::TextDisabled("%s%s%s",
+                                                    cat.c_str(),
+                                                    (!cat.empty() && !modName.empty()) ? " · " : "",
+                                                    modName.empty() ? "" : ("Mod: " + modName).c_str());
+                                                if (!desc.empty()) {
+                                                    ImGui::Spacing();
+                                                    ImGui::TextWrapped("%s", desc.c_str());
+                                                }
+                                                if (!entry->CustomTags.empty()) {
+                                                    std::string tagLine = "Tags: ";
+                                                    for (std::size_t ti = 0; ti < entry->CustomTags.size(); ++ti) {
+                                                        if (ti) tagLine += "  ";
+                                                        tagLine += "#" + entry->CustomTags[ti];
+                                                    }
+                                                    ImGui::TextColored(theme.accentHover, "%s", tagLine.c_str());
+                                                }
                                                 ImGui::TextDisabled("%s · Slot #%d", boxName.c_str(), entry->Slot + 1);
                                                 ImGui::Text("Origin: %s (%s)", entry->OriginCharacterName.c_str(), entry->OriginSection.c_str());
                                                 if (Online && !readyLive) ImGui::TextColored(theme.warning, "Mod not currently loaded");
-                                                ImGui::TextDisabled("Drag left to withdraw · Double-click to stage · Right-click for options");
+                                                ImGui::TextDisabled("Ctrl/Shift-click to multi-select · Drag to Character or Trash · Right-click for actions");
+                                                ImGui::PopTextWrapPos();
                                                 ImGui::EndTooltip();
                                             }
                                             ImGui::PopID();
                                         } else {
                                             // Staged incoming deposit preview placard (click/double-click to unstage)
-                                            const LeftItem* incoming = stagedIncoming[idx - visibleBoxItems.size()];
+                                            const std::size_t incIdx = stagedIncomingIdx[idx - visibleBoxIndices.size()];
+                                            const LeftItem* incoming = &LeftItems[incIdx];
+                                            const auto& incCard = ViewCache.LeftCards[incIdx];
                                             ImGui::PushID(("INC:" + incoming->Key).c_str());
-                                            const Json placardRow = BuildPlacardRow(incoming->ItemData, incoming->AssetPath,
-                                                incoming->DisplayName, incoming->IconPath, incoming->Count,
-                                                incoming->Live ? &incoming->RawLiveRow : nullptr);
+                                            QueuePlacardIcon(incCard.IconPath);
+                                            const Json& placardRow = incCard.PlacardRow;
                                             if (ImGui::InvisibleButton("##vault-incoming", {cardW, cardH}, ImGuiButtonFlags_EnableNav)) {
                                                 SelectLeftDetails(*incoming, leftCharName, leftCharGuid);
                                             }
@@ -1622,7 +2818,7 @@ inline void RenderVaultAndRecovery() {
                                             if (hovered) {
                                                 ImGui::BeginTooltip();
                                                 ImGui::Text("%s  (\xC3\x97%d)", incoming->DisplayName.c_str(), incoming->Count);
-                                                ImGui::TextColored(theme.warning, "Staged to deposit into %s — click Confirm Transfer", boxName.c_str());
+                                                ImGui::TextColored(theme.warning, "Staged to deposit into %s — click Confirm below", boxName.c_str());
                                                 ImGui::TextDisabled("Double-click to undo staging");
                                                 ImGui::EndTooltip();
                                             }
@@ -1636,8 +2832,9 @@ inline void RenderVaultAndRecovery() {
                         // Drop target on entire Right Panel placard viewport for Left -> Right deposits
                         if (!busy && ImGui::BeginDragDropTargetCustom(ImRect(dropMin, {dropMin.x + dropSize.x, dropMin.y + dropSize.y}), ImGui::GetID("##rv-drop-vault"))) {
                             if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT")) {
-                                if (payload->DataSize > 1 && static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0') {
-                                    StagedDepositKeys.insert(std::string(static_cast<const char*>(payload->Data)));
+                                for (const auto& lkey : UnpackDragIds(payload)) {
+                                    StagedTrashLeftKeys.erase(lkey);
+                                    StagedDepositKeys.insert(lkey);
                                 }
                             }
                             ImGui::EndDragDropTarget();
@@ -1670,16 +2867,15 @@ inline void RenderVaultAndRecovery() {
                     if (ImGui::BeginChild("##rv-recovery-list", {0, 0}, false)) {
                         ImGui::TextDisabled("Recovered Mod Items & Rescued Loadout Gear (%zu)", Vault.RecoveryItems.size());
 
-                        std::vector<const RVF::VaultEntry*> visibleRec;
-                        for (const auto& entry : Vault.RecoveryItems) {
-                            const std::string name = ResolveDisplayName(entry);
-                            const std::string modName = ResolveModName(entry);
-                            if (!qRec.empty() && LowerAscii(name + " " + modName + " " + entry.ItemData + " " + entry.OriginCharacterName + " " + entry.OriginSection).find(qRec) == std::string::npos)
+                        std::vector<std::size_t> visibleRecIdx;
+                        visibleRecIdx.reserve(Vault.RecoveryItems.size());
+                        for (std::size_t i = 0; i < Vault.RecoveryItems.size(); ++i) {
+                            if (!qRec.empty() && ViewCache.RecoveryCards[i].LowerHaystack.find(qRec) == std::string::npos)
                                 continue;
-                            visibleRec.push_back(&entry);
+                            visibleRecIdx.push_back(i);
                         }
 
-                        if (visibleRec.empty()) {
+                        if (visibleRecIdx.empty()) {
                             ImGui::TextDisabled("  No recovered or overflow mod items are waiting.");
                         } else {
                             const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -1687,38 +2883,84 @@ inline void RenderVaultAndRecovery() {
                             const int cols = ItemBayLayout::Columns(availW, theme.X(theme.gridMinCardWidth), gap, theme.itemGridColumns);
                             const float cardW = std::max(1.0f, (availW - gap * (cols - 1)) / cols);
                             const float cardH = theme.Y(theme.gridCardHeight);
+                            const float recRowH = cardH + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
                             auto* draw = ImGui::GetWindowDrawList();
 
-                            for (std::size_t i = 0; i < visibleRec.size(); ++i) {
-                                const auto& entry = *visibleRec[i];
-                                if (i % cols != 0) ImGui::SameLine();
-                                ImGui::BeginGroup();
-                                ImGui::PushID(("REC:" + entry.VaultId).c_str());
+                            ImGuiListClipper clip;
+                            clip.Begin(static_cast<int>((visibleRecIdx.size() + cols - 1) / cols), recRowH);
+                            while (clip.Step()) {
+                                for (int line = clip.DisplayStart; line < clip.DisplayEnd; ++line) {
+                                    for (int col = 0; col < cols; ++col) {
+                                        const std::size_t idx = static_cast<std::size_t>(line) * cols + col;
+                                        if (idx >= visibleRecIdx.size()) break;
+                                        const std::size_t recIdx = visibleRecIdx[idx];
+                                        const auto& entry = Vault.RecoveryItems[recIdx];
+                                        const auto& card = ViewCache.RecoveryCards[recIdx];
+                                        if (col) ImGui::SameLine();
+                                        ImGui::BeginGroup();
+                                        ImGui::PushID(("REC:" + entry.VaultId).c_str());
 
-                                const std::string name = ResolveDisplayName(entry);
-                                const std::string modName = ResolveModName(entry);
-                                const std::string asset = ResolveAssetPath(entry);
-                                const bool readyLive = IsLiveModLoadedForEntry(entry);
-                                const bool staged = StagedWithdrawIds.contains(entry.VaultId);
-                                const bool selected = Details.Valid && Details.FromVault && Details.SelectedKey == entry.VaultId;
-                                const Json placardRow = BuildPlacardRow(entry.ItemData, asset, name, entry.IconPath, entry.Count);
+                                        const std::string& name = card.DisplayName;
+                                        const std::string& desc = card.Description;
+                                        const std::string& modName = card.ModName;
+                                        const std::string& cat = card.Category;
+                                        const bool readyLive = card.ReadyLive;
+                                        const bool staged = StagedWithdrawIds.contains(entry.VaultId);
+                                        const bool stagedTrash = StagedTrashVaultIds.contains(entry.VaultId);
+                                        const bool inMulti = SelectedVaultIds.contains(entry.VaultId);
+                                        const bool selected = inMulti || (Details.Valid && Details.FromVault && Details.SelectedKey == entry.VaultId);
+                                        const bool showRecChecks = MultiSelectMode || SelectedVaultIds.size() > 1;
+                                        const float recFooterInset = showRecChecks ? (ImGui::GetFrameHeight() + theme.X(12.0f)) : 0.0f;
+                                        QueuePlacardIcon(card.IconPath);
+                                        const Json& placardRow = card.PlacardRow;
 
                                 const ImVec2 a = ImGui::GetCursorScreenPos();
                                 const ImVec2 b(a.x + cardW, a.y + cardH);
-                                if (ImGui::InvisibleButton("##rec-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav)) {
+                                const bool clicked = ImGui::InvisibleButton("##rec-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav);
+                                const bool hovered = ImGui::IsItemHovered();
+
+                                ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged || stagedTrash, hovered, recFooterInset);
+                                if (stagedTrash) {
+                                    draw->AddRect(a, b, ImGui::GetColorU32(theme.error), theme.X(theme.childRounding), 0, theme.X(2.0f));
+                                }
+                                const bool checkHovered = showRecChecks && ItemGridPicker::SelectionCheck(
+                                    {a.x + theme.X(6), b.y - theme.Y(42) + std::max(0.0f, (theme.Y(42) - ImGui::GetFrameHeight()) * 0.5f)},
+                                    inMulti);
+
+                                if (clicked) {
+                                    const bool shift = ImGui::GetIO().KeyShift;
+                                    const bool additive = ImGui::GetIO().KeyCtrl || MultiSelectMode || checkHovered;
+                                    if (shift && !LastClickedVaultId.empty()) {
+                                        std::size_t aPos = idx, bPos = idx;
+                                        for (std::size_t k = 0; k < visibleRecIdx.size(); ++k) {
+                                            if (Vault.RecoveryItems[visibleRecIdx[k]].VaultId == LastClickedVaultId) { aPos = k; break; }
+                                        }
+                                        if (aPos > bPos) std::swap(aPos, bPos);
+                                        for (std::size_t k = aPos; k <= bPos; ++k) SelectedVaultIds.insert(Vault.RecoveryItems[visibleRecIdx[k]].VaultId);
+                                    } else if (additive) {
+                                        if (inMulti) SelectedVaultIds.erase(entry.VaultId);
+                                        else SelectedVaultIds.insert(entry.VaultId);
+                                        LastClickedVaultId = entry.VaultId;
+                                    } else {
+                                        SelectedVaultIds.clear();
+                                        SelectedVaultIds.insert(entry.VaultId);
+                                        LastClickedVaultId = entry.VaultId;
+                                    }
                                     SelectVaultDetails(entry);
                                 }
-                                const bool hovered = ImGui::IsItemHovered();
                                 if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)
                                     && !busy && !leftReadOnly && (!livePlayer || readyLive)) {
+                                    StagedTrashVaultIds.erase(entry.VaultId);
                                     if (staged) StagedWithdrawIds.erase(entry.VaultId);
                                     else StagedWithdrawIds.insert(entry.VaultId);
                                     SelectVaultDetails(entry);
                                 }
 
-                                ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged, hovered);
                                 DrawCountOverlay(draw, a, cardW, entry.Count);
-                                if (staged) {
+                                if (stagedTrash) {
+                                    DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Trash",
+                                        ImGui::GetColorU32(theme.error), ImGui::GetColorU32(theme.onAccent));
+                                } else if (staged) {
                                     DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "<- Claim",
                                         ImGui::GetColorU32(theme.accent), ImGui::GetColorU32(theme.onAccent));
                                 } else if (Online && !readyLive) {
@@ -1727,30 +2969,71 @@ inline void RenderVaultAndRecovery() {
                                 }
 
                                 // Drag source MUST run immediately after InvisibleButton (BEFORE context menu / tooltip / buttons!)
-                                if (!busy && !leftReadOnly
+                                if (!busy
                                     && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID | ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
-                                    ImGui::SetDragDropPayload("RV_VAULT_ITEM", entry.VaultId.c_str(), entry.VaultId.size() + 1);
-                                    ItemGridPicker::HeldItem(placardRow, "Recovered Item");
+                                    std::vector<std::string> dragIds;
+                                    if (SelectedVaultIds.size() > 1 && SelectedVaultIds.contains(entry.VaultId)) {
+                                        for (const auto& re : Vault.RecoveryItems) {
+                                            if (SelectedVaultIds.contains(re.VaultId)) dragIds.push_back(re.VaultId);
+                                        }
+                                    }
+                                    if (dragIds.empty()) dragIds.push_back(entry.VaultId);
+                                    const std::string packed = PackDragIds(dragIds);
+                                    ImGui::SetDragDropPayload("RV_VAULT_ITEM", packed.c_str(), packed.size() + 1);
+                                    if (dragIds.size() > 1) {
+                                        const std::string tip = std::to_string(dragIds.size()) + " Recovered items selected";
+                                        ItemGridPicker::HeldItem(placardRow, tip.c_str());
+                                    } else {
+                                        ItemGridPicker::HeldItem(placardRow, "Recovered Item");
+                                    }
                                     ImGui::EndDragDropSource();
                                 }
 
                                 if (!busy && ImGui::BeginPopupContextItem("##rv-rec-ctx")) {
-                                    ImGui::TextUnformatted(name.c_str());
-                                    if (!modName.empty()) ImGui::TextDisabled("Mod: %s", modName.c_str());
+                                    if (!SelectedVaultIds.contains(entry.VaultId)) {
+                                        SelectedVaultIds.clear();
+                                        SelectedVaultIds.insert(entry.VaultId);
+                                        LastClickedVaultId = entry.VaultId;
+                                    }
+                                    SelectVaultDetails(entry);
+                                    std::vector<const RVF::VaultEntry*> targetRecs;
+                                    for (const auto& re : Vault.RecoveryItems) {
+                                        if (SelectedVaultIds.contains(re.VaultId)) targetRecs.push_back(&re);
+                                    }
+                                    const bool multiRec = targetRecs.size() > 1;
+                                    if (multiRec) ImGui::Text("%zu Recovery Items Selected", targetRecs.size());
+                                    else ImGui::TextUnformatted(name.c_str());
+                                    if (!multiRec && !modName.empty()) ImGui::TextDisabled("Mod: %s", modName.c_str());
                                     ImGui::Separator();
                                     const bool canWithdraw = !leftReadOnly && (!livePlayer || readyLive);
                                     if (ImGui::MenuItem(staged ? "Undo Claim" : ("Stage Claim -> " + leftCharName).c_str(), nullptr, false, canWithdraw)) {
-                                        if (staged) StagedWithdrawIds.erase(entry.VaultId);
-                                        else StagedWithdrawIds.insert(entry.VaultId);
-                                        SelectVaultDetails(entry);
+                                        for (const auto* re : targetRecs) {
+                                            if (!livePlayer || IsLiveModLoadedForEntry(*re)) {
+                                                StagedTrashVaultIds.erase(re->VaultId);
+                                                if (staged) StagedWithdrawIds.erase(re->VaultId);
+                                                else StagedWithdrawIds.insert(re->VaultId);
+                                            }
+                                        }
                                     }
-                                    const std::string moveLbl = "Move to Vault Box " + std::to_string(ActiveVaultBox + 1);
+                                    const std::string moveLbl = multiRec
+                                        ? ("Move " + std::to_string(targetRecs.size()) + " Selected to Vault Box " + std::to_string(ActiveVaultBox + 1))
+                                        : ("Move to Vault Box " + std::to_string(ActiveVaultBox + 1));
                                     if (ImGui::MenuItem(moveLbl.c_str())) {
-                                        pendingRecoveryToVaultId = entry.VaultId;
+                                        for (const auto* re : targetRecs) pendingRecoveryToVaultIds.push_back(re->VaultId);
                                     }
                                     ImGui::Separator();
                                     ImGui::PushStyleColor(ImGuiCol_Text, theme.error);
-                                    if (ImGui::MenuItem("Delete...")) {
+                                    const std::string recTrashLbl = multiRec
+                                        ? ("Move " + std::to_string(targetRecs.size()) + " Selected to Trash")
+                                        : (stagedTrash ? "Undo Trash" : "Move to Trash");
+                                    if (ImGui::MenuItem(recTrashLbl.c_str())) {
+                                        for (const auto* re : targetRecs) {
+                                            StagedWithdrawIds.erase(re->VaultId);
+                                            if (stagedTrash && !multiRec) StagedTrashVaultIds.erase(re->VaultId);
+                                            else StagedTrashVaultIds.insert(re->VaultId);
+                                        }
+                                    }
+                                    if (!multiRec && ImGui::MenuItem("Delete Immediately...")) {
                                         PendingDeleteEntry = entry;
                                         PendingDeleteOpen = true;
                                     }
@@ -1760,23 +3043,34 @@ inline void RenderVaultAndRecovery() {
 
                                 if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                                     ImGui::BeginTooltip();
+                                    ImGui::PushTextWrapPos(theme.X(340.0f));
                                     ImGui::Text("%s  (\xC3\x97%d)", name.c_str(), entry.Count);
-                                    if (!modName.empty()) ImGui::TextDisabled("Mod: %s", modName.c_str());
+                                    ImGui::TextDisabled("%s%s%s",
+                                        cat.c_str(),
+                                        (!cat.empty() && !modName.empty()) ? " · " : "",
+                                        modName.empty() ? "" : ("Mod: " + modName).c_str());
+                                    if (!desc.empty()) {
+                                        ImGui::Spacing();
+                                        ImGui::TextWrapped("%s", desc.c_str());
+                                    }
                                     ImGui::Text("Origin: %s (%s)", entry.OriginCharacterName.c_str(), entry.OriginSection.c_str());
                                     if (Online && !readyLive) ImGui::TextColored(theme.warning, "Re-enable its mod to claim live, or move to Vault");
-                                    else ImGui::TextDisabled("Drag left to claim · Double-click to stage · Right-click to delete");
+                                    else ImGui::TextDisabled("Drag left to claim · Drag to Trash · Right-click for actions");
+                                    ImGui::PopTextWrapPos();
                                     ImGui::EndTooltip();
                                 }
 
                                 ImGui::BeginDisabled(busy);
                                 const std::string toBoxLbl = "-> Box " + std::to_string(ActiveVaultBox + 1) + "##to-box";
                                 if (ImGui::Button(toBoxLbl.c_str(), {cardW, 0})) {
-                                    pendingRecoveryToVaultId = entry.VaultId;
+                                    pendingRecoveryToVaultIds.push_back(entry.VaultId);
                                 }
                                 ImGui::EndDisabled();
 
-                                ImGui::PopID();
-                                ImGui::EndGroup();
+                                        ImGui::PopID();
+                                        ImGui::EndGroup();
+                                    }
+                                }
                             }
                         }
 
@@ -1822,7 +3116,10 @@ inline void RenderVaultAndRecovery() {
     if (!pendingMoveVaultId.empty() && pendingMoveBox >= 0 && pendingMoveSlot >= 0) {
         try {
             if (RVF::MoveVaultItemSlot(root, pendingMoveVaultId, pendingMoveBox, pendingMoveSlot)) {
-                RefreshAll();
+                ReloadSharedVaultOnly(root);
+                if (Details.Valid && Details.FromVault && Details.SelectedKey == pendingMoveVaultId) {
+                    for (const auto& e : Vault.Shared.Items) if (e.VaultId == pendingMoveVaultId) { SelectVaultDetails(e); break; }
+                }
                 Status = "Moved item to Box " + std::to_string(pendingMoveBox + 1)
                     + ", Slot #" + std::to_string(pendingMoveSlot + 1) + ".";
             }
@@ -1830,100 +3127,386 @@ inline void RenderVaultAndRecovery() {
             Status = std::string("Move failed: ") + e.what();
         }
     }
-    if (!pendingRecoveryToVaultId.empty()) {
-        for (const auto& rec : Vault.RecoveryItems) {
-            if (rec.VaultId == pendingRecoveryToVaultId) {
-                try {
-                    const auto placed = RVF::MoveRecoveryToVaultBox(root, rec, ActiveVaultBox, -1);
-                    ActiveVaultBox = placed.Box;
-                    RefreshAll();
-                    Status = "Moved '" + ResolveDisplayName(rec) + "' from Recovery to Vault Box "
-                        + std::to_string(placed.Box + 1) + " (Slot #" + std::to_string(placed.Slot + 1) + ").";
-                } catch (const std::exception& e) {
-                    Status = std::string("Could not move item to Vault: ") + e.what();
-                }
-                break;
+    if (!pendingBatchMoveVaultIds.empty() && pendingBatchMoveBox >= 0) {
+        try {
+            const auto moved = RVF::MoveVaultItemsToBox(root, pendingBatchMoveVaultIds, pendingBatchMoveBox, true);
+            if (moved > 0) {
+                ActiveVaultBox = pendingBatchMoveBox;
+                ReloadSharedVaultOnly(root);
+                EnsureVaultViewCache();
+                Status = "Moved " + std::to_string(moved) + " item(s) to Box " + std::to_string(pendingBatchMoveBox + 1) + ".";
             }
+        } catch (const std::exception& e) {
+            Status = std::string("Move failed: ") + e.what();
+        }
+    }
+    if (!pendingRecoveryToVaultIds.empty()) {
+        std::size_t movedRec = 0;
+        int lastBox = ActiveVaultBox;
+        for (const auto& wantedId : pendingRecoveryToVaultIds) {
+            for (const auto& rec : Vault.RecoveryItems) {
+                if (rec.VaultId == wantedId) {
+                    try {
+                        RVF::VaultEntry enriched = rec;
+                        enriched.DisplayName = ResolveDisplayName(rec);
+                        enriched.Description = ResolveDescription(rec);
+                        enriched.ModName = ResolveModName(rec);
+                        enriched.AssetPath = ResolveAssetPath(rec);
+                        enriched.IconPath = ResolveIconPath(rec);
+                        enriched.LedgerIconFile = RetainVaultIconIfLoaded(root, enriched.IconPath);
+                        enriched.Category = ResolveCategory(rec);
+                        enriched.GameTags = ResolveGameTags(rec);
+                        const auto placed = RVF::MoveRecoveryToVaultBox(root, enriched, ActiveVaultBox, -1);
+                        lastBox = placed.Box;
+                        ++movedRec;
+                    } catch (const std::exception& e) {
+                        Status = std::string("Could not move item to Vault: ") + e.what();
+                    }
+                    break;
+                }
+            }
+        }
+        if (movedRec > 0) {
+            ActiveVaultBox = lastBox;
+            Vault = RVF::LoadUnifiedVault(root);
+            UpdateVaultMtimeCache(root);
+            ++VaultDataRevision;
+            Status = "Moved " + std::to_string(movedRec) + " Recovery item(s) into Vault Box " + std::to_string(lastBox + 1) + ".";
+        }
+    }
+    if (!pendingAddTagVaultIds.empty() && !pendingAddTagValue.empty()) {
+        try {
+            const auto clean = RVF::NormalizeCustomTag(pendingAddTagValue);
+            std::size_t updated = 0;
+            for (const auto& vid : pendingAddTagVaultIds) {
+                if (!clean.empty() && RVF::AddVaultItemTag(root, vid, clean)) ++updated;
+            }
+            if (updated > 0) {
+                ReloadSharedVaultOnly(root);
+                if (Details.Valid && Details.FromVault) {
+                    for (const auto& e : Vault.Shared.Items) if (e.VaultId == Details.SelectedKey) { SelectVaultDetails(e); break; }
+                }
+                Status = "Added tag '#" + clean + "' to " + std::to_string(updated) + " item(s).";
+            }
+        } catch (const std::exception& e) {
+            Status = std::string("Could not add tag: ") + e.what();
+        }
+    }
+    if (!pendingRemoveTagVaultIds.empty() && !pendingRemoveTagValue.empty()) {
+        try {
+            std::size_t updated = 0;
+            for (const auto& vid : pendingRemoveTagVaultIds) {
+                if (RVF::RemoveVaultItemTag(root, vid, pendingRemoveTagValue)) ++updated;
+            }
+            if (updated > 0) {
+                ReloadSharedVaultOnly(root);
+                if (Details.Valid && Details.FromVault) {
+                    for (const auto& e : Vault.Shared.Items) if (e.VaultId == Details.SelectedKey) { SelectVaultDetails(e); break; }
+                }
+                Status = "Removed tag '#" + pendingRemoveTagValue + "' from " + std::to_string(updated) + " item(s).";
+            }
+        } catch (const std::exception& e) {
+            Status = std::string("Could not remove tag: ") + e.what();
+        }
+    }
+    if (pendingRenameBoxIdx >= 0) {
+        try {
+            if (RVF::RenameVaultBox(root, pendingRenameBoxIdx, pendingRenameBoxValue)) {
+                ReloadSharedVaultOnly(root);
+                const std::string newLbl = (pendingRenameBoxIdx < static_cast<int>(Vault.Shared.BoxNames.size()))
+                    ? Vault.Shared.BoxNames[static_cast<std::size_t>(pendingRenameBoxIdx)] : "Box";
+                Status = "Renamed Box " + std::to_string(pendingRenameBoxIdx + 1) + " to '" + newLbl + "'.";
+            }
+        } catch (const std::exception& e) {
+            Status = std::string("Rename failed: ") + e.what();
         }
     }
 
-    // ==================== BOTTOM: ITEM DETAILS PANE + CONFIRM TRANSFER BAR ====================
+    // ==================== BOTTOM: CENTERED CANCEL / CONFIRM + DRAG-AND-DROP TRASH ZONE + INSPECTOR ====================
     if (HelpyImGuiTheme::BeginPanel("##rv-details-footer", {0, 0}, true, 0, true)) {
         const std::size_t depCount = StagedDepositKeys.size();
         const std::size_t witCount = StagedWithdrawIds.size();
-        const bool hasStaged = depCount > 0 || witCount > 0;
+        const std::size_t trashCount = StagedTrashLeftKeys.size() + StagedTrashVaultIds.size();
+        const bool hasStaged = depCount > 0 || witCount > 0 || trashCount > 0;
+        const bool hasMultiSel = SelectedLeftKeys.size() > 1 || SelectedVaultIds.size() > 1;
 
-        ImGui::BeginDisabled(busy || !hasStaged);
-        const std::string confirmLabel = hasStaged
-            ? ("Confirm Transfer (" + std::to_string(depCount) + " -> Vault, " + std::to_string(witCount) + " -> " + leftCharName + ")")
-            : "Confirm Transfer (drag or double-click placards to stage)";
-        if (HelpyImGuiTheme::SoftButton(confirmLabel.c_str())) ConfirmTransfer();
-        ImGui::SameLine();
-        if (HelpyImGuiTheme::SoftButton("Clear Staged")) {
-            StagedDepositKeys.clear();
-            StagedWithdrawIds.clear();
+        // ---- Row 1: Centered Cancel & Confirm Buttons ----
+        std::string confirmSummary;
+        if (depCount > 0) confirmSummary += std::to_string(depCount) + " -> Vault";
+        if (witCount > 0) {
+            if (!confirmSummary.empty()) confirmSummary += ", ";
+            confirmSummary += std::to_string(witCount) + " -> " + leftCharName;
+        }
+        if (trashCount > 0) {
+            if (!confirmSummary.empty()) confirmSummary += ", ";
+            confirmSummary += std::to_string(trashCount) + " Trash";
+        }
+        const std::string confirmLabel = hasStaged ? ("Confirm (" + confirmSummary + ")##rv-btn-confirm") : "Confirm##rv-btn-confirm";
+
+        const float btnGap = theme.X(12.0f);
+        const float cancelW = theme.X(148.0f);
+        const float confirmW = std::max(theme.X(224.0f), ImGui::CalcTextSize(confirmLabel.c_str(), ImGui::FindRenderedTextEnd(confirmLabel.c_str())).x + theme.X(32.0f));
+        const float totalActionW = cancelW + btnGap + confirmW;
+        const float availFooterW = ImGui::GetContentRegionAvail().x;
+        const float startX = ImGui::GetCursorPosX() + std::max(0.0f, (availFooterW - totalActionW) * 0.5f);
+
+        ImGui::SetCursorPosX(startX);
+        ImGui::BeginDisabled(busy || (!hasStaged && !hasMultiSel));
+        if (HelpyImGuiTheme::SoftButton("Cancel##rv-btn-cancel", {cancelW, 0})) {
+            ClearStagedAndSelections();
+            Status = "Cleared staged actions and selection.";
         }
         ImGui::EndDisabled();
 
-        if (Details.Valid && !Details.SelectedKey.empty()) {
-            const bool isStagedNow = Details.FromVault
-                ? StagedWithdrawIds.contains(Details.SelectedKey)
-                : StagedDepositKeys.contains(Details.SelectedKey);
-            bool canStage = !busy;
-            if (Details.FromVault) {
-                canStage = canStage && !leftReadOnly;
-                if (canStage && livePlayer) {
-                    const RVF::VaultEntry* match = nullptr;
-                    for (const auto& e : Vault.Items) if (e.VaultId == Details.SelectedKey) { match = &e; break; }
-                    canStage = match && IsLiveModLoadedForEntry(*match);
-                }
-            } else {
-                canStage = canStage && Details.CanStageSelected;
+        ImGui::SameLine(0.0f, btnGap);
+        ImGui::BeginDisabled(busy || !hasStaged);
+        if (hasStaged) {
+            const ImVec4 cCol = (trashCount > 0 && depCount == 0 && witCount == 0)
+                ? ImVec4(theme.error.x, theme.error.y, theme.error.z, 0.42f)
+                : ImVec4(theme.accent.x, theme.accent.y, theme.accent.z, 0.36f);
+            ImGui::PushStyleColor(ImGuiCol_Button, cCol);
+        }
+        if (HelpyImGuiTheme::SoftButton(confirmLabel.c_str(), {confirmW, 0})) {
+            ConfirmTransfer();
+        }
+        if (hasStaged) ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+
+        // ---- Row 2: Centered Drag-and-Drop Trash Zone Directly Underneath ----
+        {
+            const float trashW = totalActionW;
+            const float trashH = theme.Y(32.0f);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (availFooterW - trashW) * 0.5f));
+            const ImVec2 tMin = ImGui::GetCursorScreenPos();
+            const ImVec2 tMax(tMin.x + trashW, tMin.y + trashH);
+            const bool trashClicked = ImGui::InvisibleButton("##rv-trash-dropzone", {trashW, trashH});
+            const bool trashHovered = ImGui::IsItemHovered();
+            const bool dragActive = !busy && (draggingDeposit || draggingVaultItem);
+
+            auto* fDraw = ImGui::GetWindowDrawList();
+            const ImVec4 fillVec = (dragActive && trashHovered)
+                ? ImVec4(theme.error.x, theme.error.y, theme.error.z, 0.30f)
+                : (trashCount > 0
+                    ? ImVec4(theme.error.x, theme.error.y, theme.error.z, 0.16f)
+                    : ImVec4(theme.panel.x, theme.panel.y, theme.panel.z, 0.55f));
+            const ImVec4 borderVec = (dragActive || trashCount > 0 || trashHovered)
+                ? theme.error
+                : theme.border;
+            fDraw->AddRectFilled(tMin, tMax, ImGui::GetColorU32(fillVec), theme.X(theme.childRounding));
+            fDraw->AddRect(tMin, tMax, ImGui::GetColorU32(borderVec), theme.X(theme.childRounding), 0,
+                (dragActive || trashCount > 0) ? theme.X(2.0f) : 1.0f);
+
+            const std::string trashText = trashCount > 0
+                ? ("Trash (" + std::to_string(trashCount) + " staged — click Confirm above, or click here to undo)")
+                : "Trash  —  Drag & drop inventory or Vault items here";
+            const ImVec2 tSz = ImGui::CalcTextSize(trashText.c_str());
+            fDraw->AddText(
+                {tMin.x + std::max(theme.X(8.0f), (trashW - tSz.x) * 0.5f), tMin.y + (trashH - tSz.y) * 0.5f},
+                ImGui::GetColorU32((dragActive || trashCount > 0 || trashHovered) ? theme.error : theme.textDisabled),
+                trashText.c_str());
+
+            if (trashClicked && !busy && trashCount > 0) {
+                StagedTrashLeftKeys.clear();
+                StagedTrashVaultIds.clear();
+                Status = "Cleared items staged for Trash.";
             }
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!canStage);
-            const std::string stageBtn = Details.FromVault
-                ? (isStagedNow ? "Undo Withdraw" : ("Stage -> " + leftCharName))
-                : (isStagedNow ? "Undo Deposit" : "Stage -> Vault");
-            if (HelpyImGuiTheme::SoftButton(stageBtn.c_str())) {
-                if (Details.FromVault) {
-                    if (isStagedNow) StagedWithdrawIds.erase(Details.SelectedKey);
-                    else StagedWithdrawIds.insert(Details.SelectedKey);
-                } else {
-                    if (isStagedNow) StagedDepositKeys.erase(Details.SelectedKey);
-                    else StagedDepositKeys.insert(Details.SelectedKey);
+            if (!busy && ImGui::BeginDragDropTarget()) {
+                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT")) {
+                    const bool canTrashLeft = livePlayer != nullptr || (saveSource && saveSource->Writable && !saveCharIsLive);
+                    if (canTrashLeft) {
+                        std::size_t added = 0;
+                        for (const auto& lkey : UnpackDragIds(payload)) {
+                            StagedDepositKeys.erase(lkey);
+                            if (StagedTrashLeftKeys.insert(lkey).second) ++added;
+                        }
+                        if (added > 0) Status = "Staged " + std::to_string(StagedTrashLeftKeys.size() + StagedTrashVaultIds.size()) + " item(s) for Trash — click Confirm to delete.";
+                    } else {
+                        Status = "Cannot delete items from a read-only save mirror.";
+                    }
                 }
+                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
+                    std::size_t added = 0;
+                    for (const auto& vid : UnpackDragIds(payload)) {
+                        StagedWithdrawIds.erase(vid);
+                        if (StagedTrashVaultIds.insert(vid).second) ++added;
+                    }
+                    if (added > 0) Status = "Staged " + std::to_string(StagedTrashLeftKeys.size() + StagedTrashVaultIds.size()) + " item(s) for Trash — click Confirm to delete.";
+                }
+                ImGui::EndDragDropTarget();
             }
-            ImGui::EndDisabled();
         }
 
         ImGui::Separator();
+
+        const RVF::VaultEntry* selectedVaultMatch = nullptr;
+        if (Details.Valid && Details.FromVault && !Details.SelectedKey.empty()) {
+            for (const auto& e : Vault.Items) if (e.VaultId == Details.SelectedKey) { selectedVaultMatch = &e; break; }
+        }
+
         if (Details.Valid) {
             const int durPct = static_cast<int>(Details.Durability * 100.0 + 0.5);
-            ImGui::Text("Item: %s   (\xC3\x97%d, %d%% durability)%s   [%s]",
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("Item: %s   (\xC3\x97%d, %d%% durability)%s%s   [%s]",
                 Details.DisplayName.c_str(), Details.Count, durPct,
+                Details.Category.empty() ? "" : ("   |   " + Details.Category).c_str(),
                 Details.ModName.empty() ? "" : ("   |   Mod: " + Details.ModName).c_str(),
                 Details.Readiness.c_str());
-            if (Details.VaultBox >= 0 && Details.VaultSlot >= 0) {
-                ImGui::Text("Vault Location: Box %d, Slot #%d   |   Origin Character: %s%s   |   Source: %s%s",
-                    Details.VaultBox + 1, Details.VaultSlot + 1,
-                    Details.OriginCharacterName.c_str(),
-                    Details.OriginCharacterGuid.empty() ? "" : (" (" + Details.OriginCharacterGuid.substr(0, 8) + "...)").c_str(),
-                    Details.OriginSection.c_str(),
-                    Details.OriginSlot.empty() ? "" : (" slot " + Details.OriginSlot).c_str());
-            } else {
-                ImGui::Text("Origin Character: %s%s   |   Source: %s%s",
-                    Details.OriginCharacterName.c_str(),
-                    Details.OriginCharacterGuid.empty() ? "" : (" (" + Details.OriginCharacterGuid.substr(0, 8) + "...)").c_str(),
-                    Details.OriginSection.c_str(),
-                    Details.OriginSlot.empty() ? "" : (" slot " + Details.OriginSlot).c_str());
+
+            if (!Details.SelectedKey.empty()) {
+                const bool isStagedNow = Details.FromVault
+                    ? StagedWithdrawIds.contains(Details.SelectedKey)
+                    : StagedDepositKeys.contains(Details.SelectedKey);
+                bool canStage = !busy;
+                if (Details.FromVault) {
+                    canStage = canStage && !leftReadOnly;
+                    if (canStage && livePlayer) {
+                        canStage = selectedVaultMatch && IsLiveModLoadedForEntry(*selectedVaultMatch);
+                    }
+                } else {
+                    canStage = canStage && Details.CanStageSelected;
+                }
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!canStage);
+                const std::string stageBtn = Details.FromVault
+                    ? (isStagedNow ? "Undo Withdraw" : ("Stage -> " + leftCharName))
+                    : (isStagedNow ? "Undo Deposit" : "Stage -> Vault");
+                if (ImGui::SmallButton(stageBtn.c_str())) {
+                    if (Details.FromVault) {
+                        StagedTrashVaultIds.erase(Details.SelectedKey);
+                        if (isStagedNow) StagedWithdrawIds.erase(Details.SelectedKey);
+                        else StagedWithdrawIds.insert(Details.SelectedKey);
+                    } else {
+                        StagedTrashLeftKeys.erase(Details.SelectedKey);
+                        if (isStagedNow) StagedDepositKeys.erase(Details.SelectedKey);
+                        else StagedDepositKeys.insert(Details.SelectedKey);
+                    }
+                }
+                ImGui::EndDisabled();
+
+                if (selectedVaultMatch && Details.IsSharedVault && Vault.Shared.BoxCount > 1) {
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(busy);
+                    if (ImGui::SmallButton("Move Box...##rv-det-move")) ImGui::OpenPopup("##rv-det-move-popup");
+                    ImGui::EndDisabled();
+                    if (ImGui::BeginPopup("##rv-det-move-popup")) {
+                        for (int bIdx = 0; bIdx < Vault.Shared.BoxCount; ++bIdx) {
+                            if (bIdx == selectedVaultMatch->Box) continue;
+                            const std::string bLbl = (bIdx < static_cast<int>(Vault.Shared.BoxNames.size()) && !Vault.Shared.BoxNames[bIdx].empty())
+                                ? Vault.Shared.BoxNames[bIdx] : ("Box " + std::to_string(bIdx + 1));
+                            if (ImGui::MenuItem(bLbl.c_str())) {
+                                const auto freeSlot = RVF::FindFirstFreeSlot(Vault.Shared, bIdx, -1);
+                                if (freeSlot.first == bIdx) {
+                                    try {
+                                        const std::string movedId = selectedVaultMatch->VaultId;
+                                        if (RVF::MoveVaultItemSlot(root, movedId, bIdx, freeSlot.second)) {
+                                            ActiveVaultBox = bIdx;
+                                            ReloadSharedVaultOnly(root);
+                                            selectedVaultMatch = nullptr;
+                                            for (const auto& e : Vault.Items) {
+                                                if (e.VaultId == movedId) { selectedVaultMatch = &e; SelectVaultDetails(e); break; }
+                                            }
+                                            Status = "Moved item to " + bLbl + ", Slot #" + std::to_string(freeSlot.second + 1) + ".";
+                                        }
+                                    } catch (const std::exception& e) { Status = e.what(); }
+                                } else {
+                                    Status = bLbl + " is full.";
+                                }
+                            }
+                        }
+                        ImGui::EndPopup();
+                    }
+                }
             }
-            ImGui::TextDisabled("PersistenceID: %s%s%s",
-                Details.ItemData.c_str(),
-                Details.ItemGuid.empty() ? "" : ("   |   GUID: " + Details.ItemGuid).c_str(),
-                Details.DepositedUtc.empty() ? "" : ("   |   Deposited: " + Details.DepositedUtc).c_str());
+
+            if (!Details.Description.empty()) {
+                ImGui::TextWrapped("%s", Details.Description.c_str());
+            }
+
+            if (Details.IsSharedVault && selectedVaultMatch) {
+                const std::string selVaultId = selectedVaultMatch->VaultId;
+                const std::vector<std::string> selTags = selectedVaultMatch->CustomTags;
+                bool tagMutated = false;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("Tags:");
+                for (std::size_t ti = 0; ti < selTags.size(); ++ti) {
+                    const auto& tag = selTags[ti];
+                    ImGui::SameLine();
+                    ImGui::PushID(static_cast<int>(ti));
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(theme.accent.x, theme.accent.y, theme.accent.z, 0.24f));
+                    const std::string chip = "#" + tag + " \xC3\x97##rm-tag";
+                    if (!tagMutated && ImGui::SmallButton(chip.c_str())) {
+                        try {
+                            if (RVF::RemoveVaultItemTag(root, selVaultId, tag)) {
+                                ReloadSharedVaultOnly(root);
+                                for (const auto& e : Vault.Shared.Items) if (e.VaultId == selVaultId) { SelectVaultDetails(e); break; }
+                                Status = "Removed tag '#" + tag + "'.";
+                                tagMutated = true;
+                            }
+                        } catch (const std::exception& e) { Status = e.what(); }
+                    }
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) HelpyImGuiTheme::Tooltip("Click to remove tag");
+                    ImGui::PopID();
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(theme.X(145.0f));
+                const bool enterTag = HelpyTextInput::InputTextWithHint("##rv-add-tag-in", "Add custom tag...", NewTagInput, sizeof(NewTagInput), ImGuiInputTextFlags_EnterReturnsTrue);
+                ImGui::SameLine();
+                if (!tagMutated && (enterTag || ImGui::SmallButton("+ Tag##rv-add-tag-btn")) && NewTagInput[0] != '\0') {
+                    const auto clean = RVF::NormalizeCustomTag(NewTagInput);
+                    NewTagInput[0] = '\0';
+                    if (!clean.empty()) {
+                        try {
+                            if (RVF::AddVaultItemTag(root, selVaultId, clean)) {
+                                ReloadSharedVaultOnly(root);
+                                for (const auto& e : Vault.Shared.Items) if (e.VaultId == selVaultId) { SelectVaultDetails(e); break; }
+                                Status = "Added tag '#" + clean + "'.";
+                                tagMutated = true;
+                            }
+                        } catch (const std::exception& e) { Status = e.what(); }
+                    }
+                }
+                if (!allVaultTagCounts.empty()) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Existing...##rv-pick-tag-btn")) ImGui::OpenPopup("##rv-pick-tag-popup");
+                    if (ImGui::BeginPopup("##rv-pick-tag-popup")) {
+                        for (const auto& [tag, cnt] : allVaultTagCounts) {
+                            const bool has = std::any_of(selTags.begin(), selTags.end(),
+                                [&](const std::string& t) { return LowerAscii(t) == LowerAscii(tag); });
+                            const std::string lbl = "#" + tag + " (" + std::to_string(cnt) + ")##pick-" + tag;
+                            if (!tagMutated && ImGui::MenuItem(lbl.c_str(), nullptr, has)) {
+                                try {
+                                    const bool ok = has
+                                        ? RVF::RemoveVaultItemTag(root, selVaultId, tag)
+                                        : RVF::AddVaultItemTag(root, selVaultId, tag);
+                                    if (ok) {
+                                        ReloadSharedVaultOnly(root);
+                                        for (const auto& e : Vault.Shared.Items) if (e.VaultId == selVaultId) { SelectVaultDetails(e); break; }
+                                        Status = (has ? "Removed tag '#" : "Added tag '#") + tag + "'.";
+                                        tagMutated = true;
+                                    }
+                                } catch (const std::exception& e) { Status = e.what(); }
+                            }
+                        }
+                        ImGui::EndPopup();
+                    }
+                }
+            }
+
+            if (Details.VaultBox >= 0 && Details.VaultSlot >= 0) {
+                ImGui::TextDisabled("Vault: Box %d Slot #%d   |   Origin: %s (%s)   |   ID: %s%s",
+                    Details.VaultBox + 1, Details.VaultSlot + 1,
+                    Details.OriginCharacterName.c_str(), Details.OriginSection.c_str(),
+                    Details.ItemData.c_str(),
+                    Details.DepositedUtc.empty() ? "" : ("   |   " + Details.DepositedUtc).c_str());
+            } else {
+                ImGui::TextDisabled("Origin: %s (%s%s)   |   ID: %s",
+                    Details.OriginCharacterName.c_str(), Details.OriginSection.c_str(),
+                    Details.OriginSlot.empty() ? "" : (" #" + Details.OriginSlot).c_str(),
+                    Details.ItemData.c_str());
+            }
         } else {
-            ImGui::TextDisabled("Click any placard on either side to inspect its mod, origin character, Vault box/slot, durability, and ID.");
+            ImGui::TextDisabled("Click any placard to inspect its description, custom tags, category, mod, origin character, and actions (Stage, Move, Delete).");
         }
     }
     HelpyImGuiTheme::EndPanel();
@@ -1947,10 +3530,19 @@ inline void RenderVaultAndRecovery() {
         ImGui::PushStyleColor(ImGuiCol_Text, theme.onAccent);
         if (HelpyImGuiTheme::SoftButton("Delete permanently")) {
             try {
-                StagedWithdrawIds.erase(PendingDeleteEntry.VaultId);
+                const bool wasShared = PendingDeleteEntry.Storage == RVF::StorageKind::SharedVaultFile;
+                const std::string deletedId = PendingDeleteEntry.VaultId;
+                StagedWithdrawIds.erase(deletedId);
                 RVF::RetireUnifiedEntries(root, {PendingDeleteEntry});
                 PendingDeleteEntry = {};
-                RefreshAll();
+                if (Details.Valid && Details.FromVault && Details.SelectedKey == deletedId) Details = {};
+                if (wasShared) {
+                    ReloadSharedVaultOnly(root);
+                } else {
+                    Vault = RVF::LoadUnifiedVault(root);
+                    UpdateVaultMtimeCache(root);
+                    ++VaultDataRevision;
+                }
                 Status = "Deleted '" + delName + "' permanently.";
             } catch (const std::exception& e) {
                 Status = std::string("Delete failed: ") + e.what();
@@ -1967,27 +3559,719 @@ inline void RenderVaultAndRecovery() {
     }
 }
 
+inline Json VaultSyncSnapshot = Json::object();
+inline std::chrono::steady_clock::time_point NextVaultSyncPoll{};
+inline char VaultSyncIpInput[128]{};
+inline char VaultSyncRenameInput[65]{};
+inline bool VaultSyncRenameSeeded = false;
+inline std::string VaultSyncUiNotice;
+
+inline bool CallVaultSyncService(const Json& req, Json& reply) {
+#if defined(HELPY_PREVIEW)
+    (void)req; (void)reply;
+    return false;
+#else
+    const auto* host = PluginRuntimeServices::Host;
+    if (!host || !host->CallService) return false;
+    const std::string payload = req.dump();
+    std::vector<char> buf(65536, '\0');
+    uint32_t size = 0;
+    auto code = host->CallService("RuneSchema.Helpy", "helpy.save-sync", payload.c_str(), buf.data(), static_cast<uint32_t>(buf.size()), &size);
+    if (code == RS_PLUGIN_BUFFER_TOO_SMALL && size > buf.size() && size <= RUNESCHEMA_PLUGIN_MAX_MESSAGE) {
+        buf.resize(size, '\0');
+        code = host->CallService("RuneSchema.Helpy", "helpy.save-sync", payload.c_str(), buf.data(), static_cast<uint32_t>(buf.size()), &size);
+    }
+    if (code != RS_PLUGIN_OK || size == 0 || size > buf.size()) return false;
+    try {
+        reply = Json::parse(buf.data(), buf.data() + (buf[size - 1] == '\0' ? size - 1 : size));
+        return reply.is_object();
+    } catch (...) {
+        return false;
+    }
+#endif
+}
+
+inline void RefreshVaultSyncStatus(bool force = false) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && now < NextVaultSyncPoll) return;
+    const bool fastPoll = VaultSyncSnapshot.value("Busy", false) || (VaultSyncSnapshot.contains("Confirm") && VaultSyncSnapshot["Confirm"].is_object());
+    NextVaultSyncPoll = now + std::chrono::milliseconds(fastPoll ? 350 : 1200);
+    Json reply;
+    if (CallVaultSyncService({{"Op", "status"}}, reply) && reply.value("Ok", false)) {
+        VaultSyncSnapshot = std::move(reply);
+        if (!VaultSyncRenameSeeded) {
+            const auto curName = VaultSyncSnapshot.value("Name", std::string{});
+            if (!curName.empty()) {
+                std::snprintf(VaultSyncRenameInput, sizeof(VaultSyncRenameInput), "%s", curName.c_str());
+                VaultSyncRenameSeeded = true;
+            }
+        }
+    }
+}
+
+inline void RenderVaultSync() {
+    const auto& theme = HelpyImGuiTheme::Current;
+    RefreshVaultSyncStatus(false);
+
+    if (VaultSyncSnapshot.empty()) {
+        ImGui::TextWrapped("Vault Sync service is unavailable in this session. Verify that the Vault plugin (RuneSchema.RecoveryVault) finished loading.");
+        return;
+    }
+
+    const bool syncOn = VaultSyncSnapshot.value("On", false);
+    const bool syncBusy = VaultSyncSnapshot.value("Busy", false);
+    const std::string selfName = VaultSyncSnapshot.value("Name", std::string("This PC"));
+    const std::string syncStatus = VaultSyncSnapshot.value("Status", std::string{});
+    const std::string btStatus = VaultSyncSnapshot.value("BluetoothStatus", std::string{});
+    const std::string backupsDir = VaultSyncSnapshot.value("BackupsDir", std::string{});
+
+    // Top control strip: On/Off toggle, LAN IP display, Rename, Backups folder
+    bool toggleVal = syncOn;
+    if (HelpyImGuiTheme::Toggle("Enable Vault Sync (Local LAN Discovery + Phone Pocket Relay)", &toggleVal)) {
+        Json rep;
+        if (CallVaultSyncService({{"Op", "toggle"}, {"On", toggleVal}}, rep)) {
+            RefreshVaultSyncStatus(true);
+        }
+    }
+    ImGui::SameLine();
+    if (HelpyImGuiTheme::SoftButton("Refresh##vs-refresh")) RefreshVaultSyncStatus(true);
+    ImGui::SameLine();
+    if (HelpyImGuiTheme::SoftButton("Open Save Converter")) {
+        OpenSection(5);
+    }
+    if (!backupsDir.empty()) {
+        ImGui::SameLine();
+        if (HelpyImGuiTheme::SoftButton("Open Sync Backups")) {
+            std::error_code ec;
+            fs::create_directories(fs::u8path(backupsDir), ec);
+            ShellExecuteW(nullptr, L"open", fs::u8path(backupsDir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+
+    std::string ipListText;
+    if (VaultSyncSnapshot.contains("LanAddresses") && VaultSyncSnapshot["LanAddresses"].is_array()) {
+        for (const auto& ip : VaultSyncSnapshot["LanAddresses"]) {
+            if (!ip.is_string()) continue;
+            if (!ipListText.empty()) ipListText += ", ";
+            ipListText += ip.get<std::string>();
+        }
+    }
+    ImGui::Text("This Computer: %s   |   LAN IP: %s", selfName.c_str(), ipListText.empty() ? "Detecting..." : ipListText.c_str());
+    if (!syncStatus.empty()) ImGui::TextWrapped("%s%s", syncBusy ? "Working · " : "", syncStatus.c_str());
+    if (syncOn && !btStatus.empty()) ImGui::TextDisabled("%s", btStatus.c_str());
+    if (!VaultSyncUiNotice.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme.accentHover);
+        ImGui::TextWrapped("%s", VaultSyncUiNotice.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    const bool firewallAllowed = VaultSyncSnapshot.value("FirewallAllowed", true);
+    if (syncOn && !firewallAllowed) {
+        ImGui::Spacing();
+        if (HelpyImGuiTheme::BeginPanel("##vs-firewall-banner", {0, theme.Y(86)}, true)) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme.warning);
+            ImGui::TextWrapped("Windows Firewall is currently blocking incoming Wi-Fi / LAN connections to Helpy (common when Windows marks your Wi-Fi or Ethernet as a Public network).");
+            ImGui::PopStyleColor();
+            if (HelpyImGuiTheme::SoftButton("Allow Local Wi-Fi & LAN in Windows Firewall (Admin)")) {
+                Json rep;
+                if (CallVaultSyncService({{"Op", "allow_firewall"}}, rep)) {
+                    VaultSyncUiNotice = rep.value("Message", std::string{});
+                    RefreshVaultSyncStatus(true);
+                }
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("Opens LocalSubnet / RFC-1918 LAN ports TCP 47830, 47832 & UDP 47831 only (never internet).");
+        }
+        HelpyImGuiTheme::EndPanel();
+    }
+
+    // Active 6-digit Pairing Confirmation Banner
+    if (VaultSyncSnapshot.contains("Confirm") && VaultSyncSnapshot["Confirm"].is_object()) {
+        const auto& c = VaultSyncSnapshot["Confirm"];
+        const std::string code = c.value("Code", std::string{});
+        const std::string peer = c.value("Peer", std::string("Computer"));
+        const bool incoming = c.value("Incoming", false);
+        const std::string prettyCode = code.size() >= 6 ? (code.substr(0, 3) + " " + code.substr(3)) : code;
+        ImGui::Spacing();
+        if (HelpyImGuiTheme::BeginPanel("##vs-pair-confirm", {0, theme.Y(92)}, true)) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme.accentHover);
+            ImGui::TextWrapped("%s  Verify that both screens display pairing code:   %s",
+                incoming ? ("'" + peer + "' wants to pair with this computer.").c_str() : ("Pairing with '" + peer + "'.").c_str(),
+                prettyCode.c_str());
+            ImGui::PopStyleColor();
+            if (HelpyImGuiTheme::SoftButton("Codes Match — Pair Computer")) {
+                Json rep; CallVaultSyncService({{"Op", "confirm"}, {"Accept", true}}, rep);
+                RefreshVaultSyncStatus(true);
+            }
+            ImGui::SameLine();
+            if (HelpyImGuiTheme::SoftButton("Cancel Pairing")) {
+                Json rep; CallVaultSyncService({{"Op", "confirm"}, {"Accept", false}}, rep);
+                RefreshVaultSyncStatus(true);
+            }
+        }
+        HelpyImGuiTheme::EndPanel();
+    }
+
+    ImGui::Spacing();
+    const float colHeight = std::max(theme.Y(220.f), ImGui::GetContentRegionAvail().y - theme.Y(6.f));
+    if (ImGui::BeginTable("##vs-columns", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchSame, {0, colHeight})) {
+        ImGui::TableSetupColumn("LAN", ImGuiTableColumnFlags_WidthStretch, 0.52f);
+        ImGui::TableSetupColumn("Phone", ImGuiTableColumnFlags_WidthStretch, 0.48f);
+        ImGui::TableNextRow();
+
+        // ==================== COLUMN 1: LOCAL LAN COMPUTERS ====================
+        ImGui::TableSetColumnIndex(0);
+        if (HelpyImGuiTheme::BeginPanel("##vs-lan-pane", {0, colHeight}, true)) {
+            ImGui::SeparatorText("Paired Computers");
+            const auto devices = VaultSyncSnapshot.value("Devices", Json::array());
+            if (!devices.is_array() || devices.empty()) {
+                ImGui::TextDisabled("No paired computers yet. Turn Vault Sync on on both PCs and click Scan Local LAN below.");
+            } else {
+                for (const auto& d : devices) {
+                    if (!d.is_object()) continue;
+                    const std::string id = d.value("Id", std::string{});
+                    const std::string name = d.value("Name", id);
+                    const std::string addr = d.value("Address", std::string{});
+                    const uint64_t lastSync = d.value("LastSync", uint64_t{});
+                    ImGui::PushID(id.c_str());
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::Text("%s%s", name.c_str(), addr.empty() ? "" : ("  (" + addr + ")").c_str());
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", lastSync ? "paired" : "never synced");
+                    ImGui::BeginDisabled(syncBusy);
+                    if (HelpyImGuiTheme::SoftButton("Sync Vault & Saves")) {
+                        Json rep;
+                        if (CallVaultSyncService({{"Op", "sync"}, {"Device", id}}, rep)) {
+                            VaultSyncUiNotice.clear();
+                            RefreshVaultSyncStatus(true);
+                        }
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (HelpyImGuiTheme::SoftButton("Forget")) {
+                        Json rep; CallVaultSyncService({{"Op", "forget"}, {"Device", id}}, rep);
+                        RefreshVaultSyncStatus(true);
+                    }
+                    ImGui::Separator();
+                    ImGui::PopID();
+                }
+            }
+
+            ImGui::Spacing();
+            ImGui::SeparatorText("Find Computers on Local LAN");
+            ImGui::TextDisabled("Sweeps Wi-Fi & Ethernet subnets (bypasses virtual switch routing).");
+            ImGui::BeginDisabled(syncBusy);
+            if (HelpyImGuiTheme::SoftButton(syncBusy ? "Scanning LAN..." : "Scan Local LAN")) {
+                Json rep; CallVaultSyncService({{"Op", "search"}}, rep);
+                RefreshVaultSyncStatus(true);
+            }
+            ImGui::EndDisabled();
+
+            const auto nearby = VaultSyncSnapshot.value("Nearby", Json::array());
+            if (nearby.is_array() && !nearby.empty()) {
+                for (const auto& f : nearby) {
+                    if (!f.is_object()) continue;
+                    const std::string devId = f.value("Device", std::string{});
+                    const std::string fName = f.value("Name", devId);
+                    const std::string fAddr = f.value("Address", std::string{});
+                    const bool paired = f.value("Paired", false);
+                    ImGui::PushID(("near:" + devId).c_str());
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::Text("%s  (%s)", fName.c_str(), fAddr.c_str());
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(syncBusy);
+                    if (paired) {
+                        if (ImGui::SmallButton("Sync Now")) {
+                            Json rep; CallVaultSyncService({{"Op", "sync"}, {"Device", devId}}, rep);
+                            RefreshVaultSyncStatus(true);
+                        }
+                    } else {
+                        if (ImGui::SmallButton("Pair Computer")) {
+                            Json rep; CallVaultSyncService({{"Op", "pair"}, {"Address", fAddr}}, rep);
+                            RefreshVaultSyncStatus(true);
+                        }
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+            }
+
+            ImGui::Spacing();
+            ImGui::TextDisabled("Direct LAN IP / Hostname");
+            const float pairBtnW = ImGui::CalcTextSize("Connect & Pair").x + ImGui::GetStyle().FramePadding.x * 2.f;
+            ImGui::SetNextItemWidth(std::max(theme.X(110.f), ImGui::GetContentRegionAvail().x - pairBtnW - ImGui::GetStyle().ItemSpacing.x));
+            const bool enterIp = HelpyTextInput::InputTextWithHint("##vs-ip", "192.168.1.50", VaultSyncIpInput, sizeof(VaultSyncIpInput), ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(syncBusy || VaultSyncIpInput[0] == '\0');
+            if ((enterIp || HelpyImGuiTheme::SoftButton("Connect & Pair")) && VaultSyncIpInput[0] != '\0') {
+                Json rep; CallVaultSyncService({{"Op", "pair"}, {"Address", std::string(VaultSyncIpInput)}}, rep);
+                RefreshVaultSyncStatus(true);
+            }
+            ImGui::EndDisabled();
+
+            ImGui::Spacing();
+            ImGui::TextDisabled("Computer Name Shown on LAN");
+            const float renBtnW = ImGui::CalcTextSize("Save Name").x + ImGui::GetStyle().FramePadding.x * 2.f;
+            ImGui::SetNextItemWidth(std::max(theme.X(110.f), ImGui::GetContentRegionAvail().x - renBtnW - ImGui::GetStyle().ItemSpacing.x));
+            const bool enterRen = HelpyTextInput::InputTextWithHint("##vs-rename", "Desktop PC...", VaultSyncRenameInput, sizeof(VaultSyncRenameInput), ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            if ((enterRen || HelpyImGuiTheme::SoftButton("Save Name")) && VaultSyncRenameInput[0] != '\0') {
+                Json rep;
+                if (CallVaultSyncService({{"Op", "rename"}, {"Name", std::string(VaultSyncRenameInput)}}, rep) && rep.value("Ok", false)) {
+                    VaultSyncUiNotice = "Computer name updated to '" + std::string(VaultSyncRenameInput) + "'.";
+                    RefreshVaultSyncStatus(true);
+                } else if (rep.contains("Message")) {
+                    VaultSyncUiNotice = rep.value("Message", std::string{});
+                }
+            }
+        }
+        HelpyImGuiTheme::EndPanel();
+
+        // ==================== COLUMN 2: ZERO-DATA PHONE POCKET APP & BUNDLES ====================
+        ImGui::TableSetColumnIndex(1);
+        if (HelpyImGuiTheme::BeginPanel("##vs-phone-pane", {0, colHeight}, true)) {
+            ImGui::SeparatorText("Phone Pocket Companion (Zero Data Collected)");
+            ImGui::TextWrapped("Carry your Vault, Worlds, and Characters on your phone between multiple computers. Zero accounts, zero cloud, zero telemetry — stored strictly in your phone browser's local IndexedDB.");
+            const std::string relayUrl = VaultSyncSnapshot.value("PhoneRelayUrl", std::string{});
+            const std::string relayPin = VaultSyncSnapshot.value("PhoneRelayPin", std::string{});
+            const int relayPort = VaultSyncSnapshot.value("PhoneRelayPort", 0);
+
+            if (!syncOn || relayUrl.empty()) {
+                ImGui::Spacing();
+                ImGui::TextColored(theme.warning, "Turn Vault Sync ON above to start the local Phone Pocket Relay.");
+            } else {
+                ImGui::Spacing();
+                ImGui::Text("Phone Link:  %s", ("http://" + (ipListText.empty() ? std::string("127.0.0.1") : VaultSyncSnapshot["LanAddresses"][0].get<std::string>()) + ":" + std::to_string(relayPort)).c_str());
+                if (VaultSyncSnapshot.contains("LanAddresses") && VaultSyncSnapshot["LanAddresses"].is_array() && VaultSyncSnapshot["LanAddresses"].size() > 1) {
+                    for (std::size_t idx = 1; idx < VaultSyncSnapshot["LanAddresses"].size(); ++idx) {
+                        if (!VaultSyncSnapshot["LanAddresses"][idx].is_string()) continue;
+                        const std::string altHost = VaultSyncSnapshot["LanAddresses"][idx].get<std::string>();
+                        const std::string altUrl = "http://" + altHost + ":" + std::to_string(relayPort) + "/#pin=" + relayPin;
+                        ImGui::TextDisabled("Alternate Adapter Link: http://%s:%d", altHost.c_str(), relayPort);
+                        ImGui::SameLine();
+                        ImGui::PushID(static_cast<int>(idx));
+                        if (ImGui::SmallButton("Copy")) {
+                            ImGui::SetClipboardText(altUrl.c_str());
+                            VaultSyncUiNotice = "Copied alternate adapter phone link (" + altHost + ").";
+                        }
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::TextColored(theme.accentHover, "6-Digit PIN:  %s", relayPin.c_str());
+                if (HelpyImGuiTheme::SoftButton("Copy Phone Link (with PIN)")) {
+                    ImGui::SetClipboardText(relayUrl.c_str());
+                    VaultSyncUiNotice = "Copied phone link to clipboard. Open it on your phone's Wi-Fi browser!";
+                }
+                ImGui::SameLine();
+                if (HelpyImGuiTheme::SoftButton("New PIN")) {
+                    Json rep; CallVaultSyncService({{"Op", "new_pin"}}, rep);
+                    RefreshVaultSyncStatus(true);
+                }
+                ImGui::SameLine();
+                if (HelpyImGuiTheme::SoftButton("Open Preview")) {
+                    ShellExecuteA(nullptr, "open", relayUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                ImGui::TextDisabled("Tip: Tap 'Add to Home Screen' on iOS/Android to keep the app offline.");
+            }
+
+            ImGui::Spacing();
+            ImGui::SeparatorText("Portable Save Bundle (.rsvaultsync.json)");
+            ImGui::TextDisabled("Export or import all Vault items, Worlds, and Characters as a single file.");
+            if (HelpyImGuiTheme::SoftButton("Export Bundle...")) {
+                wchar_t file[32768] = L"RuneSchema-VaultSync.rsvaultsync.json";
+                OPENFILENAMEW ofn{sizeof(ofn)};
+                ofn.hwndOwner = GetActiveWindow();
+                ofn.lpstrFile = file;
+                ofn.nMaxFile = 32768;
+                ofn.lpstrFilter = L"RuneSchema Vault Sync Bundle (*.json)\0*.json\0All Files (*.*)\0*.*\0\0";
+                ofn.lpstrDefExt = L"json";
+                ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT;
+                if (GetSaveFileNameW(&ofn)) {
+                    Json rep;
+                    if (CallVaultSyncService({{"Op", "export_bundle"}, {"File", RSSavesWorldStore::WideToUtf8(file)}}, rep) && rep.value("Ok", false)) {
+                        VaultSyncUiNotice = "Exported Vault Sync bundle.";
+                        RefreshVaultSyncStatus(true);
+                    } else {
+                        VaultSyncUiNotice = rep.value("Message", std::string("Could not export bundle."));
+                    }
+                }
+            }
+            ImGui::SameLine();
+            if (HelpyImGuiTheme::SoftButton("Import Bundle...")) {
+                wchar_t file[32768]{};
+                OPENFILENAMEW ofn{sizeof(ofn)};
+                ofn.hwndOwner = GetActiveWindow();
+                ofn.lpstrFile = file;
+                ofn.nMaxFile = 32768;
+                ofn.lpstrFilter = L"RuneSchema Vault Sync Bundle (*.json)\0*.json\0All Files (*.*)\0*.*\0\0";
+                ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST;
+                if (GetOpenFileNameW(&ofn)) {
+                    Json rep;
+                    if (CallVaultSyncService({{"Op", "import_bundle"}, {"File", RSSavesWorldStore::WideToUtf8(file)}}, rep) && rep.value("Ok", false)) {
+                        VaultSyncUiNotice = "Imported bundle (" + std::to_string(rep.value("Updated", 0)) + " updated, "
+                            + std::to_string(rep.value("Merged", 0)) + " merged).";
+                        RefreshAll();
+                        RefreshVaultSyncStatus(true);
+                    } else {
+                        VaultSyncUiNotice = rep.value("Message", std::string("Could not import bundle."));
+                    }
+                }
+            }
+
+            ImGui::Spacing();
+            ImGui::SeparatorText("Synced Save Collections");
+            if (VaultSyncSnapshot.contains("Collections") && VaultSyncSnapshot["Collections"].is_array()) {
+                for (const auto& c : VaultSyncSnapshot["Collections"]) {
+                    if (!c.is_object()) continue;
+                    ImGui::BulletText("%s%s", c.value("Title", std::string{}).c_str(),
+                        c.value("JsonMerge", false) ? "  (smart 3-way merge)" : "");
+                }
+            }
+
+            if (VaultSyncSnapshot.contains("Last") && VaultSyncSnapshot["Last"].is_object()) {
+                const auto& last = VaultSyncSnapshot["Last"];
+                ImGui::Spacing();
+                ImGui::SeparatorText("Last Sync Receipt");
+                ImGui::Text("Peer: %s (%s) — %zu received, %zu sent, %zu merged",
+                    last.value("PeerName", last.value("Peer", std::string{})).c_str(),
+                    last.value("Via", std::string{}).c_str(),
+                    last.value("Pulled", size_t{}),
+                    last.value("Pushed", size_t{}),
+                    last.value("Merged", size_t{}));
+                if (last.contains("Files") && last["Files"].is_array()) {
+                    for (const auto& f : last["Files"]) {
+                        if (!f.is_object() || f.value("Action", std::string{}) != "conflict" || f.value("Done", false)) continue;
+                        const std::string col = f.value("Collection", std::string{});
+                        const std::string pth = f.value("Path", std::string{});
+                        ImGui::PushID((col + "|" + pth).c_str());
+                        ImGui::TextColored(theme.warning, "Conflict: %s / %s", col.c_str(), pth.c_str());
+                        if (ImGui::SmallButton("Keep This PC's Copy")) {
+                            Json rep; CallVaultSyncService({{"Op", "resolve"}, {"Collection", col}, {"Path", pth}, {"Action", "push"}}, rep);
+                            RefreshVaultSyncStatus(true);
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Use Other PC's Copy")) {
+                            Json rep; CallVaultSyncService({{"Op", "resolve"}, {"Collection", col}, {"Path", pth}, {"Action", "pull"}}, rep);
+                            RefreshVaultSyncStatus(true);
+                        }
+                        ImGui::PopID();
+                    }
+                }
+            }
+        }
+        HelpyImGuiTheme::EndPanel();
+
+        ImGui::EndTable();
+    }
+}
+
+inline bool ConverterInitialized = false;
+inline std::vector<PS::CrossPlatformSaveConverter::CharacterEntry> ConverterCharacters;
+inline std::vector<PS::CrossPlatformSaveConverter::WorldEntry> ConverterWorlds;
+inline std::string SelectedConverterCharId;
+inline std::string SelectedConverterWorldId;
+inline std::string TargetGpWorldSlot;
+inline char CustomSteamWorldSlot[181]{};
+inline bool CloneWorldFreshGuid = false;
+inline std::string ConverterNotice;
+inline bool ConverterNeedsConfirm = false;
+inline int ConverterConfirmAction = 0; // 1=CharToSteam, 2=CharToGP, 3=WorldToSteam
+
+inline void RefreshSaveConverter() {
+    ConverterInitialized = true;
+    ConverterNeedsConfirm = false;
+    ConverterConfirmAction = 0;
+    try {
+        const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
+        ConverterCharacters = PS::CrossPlatformSaveConverter::DiscoverCharacters(root);
+        ConverterWorlds = PS::CrossPlatformSaveConverter::DiscoverWorlds(root);
+        if (!ConverterCharacters.empty() && std::none_of(ConverterCharacters.begin(), ConverterCharacters.end(),
+                [](const auto& c) { return c.Id == SelectedConverterCharId; })) {
+            SelectedConverterCharId = ConverterCharacters.front().Id;
+        }
+        if (!ConverterWorlds.empty() && std::none_of(ConverterWorlds.begin(), ConverterWorlds.end(),
+                [](const auto& w) { return w.Id == SelectedConverterWorldId; })) {
+            SelectedConverterWorldId = ConverterWorlds.front().Id;
+            std::snprintf(CustomSteamWorldSlot, sizeof(CustomSteamWorldSlot), "%s", ConverterWorlds.front().Slot.c_str());
+        }
+        if (TargetGpWorldSlot.empty()) {
+            for (const auto& w : ConverterWorlds) {
+                if (w.SourcePlatform == PS::CrossPlatformSaveConverter::Platform::GamePass) {
+                    TargetGpWorldSlot = w.Slot;
+                    break;
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        ConverterNotice = std::string("Save Converter scan error: ") + e.what();
+    }
+}
+
+inline void RenderSaveConverter() {
+    namespace Conv = PS::CrossPlatformSaveConverter;
+    const auto& theme = HelpyImGuiTheme::Current;
+    if (!ConverterInitialized) RefreshSaveConverter();
+    const bool stopped = HelpyGameProcess::GameStopped();
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextWrapped("Convert Characters and Worlds directly between PC Game Pass (Xbox WGS / .xav) and Steam / Epic (.json / .sav) with automatic backups and unlock preservation.");
+    if (HelpyImGuiTheme::SoftButton("Refresh Detected Saves")) {
+        RefreshSaveConverter();
+        ConverterNotice = "Refreshed Steam / Epic and Xbox / Game Pass saves.";
+    }
+    ImGui::SameLine();
+    if (!stopped) {
+        ImGui::TextColored(theme.warning, "Dragonwilds is currently running — close the game before writing or queuing converted saves.");
+    } else {
+        ImGui::TextColored(theme.success, "Game is closed — ready to convert saves safely.");
+    }
+
+    if (!ConverterNotice.empty()) {
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, ConverterNeedsConfirm ? theme.warning : theme.accentHover);
+        ImGui::TextWrapped("%s", ConverterNotice.c_str());
+        ImGui::PopStyleColor();
+        if (ConverterNeedsConfirm && stopped) {
+            if (HelpyImGuiTheme::SoftButton("Confirm Replace & Back Up Original")) {
+                try {
+                    const auto root = PS::RSSavesVaultSettings::RSSavesRoot();
+                    Conv::ConvertResult res;
+                    if (ConverterConfirmAction == 1 || ConverterConfirmAction == 2) {
+                        for (const auto& c : ConverterCharacters) {
+                            if (c.Id == SelectedConverterCharId) {
+                                const auto raw = Conv::ReadCharacterJson(c);
+                                res = (ConverterConfirmAction == 1)
+                                    ? Conv::ConvertCharacterToSteam(raw, true, HelpyGameProcess::GameStopped, root)
+                                    : Conv::ConvertCharacterToGamePass(raw, true, HelpyGameProcess::GameStopped, root);
+                                break;
+                            }
+                        }
+                    } else if (ConverterConfirmAction == 3) {
+                        for (const auto& w : ConverterWorlds) {
+                            if (w.Id == SelectedConverterWorldId) {
+                                res = Conv::ConvertWorldToSteam(w, CustomSteamWorldSlot, CloneWorldFreshGuid, true, HelpyGameProcess::GameStopped, root);
+                                break;
+                            }
+                        }
+                    }
+                    ConverterNeedsConfirm = false;
+                    ConverterConfirmAction = 0;
+                    RefreshSaveConverter();
+                    RefreshAll();
+                    ConverterNotice = res.Message;
+                } catch (const std::exception& e) {
+                    ConverterNeedsConfirm = false;
+                    ConverterNotice = e.what();
+                }
+            }
+            ImGui::SameLine();
+            if (HelpyImGuiTheme::SoftButton("Cancel")) {
+                ConverterNeedsConfirm = false;
+                ConverterConfirmAction = 0;
+                ConverterNotice.clear();
+            }
+        }
+    }
+
+    ImGui::Spacing();
+    const float colH = std::max(theme.Y(220.f), ImGui::GetContentRegionAvail().y - theme.Y(6.f));
+    if (ImGui::BeginTable("##save-converter-cols", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchSame, {0, colH})) {
+        ImGui::TableSetupColumn("Chars", ImGuiTableColumnFlags_WidthStretch, 0.5f);
+        ImGui::TableSetupColumn("Worlds", ImGuiTableColumnFlags_WidthStretch, 0.5f);
+        ImGui::TableNextRow();
+
+        // ==================== COLUMN 1: CHARACTERS ====================
+        ImGui::TableSetColumnIndex(0);
+        if (HelpyImGuiTheme::BeginPanel("##conv-chars-pane", {0, colH}, true)) {
+            ImGui::SeparatorText("Character Saves (Game Pass <-> Steam / Epic)");
+            if (ConverterCharacters.empty()) {
+                ImGui::TextDisabled("No Steam/Epic or Game Pass character saves found on this PC yet.");
+            } else {
+                const float listH = std::max(theme.Y(140.f), colH - theme.Y(165.f));
+                if (HelpyImGuiTheme::BeginPanel("##conv-chars-list", {0, listH}, true)) {
+                    for (const auto& c : ConverterCharacters) {
+                        const bool isGp = (c.SourcePlatform == Conv::Platform::GamePass);
+                        const bool sel = (c.Id == SelectedConverterCharId);
+                        ImGui::PushID(c.Id.c_str());
+                        const std::string badge = isGp ? "[Game Pass] " : "[Steam/Epic] ";
+                        const std::string label = badge + c.CharacterName
+                            + "   ·   " + std::to_string(c.ItemCount) + " items, Save #" + std::to_string(c.SaveCount)
+                            + (c.QueuedPending ? "  [Queued]" : "");
+                        if (ImGui::Selectable(label.c_str(), sel)) {
+                            SelectedConverterCharId = c.Id;
+                            ConverterNeedsConfirm = false;
+                        }
+                        if (ImGui::IsItemHovered()) {
+                            HelpyImGuiTheme::Tooltip("GUID: %s\nSource: %s", c.CharacterGuid.c_str(), c.StorageNote.c_str());
+                        }
+                        ImGui::PopID();
+                    }
+                }
+                HelpyImGuiTheme::EndPanel();
+
+                const Conv::CharacterEntry* pickedChar = nullptr;
+                for (const auto& c : ConverterCharacters) if (c.Id == SelectedConverterCharId) { pickedChar = &c; break; }
+                if (pickedChar) {
+                    ImGui::Spacing();
+                    ImGui::Text("Selected: %s  (%s)", pickedChar->CharacterName.c_str(),
+                        pickedChar->SourcePlatform == Conv::Platform::GamePass ? "Xbox / Game Pass" : "Steam / Epic");
+                    ImGui::TextDisabled("GUID: %s", pickedChar->CharacterGuid.c_str());
+                    ImGui::BeginDisabled(!stopped);
+                    if (HelpyImGuiTheme::SoftButton("Convert -> Steam / Epic")) {
+                        try {
+                            const auto raw = Conv::ReadCharacterJson(*pickedChar);
+                            const auto res = Conv::ConvertCharacterToSteam(raw, false, HelpyGameProcess::GameStopped);
+                            ConverterNeedsConfirm = res.NeedsConfirm;
+                            ConverterConfirmAction = res.NeedsConfirm ? 1 : 0;
+                            if (res.Ok) { RefreshSaveConverter(); RefreshAll(); }
+                            ConverterNotice = res.Message;
+                        } catch (const std::exception& e) {
+                            ConverterNeedsConfirm = false;
+                            ConverterNotice = e.what();
+                        }
+                    }
+                    ImGui::SameLine();
+                    if (HelpyImGuiTheme::SoftButton("Convert -> Game Pass")) {
+                        try {
+                            const auto raw = Conv::ReadCharacterJson(*pickedChar);
+                            const auto res = Conv::ConvertCharacterToGamePass(raw, false, HelpyGameProcess::GameStopped);
+                            ConverterNeedsConfirm = res.NeedsConfirm;
+                            ConverterConfirmAction = res.NeedsConfirm ? 2 : 0;
+                            if (res.Ok) { RefreshSaveConverter(); RefreshAll(); }
+                            ConverterNotice = res.Message;
+                        } catch (const std::exception& e) {
+                            ConverterNeedsConfirm = false;
+                            ConverterNotice = e.what();
+                        }
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::TextDisabled("Existing characters update in place (backed up first); new Game Pass characters create a new Xbox slot.");
+                }
+            }
+        }
+        HelpyImGuiTheme::EndPanel();
+
+        // ==================== COLUMN 2: WORLDS ====================
+        ImGui::TableSetColumnIndex(1);
+        if (HelpyImGuiTheme::BeginPanel("##conv-worlds-pane", {0, colH}, true)) {
+            ImGui::SeparatorText("World Saves (.xav <-> .sav)");
+            if (ConverterWorlds.empty()) {
+                ImGui::TextDisabled("No Steam/Epic or Game Pass world saves found on this PC yet.");
+            } else {
+                const float listH = std::max(theme.Y(130.f), colH - theme.Y(205.f));
+                if (HelpyImGuiTheme::BeginPanel("##conv-worlds-list", {0, listH}, true)) {
+                    for (const auto& w : ConverterWorlds) {
+                        const bool isGp = (w.SourcePlatform == Conv::Platform::GamePass);
+                        const bool sel = (w.Id == SelectedConverterWorldId);
+                        ImGui::PushID(w.Id.c_str());
+                        const std::string badge = isGp ? "[Game Pass] " : "[Steam/Epic] ";
+                        const std::string label = badge + w.WorldName + " (" + w.Slot + ")   ·   "
+                            + std::to_string(w.BuildingCount) + " buildings"
+                            + (w.ImportQueued ? "  [Import Queued]" : "");
+                        if (ImGui::Selectable(label.c_str(), sel)) {
+                            SelectedConverterWorldId = w.Id;
+                            std::snprintf(CustomSteamWorldSlot, sizeof(CustomSteamWorldSlot), "%s", w.Slot.c_str());
+                            ConverterNeedsConfirm = false;
+                        }
+                        if (ImGui::IsItemHovered()) {
+                            HelpyImGuiTheme::Tooltip("Source: %s\nLast Saved: %s",
+                                w.StorageNote.c_str(), w.LastSaveTimestamp.empty() ? "Unknown" : w.LastSaveTimestamp.c_str());
+                        }
+                        ImGui::PopID();
+                    }
+                }
+                HelpyImGuiTheme::EndPanel();
+
+                const Conv::WorldEntry* pickedWorld = nullptr;
+                for (const auto& w : ConverterWorlds) if (w.Id == SelectedConverterWorldId) { pickedWorld = &w; break; }
+                if (pickedWorld) {
+                    ImGui::Spacing();
+                    ImGui::Text("Selected: %s  (%s)", pickedWorld->WorldName.c_str(),
+                        pickedWorld->SourcePlatform == Conv::Platform::GamePass ? "Xbox / Game Pass (.xav)" : "Steam / Epic (.sav)");
+                    ImGui::SetNextItemWidth(theme.X(200.f));
+                    HelpyTextInput::InputTextWithHint("Target Steam Slot", "WorldSlotName", CustomSteamWorldSlot, sizeof(CustomSteamWorldSlot));
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Fresh GUID if renamed", &CloneWorldFreshGuid);
+
+                    ImGui::BeginDisabled(!stopped);
+                    if (HelpyImGuiTheme::SoftButton("Convert World -> Steam / Epic (.sav)")) {
+                        try {
+                            const auto res = Conv::ConvertWorldToSteam(*pickedWorld, CustomSteamWorldSlot, CloneWorldFreshGuid, false, HelpyGameProcess::GameStopped);
+                            ConverterNeedsConfirm = res.NeedsConfirm;
+                            ConverterConfirmAction = res.NeedsConfirm ? 3 : 0;
+                            if (res.Ok) RefreshSaveConverter();
+                            ConverterNotice = res.Message;
+                        } catch (const std::exception& e) {
+                            ConverterNeedsConfirm = false;
+                            ConverterNotice = e.what();
+                        }
+                    }
+                    ImGui::EndDisabled();
+
+                    ImGui::Spacing();
+                    // Game Pass target world slot selector (Xbox WGS requires importing into an existing Game Pass world slot)
+                    std::vector<const Conv::WorldEntry*> gpWorldSlots;
+                    for (const auto& w : ConverterWorlds) {
+                        if (w.SourcePlatform == Conv::Platform::GamePass) gpWorldSlots.push_back(&w);
+                    }
+                    if (!gpWorldSlots.empty()) {
+                        ImGui::SetNextItemWidth(theme.X(220.f));
+                        if (ImGui::BeginCombo("Target Game Pass Slot", TargetGpWorldSlot.empty() ? "Select Game Pass world..." : TargetGpWorldSlot.c_str())) {
+                            for (const auto* gpw : gpWorldSlots) {
+                                const std::string lbl = gpw->WorldName + " (" + gpw->Slot + ")";
+                                if (ImGui::Selectable(lbl.c_str(), TargetGpWorldSlot == gpw->Slot))
+                                    TargetGpWorldSlot = gpw->Slot;
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::BeginDisabled(!stopped || TargetGpWorldSlot.empty());
+                        if (HelpyImGuiTheme::SoftButton("Queue World -> Game Pass Slot")) {
+                            try {
+                                const auto res = Conv::ConvertWorldToGamePass(*pickedWorld, TargetGpWorldSlot, HelpyGameProcess::GameStopped);
+                                RefreshSaveConverter();
+                                ConverterNotice = res.Message;
+                            } catch (const std::exception& e) {
+                                ConverterNotice = e.what();
+                            }
+                        }
+                        ImGui::EndDisabled();
+                    } else {
+                        ImGui::TextDisabled("Create at least one disposable world in Game Pass first to queue a Steam -> Game Pass world import.");
+                    }
+                }
+            }
+        }
+        HelpyImGuiTheme::EndPanel();
+
+        ImGui::EndTable();
+    }
+}
+
 inline void Render() {
     const auto& theme = HelpyImGuiTheme::Current;
-    static constexpr std::array<const char*, 4> labels{
+    static constexpr std::array<const char*, 6> labels{
         "Vault & Recovery",
         "Worlds & Backups",
         "Character & Saves",
-        "Live Players"
+        "Live Players",
+        "Vault Sync",
+        "Save Converter"
     };
-    static constexpr std::array<const char*, 4> titles{
+    static constexpr std::array<const char*, 6> titles{
         "Vault & Recovery",
         "Worlds & Backups",
         "Character & Save Editor",
-        "Live Players & Gear"
+        "Live Players & Gear",
+        "Vault Sync — Local LAN & Phone Pocket Relay",
+        "Save Converter — Game Pass <-> Steam / Epic"
     };
     HelpyMenu::Categories("vault-sections", labels, ActiveSection);
     auto surface = theme.panel;
     surface.w = std::max(0.94f, surface.w);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, surface);
     ImGui::PushID(ActiveSection);
-    const int sec = std::clamp(ActiveSection, 0, 3);
-    const ImGuiWindowFlags panelFlags = (sec == 0 || sec == 1)
+    const int sec = std::clamp(ActiveSection, 0, 5);
+    const ImGuiWindowFlags panelFlags = (sec == 0 || sec == 1 || sec == 4 || sec == 5)
         ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)
         : 0;
     if (HelpyImGuiTheme::BeginPanel("##vault-section-details", {0, 0}, true, panelFlags, true)) {
@@ -2006,11 +4290,38 @@ inline void Render() {
             if (RenderLivePlayers) RenderLivePlayers();
             else ImGui::TextDisabled("Live Players is not available in this context.");
             break;
+        case 4:
+            RenderVaultSync();
+            break;
+        case 5:
+            RenderSaveConverter();
+            break;
         }
     }
     PS::HelpyImGuiTheme::EndPanel();
     ImGui::PopID();
     ImGui::PopStyleColor();
+}
+
+inline void TrimMemory(bool hidden) noexcept {
+    if (LiveTransfer.Active || OfflineCatalogWork.valid() || IconRetentionWork.valid()) return;
+    std::unordered_map<std::string, std::shared_ptr<const Json>>().swap(CatalogByPid);
+    std::unordered_map<std::string, std::shared_ptr<const Json>>().swap(CatalogByPath);
+    ViewCache = VaultPresentationCache{};
+    std::unordered_map<std::string, std::string>().swap(RetainedVaultIcons);
+    std::unordered_set<std::string>().swap(AttemptedVaultIcons);
+    std::vector<std::string>().swap(PendingVaultIconRetentions);
+    OfflineCatalogScanned = false;
+    LastSyncedCatalogGen = 0;
+    LastSyncedLazyRows = 0;
+    if (hidden) {
+        std::map<std::string, RVF::CatalogRecord>().swap(PersistenceCatalog);
+        std::vector<LeftItem>().swap(LeftItems);
+        LiveInvSnapshot = Json::object();
+        Vault = RVF::UnifiedVault{};
+        Initialized = false;
+    }
+    ++VaultDataRevision;
 }
 
 } // namespace PS::RecoveryVaultPanel

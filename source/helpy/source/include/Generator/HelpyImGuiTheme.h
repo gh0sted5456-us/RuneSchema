@@ -104,6 +104,7 @@ struct Theme {
     bool automaticUpdateChecks{true};
     bool ue4ssManageExternal{false},modsCompact{false};
     bool resourceDiagnostics{true},gpuResourceDiagnostics{true},ue4ssDiagnostics{true},playTimeReminders{true},startupResourceAlerts{false};
+    bool reclaimMemoryWhenHidden{true};
     int resourceCpuThreshold{90},resourceMemoryThreshold{90},resourceGpuThreshold{98},ue4ssLogBudget{100},ue4ssOverlapSeconds{5};
     bool updateArtwork{true},updateWorldMap{true},updateMapFilters{true};
     bool scaleUsePortrait{true};
@@ -351,7 +352,7 @@ inline nlohmann::json DocumentFrom(const Theme& t,int iconCacheMB) {
         {"workspaces",{{"authoring",t.workspaces.Authoring},{"tools",t.workspaces.Tools},{"liveLog",t.workspaces.LiveLog},{"saveEditor",t.workspaces.SaveEditor},{"serverTools",t.workspaces.ServerTools},{"journal",t.workspaces.Journal},{"clone",t.workspaces.Clone},{"recipes",t.workspaces.Recipes}}},
         {"display",{{"glass",t.glass},{"dpiAware",t.dpiAware},{"userScale",t.userScale},{"fontScale",t.fontScale},{"density",t.density},{"fontFamily",t.fontFamily},{"textBold",t.textBold},{"verboseTooltips",t.verboseTooltips},{"tooltipDelay",t.tooltipDelay}}},
         {"views",{{"quickSendPlayerGuid",t.quickSendPlayerGuid},{"advancedMode",t.advancedMode},{"itemGrid",t.itemGridView},{"itemInternalNames",t.itemInternalNames},{"itemSearchAsYouType",t.itemSearchAsYouType},{"itemPageSize",t.itemPageSize},{"itemGridColumns",t.itemGridColumns},{"itemGridRows",t.itemGridRows},{"itemGridFitRows",t.itemGridFitRows},{"itemShowPlaceholders",t.itemShowPlaceholders},{"itemShowVariants",t.itemShowVariants},{"aiGrid",t.aiGridView},{"itemResultHeight",t.itemResultHeight},{"aiResultHeight",t.aiResultHeight},{"itemCategory",t.itemCategory},{"itemSource",t.itemSource},{"itemBayBrowseRatio",t.itemBayBrowseRatio},{"dockedBayHeight",t.dockedBayHeight},{"itemCartWidth",t.itemCartWidth}}},
-        {"cache",{{"iconCacheMB",std::clamp(iconCacheMB,0,16384)},{"loadOrder",HelpyRuntimePreferences::CacheFirst.load()?"cacheFirst":"gameFirst"},{"passiveRefresh",HelpyRuntimePreferences::PassiveRefresh.load()},{"autoPurgeStale",HelpyRuntimePreferences::AutoPurgeStaleCache.load()}}},
+        {"cache",{{"iconCacheMB",std::clamp(iconCacheMB,0,16384)},{"loadOrder",HelpyRuntimePreferences::CacheFirst.load()?"cacheFirst":"gameFirst"},{"passiveRefresh",HelpyRuntimePreferences::PassiveRefresh.load()},{"autoPurgeStale",HelpyRuntimePreferences::AutoPurgeStaleCache.load()},{"reclaimWhenHidden",t.reclaimMemoryWhenHidden}}},
         {"monitoring",{{"resources",t.resourceDiagnostics},{"gpu",t.gpuResourceDiagnostics},{"ue4ss",t.ue4ssDiagnostics},{"playTimeReminders",t.playTimeReminders},{"startupResourceAlerts",t.startupResourceAlerts},{"cpuThreshold",t.resourceCpuThreshold},{"memoryThreshold",t.resourceMemoryThreshold},{"gpuThreshold",t.resourceGpuThreshold},{"luaMessages",t.ue4ssLogBudget},{"overlapSeconds",t.ue4ssOverlapSeconds}}},
         {"input",{{"mode",t.inputMode},{"glyphs",t.controllerGlyphs},{"shortcut",t.controllerShortcut},{"binding",t.controllerBinding},{"keyboardBinding",t.helpyKeyboardBinding},{"hudBindings",t.hudBindings},{"reserveGuide",t.reserveControllerGuide},{"touchpad",t.controllerTouchpad},{"cursor",t.controllerCursor},{"cursorSpeed",t.controllerCursorSpeed},{"deadZone",t.controllerDeadZone},{"cursorAssist",t.controllerCursorAssist},{"controllerBindings",t.controllerBindings}}},
         {"navigation",{{"collapsed",t.navigationCollapsed},{"pinned",t.navigationPinned}}},
@@ -431,6 +432,7 @@ inline void Reload(bool createIfMissing=true) {
         next.resourceCpuThreshold=ReadInt(monitoring,"cpuThreshold",90,10,100);next.resourceMemoryThreshold=ReadInt(monitoring,"memoryThreshold",90,50,100);next.resourceGpuThreshold=ReadInt(monitoring,"gpuThreshold",98,10,100);next.ue4ssLogBudget=ReadInt(monitoring,"luaMessages",100,10,5000);next.ue4ssOverlapSeconds=ReadInt(monitoring,"overlapSeconds",5,1,30);
         const auto cache=doc.value("cache",nlohmann::json::object());const auto browse=HelpyBrowsePolicy::Read(cache);
         const int cacheLimit=ReadInt(cache,"iconCacheMB",200,0,16384);
+        next.reclaimMemoryWhenHidden=cache.value("reclaimWhenHidden",true);
         next.automaticUpdateChecks=doc.value("updates",nlohmann::json::object()).value("automaticChecks",true);
         next.updateArtwork=doc.value("updates",nlohmann::json::object()).value("artwork",true);
         next.updateWorldMap=doc.value("updates",nlohmann::json::object()).value("worldMap",true);

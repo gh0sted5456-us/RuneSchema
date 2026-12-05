@@ -1,5 +1,7 @@
 #pragma once
 #include "Core/CacheBundleIO.h"
+#include "Core/RegionDiscoveryStore.h"
+#include "SaveUnlockAnnotations.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
@@ -85,6 +87,7 @@ inline fs::path Store(const fs::path& directory,const std::string& bytes,const s
     if(std::find(reasons.begin(),reasons.end(),reason)==reasons.end())reasons.push_back(reason);
     for(const auto& [key,value]:context.items())if(key=="LastPlayedUtc"||(key=="Mods"&&!metadata.contains("Mods")))metadata[key]=value;
     if(const auto meta=document.find("meta_data");meta!=document.end()&&meta->is_object())if(const auto name=meta->find("char_name");name!=meta->end()&&name->is_string())metadata["Name"]=name->get<std::string>().substr(0,512);
+    try{const auto disc=RegionDiscoveryStore::Load(guid,nullptr,RegionDiscoveryStore::DefaultFallbackPath());auto unlocks=SaveUnlockAnnotations::ExtractUnlockSnapshot(document,disc);if(!unlocks.empty())metadata["UnlockAnnotations"]=std::move(unlocks);}catch(...){}
     metadata["LastObservedUtc"]=Now();CacheBundleIO::Publish(Metadata(file),metadata.dump());return file;
 }
 inline std::string Read(const fs::path& directory,const std::string& guid,const std::string& hash){const auto bytes=CacheBundleIO::Read(File(directory,guid,hash),MaximumBytes);
@@ -109,6 +112,43 @@ inline void SetAutomatic(const fs::path& directory,bool enabled){Lock lock(direc
 inline bool ExperimentalWorldRecovery(const fs::path& directory){return Options(directory).value("ExperimentalWorldRecovery",false);}
 inline void SetWorldRecovery(const fs::path& directory,bool enabled){Lock lock(directory);auto value=Options(directory);value["ExperimentalWorldRecovery"]=enabled;CacheBundleIO::Publish(directory/"settings.json",value.dump());}
 inline fs::path Pending(const fs::path& directory,const std::string& guid){if(Guid(guid)!=guid)throw std::runtime_error("Invalid restore character");return directory/"requests"/(guid+".pending.json");}
+inline fs::path RestoredUnlocksFile(const fs::path& directory,const std::string& guid){if(Guid(guid)!=guid)throw std::runtime_error("Invalid restore character");return directory/"requests"/(guid+".restored-unlocks.json");}
+inline Json ReadStoredUnlockAnnotations(const fs::path& directory,const std::string& guid,const std::string& hash,const Json& restoredDoc)noexcept{
+    try{const auto metaPath=Metadata(File(directory,guid,hash));if(fs::exists(CacheBundleIO::NativePath(metaPath))){const auto meta=Json::parse(CacheBundleIO::Read(metaPath,512*1024));if(meta.is_object()&&meta.contains("UnlockAnnotations")&&meta["UnlockAnnotations"].is_object())return meta["UnlockAnnotations"];}}catch(...){}
+    try{return SaveUnlockAnnotations::ExtractUnlockSnapshot(restoredDoc);}catch(...){return Json::object();}
+}
+inline void StageRestoredUnlocks(const fs::path& directory,const std::string& guid,const std::string& hash,const Json& restoredDoc)noexcept{
+    try{
+        const auto unlocks=ReadStoredUnlockAnnotations(directory,guid,hash,restoredDoc);
+        if(unlocks.is_object()&&unlocks.contains("DiscoveredRegions")&&unlocks["DiscoveredRegions"].is_array()){
+            std::set<std::string> regs;for(const auto& r:unlocks["DiscoveredRegions"])if(r.is_string())regs.insert(RegionDiscoveryStore::NormalizeKey(r.get<std::string>()));
+            if(!regs.empty())RegionDiscoveryStore::Save(guid,regs,nullptr,nullptr,RegionDiscoveryStore::DefaultFallbackPath());
+        }
+        if(unlocks.is_object()&&!unlocks.empty()){const auto marker=RestoredUnlocksFile(directory,guid);CacheBundleIO::Safe(marker);CacheBundleIO::Publish(marker,unlocks.dump());}
+    }catch(...){}
+}
+inline bool ConsumeRestoredUnlocks(const fs::path& directory,const std::string& guidRaw,Json& characterDoc,std::set<std::string>* outRegions=nullptr)noexcept{
+    try{
+        const auto guid=Guid(guidRaw);if(guid.empty())return false;
+        const auto marker=RestoredUnlocksFile(directory,guid);CacheBundleIO::Safe(marker);
+        if(!fs::exists(marker))return false;
+        const auto unlocks=Json::parse(CacheBundleIO::Read(marker,512*1024));
+        std::error_code ec;fs::remove(marker,ec);
+        if(!unlocks.is_object()||unlocks.empty())return false;
+        if(unlocks.contains("DiscoveredRegions")&&unlocks["DiscoveredRegions"].is_array()){
+            std::set<std::string> regs;for(const auto& r:unlocks["DiscoveredRegions"])if(r.is_string())regs.insert(RegionDiscoveryStore::NormalizeKey(r.get<std::string>()));
+            if(outRegions)*outRegions=regs;
+            if(!regs.empty()){
+                #if defined(_WIN32)
+                RegionDiscoveryStore::SaveLive(guid,regs);
+                #else
+                RegionDiscoveryStore::Save(guid,regs,nullptr,nullptr,RegionDiscoveryStore::DefaultFallbackPath());
+                #endif
+            }
+        }
+        return SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(characterDoc,unlocks,true);
+    }catch(...){return false;}
+}
 inline void CancelRequest(const fs::path& directory,const std::string& guid,const std::function<bool()>& stopped){
     if(!stopped||!stopped())throw std::runtime_error("Close Dragonwilds before changing a restore request");Lock lock(directory);
     const auto pending=Pending(directory,guid);const auto processing=fs::path(pending.wstring()+L".processing");
@@ -130,7 +170,21 @@ inline bool ApplyQueued(const fs::path& directory,const std::string& current,con
     if(CacheBundleIO::Read(pending,4096)!=requested)throw std::runtime_error("Restore request changed; no save was replaced");
     if(!MoveFileExW(pending.c_str(),processing.c_str(),MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Restore request is busy or needs review; no automatic retry");
     // A failed/crashed native application leaves a review marker, never a replayable restore.
-    apply(Decode(bytes).dump());const auto receipt=fs::path(processing.wstring()+L".loaded");
+    auto decoded=Decode(bytes);const auto unlocks=ReadStoredUnlockAnnotations(directory,guid,hash,decoded);
+    if(unlocks.is_object()&&!unlocks.empty()){
+        SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(decoded,unlocks,true);
+        if(unlocks.contains("DiscoveredRegions")&&unlocks["DiscoveredRegions"].is_array()){
+            std::set<std::string> regs;for(const auto& r:unlocks["DiscoveredRegions"])if(r.is_string())regs.insert(RegionDiscoveryStore::NormalizeKey(r.get<std::string>()));
+            if(!regs.empty()){
+                #if defined(_WIN32)
+                RegionDiscoveryStore::SaveLive(guid,regs);
+                #else
+                RegionDiscoveryStore::Save(guid,regs,nullptr,nullptr,RegionDiscoveryStore::DefaultFallbackPath());
+                #endif
+            }
+        }
+    }
+    apply(decoded.dump());const auto receipt=fs::path(processing.wstring()+L".loaded");
     if(!MoveFileExW(processing.c_str(),receipt.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Restore loaded, but its receipt needs review");return true;
 }
 inline void RestoreFile(const fs::path& directory,const Entry& entry,const fs::path& nativeRoot,const fs::path& target,const std::string& expected,const std::function<bool()>& stopped){
@@ -138,9 +192,12 @@ inline void RestoreFile(const fs::path& directory,const Entry& entry,const fs::p
     CacheBundleIO::Safe(nativeRoot);CacheBundleIO::Safe(target);
     if(fs::absolute(target.parent_path()).lexically_normal()!=fs::absolute(nativeRoot).lexically_normal()||target.extension()!=L".json"||!fs::is_regular_file(target))throw std::runtime_error("Select an existing native character save in its exact save folder");
     const auto before=CacheBundleIO::Read(target,MaximumBytes),bytes=Read(directory,entry.Guid,entry.Hash);
+    const auto restoredDoc=Decode(bytes);
     if(Identity(Decode(before))!=entry.Guid||CacheBundleIO::Hash(before)!=expected)throw std::runtime_error("Current character changed or has another GUID; rescan before restoring");
-    Store(directory,before,entry.Guid,"Before restore");Lock lock(directory);
+    Store(directory,before,entry.Guid,"Before restore");
+    {Lock lock(directory);
     if(!stopped())throw std::runtime_error("The game started; restore was not applied");Verify(target,before);
-    CacheBundleIO::Publish(target,bytes);Verify(target,bytes);
+    CacheBundleIO::Publish(target,bytes);Verify(target,bytes);}
+    StageRestoredUnlocks(directory,entry.Guid,entry.Hash,restoredDoc);
 }
 }

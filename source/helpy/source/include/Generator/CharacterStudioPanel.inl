@@ -277,11 +277,20 @@ inline void StudioInventory(const Json& catalog,uint64_t revision){
         ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::PushID("saved-inventory-pane");ImGui::SeparatorText("Saved inventory");Inventory(true);
         if(!DroppedInventoryItem.empty()){StudioStageAddition(DroppedInventoryItem);DroppedInventoryItem=Json::object();}
         HelpyImGuiTheme::SoftButton("Drop an Item Bay item here to add it");if(ImGui::BeginDragDropTarget()){if(auto item=ItemGridPicker::AcceptItemDrop(Error))StudioStageAddition(*item);ImGui::EndDragDropTarget();}
-        ImGui::PopID();if(wide)ImGui::TableNextColumn();ImGui::PushID("studio-item-bay-pane");ImGui::SeparatorText("Item Bay");Json bay=catalog;LazyCatalog::Overlay(bay,0);
-        const auto bayRevision=revision+LazyCatalog::For(0).RowsRevision;
-        StudioBayControls(bay,bayRevision);
+        ImGui::PopID();if(wide)ImGui::TableNextColumn();ImGui::PushID("studio-item-bay-pane");ImGui::SeparatorText("Item Bay");
+        static Json studioBay=Json::object();
+        static uint64_t studioBayCatRev=~uint64_t{},studioBayRowsRev=~uint64_t{};
+        const auto curRowsRev=LazyCatalog::For(0).RowsRevision;
+        if(studioBayCatRev!=revision||studioBayRowsRev!=curRowsRev){
+            studioBay=catalog;
+            LazyCatalog::Overlay(studioBay,0);
+            studioBayCatRev=revision;
+            studioBayRowsRev=curRowsRev;
+        }
+        const auto bayRevision=revision+curRowsRev;
+        StudioBayControls(studioBay,bayRevision);
         {
-            const auto result=ItemGridPicker::Render("character-studio-bay",bay,StudioFilter,sizeof(StudioFilter),StudioSelectedPath,sizeof(StudioSelectedPath),StudioPicker,bayRevision,false,false,true,true,false,420);
+            const auto result=ItemGridPicker::Render("character-studio-bay",studioBay,StudioFilter,sizeof(StudioFilter),StudioSelectedPath,sizeof(StudioSelectedPath),StudioPicker,bayRevision,false,false,true,true,false,420);
             // Picking an item makes it the one to add; the row below adds it in one click.
             if(result.SelectedRow&&*result.SelectedRow!=StudioSelected){StudioSelected=*result.SelectedRow;StudioStageAddition(StudioSelected);}
         }
@@ -404,7 +413,11 @@ inline void StudioTransfer(){
     ImGui::TextDisabled("Game Pass: queues the copy; start Game Pass with RSSaves and open character selection.");
     if(StudioTransferResult.value("NeedsConfirm",false)){
         ImGui::TextWrapped("%s",StudioTransferResult.value("Status",std::string{}).c_str());
-        ImGui::BeginDisabled(AuthoringClient::Busy());if(HelpyImGuiTheme::SoftButton("Replace the Steam save"))submit("Steam",true);ImGui::EndDisabled();
+        const std::string confirmTarget=StudioTransferResult.value("Target",StudioTransferTarget.empty()?std::string("Steam"):StudioTransferTarget);
+        ImGui::BeginDisabled(AuthoringClient::Busy());
+        if(HelpyImGuiTheme::SoftButton(confirmTarget=="Xbox"?"Confirm & queue Game Pass update":"Replace the Steam save"))
+            submit(confirmTarget.c_str(),true);
+        ImGui::EndDisabled();
     }else if(StudioTransferResult.contains("Error"))ImGui::TextWrapped("%s",StudioTransferResult.at("Error").get_ref<const std::string&>().c_str());
     else if(StudioTransferResult.contains("Status"))ImGui::TextWrapped("%s",StudioTransferResult.value("Status",std::string{}).c_str());
     ImGui::TextDisabled("Use Review & export above to save edits as a new copy before transferring it.");
