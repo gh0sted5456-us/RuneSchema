@@ -193,6 +193,8 @@ struct MountCategorySpec {
     std::string HeaderText;
     std::string DefaultMount;
     std::string LockedIcon;
+    // A NewMounts key of the same mod not yet declared when this file was read; resolved after every file loads.
+    std::string PendingDefaultMount;
 };
 
 struct MountOverrides {
@@ -788,6 +790,11 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
             SkillDefinitions::Detail::Integer(us["Level"], 1, SkillDefinitions::MaxLevelLimit, where + ": Level")
         };
     }
+    // UnlockOnQuest and UnlockOnSkill are combined with AND; UnlockByDefault would make them meaningless, and the
+    // runtime ignores it when either is present. Say so instead of silently dropping it.
+    if (out.UnlockByDefault && (!out.UnlockOnQuest.empty() || out.UnlockOnSkill))
+        throw std::runtime_error(label + ": UnlockByDefault cannot be combined with UnlockOnQuest or UnlockOnSkill; remove UnlockByDefault "
+                                 "to unlock by quest/skill, or remove the quest/skill rule to unlock for everyone");
 
     if (body.contains("RuntimeComponents")) {
         const auto& comps = body["RuntimeComponents"];
@@ -1116,8 +1123,12 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
                             break;
                         }
                     }
+                    // Files load in name order, so the NewMounts key may live in a file of this mod that loads later.
+                    // It is resolved once every file is declared (MountCategoryRegistry::ResolvePendingDefaultMounts).
                     if (cat.DefaultMount.empty()) {
-                        throw std::runtime_error(where + ": DefaultMount '" + rawRef + "' must be a MountDataAsset object path or a NewMounts key");
+                        if (rawRef.size() > 128 || rawRef.find_first_of(" \t\r\n/\\.:") != std::string::npos)
+                            throw std::runtime_error(where + ": DefaultMount '" + rawRef + "' must be a MountDataAsset object path or a NewMounts key");
+                        cat.PendingDefaultMount = rawRef;
                     }
                 }
             }
@@ -1242,6 +1253,29 @@ public:
     std::vector<MountCategorySpec> Snapshot() const {
         std::lock_guard lock(m_mutex);
         return m_categories;
+    }
+    // Resolves DefaultMount keys that named a NewMount of the same mod declared in a later file. Returns the
+    // categories whose key still matches nothing; their DefaultMount stays empty (the game's own default applies).
+    std::vector<MountCategorySpec> ResolvePendingDefaultMounts() {
+        const auto newMounts = NewMountRegistry::Get().Snapshot(); // before locking (see CookedMountRegistry::Add)
+        std::lock_guard lock(m_mutex);
+        std::vector<MountCategorySpec> unresolved;
+        for (auto& cat : m_categories) {
+            if (cat.PendingDefaultMount.empty()) continue;
+            const auto owner = CookedPakRegistryManifest::Detail::Fold(cat.Owner);
+            const auto ref = CookedPakRegistryManifest::Detail::Fold(cat.PendingDefaultMount);
+            const auto prefixed = CookedPakRegistryManifest::Detail::Fold(NewMountAssetName(cat.PendingDefaultMount));
+            for (const auto& m : newMounts) {
+                if (CookedPakRegistryManifest::Detail::Fold(m.Owner) == owner
+                    && (CookedPakRegistryManifest::Detail::Fold(m.Id) == ref || CookedPakRegistryManifest::Detail::Fold(NewMountAssetName(m.Id)) == prefixed)) {
+                    cat.DefaultMount = m.Path;
+                    break;
+                }
+            }
+            if (cat.DefaultMount.empty()) unresolved.push_back(cat);
+            cat.PendingDefaultMount.clear();
+        }
+        return unresolved;
     }
     void Clear() { std::lock_guard lock(m_mutex); m_categories.clear(); }
 private:

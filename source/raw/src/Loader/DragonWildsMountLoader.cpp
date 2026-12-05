@@ -60,6 +60,9 @@ bool PlayerHasCompletedQuest(UObject* characterOrCtrl, const DragonWildsMountLoa
     UObject* matchedQuest = rule.CachedQuestObj.Get();
     if (!MountRuntime::Detail::Usable(matchedQuest) || !matchedQuest->IsA(questDataClass)) {
         matchedQuest = nullptr;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < rule.QuestMissUntil) return false;
+        rule.QuestMissUntil = now + DragonWildsMountLoader::UnlockLookupRetry; // cleared below when the quest is found
         const auto wanted = PS::CookedPakRegistryManifest::Detail::Fold(rule.QuestId);
         TArray<UObject*> quests;
         UECustom::UObjectGlobals::GetObjectsOfClass(questDataClass, quests, true);
@@ -67,6 +70,7 @@ bool PlayerHasCompletedQuest(UObject* characterOrCtrl, const DragonWildsMountLoa
             if (MountRuntime::Detail::Usable(q) && MatchesQuestIdentifier(q, wanted)) {
                 matchedQuest = q;
                 rule.CachedQuestObj.Assign(q);
+                rule.QuestMissUntil = {};
                 break;
             }
         }
@@ -97,9 +101,15 @@ bool PlayerMeetsSkillLevel(UObject* characterOrCtrl, const DragonWildsMountLoade
 
     UObject* skillObj = rule.CachedSkillObj.Get();
     if (!MountRuntime::Detail::Usable(skillObj) || !skillObj->IsA(skillDataClass)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < rule.SkillMissUntil) return false;
         skillObj = MountRuntime::Detail::ResolveAssetBlocking(spec.Skill);
-        if (!MountRuntime::Detail::Usable(skillObj) || !skillObj->IsA(skillDataClass)) return false;
+        if (!MountRuntime::Detail::Usable(skillObj) || !skillObj->IsA(skillDataClass)) {
+            rule.SkillMissUntil = now + DragonWildsMountLoader::UnlockLookupRetry;
+            return false;
+        }
         rule.CachedSkillObj.Assign(skillObj);
+        rule.SkillMissUntil = {};
     }
 
     // In Dominion, USkillComponent lives on ADominionPlayerControllerBase (verified in CharacterNativeData::SkillLevel).
@@ -195,6 +205,14 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     // Every return below means this session's declarations are complete; an exception leaves them unfinished, so
     // save cleanup keeps generated unlocker items (MountDefinitions::DeclarationsFinalized).
     struct Finalized { ~Finalized() { if (!std::uncaught_exceptions()) PS::MountDefinitions::DeclarationsFinalized = true; } } finalized;
+
+    // Category DefaultMount keys may name a NewMount from a file of the same mod that loaded later.
+    for (const auto& cat : PS::MountDefinitions::MountCategoryRegistry::Get().ResolvePendingDefaultMounts()) {
+        const auto reason = "Category '" + cat.Tag + "' DefaultMount names no NewMounts key of mod '" + cat.Owner + "'";
+        PS::RegistryEnrollment::Reject(cat.Owner + "/" + cat.Source, reason, PS::RegistryEnrollment::IdentityKind::Mount);
+        PS::Log<LogLevel::Error>(STR("[MOUNTS][REJECTED] owner='{}' file='{}': {}. The category keeps the game's default mount.\n"),
+            PS::ToWideSafe(cat.Owner), PS::ToWideSafe(cat.Source), PS::ToWideSafe(reason));
+    }
 
     const auto newMounts = PS::MountDefinitions::NewMountRegistry::Get().Snapshot();
     const auto cookedMounts = PS::MountDefinitions::CookedMountRegistry::Get().Snapshot();
@@ -421,6 +439,16 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
                 if (fnName == fnSkillXp || fnName == fnQuestState) {
                     if (hasUnlockRules) EvaluateUnlockRulesForSubject(source);
                     return;
+                }
+                // ReceiveBeginPlay fires for every actor in the world: only a player character or controller can
+                // be a mount subject, so check that with two cached class tests before any player resolution.
+                static const FName fnBeginPlay(TEXT("ReceiveBeginPlay"), FNAME_Add);
+                if (fnName == fnBeginPlay) {
+                    static UClass* playerClass = nullptr;
+                    static UClass* controllerClass = nullptr;
+                    if (!playerClass) playerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+                    if (!controllerClass) controllerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Engine.PlayerController"));
+                    if (!(playerClass && source->IsA(playerClass)) && !(controllerClass && source->IsA(controllerClass))) return;
                 }
                 InitializePlayerSubject(source, hasPlayerComponents, hasBridgeProfiles, hasUnlockRules);
             });

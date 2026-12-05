@@ -4,6 +4,7 @@
 #include "Runtime/ProcessEventDispatch.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Unreal/Hooks.hpp"
+#include <chrono>
 #include <set>
 #include <string>
 #include <vector>
@@ -26,7 +27,11 @@ public:
         std::optional<PS::MountDefinitions::MountSkillUnlockSpec> SkillUnlock;
         mutable PS::WeakObjectHandle CachedQuestObj;
         mutable PS::WeakObjectHandle CachedSkillObj;
+        // A quest or skill that is not found is searched again only after this, not on every XP or quest event
+        // (an id that never matches would otherwise rescan every QuestData object per tick).
+        mutable std::chrono::steady_clock::time_point QuestMissUntil{}, SkillMissUntil{};
     };
+    static constexpr std::chrono::seconds UnlockLookupRetry{10};
 
 protected:
     bool CanInitialize(const EEngineLifecyclePhase&) override;

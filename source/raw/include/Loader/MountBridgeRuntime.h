@@ -72,9 +72,17 @@ struct ActiveMountSession {
     bool StockHidden = false;
     bool RiderAttached = false;
     bool RiderAnimOverridden = false;
+    bool RiderAnimAttempted = false;
     bool FlightModeActive = false;
+    bool ClientInputTimerArmed = false;
     std::chrono::steady_clock::time_point LastTickAt{};
+    // When the locally predicted client last stepped flight (its dt is measured, like the server's).
+    std::chrono::steady_clock::time_point LastClientStepAt{};
+    // When flight mode last switched; walking<->flying waits FlightModeSettle after a switch so a landing or
+    // lift-off cannot flap between modes (and fight the server's corrections) on consecutive steps.
+    std::chrono::steady_clock::time_point FlightModeChangedAt{};
 };
+inline constexpr std::chrono::milliseconds FlightModeSettle{350};
 
 struct Quat4d {
     double X = 0.0, Y = 0.0, Z = 0.0, W = 1.0;
@@ -527,11 +535,14 @@ public:
         }
     }
 
-    static void AttachSceneComponent(RC::Unreal::UObject* childComp, RC::Unreal::UObject* parentComp,
+    // Returns whether childComp ended up attached to parentComp. Callers write relative transforms only on success:
+    // on an unattached component they are world transforms (a failed SceneRoot attach would put the mount actor at
+    // the world origin, a failed rider attach would reset the rider's mesh).
+    static bool AttachSceneComponent(RC::Unreal::UObject* childComp, RC::Unreal::UObject* parentComp,
                                      const RC::Unreal::FName& socketName,
                                      std::uint8_t locRule, std::uint8_t rotRule, std::uint8_t scaleRule) {
         using namespace RC::Unreal;
-        if (!MountRuntime::Detail::Usable(childComp) || !MountRuntime::Detail::Usable(parentComp)) return;
+        if (!MountRuntime::Detail::Usable(childComp) || !MountRuntime::Detail::Usable(parentComp)) return false;
         try {
             const bool weld = false;
             ActorHelper::FunctionCall attach(childComp, TEXT("/Script/Engine.SceneComponent:K2_AttachToComponent"));
@@ -543,6 +554,7 @@ public:
                   .Arg(TEXT("bWeldSimulatedBodies"), weld)
                   .Invoke();
         } catch (...) {}
+        return GetSceneAttachParent(childComp) == parentComp;
     }
 
     static void AttachMountActorToCharacter(RC::Unreal::AActor* mountActor, RC::Unreal::AActor* character) {
@@ -555,8 +567,8 @@ public:
         if (!MountRuntime::Detail::Usable(sceneRoot) || !MountRuntime::Detail::Usable(capComp)) return;
         if (GetSceneAttachParent(sceneRoot) == capComp) return;
         // SnapToTarget (2) for Location & Rotation, KeepWorld (1) for Scale so mountActor moves natively with character every frame.
-        AttachSceneComponent(sceneRoot, capComp, FName(NAME_None), /*SnapToTarget=*/2, /*SnapToTarget=*/2, /*KeepWorld=*/1);
-        SetComponentRelativeLocationAndRotation(sceneRoot, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0));
+        if (AttachSceneComponent(sceneRoot, capComp, FName(NAME_None), /*SnapToTarget=*/2, /*SnapToTarget=*/2, /*KeepWorld=*/1))
+            SetComponentRelativeLocationAndRotation(sceneRoot, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0));
     }
 
     static double GetCharacterCapsuleHalfHeight(RC::Unreal::AActor* character) {
@@ -886,8 +898,8 @@ public:
         // offset and yaw) is the game's: it is never moved or zeroed here.
         if (!MountRuntime::Detail::Usable(attachParent)) forceReattachToCapsule = true;
         if (forceReattachToCapsule && MountRuntime::Detail::Usable(capComp) && attachParent != capComp) {
-            AttachSceneComponent(charMesh, capComp, FName(NAME_None), /*KeepRelative=*/0, /*KeepRelative=*/0, /*KeepWorld=*/1);
-            attachParent = capComp;
+            if (AttachSceneComponent(charMesh, capComp, FName(NAME_None), /*KeepRelative=*/0, /*KeepRelative=*/0, /*KeepWorld=*/1))
+                attachParent = capComp;
         }
 
         if (capComp && attachParent == capComp) {
@@ -921,8 +933,12 @@ public:
         using namespace RC::Unreal;
         if (!MountRuntime::Detail::Usable(mountComp) || !MountRuntime::Detail::Usable(bridgeComp)) return;
         try {
-            auto* delProp = CastField<FMulticastDelegateProperty>(
-                PropertyHelper::GetPropertyByName(mountComp->GetClassPrivate(), TEXT("OnMountStateChanged")));
+            auto* field = PropertyHelper::GetPropertyByName(mountComp->GetClassPrivate(), TEXT("OnMountStateChanged"));
+            // A sparse multicast delegate stores a one-byte FSparseDelegate in the object, not a script delegate list:
+            // reading it as an inline delegate would read invalid memory (which catch(...) cannot catch). Only the
+            // inline kind is bound; a sparse one leaves mount events to the lifecycle and ProcessEvent routes.
+            if (!field || CastField<FMulticastSparseDelegateProperty>(field)) return;
+            auto* delProp = CastField<FMulticastInlineDelegateProperty>(field);
             if (!delProp) return;
             void* propVal = delProp->ContainerPtrToValuePtr<void>(mountComp);
             if (!propVal) return;
@@ -1169,15 +1185,22 @@ private:
         if (!sess.Profile.Flight || !sess.Profile.Flight->Enabled || !MountRuntime::Detail::Usable(charMove)) return;
 
         // Allow flying mounts to stand/walk/run on terrain until Ascend is pressed or airborne!
+        // Ascend always lifts off at once. Otherwise each switch waits FlightModeSettle after the previous one, and
+        // leaving the ground by falling never re-enters flight while Descend is held (the rider is landing), so a
+        // landing that briefly reads as airborne does not flip walking/flying on consecutive steps.
+        const auto now = std::chrono::steady_clock::now();
+        const bool settled = now - sess.FlightModeChangedAt >= FlightModeSettle;
         if (!sess.FlightModeActive) {
-            if (inp.Vertical > 0.05 || !groundedInOut) {
+            if (inp.Vertical > 0.05 || (!groundedInOut && inp.Vertical >= -0.05 && settled)) {
                 EnterFlightMovement(sess, charMove);
+                sess.FlightModeChangedAt = now;
                 groundedInOut = false;
             } else {
                 return;
             }
-        } else if (inp.Vertical < -0.05 && velInOut.Z() <= 10.0 && HasWalkableGroundDirectlyBelow(character)) {
+        } else if (inp.Vertical < -0.05 && velInOut.Z() <= 10.0 && settled && HasWalkableGroundDirectlyBelow(character)) {
             ExitFlightMovement(sess, charMove, /*MOVE_Walking=*/1);
+            sess.FlightModeChangedAt = now;
             groundedInOut = true;
             return;
         } else {
@@ -1307,6 +1330,8 @@ private:
                         }
                     }
                 }
+                // Possession can arrive after the session was built (joining while mounted, replication order).
+                EnsureClientInputTimer(existingIt->second, character, bridgeComp);
                 return;
             }
             TeardownSession(existingIt->second, /*destroyActor=*/true, /*keepMountHiddenForDismount=*/false);
@@ -1389,11 +1414,18 @@ private:
             }
         }
 
-        if (IsLocallyControlled(character) && MountRuntime::Detail::Usable(bridgeComp) && flightEnabled) {
-            SetObjectTimer(bridgeComp, "RS_OnClientInputTimer", 0.033f, /*looping=*/true);
-        }
+        EnsureClientInputTimer(session, character, bridgeComp);
 
         m_sessions.emplace(character, std::move(session));
+    }
+
+    // Arms the 30 Hz input sampler once while this machine controls a flying mount's rider.
+    static void EnsureClientInputTimer(ActiveMountSession& sess, RC::Unreal::AActor* character, RC::Unreal::UObject* bridgeComp) {
+        if (sess.ClientInputTimerArmed) return;
+        const bool flightEnabled = sess.Profile.Flight.has_value() && sess.Profile.Flight->Enabled;
+        if (!flightEnabled || !MountRuntime::Detail::Usable(bridgeComp) || !IsLocallyControlled(character)) return;
+        SetObjectTimer(bridgeComp, "RS_OnClientInputTimer", 0.033f, /*looping=*/true);
+        sess.ClientInputTimerArmed = true;
     }
 
     void SampleAndSendClientInput(RC::Unreal::UObject* bridgeComp) {
@@ -1402,11 +1434,12 @@ private:
         auto* owner = bridgeComp->GetOuterPrivate();
         if (!MountRuntime::Detail::Usable(owner) || !owner->IsA<AActor>()) return;
         auto* character = static_cast<AActor*>(owner);
-        if (!IsLocallyControlled(character)) return;
-
         auto sessIt = m_sessions.find(character);
-        if (sessIt == m_sessions.end() || sessIt->second.Character.Get() != character) {
+        const bool session = sessIt != m_sessions.end() && sessIt->second.Character.Get() == character;
+        // Control lost (pawn change, death) or no session: stop sampling instead of firing at 30 Hz until dismount.
+        if (!session || !IsLocallyControlled(character)) {
             ClearObjectTimer(bridgeComp, "RS_OnClientInputTimer");
+            if (session) sessIt->second.ClientInputTimerArmed = false;
             return;
         }
         auto& sess = sessIt->second;
@@ -1465,7 +1498,13 @@ private:
                     std::memcpy(&vel, velProp->ContainerPtrToValuePtr<void>(charMove), sizeof(FVector));
                 }
                 bool grounded = IsCharacterMovingOnGround(charMove);
-                StepFlightMovementOnComponent(sess, character, charMove, current, 0.033, vel, grounded);
+                // Timers fire on frame boundaries, so the real interval differs from the nominal 33 ms; step by
+                // the measured time like the server does, or the predicted client drifts from it.
+                double dt = sess.LastClientStepAt.time_since_epoch().count() != 0
+                    ? std::chrono::duration<double>(now - sess.LastClientStepAt).count() : 0.033;
+                sess.LastClientStepAt = now;
+                dt = std::clamp(dt, 0.001, 0.05);
+                StepFlightMovementOnComponent(sess, character, charMove, current, dt, vel, grounded);
             }
         } else {
             // Standalone / Listen Server host: update server intent directly without RPC serialization overhead.
@@ -1897,19 +1936,21 @@ private:
                 MountRuntime::Detail::Usable(charMesh)) {
                 // One-shot Blueprint scene attachment to RiderAnchor (only re-runs if native mount component stole AttachParent).
                 if (GetSceneAttachParent(charMesh) != riderAnchor) {
-                    AttachSceneComponent(charMesh, riderAnchor, FName(NAME_None), /*SnapToTarget=*/2, /*SnapToTarget=*/2, /*KeepWorld=*/1);
-                    SetComponentRelativeLocationAndRotation(charMesh, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0));
+                    if (AttachSceneComponent(charMesh, riderAnchor, FName(NAME_None), /*SnapToTarget=*/2, /*SnapToTarget=*/2, /*KeepWorld=*/1))
+                        SetComponentRelativeLocationAndRotation(charMesh, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0));
                 }
-                if (sessPtr && !sessPtr->RiderAnimOverridden && !vs.Rig.RiderAnimBP.empty()) {
+                // One attempt per session: a class that cannot be resolved or applied is not retried every 33 ms
+                // (each retry would add another managed reference and could save an already-overridden class).
+                if (sessPtr && !sessPtr->RiderAnimOverridden && !sessPtr->RiderAnimAttempted && !vs.Rig.RiderAnimBP.empty()) {
+                    sessPtr->RiderAnimAttempted = true;
                     if (auto* riderAnimCls = MountRuntime::Detail::ResolveClassBlocking(vs.Rig.RiderAnimBP)) {
                         AddManagedObject(mountActor, riderAnimCls);
-                        if (auto* prevAnimCls = ActorHelper::GetObjectRef(charMesh, STR("AnimClass"));
-                            MountRuntime::Detail::Usable(prevAnimCls)) {
-                            sessPtr->SavedRiderAnimClass.Assign(prevAnimCls);
-                        }
+                        auto* prevAnimCls = ActorHelper::GetObjectRef(charMesh, STR("AnimClass"));
                         try {
                             ActorHelper::FunctionCall setRiderAnim(charMesh, TEXT("/Script/Engine.SkeletalMeshComponent:SetAnimInstanceClass"));
                             setRiderAnim.Arg(TEXT("NewClass"), static_cast<UObject*>(riderAnimCls)).Invoke();
+                            if (MountRuntime::Detail::Usable(prevAnimCls) && prevAnimCls != riderAnimCls)
+                                sessPtr->SavedRiderAnimClass.Assign(prevAnimCls);
                             sessPtr->RiderAnimOverridden = true;
                         } catch (...) {}
                     }

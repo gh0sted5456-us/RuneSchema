@@ -198,6 +198,7 @@ entry declared by the same mod.
 - **`UnlockByDefault: true`:** Unlocks the mount on server authority when a player enters a gameplay world.
 - **`UnlockOnQuest`:** Quest `PersistenceID`, `InternalName`, or asset name whose completion unlocks the mount.
 - **`UnlockOnSkill`:** `{ "Skill": "/Game/.../SKILL_Runecrafting.SKILL_Runecrafting", "Level": 20 }` — unlocks the mount once the player reaches `Level`.
+- When a mount has both `UnlockOnQuest` and `UnlockOnSkill`, it unlocks only once both are met. `UnlockByDefault: true` cannot be combined with either; the file is rejected and the log says why.
 
 ---
 

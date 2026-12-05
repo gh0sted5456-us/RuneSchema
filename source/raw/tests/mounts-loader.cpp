@@ -235,6 +235,36 @@ int main() {
         }, "MyMod", "mounts/20-categories.jsonc");
         assert(crossFileCat.Categories.size() == 1 && crossFileCat.Categories[0].DefaultMount == shadow.Path);
 
+        // ...and for one declared in a LATER file: kept pending, resolved once every file is declared.
+        {
+            const auto early = ParseDocument(json{
+                {"Categories", {{"Mount.Type.LateDrake", {{"HeaderText", "Late Drake"}, {"DefaultMount", "LateDrake"}}}}}
+            }, "MyMod", "mounts/05-categories.jsonc");
+            assert(early.Categories.size() == 1 && early.Categories[0].DefaultMount.empty()
+                   && early.Categories[0].PendingDefaultMount == "LateDrake");
+            Declare(early);
+            const auto later = ParseDocument(json{{"NewMounts", {{"LateDrake", {{"Name", "Late Drake"}, {"Template", "terrorbird"}}}}}},
+                                             "MyMod", "mounts/90-late.jsonc");
+            Declare(later);
+            const auto lostKey = ParseDocument(json{
+                {"Categories", {{"Mount.Type.Lost", {{"HeaderText", "Lost"}, {"DefaultMount", "NoSuchMount"}}}}}
+            }, "MyMod", "mounts/06-lost.jsonc");
+            Declare(lostKey);
+            const auto unresolved = MountCategoryRegistry::Get().ResolvePendingDefaultMounts();
+            assert(unresolved.size() == 1 && unresolved[0].Tag == "Mount.Type.Lost");
+            bool resolved = false;
+            for (const auto& cat : MountCategoryRegistry::Get().Snapshot())
+                if (cat.Tag == "Mount.Type.LateDrake") resolved = cat.DefaultMount == later.NewMounts.front().Path && cat.PendingDefaultMount.empty();
+            assert(resolved);
+            Rejects([&] { ParseDocument(json{{"Categories", {{"Mount.Type.Bad", {{"HeaderText", "Bad"}, {"DefaultMount", "has space"}}}}}}, "MyMod", "m"); },
+                    "DefaultMount that is neither a path nor a key");
+        }
+
+        // UnlockByDefault cannot be combined with quest/skill rules (they are AND-combined and it would be ignored).
+        Rejects([&] { ParseDocument(json{{"NewMounts", {{"BothWays", {{"Name", "Both"}, {"Template", "terrorbird"},
+                                                                            {"UnlockByDefault", true}, {"UnlockOnQuest", "Quest_X"}}}}}}, "MyMod", "m"); },
+                "UnlockByDefault with UnlockOnQuest");
+
         // 2. GameplayTag harvesting from mounts JSON
         std::map<std::string, std::string> harvestedTags;
         CollectMountGameplayTagsFromJson(doc, "MyMod", harvestedTags);
