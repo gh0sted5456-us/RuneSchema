@@ -611,7 +611,10 @@ void StartGamePassCloudPreview(const std::string& localDatabase) {
         }
         if (!j4s::xbox::Install(Submit, Close, originalWrite, originalClose)) {
             StopGamePassCloudPreview();
-            Log("Game Pass Xbox save API unavailable; preview disabled");
+            // Usually a Windows Gaming Runtime update: its build must be verified and listed in XboxBlobDispatch.h.
+            const auto runtime = j4s::xbox::RuntimeTimestamp();
+            Log(std::format("Game Pass Xbox save API unavailable (Gaming Runtime build 0x{:08x}{}); preview disabled",
+                            runtime, runtime && !j4s::xbox::KnownRuntime(runtime) ? ", not verified for RSSaves" : ""));
             return;
         }
         // Observe-only commit hooks are always on: without them no RSSaves write is ever confirmed on Game Pass.

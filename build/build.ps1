@@ -902,7 +902,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         # rssaves-lua, which has no test of its own.
         $rssavesTests = @(
             'rssaves-native-load','rssaves-loadout-retry','rssaves-bypass-restore','rssaves-skill-retention','rssaves-save-store','rssaves-save-store-delete',
-            'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-portable-save','rssaves-embedded-receipt',
+            'rssaves-gamepass-carry','rssaves-gamepass-transfer','rssaves-xbox-runtime','rssaves-portable-save','rssaves-embedded-receipt',
             'rssaves-save-receipt','rssaves-runeschema-settings','rssaves-keep-skills','rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro'
         )
         $rssavesTargets = @($rssavesTests | Where-Object { $_ -notin @('rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro') }) + 'rssaves-lua'
