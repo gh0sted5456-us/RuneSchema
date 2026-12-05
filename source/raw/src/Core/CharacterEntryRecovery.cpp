@@ -30,9 +30,19 @@ bool MayBypass()noexcept{try{
 bool MayBypassPlayerState()noexcept{try{
     return PS::NativePersistencePolicy::PlayerStateBypassRequested(PS::PSConfig::Get()->GetSettings().persistence.allowCorruptCharacterEntry);
 }catch(...){return false;}}
+// 1 when RSSaves is loaded but its save lane cannot supply characters this session (an update broke its load hook),
+// so it could not protect this refusal; 0 when RSSaves is absent, active, or too old to say.
+bool RSSavesLaneOff()noexcept{try{
+    auto* module=GetModuleHandleW(L"RSSaves.dll");
+    using Active=int(*)();
+    const auto active=module?reinterpret_cast<Active>(GetProcAddress(module,"RSSavesCharacterLoadActiveV1")):nullptr;
+    return active&&active()==0;
+}catch(...){return false;}}
 void ReportPlayerStateKept()noexcept{try{
     if(PlayerStateKept.exchange(true))return;
     PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] The game could not load this character's saved state and kept it out of the world. RuneSchema left that in place so the character is not entered with default progress and saved over. Save Bypass enters anyway; keep a backup first.\n"));
+    if(RSSavesLaneOff())
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] RSSaves would normally protect and recover this character, but its character loading is off this session; the RSSaves start-up line in this log says why (usually a game or Windows update).\n"));
 }catch(...){}}
 // Without the explicit setting, a refused player state may still enter when RSSaves has kept the document
 // it supplied: its next save then gets the unaffected progress back, so only the failing data is lost.

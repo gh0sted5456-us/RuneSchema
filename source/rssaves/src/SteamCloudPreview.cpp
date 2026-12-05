@@ -8,6 +8,7 @@
 #include "ControllerIdentity.h"
 #include "SaveRuntime.h"
 #include "RSSavesWorldStore.h"
+#include "LaneStatus.h"
 #include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <Unreal/UObjectGlobals.hpp>
 #include <Unreal/UFunctionStructs.hpp>
@@ -340,11 +341,22 @@ BOOL WINAPI Replace(const wchar_t* target, const wchar_t* source, const wchar_t*
     return replaceFile(target, source, backup, flags, exclude, reserved);
 }
 
-void InstallFinalMoveHooks() {
-    const auto image = GetModuleHandleW(nullptr);
-    j4s::steam::InstallImport(image, "MoveFileW", Move, moveFile);
-    j4s::steam::InstallImport(image, "MoveFileExW", MoveEx, moveFileEx);
-    j4s::steam::InstallImport(image, "ReplaceFileW", Replace, replaceFile);
+// Returns which of the three final-move imports could not be hooked (empty when all three are). Installed once,
+// whichever of Lua start or Unreal init comes first.
+const std::string& InstallFinalMoveHooks() {
+    static const std::string missing = [] {
+        const auto image = GetModuleHandleW(nullptr);
+        std::string names;
+        const auto note = [&](bool installed, const char* name) { if (!installed) names += (names.empty() ? "" : ", ") + std::string(name); };
+        note(j4s::steam::InstallImport(image, "MoveFileW", Move, moveFile), "MoveFileW");
+        note(j4s::steam::InstallImport(image, "MoveFileExW", MoveEx, moveFileEx), "MoveFileExW");
+        note(j4s::steam::InstallImport(image, "ReplaceFileW", Replace, replaceFile), "ReplaceFileW");
+        if (!names.empty())
+            LoadLog("Steam save protection is off: the game no longer imports " + names +
+                    ". Character loading stays on; saves are written as the game makes them.");
+        return names;
+    }();
+    return missing;
 }
 #endif
 
@@ -409,7 +421,7 @@ void RegisterSteamCloudPreview(const Lua& lua, std::string database) {
     if (databasePath.empty()) databasePath = std::move(database);
     else Require(databasePath == database, "Steam native primary store changed during initialization");
 #ifdef J4S_STEAM_PRECOMMIT
-    static const bool installed = [] { InstallFinalMoveHooks(); return true; }();
+    (void)InstallFinalMoveHooks();
 #endif
     lua.register_function("RSSavesPreviewImport", Import);
     lua.register_function("J4SPreviewImport", Import);
@@ -419,30 +431,48 @@ void RegisterSteamCloudPreview(const Lua& lua, std::string database) {
     lua.register_function("J4SPreviewComplete", Complete);
 }
 
-void StartSteamNativeLoad(std::string database) {
-    if (database.empty() || primaryLoading) return;
+j4s::LaneStatus StartSteamNativeLoad(std::string database) {
+    j4s::LaneStatus status;
+    // Reported from whichever path returns (see LaneStatus.h).
+    const auto finish=[&](std::string reason) {
+        status.characterLoad=primaryLoading;
+#ifdef J4S_STEAM_PRECOMMIT
+        const auto& missing=InstallFinalMoveHooks();
+        status.saveProtection=missing.empty();
+        if (!missing.empty()) reason+=(reason.empty()?"":"; ")+std::string("the game no longer imports ")+missing;
+#else
+        reason+=(reason.empty()?"":"; ")+std::string("save protection is not built in");
+#endif
+        // Steam receipts are posted by RSSaves' Lua script (Server_ClientSaveToDiskResult), which logs its own
+        // missing bindings; nothing native can fail here.
+        status.receipts=true;
+        status.reason=std::move(reason);
+        return status;
+    };
+    if (database.empty()) return finish("no RSSaves database");
+    if (primaryLoading) return finish({});
     databasePath=std::move(database);
     auto* function=UObjectGlobals::StaticFindObject<UFunction*>(nullptr,nullptr,
         L"/Script/Dominion.PersistentStoreLocalPlayer:OnLoadingComplete");
     if (!function || !function->HasAnyFunctionFlags(FUNC_Native)) {
-        LoadLog("Native primary load binding unavailable; native loading is unchanged"); return;
+        LoadLog("Native primary load binding unavailable; native loading is unchanged"); return finish("the game's OnLoadingComplete function is missing");
     }
     FStrProperty* text=nullptr; FBoolProperty* success=nullptr;
     for (auto* field:TFieldRange<FProperty>(function,EFieldIterationFlags::IncludeDeprecated)) {
         if (!field->HasAnyPropertyFlags(CPF_Parm) || field->HasAnyPropertyFlags(CPF_ReturnParm)) continue;
         const int offset=field->GetOffset_Internal(),size=field->GetElementSize();
         if (field->GetArrayDim()!=1 || offset<0 || size<=0 || offset>function->GetParmsSize() ||
-            size>function->GetParmsSize()-offset) { LoadLog("Native primary frame layout unavailable"); return; }
+            size>function->GetParmsSize()-offset) { LoadLog("Native primary frame layout unavailable"); return finish("OnLoadingComplete has an unexpected parameter layout"); }
         if (auto* str=CastField<FStrProperty>(field)) {
-            if (text || size!=sizeof(FString) || offset%alignof(FString)) return;
+            if (text || size!=sizeof(FString) || offset%alignof(FString)) { LoadLog("Native primary text parameter unavailable"); return finish("OnLoadingComplete has an unexpected text parameter"); }
             text=str;
         }
-        if (auto* boolean=CastField<FBoolProperty>(field)) { if (success) return; success=boolean; }
+        if (auto* boolean=CastField<FBoolProperty>(field)) { if (success) { LoadLog("Native primary result parameter unavailable"); return finish("OnLoadingComplete has more than one result parameter"); } success=boolean; }
     }
-    if (!text || !success) { LoadLog("Native primary load parameters unavailable"); return; }
+    if (!text || !success) { LoadLog("Native primary load parameters unavailable"); return finish("OnLoadingComplete no longer has the expected parameters"); }
     HMODULE self=nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
-        reinterpret_cast<LPCWSTR>(&StartSteamNativeLoad),&self)) return;
+        reinterpret_cast<LPCWSTR>(&StartSteamNativeLoad),&self)) return finish("RSSaves could not pin its module");
     auto ids=UObjectGlobals::RegisterHook(function,[text,success](UnrealScriptFunctionCallableContext& context,void*) {
         if (!primaryLoading) return;
         try {
@@ -455,9 +485,10 @@ void StartSteamNativeLoad(std::string database) {
     },[](UnrealScriptFunctionCallableContext& context,void*) {
         j4s::RestorePrimaryLoad(context.TheStack.Locals());
     },nullptr);
-    if (ids.first==InvalidCallbackId) { LoadLog("Native primary hook registration unavailable"); return; }
+    if (ids.first==InvalidCallbackId) { LoadLog("Native primary hook registration unavailable"); return finish("UE4SS refused the OnLoadingComplete hook"); }
     primaryLoadFunction=function;primaryLoadHook=ids;primaryLoading=true;
     LoadLog("Complete native primary character load adapter active");
+    return finish({});
 }
 void StopSteamNativeLoad() {
     primaryLoading=false;
