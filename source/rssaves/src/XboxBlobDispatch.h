@@ -28,8 +28,27 @@ constexpr GUID saveInterface{0x1bfff3af, 0xf14a, 0x40a3, {0x8e,0x35,0x9a,0xda,0x
 constexpr uintptr_t expectedWrite = 0x7b380;
 constexpr uintptr_t expectedClose = 0x79b90;
 constexpr uintptr_t expectedRelease = 0x799e0;
-constexpr DWORD runtimeTimestamp = 0x1f76b015;
 constexpr DWORD runtimeSize = 0x475000;
+// Gaming Runtime builds verified to have the image size above and these exact Release (slot 2), CloseUpdate
+// (24) and SubmitBlobWrite (25) addresses. Windows updates the runtime on its own; an unlisted build turns
+// the Game Pass save lane off (and with it RSSaves' protection of refused characters), so add each new
+// build after reading its slots.
+//   0x1f76b015  10.0.26100.9656
+//   0x7e5622b5  10.0.26100.9681 (Gaming Services 39.119.25001.0, installed 2026-12-05; same slots and size)
+constexpr DWORD knownRuntimeTimestamps[]{0x1f76b015, 0x7e5622b5};
+constexpr bool KnownRuntime(DWORD timestamp) {
+    for (const auto known : knownRuntimeTimestamps) if (known == timestamp) return true;
+    return false;
+}
+// The loaded runtime's build timestamp (0 when it is not loaded), for the log line when the lane stays off.
+inline DWORD RuntimeTimestamp() {
+    const auto* base = reinterpret_cast<const std::byte*>(GetModuleHandleW(L"xgameruntime.dll"));
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 pe{};
+    if (!base || !Read(base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < static_cast<int>(sizeof(dos)) ||
+        dos.e_lfanew > 4096 || !Read(base + dos.e_lfanew, &pe, sizeof(pe)) || pe.Signature != IMAGE_NT_SIGNATURE) return 0;
+    return pe.FileHeader.TimeDateStamp;
+}
 
 inline bool Install(SubmitBlobWrite replacementWrite, CloseUpdate replacementClose,
                     SubmitBlobWrite& originalWrite, CloseUpdate& originalClose) {
@@ -42,7 +61,7 @@ inline bool Install(SubmitBlobWrite replacementWrite, CloseUpdate replacementClo
         dos.e_lfanew < static_cast<int>(sizeof(dos)) || dos.e_lfanew > 4096 ||
         !Read(base + dos.e_lfanew, &pe, sizeof(pe)) || pe.Signature != IMAGE_NT_SIGNATURE ||
         pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        pe.FileHeader.TimeDateStamp != runtimeTimestamp || pe.OptionalHeader.SizeOfImage != runtimeSize)
+        !KnownRuntime(pe.FileHeader.TimeDateStamp) || pe.OptionalHeader.SizeOfImage != runtimeSize)
         return false;
     const auto query = reinterpret_cast<QueryApi>(GetProcAddress(runtime, "QueryApiImpl"));
     void* object = nullptr;
@@ -98,7 +117,7 @@ inline bool InstallCommitObservers(const CommitHooks& replacement, CommitHooks& 
         dos.e_lfanew < static_cast<int>(sizeof(dos)) || dos.e_lfanew > 4096 ||
         !Read(base + dos.e_lfanew, &pe, sizeof(pe)) || pe.Signature != IMAGE_NT_SIGNATURE ||
         pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        pe.FileHeader.TimeDateStamp != runtimeTimestamp || pe.OptionalHeader.SizeOfImage != runtimeSize ||
+        !KnownRuntime(pe.FileHeader.TimeDateStamp) || pe.OptionalHeader.SizeOfImage != runtimeSize ||
         pe.FileHeader.NumberOfSections == 0 || pe.FileHeader.NumberOfSections > 96)
         return false;
     const auto* sections = base + dos.e_lfanew + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + pe.FileHeader.SizeOfOptionalHeader;
