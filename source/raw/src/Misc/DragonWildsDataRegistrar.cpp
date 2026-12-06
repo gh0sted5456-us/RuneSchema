@@ -43,6 +43,10 @@
 #include "Utility/AssetAliases.h"
 #include "Core/ConfigFiles.h"
 #include "Core/AssetPreloadPlan.h"
+#include "RSSavesVaultSettings.h"
+#ifdef interface
+#undef interface
+#endif
 #include "Core/RecipeBatchWork.h"
 #include "Core/NativeAssetLoadTiming.h"
 #include "Core/CharacterSaveEditor.h"
@@ -457,10 +461,7 @@ namespace DragonWilds {
     static constexpr const TCHAR* RecipeDataClassPath = TEXT("/Script/Dominion.RecipeData");
     static constexpr const TCHAR* QuestDataClassPath = TEXT("/Script/Dominion.QuestData");
     static constexpr const TCHAR* UtilitySpellDataClassPath = TEXT("/Script/Dominion.UtilitySpellData");
-    static constexpr const TCHAR* JournalDataClassPath = TEXT("/Script/Dominion.JournalEntryWorldData");
     static constexpr const TCHAR* JournalSubsystemClassPath = TEXT("/Script/Dominion.JournalSubsystem");
-    static constexpr const TCHAR* JournalLoadedPath =
-        TEXT("/Script/Dominion.JournalComponent:Client_HandleJournalEntriesLoadedFromPersistence");
 
     static constexpr struct {
         const TCHAR* DataClassPath;
@@ -630,8 +631,10 @@ namespace DragonWilds {
         const auto registry = PS::SaveCleanup::ReadRegistry();
         if (!registry || !registry->AnyCleanable())
         {
+            const auto why = registry ? registry->ReadinessReport() : std::string("registry_snapshot_not_published");
             PS::Log<LogLevel::Warning>(STR(
-                "[PERSISTENCE-PRUNER][ENTRY][UNCHANGED] Cleanup skipped: complete stable item and recipe registries were unavailable; no character file was modified. Non-blocking: native loading continues.\n"));
+                "[PERSISTENCE-PRUNER][ENTRY][UNCHANGED] Cleanup skipped (not ready: {}); no character file was modified. Non-blocking: native loading continues.\n"),
+                PS::ToWideSafe(why));
             return;
         }
 
@@ -690,7 +693,7 @@ namespace DragonWilds {
                 const auto runtimeName=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
                 bool restoredUnlocksChanged=false;
                 try{restoredUnlocksChanged=PS::SaveBackups::ConsumeRestoredUnlocks(PS::SavePruneBackup::Directory(runtimeName),characterGuid,source);}catch(...){}
-                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry);
+                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry,PS::RSSavesVaultSettings::HoldItemsInVault());
                 const auto commitKept=[&](const std::vector<nlohmann::json>& rows){
                     if(!kept.Available)return;
                     const auto problem=PS::RSSavesKept::Commit(keptCall,kept,rows);
@@ -2493,7 +2496,12 @@ namespace DragonWilds {
             const bool mountsFinished = mountsLoaderEnabled && PS::MountDefinitions::DeclarationsFinalized.load();
             snapshot.Mounts = MountRuntime::QueryRegisteredMountPrimaryAssetIds();
             snapshot.MountsComplete = mountsFinished && snapshot.Mounts.size() >= 5;
-            snapshot.MountUnlockersKnown = mountsFinished && PS::RegistryEnrollment::Healthy(PS::RegistryEnrollment::IdentityKind::Mount);
+            // If the user explicitly disabled [loaders] mounts and no mount declarations exist, do not block unrelated item cleanup.
+            const bool anyDeclaredMounts = !PS::MountDefinitions::NewMountRegistry::Get().Snapshot().empty()
+                || !PS::MountDefinitions::CookedMountRegistry::Get().Snapshot().empty();
+            snapshot.MountUnlockersKnown = mountsLoaderEnabled
+                ? (mountsFinished && PS::RegistryEnrollment::Healthy(PS::RegistryEnrollment::IdentityKind::Mount))
+                : !anyDeclaredMounts;
             for (const auto& nm : PS::MountDefinitions::NewMountRegistry::Get().Snapshot()) {
                 if (!nm.Owner.empty()) {
                     const std::string rName = nm.Config.Name ? *nm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(nm.Path);
@@ -2579,7 +2587,8 @@ namespace DragonWilds {
                     "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}, skills={}, spells={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
                     snapshot.Items.size(), snapshot.Recipes.size(),
                     snapshot.Quests.size(), snapshot.Journals.size(), snapshot.Skills.size(), snapshot.Spells.size());
-                else PS::Log<LogLevel::Warning>(STR("[REGISTRY][PERSISTENCE-PRUNER][DEFERRED] Registry enrollment is not certified; automatic character pruning remains disabled. Non-blocking: native loading continues; individually verified content remains eligible for its own runtime checks.\n"));
+                else PS::Log<LogLevel::Warning>(STR("[REGISTRY][PERSISTENCE-PRUNER][DEFERRED] Registry enrollment is not certified ({}); automatic character pruning remains disabled. Non-blocking: native loading continues; individually verified content remains eligible for its own runtime checks.\n"),
+                    PS::ToWideSafe(snapshot.ReadinessReport()));
             }
         }
         else

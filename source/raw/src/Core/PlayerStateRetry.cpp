@@ -2,6 +2,7 @@
 #include "Runtime/ProcessEventDispatch.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
+#include "SDK/WeakObjectHandle.h"
 #include "Utility/Logging.h"
 #include "Utility/NativeFunctionHook.h"
 #include "Unreal/Hooks.hpp"
@@ -23,7 +24,11 @@ namespace {
 constexpr auto LoadResult = STR("/Script/Dominion.PersistenceSubsystem:OnPersistentStoreLoadPlayerResult");
 constexpr auto LoadPlayerState = STR("/Script/Dominion.PersistenceSubsystem:LoadPlayerState");
 std::mutex gate;
-std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> prepared, armed;
+struct PreparedRetry {
+    PS::WeakObjectHandle Subsystem;
+    std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> Call;
+};
+PreparedRetry prepared, armed;
 PS::ProcessEventDispatch::Route route;
 UFunction* nativeFunction = nullptr;
 int32_t nativePreHookId = 0;
@@ -39,7 +44,8 @@ void Prepare(UObject* subsystem, UFunction* function, void* parameters) {
     auto call = std::make_unique<DragonWilds::ActorHelper::FunctionCall>(subsystem, StringType(LoadPlayerState));
     call->StructArg(STR("InCharacterSaveSlot"), slot, slot->ContainerPtrToValuePtr<void>(parameters));
     std::scoped_lock lock{gate};
-    prepared = std::move(call);
+    prepared.Subsystem = PS::WeakObject(subsystem);
+    prepared.Call = std::move(call);
 }
 
 // On WinGDK / native C++ invocations, OnPersistentStoreLoadPlayerResult can bypass ProcessEvent.
@@ -51,7 +57,7 @@ void EnsureNativeHook() {
     const auto id = PS::RegisterNativePreHook(function,
         [function](UnrealScriptFunctionCallableContext& context, void*) {
             try { Prepare(context.Context, function, context.TheStack.Locals()); }
-            catch (...) { std::scoped_lock lock{gate}; prepared.reset(); }
+            catch (...) { std::scoped_lock lock{gate}; prepared = {}; }
         });
     if (id) {
         nativeFunction = function;
@@ -70,7 +76,7 @@ void Start() {
         [](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void* parameters) {
             if (!nativePreHookId && !nativeAttempted.exchange(true, std::memory_order_acq_rel))
                 EnsureNativeHook();
-            try { Prepare(source, function, parameters); } catch (...) { std::scoped_lock lock{gate}; prepared.reset(); }
+            try { Prepare(source, function, parameters); } catch (...) { std::scoped_lock lock{gate}; prepared = {}; }
         });
 }
 
@@ -92,8 +98,8 @@ void Stop() {
     {
         std::scoped_lock lock{gate};
         activeTick = std::exchange(tick, Hook::ERROR_ID);
-        prepared.reset();
-        armed.reset();
+        prepared = {};
+        armed = {};
     }
     if (activeTick != Hook::ERROR_ID) Hook::UnregisterCallback(activeTick);
 }
@@ -101,8 +107,9 @@ void Stop() {
 bool Arm() noexcept {
     try {
         std::scoped_lock lock{gate};
-        if (!prepared) return false;
+        if (!prepared.Call || !prepared.Subsystem.Get()) return false;
         armed = std::move(prepared);
+        prepared = {};
         if (tick == Hook::ERROR_ID) {
             Hook::FCallbackOptions options{};
             options.bOnce = true;
@@ -110,22 +117,27 @@ bool Arm() noexcept {
             options.HookName = STR("PlayerStateRetry");
             tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
                 iteration.RemoveSelf();
-                std::unique_ptr<DragonWilds::ActorHelper::FunctionCall> call;
+                PreparedRetry pendingCall;
                 {
                     std::scoped_lock lock{gate};
                     tick = Hook::ERROR_ID;
-                    if (!armed) return;
-                    call = std::move(armed);
+                    if (!armed.Call) return;
+                    pendingCall = std::move(armed);
+                    armed = {};
+                }
+                if (!pendingCall.Subsystem.Get()) {
+                    PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Skipped automatic retry because PersistenceSubsystem was unloaded before the next tick.\n"));
+                    return;
                 }
                 try {
-                    call->Invoke();
+                    pendingCall.Call->Invoke();
                     PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Automatic retry invoked PersistenceSubsystem::LoadPlayerState with loadout unequipped.\n"));
                 } catch (const std::exception& error) {
                     PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The automatic retry could not start ({}). Load the character again to retry it unequipped.\n"), PS::ToWideSafe(error.what()));
                 }
             }, options);
             if (tick == Hook::ERROR_ID) {
-                armed.reset();
+                armed = {};
                 return false;
             }
         }

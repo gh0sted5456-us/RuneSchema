@@ -1016,7 +1016,7 @@ namespace {
                                                 }
                                             }
                                             (void)RSSavesWorldMirror(ActiveSpudLoadSlot, original, "Load");
-                                        }catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] World snapshot/recovery needs review: {}. Native loading continues.\n"),PS::ToWideSafe(error.what()));}
+                                        }catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] lane=GamePass world='{}': World snapshot/recovery needs review: {}. Native loading continues.\n"),ActiveSpudLoadSlot,PS::ToWideSafe(error.what()));}
                                     }
                                     auto parsed = PS::WorldBuildingSavePreflight::Parse(
                                         original);
@@ -1117,7 +1117,7 @@ namespace {
                                                 && std::memcmp(bytes, original.data(),
                                                     original.size()) == 0) {
                                                 const bool rssavesBackedUp = RSSavesWorldMirror(ActiveSpudLoadSlot, original, "Before cleanup");
-                                                const auto backup=BackupWorldBuildingPayload(ActiveSpudLoadSlot,original);
+                                                const auto backup=BackupWorldBuildingPayload(ActiveSpudLoadSlot,original,/*enteringWorld=*/true);
                                                 std::memcpy(const_cast<std::uint8_t*>(bytes),
                                                     repair.bytes.data(), repair.bytes.size());
                                                 const auto repairedCount = static_cast<std::int32_t>(
@@ -1155,11 +1155,13 @@ namespace {
                                                     backupLabel);
                                             } else {
                                                 PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupBufferChanged,STR(
-                                                    "[SAVE-CLEANUP][BUILDINGS][SKIPPED] Native buffer changed during validation; world unchanged.\n"));
+                                                    "[SAVE-CLEANUP][BUILDINGS][SKIPPED] lane=GamePass world='{}': Native buffer changed during validation; world unchanged.\n"),
+                                                    ActiveSpudLoadSlot);
                                             }
                                         } else if (!repair.removedIds.empty()) {
                                             PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupContractUnsafe,STR(
-                                                "[SAVE-CLEANUP][BUILDINGS][SKIPPED] World load contract was not safe for repair; world unchanged.\n"));
+                                                "[SAVE-CLEANUP][BUILDINGS][SKIPPED] lane=GamePass world='{}': World load contract was not safe for repair; world unchanged.\n"),
+                                                ActiveSpudLoadSlot);
                                         } else {
                                             // One quiet confirmation per slot, not a line per frame/re-entry.
                                             static std::mutex checkedMutex;
@@ -1172,13 +1174,13 @@ namespace {
                                         }
                                     } catch (const std::exception& error) {
                                         PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupRepairFailed,STR(
-                                            "[SAVE-CLEANUP][BUILDINGS][SKIPPED] World unchanged: {}.\n"),
-                                            PS::ToWideSafe(error.what()));
+                                            "[SAVE-CLEANUP][BUILDINGS][SKIPPED] lane=GamePass world='{}': World unchanged: {}.\n"),
+                                            ActiveSpudLoadSlot, PS::ToWideSafe(error.what()));
                                     }
                                 } catch (const std::exception& error) {
                                     PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupValidationFailed,STR(
-                                        "[SAVE-CLEANUP][BUILDINGS][SKIPPED] World data could not be validated: {}.\n"),
-                                        PS::ToWideSafe(error.what()));
+                                        "[SAVE-CLEANUP][BUILDINGS][SKIPPED] lane=GamePass world='{}': World data could not be validated: {}.\n"),
+                                        ActiveSpudLoadSlot, PS::ToWideSafe(error.what()));
                                 }
                             }
                         }
@@ -1198,9 +1200,13 @@ namespace {
         if (installed && NativeSpudLoadSlotReady)
             PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
                 "[RuneSchema] [SAVE-CLEANUP][BUILDINGS] Game Pass world cleanup is ready.\n"));
-        else
+        else {
+            const wchar_t* missingHook = (!NativeSpudLoadSlotReady && !installed) ? L"GamePassSpudLoad + GamePassSpudDeserialize"
+                : (!NativeSpudLoadSlotReady ? L"GamePassSpudLoad" : L"GamePassSpudDeserialize");
             PS::CodedLog<RC::LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupHookUnavailable,STR(
-                "[SAVE-CLEANUP][BUILDINGS][GAMEPASS-UNAVAILABLE] Required world hooks could not be installed; saves will not be changed.\n"));
+                "[SAVE-CLEANUP][BUILDINGS][GAMEPASS-UNAVAILABLE] lane=GamePass failed_hook={}: Required world hooks could not be installed; saves will not be changed.\n"),
+                missingHook);
+        }
     }
 
     void ProbeGamePassWorldSaveFunctions(DragonWilds::DragonWildsBuildingModLoader* buildingLoader)
@@ -1212,12 +1218,6 @@ namespace {
     }
 
     using ModIdentity=PS::ModIdentity::Record;
-    std::string TrimIdentity(std::string value) {
-        const auto first=value.find_first_not_of(" \t\r\n");
-        if(first==std::string::npos)return {};
-        const auto last=value.find_last_not_of(" \t\r\n");
-        return value.substr(first,last-first+1);
-    }
     ModIdentity ReadModIdentity(const fs::path& root,const RC::StringType& folder) {
         ModIdentity result;result.Id=RC::to_string(folder);result.Name=result.Id;
         const auto file=root/"ID.txt";if(!fs::exists(file))return result;
@@ -1714,15 +1714,25 @@ namespace DragonWilds {
         if(clientLoadingListen)return;
         if(beforeWorldRead&&PS::Storefront::Current()!=PS::Storefront::Kind::GamePass)try{
             const auto runtime=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));const auto root=PS::RuneSchemaData::Directory();
-            if(PS::WorldBackups::Enabled(PS::WorldBackups::Directory(root,runtime))&&PS::SaveBackups::Automatic(PS::SaveBackups::Directory(root,runtime))){
-                const auto target=LocalWorldSaveDirectory()/(std::wstring(slot)+L".sav");
-                if(fs::is_regular_file(target)){
-                    const auto bytes=PS::CacheBundleIO::Read(target,PS::WorldBackups::MaximumWorldBytes);
-                    PS::WorldBackups::Store(PS::WorldBackups::Directory(root,runtime),PS::WorldBackups::Slot(fs::path(slot)),bytes,"Automatic",{{"Mods",PS::SaveBackups::ActiveMods()},{"LastPlayedUtc",PS::SaveBackups::Now()}});
-                    PS::Log<LogLevel::Normal>(STR("[RS-SAVE-003] Selected world entry snapshot verified.\n"));
+            const auto worldBackupDir=PS::WorldBackups::Directory(root,runtime);
+            const auto slotKey=PS::WorldBackups::Slot(fs::path(slot));
+            const auto target=LocalWorldSaveDirectory()/(std::wstring(slot)+L".sav");
+            if(PS::WorldBackups::Enabled(worldBackupDir)&&fs::is_regular_file(target)){
+                const auto prev=PS::CacheBundleIO::Read(target,PS::WorldBackups::MaximumWorldBytes);
+                if(PS::WorldBackups::ApplyQueued(worldBackupDir,slotKey,prev,[&](const std::string& restored){
+                    PS::CacheBundleIO::Publish(target,restored);
+                })){
+                    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [RS-SAVE-004] Applied queued world restore for world='{}'. Prior payload was backed up.\n"),slot);
                 }
             }
-        }catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] World snapshot unavailable: {}. Native loading continues.\n"),PS::ToWideSafe(error.what()));}
+            if(PS::WorldBackups::Enabled(worldBackupDir)&&PS::SaveBackups::Automatic(PS::SaveBackups::Directory(root,runtime))){
+                if(fs::is_regular_file(target)){
+                    const auto bytes=PS::CacheBundleIO::Read(target,PS::WorldBackups::MaximumWorldBytes);
+                    PS::WorldBackups::Store(worldBackupDir,slotKey,bytes,"Automatic",{{"Mods",PS::SaveBackups::ActiveMods()},{"LastPlayedUtc",PS::SaveBackups::Now()}});
+                    PS::Log<LogLevel::Normal>(STR("[RS-SAVE-003] Selected world entry snapshot verified (world='{}').\n"),slot);
+                }
+            }
+        }catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] lane={} world='{}': World snapshot/restore unavailable: {}. Native loading continues.\n"),PS::ToWideSafe(std::string(PS::Storefront::Name(PS::Storefront::Current()))),slot,PS::ToWideSafe(error.what()));}
         if(!beforeWorldRead) {
             PS::Log<LogLevel::Verbose>(STR("[SAVE-CLEANUP][BUILDINGS][PROVIDER-DEFERRED] No verified local slot read was observed; world files were not replaced after native loading started.\n"));
             return;
@@ -1730,12 +1740,15 @@ namespace DragonWilds {
         auto window=std::make_shared<PS::WorldCleanupPolicy::MenuWindow>();
         struct CloseBeforeRead {std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow> Window;~CloseBeforeRead(){Window->Close();}}close{window};
         try {
-            if(blanket)RunAllLocalWorldBuildingPreflights(m_buildingLoader,window);
-            else if(PS::Storefront::Current()!=PS::Storefront::Kind::GamePass)
-                RunSelectedLocalWorldBuildingPreflight(m_buildingLoader,slot,clientLoadingListen);
+            if(PS::Storefront::Current()!=PS::Storefront::Kind::GamePass) {
+                // Always run selected-world import, load mirror, and kept-building restore for the entering slot even when blanket cleanup is enabled.
+                if(!slot.empty()) RunSelectedLocalWorldBuildingPreflight(m_buildingLoader,slot,clientLoadingListen);
+                if(blanket) RunAllLocalWorldBuildingPreflights(m_buildingLoader,window);
+            }
         }catch(const std::exception& error) {
             PS::CodedLog<LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupRepairFailed,STR(
-                "[SAVE-CLEANUP][ENTRY][SKIPPED] World preflight incomplete: {}. Native loading continues.\n"),PS::ToWideSafe(error.what()));
+                "[SAVE-CLEANUP][ENTRY][SKIPPED] lane={} world='{}': World preflight incomplete: {}. Native loading continues.\n"),
+                PS::ToWideSafe(std::string(PS::Storefront::Name(PS::Storefront::Current()))),slot,PS::ToWideSafe(error.what()));
         }
     }
 

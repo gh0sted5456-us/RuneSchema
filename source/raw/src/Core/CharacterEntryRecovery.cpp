@@ -9,7 +9,6 @@
 #include "Runtime/NativeExecutableDiscovery.h"
 #include "Runtime/HostServices.h"
 #include "Utility/Logging.h"
-#include "Zydis/Zydis.h"
 #include <Windows.h>
 #include <TlHelp32.h>
 #include <algorithm>
@@ -17,6 +16,7 @@
 #include <cctype>
 #include <cwctype>
 #include <fstream>
+#include <optional>
 #include <string>
 
 using namespace RC;
@@ -30,43 +30,65 @@ bool MayBypass()noexcept{try{
 bool MayBypassPlayerState()noexcept{try{
     return PS::NativePersistencePolicy::PlayerStateBypassRequested(PS::PSConfig::Get()->GetSettings().persistence.allowCorruptCharacterEntry);
 }catch(...){return false;}}
+std::optional<int> CallRSSavesIntExport(const char* name) noexcept {
+    try {
+        auto* module = GetModuleHandleW(L"RSSaves.dll");
+        if (!module) return std::nullopt;
+        using Fn = int(*)();
+        const auto fn = reinterpret_cast<Fn>(GetProcAddress(module, name));
+        if (!fn) return std::nullopt;
+        return fn();
+    } catch (...) { return std::nullopt; }
+}
 // 1 when RSSaves is loaded but its save lane cannot supply characters this session (an update broke its load hook),
 // so it could not protect this refusal; 0 when RSSaves is absent, active, or too old to say.
-bool RSSavesLaneOff()noexcept{try{
-    auto* module=GetModuleHandleW(L"RSSaves.dll");
-    using Active=int(*)();
-    const auto active=module?reinterpret_cast<Active>(GetProcAddress(module,"RSSavesCharacterLoadActiveV1")):nullptr;
-    return active&&active()==0;
-}catch(...){return false;}}
+bool RSSavesLaneOff() noexcept {
+    const auto active = CallRSSavesIntExport("RSSavesCharacterLoadActiveV1");
+    return active.has_value() && *active == 0;
+}
+std::string CurrentLaneLabel() noexcept {
+    try { return std::string(PS::Storefront::Name(PS::Storefront::Current())); }
+    catch (...) { return "Unknown"; }
+}
+std::string CurrentCharacterLabel() noexcept {
+    try {
+        if (!PS::CharacterLoadAudit::Current.Character.empty()) return PS::CharacterLoadAudit::Current.Character;
+        return "(unattributed)";
+    } catch (...) { return "(unattributed)"; }
+}
 void ReportPlayerStateKept()noexcept{try{
     if(PlayerStateKept.exchange(true))return;
-    PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] The game could not load this character's saved state and kept it out of the world. RuneSchema left that in place so the character is not entered with default progress and saved over. Save Bypass enters anyway; keep a backup first.\n"));
+    const auto lane=CurrentLaneLabel(), who=CurrentCharacterLabel();
+    PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] lane={} character='{}': The game refused this character's saved state inside ProcessPlayerStateLoad and kept it out of the world. RuneSchema left that in place so the character is not entered with default progress and saved over. Enable Save Bypass (or verify RSSaves save protection) after backing up.\n"),
+        PS::ToWideSafe(lane),PS::ToWideSafe(who));
     if(RSSavesLaneOff())
-        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] RSSaves would normally protect and recover this character, but its character loading is off this session; the RSSaves start-up line in this log says why (usually a game or Windows update).\n"));
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][KEPT] lane={} character='{}': RSSaves would normally protect and recover this character, but its character-load hook is off this session; check the RSSaves startup line in RuneSchema.log for which hook failed.\n"),
+            PS::ToWideSafe(lane),PS::ToWideSafe(who));
 }catch(...){}}
-// Without the explicit setting, a refused player state may still enter when RSSaves has kept the document
-// it supplied: its next save then gets the unaffected progress back, so only the failing data is lost.
-bool ProtectedByRSSaves()noexcept{try{
-    auto* module=GetModuleHandleW(L"RSSaves.dll");
-    using Bypassed=int(*)();
-    const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
-    return bypassed&&bypassed()==0;
-}catch(...){return false;}}
+// Read-only check: true when RSSaves has both save protection hooks armed and a complete supplied document
+// in memory so the next save can restore unaffected progress after Save Bypass.
+bool ProtectedByRSSaves() noexcept {
+    if (const auto canProtect = CallRSSavesIntExport("RSSavesCanProtectBypassV1"))
+        return *canProtect == 1;
+    // Fallback for older RSSaves DLLs without the read-only export.
+    const auto bypassed = CallRSSavesIntExport("RSSavesPlayerStateBypassedV1");
+    return bypassed.has_value() && *bypassed == 0;
+}
 // The refusals seen so far come from re-equipping the loadout. RSSaves records the character it just
 // supplied and retries its next load with loadout slots unequipped (items stay in inventory/storage).
 // Returns true when an automatic retry is armed (or when unprotected refusal must stay in place);
 // emits at most one warning per recovery sequence.
 bool ReportRefusalToRSSaves()noexcept{try{
-    auto* module=GetModuleHandleW(L"RSSaves.dll");if(!module)return false;
-    using Refused=int(*)();
-    const auto refused=reinterpret_cast<Refused>(GetProcAddress(module,"RSSavesPlayerStateRefusedV1"));
-    if(!refused)return false;
-    const auto status=refused();
+    const auto statusOpt = CallRSSavesIntExport("RSSavesPlayerStateRefusedV1");
+    if(!statusOpt)return false;
+    const auto status=*statusOpt;
     if(status==0){
+        const auto lane=CurrentLaneLabel(), who=CurrentCharacterLabel();
         // Retried automatically on the next tick so players do not have to manually retry.
         if(PS::PlayerStateRetry::Arm()){
             if(!RetryWarned.exchange(true))
-                PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state; RuneSchema/RSSaves is retrying automatically with loadout unequipped. Items stay safe in inventory or storage.\n"));
+                PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] lane={} character='{}': ProcessPlayerStateLoad refused this character; RuneSchema/RSSaves is retrying automatically with loadout unequipped. Items stay safe in inventory or storage.\n"),
+                    PS::ToWideSafe(lane),PS::ToWideSafe(who));
             else
                 PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Automatic retry escalated to full loadout unequip.\n"));
             return true;
@@ -75,11 +97,13 @@ bool ReportRefusalToRSSaves()noexcept{try{
         // enter automatically with protected bypass restoration instead of forcing manual retries.
         if(MayBypass()&&(MayBypassPlayerState()||ProtectedByRSSaves())){
             if(!RetryWarned.exchange(true))
-                PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state; entering automatically with RSSaves progress protection so earlier progress is restored on save.\n"));
+                PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] lane={} character='{}': ProcessPlayerStateLoad refused this character; entering automatically with RSSaves progress protection so earlier progress is restored on save.\n"),
+                    PS::ToWideSafe(lane),PS::ToWideSafe(who));
             return false;
         }
         if(!RetryWarned.exchange(true))
-            PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] The game could not load this character's saved state. Load the character again: RSSaves will supply it with its loadout unequipped. Items stay safe in inventory or storage; nothing is deleted.\n"));
+            PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][RETRY] lane={} character='{}': ProcessPlayerStateLoad refused this character. Load the character again so RSSaves can retry with loadout unequipped. Items stay safe in inventory or storage; nothing is deleted.\n"),
+                PS::ToWideSafe(lane),PS::ToWideSafe(who));
         return true;
     }
     if(status==2)
@@ -89,13 +113,12 @@ bool ReportRefusalToRSSaves()noexcept{try{
 // Save Bypass entered a refused character: everything after the failing section runs with defaults. RSSaves
 // keeps the document it supplied and merges the unaffected progress into the character's next save.
 void ReportBypassToRSSaves()noexcept{try{
-    auto* module=GetModuleHandleW(L"RSSaves.dll");
-    using Bypassed=int(*)();
-    const auto bypassed=module?reinterpret_cast<Bypassed>(GetProcAddress(module,"RSSavesPlayerStateBypassedV1")):nullptr;
-    if(bypassed&&bypassed()==0)
+    const auto bypassed=CallRSSavesIntExport("RSSavesPlayerStateBypassedV1");
+    if(bypassed&&*bypassed==0)
         PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][BYPASS-RESTORE] Save Bypass entered a refused character. RSSaves will restore earlier progress (recipes, quests, journal, map, inventory) on the next save and move missing equipped pieces to inventory or personal storage (or back them up for manual splicing if full).\n"));
     else
-        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] Save Bypass entered a refused character and RSSaves could not keep its earlier progress. Quit without saving and restore a backup if progress is missing.\n"));
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] lane={} character='{}': Save Bypass entered a refused character and RSSaves could not protect its earlier progress (save protection inactive or no supplied document). Quit without saving and restore a backup if progress is missing.\n"),
+            PS::ToWideSafe(CurrentLaneLabel()),PS::ToWideSafe(CurrentCharacterLabel()));
 }catch(...){}}
 bool StandaloneBypassEnabledOrLoaded() {
     // enabled.txt starts after mods.txt, regardless of a mods.txt :0 entry.
@@ -171,7 +194,13 @@ void CharacterEntryRecovery::Initialize() {
     auto* gate=FindNativeReturnGate(validation);
     auto* player=FindPlayerStateLoad();
     auto* playerGate=player?FindNativeReturnGate(player):nullptr;
-    if(!gate||!playerGate||gate==playerGate){State="Unavailable: both native return gates must be verified";PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][UNAVAILABLE][RETURN-GATES] Character validation and ProcessPlayerStateLoad must both have uniquely verified native return gates. No bypass hook was installed.\n"));return;}
+    if(!gate||!playerGate||gate==playerGate){
+        const char* detail=!gate?"CharacterSave::Validate return gate":(!player?"ProcessPlayerStateLoad signature":(!playerGate?"ProcessPlayerStateLoad return gate":"duplicate return gate address"));
+        State=!gate?"Unavailable: CharacterSave::Validate return gate unverified":(!player?"Unavailable: ProcessPlayerStateLoad signature not found":(!playerGate?"Unavailable: ProcessPlayerStateLoad return gate unverified":"Unavailable: duplicate return gate address"));
+        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][UNAVAILABLE][RETURN-GATES] lane={} failed={}: Character validation and ProcessPlayerStateLoad must both have uniquely verified native return gates. No bypass hook was installed.\n"),
+            PS::ToWideSafe(CurrentLaneLabel()),PS::ToWideSafe(detail));
+        return;
+    }
     auto created=safetyhook::MidHook::create(gate,&AcceptCharacter,safetyhook::MidHook::StartDisabled);
     auto playerCreated=safetyhook::MidHook::create(playerGate,&AcceptPlayerState,safetyhook::MidHook::StartDisabled);
     if(!created||!playerCreated){State="Unavailable: paired hook preparation failed";PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][UNAVAILABLE] The paired native return hooks could not be prepared. Native acceptance remains unchanged.\n"));return;}

@@ -45,12 +45,35 @@ local function readSettings()
     return text
 end
 
+function M.RestorePlayerControl()
+    pcall(function()
+        local controller = FindFirstOf("DominionPlayerController")
+        if not controller or not controller:IsValid() then return end
+        pcall(function() controller:SetCinematicMode(false, false, false, true, true) end)
+        pcall(function() controller:ResetIgnoreInputFlags() end)
+        pcall(function() controller:ResetIgnoreMoveInput() end)
+        pcall(function() controller:ResetIgnoreLookInput() end)
+        pcall(function() controller.bShowMouseCursor = false end)
+        pcall(function() controller:FlushPressedKeys() end)
+        local wbl = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+        if wbl and wbl:IsValid() then
+            pcall(function() wbl:SetInputMode_GameOnly(controller, false) end)
+            pcall(function() wbl:SetFocusToGameViewport() end)
+        end
+        local pawn = controller.Pawn
+        if pawn and pawn:IsValid() then
+            pcall(function() pawn:EnableInput(controller) end)
+        end
+    end)
+end
+
 function M.Skip(widget)
     for _, path in ipairs(M.SkipFunctions) do
         local fn = StaticFindObject(path)
         local name = path:match(":([%w_]+)$")
         if name and fn and fn:IsValid() and pcall(function() widget[name](widget) end) then
             report("skipped (" .. name .. ")")
+            M.RestorePlayerControl()
             return true
         end
     end
@@ -59,9 +82,18 @@ function M.Skip(widget)
         local player = widget.VideoPlayer
         local class = StaticFindObject(M.MediaPlayerClass)
         if not player or not player:IsValid() or not class or not class:IsValid() or not player:IsA(class) then return false end
-        return player:Seek(player:GetDuration()) == true
+        local duration = player:GetDuration()
+        if duration == nil then return false end
+        -- Guard against zero-duration before MediaPlayer opens the source.
+        local ticks = type(duration) == "table" and duration.Ticks or duration
+        if type(ticks) == "number" and ticks <= 0 then return false end
+        return player:Seek(duration) == true
     end)
-    if ok and done then report("skipped (video played to its end)"); return true end
+    if ok and done then
+        report("skipped (video played to its end)")
+        M.RestorePlayerControl()
+        return true
+    end
     report("could not be skipped automatically; press the skip key twice to skip it")
     return false
 end
@@ -89,6 +121,12 @@ end
 
 function M.Install()
     if not M.Enabled(readSettings()) then report("off in settings"); return false end
+    -- Eagerly apply Dom.SkipNarrativeIntro=1 if a menu controller or world is already live.
+    pcall(function()
+        local ctx = FindFirstOf("DominionPlayerControllerMenu")
+        if not ctx or not ctx:IsValid() then ctx = FindFirstOf("World") end
+        if ctx and ctx:IsValid() then M.SetNative(ctx, true) end
+    end)
     -- Each world's player controller: apply the setting before the intro can start.
     pcall(NotifyOnNewObject, M.ControllerClass, function(controller)
         ExecuteInGameThread(function()
@@ -96,10 +134,23 @@ function M.Install()
         end)
     end)
     local ok, problem = pcall(NotifyOnNewObject, M.WidgetClass, function(widget)
-        -- Give the widget a moment to start its video, then finish it.
-        ExecuteWithDelay(250, function() ExecuteInGameThread(function()
-            if widget and widget:IsValid() and M.Enabled(readSettings()) then M.Skip(widget) end
-        end) end)
+        -- Give the widget a moment to start its video, then finish it. If MediaPlayer duration is still 0,
+        -- retry on a bounded schedule until the stream opens, then restore player control.
+        local attempts = 0
+        local function trySkip()
+            if not widget or not widget:IsValid() or not M.Enabled(readSettings()) then return end
+            attempts = attempts + 1
+            if M.Skip(widget) then return end
+            if attempts < 12 then
+                ExecuteWithDelay(150, function() ExecuteInGameThread(trySkip) end)
+            else
+                pcall(function()
+                    if widget:IsInViewport() then widget:RemoveFromParent() end
+                end)
+                M.RestorePlayerControl()
+            end
+        end
+        ExecuteWithDelay(250, function() ExecuteInGameThread(trySkip) end)
     end)
     if not ok then report("unavailable: " .. tostring(problem)); return false end
     return true

@@ -5,7 +5,6 @@
 #include "RSSavesRoot.h"
 #include "SaveUnlockAnnotations.h"
 #include <Windows.h>
-#include <shlobj.h>
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <cstdio>

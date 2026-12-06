@@ -565,10 +565,6 @@ inline Json ExecuteSaveEditorOp(EditorState& st, const std::string& op, const Js
 
 } // namespace detail
 
-inline bool IsSaveEditorOperation(std::string_view op) noexcept {
-    return op.starts_with("SaveEditor");
-}
-
 inline Json Snapshot() {
     auto& st = detail::State();
     std::lock_guard lock(st.Mutex);

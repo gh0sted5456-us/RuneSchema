@@ -75,11 +75,6 @@ struct BitReader {
         }
     }
 
-    std::uint32_t Peek(int count) {
-        Fill(count);
-        return static_cast<std::uint32_t>(BitBuf & ((1ULL << count) - 1ULL));
-    }
-
     void Drop(int count) {
         BitBuf >>= count;
         BitCount -= count;

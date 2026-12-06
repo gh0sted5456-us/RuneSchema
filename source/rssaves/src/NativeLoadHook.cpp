@@ -149,14 +149,25 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
                 == length, "native character load conversion failed");
     const bool provided = success->GetPropertyValueInContainer(frame);
 
+    // Inspect once and reuse GUID + rosterOnly across prior-copy lookup and loadout retry.
+    std::string character;
+    bool rosterOnlyLoad = false;
+    try {
+        const auto inspected = Inspect(bytes, true);
+        character = inspected.guid;
+        rosterOnlyLoad = inspected.rosterOnly;
+    } catch (const std::exception&) {}
+
     // J4SSaves' earlier complete copy, read before LoadPrimary refreshes it. It still lists skills that
     // another mod may have removed from this load before J4SSaves saw it.
     std::string previous;
-    try {
-        saves::Section retained;
-        if (saves::ReadNative(journal.c_str(), Inspect(bytes, true).guid, retained) == saves::Status::Ok)
-            previous = std::move(retained.payload);
-    } catch (const std::exception&) {}
+    if (!character.empty()) {
+        try {
+            saves::Section retained;
+            if (saves::ReadNative(journal.c_str(), character, retained) == saves::Status::Ok)
+                previous = std::move(retained.payload);
+        } catch (const std::exception&) {}
+    }
 
     // The skill pass runs even when the primary store fails, so a missing skill never blocks the load.
     NativeLoad result{bytes};
@@ -176,9 +187,30 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
     // PersonalInventory, and write a durable splice backup for any piece that cannot fit in either.
     bool unequipped = false;
     auto appliedStage = saves::native::RetryStage::None;
-    std::string character;
     const std::string preRetryDocument = document;
-    try { character = Inspect(bytes, true).guid; } catch (const std::exception&) {}
+    const auto applyStage2 = [&](const char* movedPrefix, const char* emptyMsg) {
+        auto fullPass = saves::native::UnequipAllLoadout(document);
+        if (!fullPass.slots.empty()) {
+            std::string backupPath;
+            if (!fullPass.unplaced.empty())
+                backupPath = saves::native::SaveUnplacedLoadoutBackup(sections, character, fullPass.unplaced, preRetryDocument);
+            document = std::move(fullPass.document);
+            unequipped = true;
+            appliedStage = saves::native::RetryStage::AllLoadout;
+            if (log) {
+                std::string msg = std::string(movedPrefix) + " (to inventory=" +
+                                  std::to_string(fullPass.movedToInventory) + ", to personal storage=" +
+                                  std::to_string(fullPass.movedToPersonal);
+                if (!fullPass.unplaced.empty())
+                    msg += ", backed up for manual splicing=" + std::to_string(fullPass.unplaced.size()) + " at " + backupPath;
+                msg += ").";
+                log(msg);
+            }
+        } else {
+            appliedStage = saves::native::RetryStage::AllLoadout;
+            if (log) log(emptyMsg);
+        }
+    };
     try {
         if (!character.empty()) {
             const auto stage = saves::native::TakeRefusedStage(sections, character);
@@ -194,56 +226,18 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
                                  " for this load; those items stay in the inventory. Re-equip them in game.");
                 } else {
                     // No hand/ammo/quick slots were equipped; escalate directly to moving worn equipment.
-                    auto fullPass = saves::native::UnequipAllLoadout(document);
-                    if (!fullPass.slots.empty()) {
-                        std::string backupPath;
-                        if (!fullPass.unplaced.empty())
-                            backupPath = saves::native::SaveUnplacedLoadoutBackup(sections, character, fullPass.unplaced, preRetryDocument);
-                        document = std::move(fullPass.document);
-                        unequipped = true;
-                        appliedStage = saves::native::RetryStage::AllLoadout;
-                        if (log) {
-                            std::string msg = "Loadout retry (stage 2): moved equipped items out of Loadout (to inventory=" +
-                                              std::to_string(fullPass.movedToInventory) + ", to personal storage=" +
-                                              std::to_string(fullPass.movedToPersonal);
-                            if (!fullPass.unplaced.empty())
-                                msg += ", backed up for manual splicing=" + std::to_string(fullPass.unplaced.size()) + " at " + backupPath;
-                            msg += ").";
-                            log(msg);
-                        }
-                    } else if (log) {
-                        appliedStage = saves::native::RetryStage::AllLoadout;
-                        log("Loadout retry: the game refused this character's last load, but no loadout items are equipped to retry without.");
-                    }
+                    applyStage2("Loadout retry (stage 2): moved equipped items out of Loadout",
+                                "Loadout retry: the game refused this character's last load, but no loadout items are equipped to retry without.");
                 }
             } else if (stage == saves::native::RetryStage::AllLoadout) {
-                auto fullPass = saves::native::UnequipAllLoadout(document);
-                if (!fullPass.slots.empty()) {
-                    std::string backupPath;
-                    if (!fullPass.unplaced.empty())
-                        backupPath = saves::native::SaveUnplacedLoadoutBackup(sections, character, fullPass.unplaced, preRetryDocument);
-                    document = std::move(fullPass.document);
-                    unequipped = true;
-                    appliedStage = saves::native::RetryStage::AllLoadout;
-                    if (log) {
-                        std::string msg = "Loadout retry (stage 2): stage 1 was refused; moved worn equipment out of Loadout (to inventory=" +
-                                          std::to_string(fullPass.movedToInventory) + ", to personal storage=" +
-                                          std::to_string(fullPass.movedToPersonal);
-                        if (!fullPass.unplaced.empty())
-                            msg += ", backed up for manual splicing=" + std::to_string(fullPass.unplaced.size()) + " at " + backupPath;
-                        msg += ").";
-                        log(msg);
-                    }
-                } else {
-                    appliedStage = saves::native::RetryStage::AllLoadout;
-                    if (log) log("Loadout retry (stage 2): no worn loadout items remain to move out of Loadout.");
-                }
+                applyStage2("Loadout retry (stage 2): stage 1 was refused; moved worn equipment out of Loadout",
+                            "Loadout retry (stage 2): no worn loadout items remain to move out of Loadout.");
             }
         }
     } catch (const std::exception& e) {
         if (log) log(std::string("Loadout retry skipped; the loadout is unchanged: ") + e.what());
     }
-    if (!character.empty()) {
+    if (!character.empty() && !rosterOnlyLoad && preRetryDocument.find("\"GameProgress\"") != std::string::npos) {
         saves::native::NoteSupplied(character, appliedStage);
         // Kept in memory only; written to disk if RuneSchema reports that Save Bypass entered this load.
         // Keep the pre-retry copy so Save Bypass restore still sees the original worn Loadout pieces.

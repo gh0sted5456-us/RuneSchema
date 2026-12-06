@@ -15,8 +15,7 @@ using namespace RC::Unreal;
 namespace DragonWilds {
 namespace {
 bool MountDetail() {
-    const auto* config = PS::PSConfig::Get();
-    return config && config->IsLoaderLoggingEnabled("mounts");
+    return MountRuntime::Detail::DetailLog();
 }
 
 bool MatchesQuestIdentifier(UObject* questObj, const std::string& wantedFolded) {
@@ -112,32 +111,25 @@ bool PlayerMeetsSkillLevel(UObject* characterOrCtrl, const DragonWildsMountLoade
         rule.SkillMissUntil = {};
     }
 
+    const auto querySkillComp = [&](UObject* actor) -> std::optional<int32> {
+        if (!MountRuntime::Detail::Usable(actor) || !actor->IsA<AActor>()) return std::nullopt;
+        const auto comps = static_cast<AActor*>(actor)->GetComponentsByClass(skillCompClass);
+        if (comps.Num() <= 0 || !MountRuntime::Detail::Usable(comps[0])) return std::nullopt;
+        try {
+            ActorHelper::FunctionCall getLevel(comps[0], TEXT("/Script/Dominion.SkillComponent:GetSkillLevel"));
+            getLevel.Arg(TEXT("SkillData"), skillObj).Invoke();
+            return getLevel.Result<int32>();
+        } catch (...) { return std::nullopt; }
+    };
+
     // In Dominion, USkillComponent lives on ADominionPlayerControllerBase (verified in CharacterNativeData::SkillLevel).
     if (MountRuntime::Detail::Usable(ctrl)) {
         try {
             return PS::CharacterNativeData::SkillLevel(ctrl, skillObj) >= spec.Level;
         } catch (...) {}
-        if (ctrl->IsA<AActor>()) {
-            const auto comps = static_cast<AActor*>(ctrl)->GetComponentsByClass(skillCompClass);
-            if (comps.Num() > 0 && MountRuntime::Detail::Usable(comps[0])) {
-                try {
-                    ActorHelper::FunctionCall getLevel(comps[0], TEXT("/Script/Dominion.SkillComponent:GetSkillLevel"));
-                    getLevel.Arg(TEXT("SkillData"), skillObj).Invoke();
-                    return getLevel.Result<int32>() >= spec.Level;
-                } catch (...) {}
-            }
-        }
+        if (const auto lvl = querySkillComp(ctrl)) return *lvl >= spec.Level;
     }
-    if (MountRuntime::Detail::Usable(character) && character->IsA<AActor>()) {
-        const auto comps = static_cast<AActor*>(character)->GetComponentsByClass(skillCompClass);
-        if (comps.Num() > 0 && MountRuntime::Detail::Usable(comps[0])) {
-            try {
-                ActorHelper::FunctionCall getLevel(comps[0], TEXT("/Script/Dominion.SkillComponent:GetSkillLevel"));
-                getLevel.Arg(TEXT("SkillData"), skillObj).Invoke();
-                return getLevel.Result<int32>() >= spec.Level;
-            } catch (...) {}
-        }
-    }
+    if (const auto lvl = querySkillComp(character)) return *lvl >= spec.Level;
     return false;
 }
 } // namespace
@@ -366,8 +358,7 @@ void DragonWildsMountLoader::EvaluateUnlockRulesForAllPlayers() {
     TArray<UObject*> players;
     UECustom::UObjectGlobals::GetObjectsOfClass(playerClass, players, true);
     for (auto* player : players) {
-        if (!MountRuntime::Detail::Usable(player)
-            || player->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+        if (!MountRuntime::Detail::Usable(player)) continue;
         EvaluateUnlockRulesForSubject(player);
     }
 }

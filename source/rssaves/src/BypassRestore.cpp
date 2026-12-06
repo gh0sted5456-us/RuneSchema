@@ -410,6 +410,11 @@ void NoteSuppliedDocument(std::string_view character, std::string_view document)
     lastDocument.assign(document);
 }
 
+bool CanNoteBypassed() {
+    std::lock_guard lock(gate);
+    return !lastCharacter.empty() && !lastDocument.empty();
+}
+
 std::string NoteBypassed(const std::string& sections) {
     std::lock_guard lock(gate);
     if (lastCharacter.empty() || lastDocument.empty()) return {};
@@ -444,6 +449,53 @@ void ClearBypass(const std::string& sections, std::string_view character) {
     std::lock_guard lock(gate);
     std::error_code error;
     std::filesystem::remove(RecordPath(sections, character), error);
+}
+
+AppliedBypassRestore ApplyPendingBypassRestore(const std::string& sections, std::string_view character,
+                                               std::string_view raw,
+                                               const std::function<void(const std::string&)>& log,
+                                               std::string_view label) {
+    AppliedBypassRestore out;
+    const std::string prefix = label.empty()
+        ? std::string("Save Bypass restore")
+        : std::string("Save Bypass restore (") + std::string(label) + ")";
+    try {
+        const auto before = PendingBypass(sections, character);
+        if (!before) return out;
+        auto merge = RestoreAfterBypass(raw, *before);
+        std::string what;
+        for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
+        std::string unplacedBackup;
+        bool backupOk = true;
+        if (!merge.unplacedLoadout.empty()) {
+            try {
+                unplacedBackup = SaveUnplacedLoadoutBackup(sections, character, merge.unplacedLoadout, *before);
+            } catch (const std::exception& e) {
+                backupOk = false;
+                if (log) log(prefix + ": could not write manual-splice backup for " +
+                             std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) (" + e.what() +
+                             "); keeping the full bypass record on disk.");
+            }
+        }
+        if (!merge.restored.empty()) {
+            out.document = std::move(merge.document);
+            std::string msg = prefix + ": brought back " + what + " from before the bypassed load";
+            if (!unplacedBackup.empty())
+                msg += "; kept " + std::to_string(merge.unplacedLoadout.size()) +
+                       " unplaced equipped item(s) for manual splicing at " + unplacedBackup;
+            if (log) log(msg);
+        } else if (!unplacedBackup.empty()) {
+            if (log) log(prefix + ": kept " + std::to_string(merge.unplacedLoadout.size()) +
+                         " unplaced equipped item(s) for manual splicing at " + unplacedBackup);
+        } else {
+            if (log) log(prefix + ": nothing was missing from this save");
+        }
+        if (backupOk) out.bypassGuidToClear = std::string(character);
+    } catch (const std::exception& e) {
+        out = {};
+        if (log) log(prefix + " skipped; the save is written as the game made it: " + e.what());
+    }
+    return out;
 }
 
 std::string SaveUnplacedLoadoutBackup(const std::string& sections, std::string_view character,

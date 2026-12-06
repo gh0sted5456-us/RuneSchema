@@ -6,9 +6,6 @@
 #include <string>
 #include <string_view>
 namespace PS::RuneSchemaUpdateInfo {
-inline constexpr char MainUrl[]="https://github.com/gh0sted5456-us/RuneSchema/tree/main";
-inline constexpr char ReleasesUrl[]="https://github.com/gh0sted5456-us/RuneSchema/releases/latest";
-inline constexpr char NexusUrl[]="https://www.nexusmods.com/runescapedragonwilds/mods/570";
 struct Version {std::array<unsigned,4> Parts{};std::string Serial,Suffix;};
 inline std::optional<Version> Parse(std::string_view text) {
     if(text.empty()||text.size()>96)return {};

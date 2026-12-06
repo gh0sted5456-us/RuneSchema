@@ -519,9 +519,6 @@ namespace DragonWilds {
             const VendorDefinition& definition);
         void OnMerchantInteraction(RC::Unreal::UObject* source,
             RC::Unreal::UFunction* function, void* parameters);
-        RC::Unreal::UObject* FindCraftingApi(RC::Unreal::UWorld* world, nlohmann::json& diagnostics) const;
-        uint8_t ResolveWidgetType(RC::Unreal::UFunction* function,
-            const VendorDefinition& definition, nlohmann::json& details) const;
         void SetVendorVisible(RC::Unreal::AActor* actor, const VendorDefinition& definition);
         void ApplyResourceVisuals(RC::Unreal::AActor* actor, VendorDefinition& definition);
         bool ResolveDefinitionClasses(VendorDefinition& definition);

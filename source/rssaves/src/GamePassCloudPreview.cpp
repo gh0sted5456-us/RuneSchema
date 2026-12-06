@@ -57,6 +57,19 @@ j4s::xbox::CommitHooks originalCommits;
 std::atomic<bool> commitTrace{false};
 std::atomic<uint64_t> traceSequence{0};
 std::unordered_map<void*, void*> pendingCommits; // async block -> update, under receiptMutex
+std::unordered_map<void*, std::string> pendingBypassClears; // update -> char_guid to ClearBypass on confirmed commit, under receiptMutex
+
+void ResolvePendingBypassClear(void* update, bool succeeded) noexcept {
+    std::string guid;
+    try {
+        std::lock_guard lock(receiptMutex);
+        const auto it = pendingBypassClears.find(update);
+        if (it == pendingBypassClears.end()) return;
+        guid = std::move(it->second);
+        pendingBypassClears.erase(it);
+    } catch (...) { return; }
+    if (succeeded && !guid.empty()) try { ClearBypass(modDatabase, guid); } catch (...) {}
+}
 
 
 void Log(std::string_view message) noexcept {
@@ -111,39 +124,6 @@ void ValidateTransferText(std::string_view source) {
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, source.data(), static_cast<int>(source.size()),
                                 nullptr, 0) > 0, "portable character is not valid UTF-8");
 }
-
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-void ReadPortableTransfer() {
-    if (allowedGuid.empty() || evidenceDirectory.empty()) return;
-    const auto request = evidenceDirectory / L"portable-transfer.request";
-    if (!fs::exists(request)) return;
-    auto mode = ReadSlot(OpenSlot(request));
-    mode.erase(mode.find_last_not_of("\r\n") + 1);
-    auto source = ReadSlot(OpenSlot(evidenceDirectory / L"portable-transfer-source.json"));
-    ValidateTransferText(source);
-    const bool update = mode == "update";
-    const auto baseline = update ? ReadSlot(OpenSlot(evidenceDirectory / L"portable-transfer-target.json"))
-                                 : std::string{};
-    auto plan = std::make_unique<GamePassTransfer>(std::move(source), baseline, update ? std::string{} : mode);
-    Require(plan->Guid() == allowedGuid, "portable transfer does not match the selected disposable character");
-    const auto claimed = evidenceDirectory / L"portable-transfer.claimed";
-    Require(MoveFileExW(request.c_str(), claimed.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE,
-            "cannot claim the one-time portable transfer");
-    if (update) {
-        const auto backup = evidenceDirectory / L"portable-transfer-backup.json";
-        Publish(backup, baseline, PublishMode::Create);
-        Require(ReadSlot(OpenSlot(backup)) == baseline, "portable transfer backup did not verify");
-    } else {
-        const auto inbox = evidenceDirectory / L"transfer-inbox";
-        Require(fs::create_directory(inbox), "portable revival requires an empty private inbox");
-        Publish(inbox / L"J4STransfer.json", plan->MarkedRevival(), PublishMode::Create);
-    }
-    std::lock_guard lock(transferMutex);
-    transfer = std::move(plan);
-    inspectImportLoads = true;
-    Log(update ? "Armed the one-time portable Xbox update" : "Prepared one native Xbox revival draft");
-}
-#endif
 
 std::string Receipt(const Document& character) {
     auto generation = std::to_string(character.generation);
@@ -230,47 +210,14 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                         transferWrite = static_cast<bool>(owned);
                     }
                 }
-                if (!owned && Selected(character.guid)) {
+                if (!owned && primaryOwned) {
                     std::string draft;
                     // After Save Bypass entered this character, bring back its unaffected progress first, so
                     // the journal and the Xbox slot both get the restored document.
-                    std::string restored;
-                    try {
-                        if (const auto before = PendingBypass(modDatabase, character.guid)) {
-                            auto merge = RestoreAfterBypass(input, *before);
-                            std::string what;
-                            for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
-                            std::string unplacedBackup;
-                            bool backupOk = true;
-                            if (!merge.unplacedLoadout.empty()) {
-                                try {
-                                    unplacedBackup = SaveUnplacedLoadoutBackup(modDatabase, character.guid, merge.unplacedLoadout, *before);
-                                } catch (const std::exception& e) {
-                                    backupOk = false;
-                                    Log(std::string("Save Bypass restore: could not write manual-splice backup for ") +
-                                        std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) (" + e.what() +
-                                        "); keeping the full bypass record on disk.");
-                                }
-                            }
-                            if (!merge.restored.empty()) {
-                                restored = std::move(merge.document);
-                                if (backupOk) bypassRestored = character.guid;
-                                std::string msg = "Save Bypass restore: brought back " + what + " from before the bypassed load";
-                                if (!unplacedBackup.empty())
-                                    msg += "; kept " + std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) for manual splicing at " + unplacedBackup;
-                                Log(msg);
-                            } else if (!unplacedBackup.empty()) {
-                                if (backupOk) bypassRestored = character.guid;
-                                Log("Save Bypass restore: kept " + std::to_string(merge.unplacedLoadout.size()) +
-                                    " unplaced equipped item(s) for manual splicing at " + unplacedBackup);
-                            } else {
-                                if (backupOk) bypassRestored = character.guid;
-                                Log("Save Bypass restore: nothing was missing from this save");
-                            }
-                        }
-                    } catch (const std::exception& e) {
-                        Log(std::string("Save Bypass restore skipped; the save is written as the game made it: ") + e.what());
-                    }
+                    auto applied = ApplyPendingBypassRestore(modDatabase, character.guid, input,
+                        [](const std::string& msg) { Log(msg); });
+                    std::string restored = std::move(applied.document);
+                    bypassRestored = std::move(applied.bypassGuidToClear);
                     const std::string_view source = restored.empty() ? input : std::string_view(restored);
                     {
                         std::lock_guard lock(journalMutex);
@@ -322,9 +269,20 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
         Log("Native character save held; the previous Xbox slot and primary copy were not replaced");
         return failure;
     }
+    const auto recordBypassClear = [&](HRESULT writeResult) noexcept {
+        if (bypassRestored.empty() || FAILED(writeResult)) return;
+        if (receiptsActive.load()) {
+            try {
+                std::lock_guard lock(receiptMutex);
+                if (pendingBypassClears.size() < 64) pendingBypassClears[update] = bypassRestored;
+            } catch (...) {}
+        } else {
+            try { ClearBypass(modDatabase, bypassRestored); } catch (...) {}
+        }
+    };
     if (!owned) {
         const auto result = originalWrite(api, update, name, data, count);
-        if (!bypassRestored.empty() && SUCCEEDED(result)) try { ClearBypass(modDatabase, bypassRestored); } catch (...) {}
+        recordBypassClear(result);
         observe(false, result);
         if (characterSave) Trace("write-passthrough", update, nullptr, result, characterGuid.empty() ? "guid=?" : "guid=" + characterGuid);
         return result;
@@ -332,8 +290,8 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
     const auto result = originalWrite(api, update, name,
         reinterpret_cast<const uint8_t*>(owned->data()), owned->size());
     const bool stagedReceipt = !transferWrite && SUCCEEDED(result) && !stagedGuid.empty();
-    // The bypass record goes once the Xbox accepted the restored save; a declined write keeps it for the next save.
-    if (!bypassRestored.empty() && SUCCEEDED(result)) try { ClearBypass(modDatabase, bypassRestored); } catch (...) {}
+    // Defer clearing the bypass record until XGameSaveSubmitUpdate commits (or immediately if commit observers are unavailable).
+    recordBypassClear(result);
     observe(!transferWrite, result);
     if (characterSave)
         Trace(stagedReceipt ? "write-staged" : "write-observed", update, nullptr, result,
@@ -378,6 +336,7 @@ HRESULT WINAPI Commit(void* api, void* update) {
     Trace("commit-begin", update, nullptr, S_OK);
     const auto result = originalCommits.commit(api, update);
     try { std::lock_guard lock(receiptMutex); receipts.Committed(update, SUCCEEDED(result)); } catch (...) {}
+    ResolvePendingBypassClear(update, SUCCEEDED(result));
     Trace("commit-end", update, nullptr, result);
     return result;
 }
@@ -397,6 +356,7 @@ HRESULT WINAPI CommitAsync(void* api, void* update, void* async) {
             if (found != pendingCommits.end() && found->second == update) pendingCommits.erase(found);
             receipts.Committed(update, false);
         } catch (...) {}
+        ResolvePendingBypassClear(update, false);
     }
     Trace("commit-async-return", update, async, result);
     return result;
@@ -415,6 +375,7 @@ HRESULT WINAPI CommitResult(void* api, void* async) {
                 receipts.Committed(update, SUCCEEDED(result));
             }
         } catch (...) {}
+        if (update) ResolvePendingBypassClear(update, SUCCEEDED(result));
     }
     Trace("commit-result", update, async, result, update ? "" : "unmatched");
     return result;
@@ -528,10 +489,6 @@ bool RegisterLoad() {
             if (character.rosterOnly || !Selected(character.guid)) return;
             try { ExportPortable(modDatabase, input, character, portable); }
             catch (const std::exception& e) { Log(e.what()); }
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-            try { MirrorPortable(PortableModRoot(), input, character); }
-            catch (const std::exception& e) { Log(e.what()); }
-#endif
             if (character.section.empty()) return;
             {
                 std::lock_guard lock(journalMutex);
@@ -560,9 +517,7 @@ bool KnownRosterImage() {
         pe.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
         pe.FileHeader.TimeDateStamp == gameTimestamp && pe.OptionalHeader.SizeOfImage == gameImageSize;
 }
-}
 
-namespace {
 // Installs the XGameSave write and commit hooks. Returns whether save protection is on. On failure character loading
 // stays on and the next character load tries again; only the first failure is logged.
 bool ArmSaveHooks(bool retry) {
@@ -654,10 +609,6 @@ j4s::LaneStatus StartGamePassCloudPreview(const std::string& localDatabase) {
             modDatabase.assign(testDatabase.begin(), testDatabase.end());
         }
         logPath = folder / L"WinGdkPreview.log";
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-        try { ReadPortableTransfer(); }
-        catch (const std::exception& e) { Log(e.what()); }
-#endif
         laneFolder = folder;
         traceRequest = fs::path(path).parent_path().parent_path() / L"gamepass-commit-trace.txt";
         // Character loading and save protection are armed independently (see LaneStatus.h).
@@ -841,4 +792,12 @@ std::string GamePassPreviewDatabase(std::string_view guid) {
         if (Selected(Identity(std::string(guid)))) return modDatabase;
     } catch (const std::exception&) {}
     return {};
+}
+
+bool GamePassSaveProtectionActive() {
+    return Enabled();
+}
+
+std::string GamePassActiveDatabase() {
+    return modDatabase;
 }

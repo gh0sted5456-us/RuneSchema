@@ -954,7 +954,7 @@ inline void RefreshSnapshot(int category,bool force=false) {
 }
 inline void Render(View view) {
     auto& player=SelectedPlayer;
-    static char itemFilter[257]{},dropItemFilter[257]{},buildingFilter[257]{},selectedBuilding[1024]{};
+    static char dropItemFilter[257]{},buildingFilter[257]{},selectedBuilding[1024]{};
     static std::string buildingQuery;static MatchCache buildingMatches;static ActorUiState actors[2];
     static int count=1;static float distance=5,scale=1,yaw=0,height=0,radius=500,gridX=0,gridY=0,gridSize=100;static bool buildingConfirmed=false,buildingPermanent=true;
     static bool grid=false,overrideGhost=false,ghost=false,overrideDrops=false;
@@ -977,7 +977,7 @@ inline void Render(View view) {
     CatalogProgressView::Render(result);
     if(coverageCategory>=0&&!LazyCatalog::For(coverageCategory).Coverage.empty()&&ui.advancedMode)ImGui::TextWrapped("%s",LazyCatalog::For(coverageCategory).Coverage.c_str());
     if(HelpyImGuiTheme::SoftButton("Refresh current list")){buildingConfirmed=false;actors[0].Confirmed=false;actors[1].Confirmed=false;
-        const int category=CatalogCategory(view);if(category>=0){auto& window=LazyCatalog::For(category);const char* mode=(category==0&&window.Query.empty())?"Random":"Search";LazyCatalog::Retry(category);}}
+        const int category=CatalogCategory(view);if(category>=0){LazyCatalog::Retry(category);}}
     SameLineIfRoom(145.0f);if(HelpyImGuiTheme::SoftButton("Refresh players"))SpawnToolRequests::Submit({{"Action","QuickPlayers"}});
     };
     if(!itemPage&&view!=View::ItemLab)maintenance();
@@ -985,8 +985,7 @@ inline void Render(View view) {
         if(itemPage){if(RenderCartRecipient(result)){buildingConfirmed=false;actors[0].Confirmed=false;actors[1].Confirmed=false;}return;}
         auto label=std::string("Select player");
         if(result.contains("Players"))for(const auto& row:result["Players"])if(row["Path"]==player)label=row["Name"];
-        if(itemPage)ImGui::SetNextItemWidth(-1);
-        if(ImGui::BeginCombo(itemPage?"##item-recipient":"Player##spawn",label.c_str())) {
+        if(ImGui::BeginCombo("Player##spawn",label.c_str())) {
             if(result.contains("Players"))for(const auto& row:result["Players"]) {
                 const auto path=row["Path"].get<std::string>();ImGui::PushID(path.c_str());
                 if(ImGui::Selectable(row["Name"].get_ref<const std::string&>().c_str(),player==path)){player=path;buildingConfirmed=false;actors[0].Confirmed=false;actors[1].Confirmed=false;}

@@ -33,6 +33,49 @@ struct RegistrySnapshot {
         // The base game registers 5+ MountDataAssets; require loader health and completeness before pruning.
         case RegistryEnrollment::IdentityKind::Mount:return MountsComplete&&Mounts.size()>=5;}return false;
     }
+    std::string ReadinessReport() const {
+        std::string report;
+        const auto add = [&](const char* label, const std::string& reason) {
+            if (!report.empty()) report += ", ";
+            report += label;
+            report += "(" + reason + ")";
+        };
+        if (!CanClean(RegistryEnrollment::IdentityKind::Item)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Item)) add("items", "loader_unhealthy");
+            else if (!ItemsComplete) add("items", "incomplete");
+            else if (!MountUnlockersKnown) add("items", "mounts_unlocker_registry_unready");
+            else add("items", "count=" + std::to_string(Items.size()) + "<500");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::Recipe)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Recipe)) add("recipes", "loader_unhealthy");
+            else if (!RecipesComplete) add("recipes", "incomplete");
+            else add("recipes", "count=" + std::to_string(Recipes.size()) + "<300");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::Quest)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Quest)) add("quests", "loader_unhealthy");
+            else if (!QuestsComplete) add("quests", "incomplete");
+            else add("quests", "completed_state_missing");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::Journal)) {
+            add("journal", RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Journal) ? "incomplete" : "loader_unhealthy");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::Skill)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Skill)) add("skills", "loader_unhealthy");
+            else if (!SkillsComplete) add("skills", "incomplete");
+            else add("skills", "count=" + std::to_string(Skills.size()) + "<12");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::UtilitySpell)) add("spells", "loader_unhealthy");
+            else if (!SpellsComplete) add("spells", "incomplete");
+            else add("spells", "count=" + std::to_string(Spells.size()) + "<10");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::Mount)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Mount)) add("mounts", "loader_unhealthy");
+            else if (!MountsComplete) add("mounts", "incomplete");
+            else add("mounts", "count=" + std::to_string(Mounts.size()) + "<5");
+        }
+        return report.empty() ? std::string("all_ready") : report;
+    }
     bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)||CanClean(RegistryEnrollment::IdentityKind::Mount);}
 };
 inline std::mutex RegistryMutex;
@@ -52,8 +95,18 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
     if(!CurrentRegistry||id.empty()||id.size()>1024)return false;
     try{
         auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
-        auto& ids=kind==VerifiedKind::Item?next->Items:kind==VerifiedKind::Recipe?next->Recipes:kind==VerifiedKind::Quest?next->Quests:kind==VerifiedKind::Skill?next->Skills:kind==VerifiedKind::UtilitySpell?next->Spells:next->Journals;
-        if(!ids.insert(id).second)return true;
+        std::unordered_set<std::string>* target=nullptr;
+        switch(kind){
+            case VerifiedKind::Item: target=&next->Items; break;
+            case VerifiedKind::Recipe: target=&next->Recipes; break;
+            case VerifiedKind::Quest: target=&next->Quests; break;
+            case VerifiedKind::Journal: target=&next->Journals; break;
+            case VerifiedKind::Skill: target=&next->Skills; break;
+            case VerifiedKind::UtilitySpell: target=&next->Spells; break;
+            case VerifiedKind::Mount: target=&next->Mounts; break;
+            default: return false;
+        }
+        if(!target->insert(id).second)return true;
         CurrentRegistry=std::move(next);return true;
     }catch(...){CurrentRegistry.reset();return false;} // Fail closed for deletion, never fail a committed native registration.
 }

@@ -86,8 +86,6 @@ inline constexpr const char* ProxySkeletalMesh =
     "/Game/Art/Skeleton/Armour/Terrorbird/Mount_Terrorbird_Saddle_01/SK_Mount_Terrorbird_Saddle_01.SK_Mount_Terrorbird_Saddle_01";
 inline constexpr const char* ProxyAnimBP =
     "/Game/Art/Skeleton/NPC/Avian/Terrorbird_01/ABP_Terrorbird_Mount.ABP_Terrorbird_Mount_C";
-inline constexpr const char* DefaultFallbackMountId =
-    "MountDataAsset:DA_Mount_Terrorbird_00_00";
 inline constexpr const char* SharedMountActorClassPath =
     "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C";
 inline constexpr const char* SharedMountBridgeComponentClassPath =

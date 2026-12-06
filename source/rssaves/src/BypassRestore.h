@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -44,7 +45,18 @@ std::string SaveUnplacedLoadoutBackup(const std::string& sections, std::string_v
 // NoteBypassed keeps the document last supplied to the game (see NoteSuppliedDocument); an existing
 // record is kept, so repeated bypasses restore from the oldest complete copy.
 void NoteSuppliedDocument(std::string_view character, std::string_view document);
+bool CanNoteBypassed();                                  // Read-only check: true when a complete supplied document is held in memory.
 std::string NoteBypassed(const std::string& sections);   // Returns the character, or empty when nothing was supplied.
 std::optional<std::string> PendingBypass(const std::string& sections, std::string_view character);
 void ClearBypass(const std::string& sections, std::string_view character);
+
+struct AppliedBypassRestore {
+    std::string document;          // Restored JSON document, or empty when nothing changed.
+    std::string bypassGuidToClear; // Character GUID whose bypass record may be cleared once write/commit succeeds.
+};
+// Shared Save Bypass restore + unplaced-loadout backup helper used by Steam and Game Pass save paths.
+AppliedBypassRestore ApplyPendingBypassRestore(const std::string& sections, std::string_view character,
+                                               std::string_view raw,
+                                               const std::function<void(const std::string&)>& log,
+                                               std::string_view label = {});
 }

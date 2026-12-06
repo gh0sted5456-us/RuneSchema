@@ -17,15 +17,10 @@
 #include <Unreal/CoreUObject/UObject/Class.hpp>
 #include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <Windows.h>
-#include <objbase.h>
-#include <winsqlite/winsqlite3.h>
-#include <array>
 #include <atomic>
 #include <fstream>
-#include <cstdio>
 #include <filesystem>
 #include <limits>
-#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -56,6 +51,7 @@ struct Pending {
     Document previous;
     fs::path slot;
     std::string precommitted;
+    std::string bypassGuid;
 };
 
 std::string databasePath;
@@ -120,19 +116,12 @@ int Import(const Lua& lua) {
         const bool tagged = bytes.find("\"J4SSaves\"") != bytes.npos;
         const auto portable = ReadPortableSettings();
         std::string mirrorFailure;
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-        const bool mirror = true;
-#else
         const bool mirror = portable.enabled;
-#endif
         if (tagged || (mirror && bytes.find("\"char_guid\"") != bytes.npos &&
                        bytes.find("\"GameProgress\"") != bytes.npos)) {
             auto character = Inspect(bytes);
             try {
                 ExportPortable(databasePath, bytes, character, portable);
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-                MirrorPortable(PortableModRoot(), bytes, character);
-#endif
             } catch (const std::exception& e) { mirrorFailure = e.what(); }
             if (!character.section.empty()) {
                 fs::create_directories(fs::u8path(databasePath).parent_path());
@@ -246,36 +235,9 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
         std::string source = raw, bypassGuid;
         try {
             const auto who = Inspect(raw).guid;
-            if (const auto before = saves::native::PendingBypass(databasePath, who)) {
-                auto merge = saves::native::RestoreAfterBypass(raw, *before);
-                std::string what;
-                for (const auto& item : merge.restored) what += (what.empty() ? "" : ", ") + item;
-                std::string unplacedBackup;
-                bool backupOk = true;
-                if (!merge.unplacedLoadout.empty()) {
-                    try {
-                        unplacedBackup = saves::native::SaveUnplacedLoadoutBackup(databasePath, who, merge.unplacedLoadout, *before);
-                    } catch (const std::exception& e) {
-                        backupOk = false;
-                        LoadLog(std::string("Save Bypass restore: could not write manual-splice backup for ") +
-                                std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) (" + e.what() +
-                                "); keeping the full bypass record on disk.");
-                    }
-                }
-                if (!merge.restored.empty()) {
-                    source = std::move(merge.document);
-                    std::string msg = "Save Bypass restore: brought back " + what + " from before the bypassed load";
-                    if (!unplacedBackup.empty())
-                        msg += "; kept " + std::to_string(merge.unplacedLoadout.size()) + " unplaced equipped item(s) for manual splicing at " + unplacedBackup;
-                    LoadLog(msg);
-                } else if (!unplacedBackup.empty()) {
-                    LoadLog("Save Bypass restore: kept " + std::to_string(merge.unplacedLoadout.size()) +
-                            " unplaced equipped item(s) for manual splicing at " + unplacedBackup);
-                } else {
-                    LoadLog("Save Bypass restore: nothing was missing from this save");
-                }
-                if (backupOk) bypassGuid = who;
-            }
+            auto applied = saves::native::ApplyPendingBypassRestore(databasePath, who, raw, LoadLog);
+            if (!applied.document.empty()) source = std::move(applied.document);
+            bypassGuid = std::move(applied.bypassGuidToClear);
         } catch (const std::exception& e) {
             source = raw;
             LoadLog(std::string("Save Bypass restore skipped; the save is written as the game made it: ") + e.what());
@@ -303,7 +265,8 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             }
         }
         pending.precommitted = std::move(draft);
-        if (!bypassGuid.empty()) try { saves::native::ClearBypass(databasePath, bypassGuid); } catch (...) {}
+        // Defer ClearBypass until Complete() verifies the final file on disk so a failed MoveFile/ReplaceFile never drops the backup.
+        if (!bypassGuid.empty()) pending.bypassGuid = std::move(bypassGuid);
     } catch (const std::exception& e) {
         if (!matchedPrimary) return true;
         LoadLog(std::string("Native character save held; existing slot retained: ")+e.what());
@@ -387,15 +350,18 @@ int Complete(const Lua& lua) {
         const auto current = Inspect(bytes);
         if (!saved.precommitted.empty()) {
             Require(bytes == saved.precommitted, "Steam final save differs from the staged draft");
+            if (!saved.bypassGuid.empty()) try { saves::native::ClearBypass(databasePath, saved.bypassGuid); } catch (...) {}
             const auto receipt = RecordReceipt(current, saved.previous);
             ExportPortable(databasePath, bytes, current, ReadPortableSettings());
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-            MirrorPortable(PortableModRoot(), bytes, current);
-#endif
             lua.set_string("published before final move" + receipt);
             return 1;
         }
-        const auto draft = Merge(bytes, current, saved.previous);
+        // Fallback path when BeforeFinalMove did not intercept the temp-file swap: still restore any pending Save Bypass progress before Merge.
+        auto applied = saves::native::ApplyPendingBypassRestore(databasePath, current.guid, bytes, LoadLog, "fallback");
+        const std::string source = applied.document.empty() ? bytes : std::move(applied.document);
+        const auto fallbackBypassGuid = std::move(applied.bypassGuidToClear);
+        const auto mergeCurrent = source == bytes ? current : Inspect(source);
+        const auto draft = Merge(source, mergeCurrent, saved.previous);
 
         if (draft != bytes) {
             PreserveNative(bytes, current);
@@ -403,11 +369,9 @@ int Complete(const Lua& lua) {
             Publish(saved.slot, draft, PublishMode::Replace);
             Require(ReadSlot(OpenSlot(saved.slot)) == draft, "published save readback differs");
         }
+        if (!fallbackBypassGuid.empty()) try { saves::native::ClearBypass(databasePath, fallbackBypassGuid); } catch (...) {}
         const auto receipt = RecordReceipt(draft == bytes ? current : Inspect(draft), saved.previous);
         ExportPortable(databasePath, draft, current, ReadPortableSettings());
-#ifdef J4S_PORTABLE_SAVES_PREVIEW
-        MirrorPortable(PortableModRoot(), draft, current);
-#endif
         lua.set_string("published" + receipt);
     } catch (const std::exception& e) {
         lua.set_string(e.what());

@@ -738,36 +738,6 @@ inline bool HasActiveVaultFilters(const std::string& qRight) {
     return !qRight.empty() || VaultCategoryFilter != "All" || VaultSourceFilter != "All" || VaultTagFilter != "All";
 }
 
-inline bool MatchesVaultFilters(const RVF::VaultEntry& entry, const std::string& qRight) {
-    if (VaultCategoryFilter != "All") {
-        if (ResolveCategory(entry) != VaultCategoryFilter) return false;
-    }
-    const std::string modName = ResolveModName(entry);
-    if (VaultSourceFilter == "Base Game") {
-        if (!modName.empty() && modName != "Dragonwilds") return false;
-    } else if (VaultSourceFilter == "All Modded") {
-        if (modName.empty() || modName == "Dragonwilds") return false;
-    } else if (VaultSourceFilter != "All") {
-        if (modName != VaultSourceFilter) return false;
-    }
-    if (VaultTagFilter != "All") {
-        const std::string wantedLow = LowerAscii(VaultTagFilter);
-        bool hasTag = false;
-        for (const auto& t : entry.CustomTags) {
-            if (LowerAscii(t) == wantedLow) { hasTag = true; break; }
-        }
-        if (!hasTag) return false;
-    }
-    if (!qRight.empty()) {
-        std::string hay = ResolveDisplayName(entry) + " " + ResolveDescription(entry) + " " + modName + " "
-            + ResolveCategory(entry) + " " + ResolveGameTags(entry) + " " + entry.ItemData + " "
-            + entry.OriginCharacterName + " " + entry.OriginSection;
-        for (const auto& t : entry.CustomTags) { hay += " "; hay += t; }
-        if (LowerAscii(hay).find(qRight) == std::string::npos) return false;
-    }
-    return true;
-}
-
 inline Json BuildPlacardRow(const std::string& pid, const std::string& assetPath,
     const std::string& displayName, const std::string& iconPath, int count, const Json* liveRow = nullptr,
     const std::string& description = {}, const std::string& category = {},

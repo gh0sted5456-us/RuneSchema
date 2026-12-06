@@ -6,13 +6,15 @@
 #include "Unreal/CoreUObject/UObject/FStrProperty.hpp"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Unreal/World.hpp"
-#include "Unreal/NameTypes.hpp"
 #include "Helpers/String.hpp"
 #include <set>
 #include <stdexcept>
 #include "Utility/Config.h"
 #include "Utility/Logging.h"
+#include "Runtime/HostServices.h"
 #include "Runtime/Storefront.h"
+#include <fstream>
+#include <string>
 namespace PS::NativePersistenceRecovery {
 using namespace RC::Unreal;
 namespace {
@@ -43,6 +45,17 @@ void Check(UFunction* function,bool getter){
         :std::set<RC::StringType>{TEXT("WorldContextObject"),TEXT("Command"),TEXT("SpecificPlayer")};
     if(seen!=expected)throw std::runtime_error("Console function parameters changed");
 }
+bool IsLiveWorldContext(UObject* context) noexcept {
+    return context && !context->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)) && context->GetWorld();
+}
+void ExecuteConsoleCommand(UObject* context, const std::string& command) {
+    if(!IsLiveWorldContext(context))
+        throw std::runtime_error("Native recovery requires a live world context");
+    auto* function=Function(TEXT("/Script/Engine.KismetSystemLibrary:ExecuteConsoleCommand"));Check(function,false);
+    DragonWilds::ActorHelper::FunctionCall call(Library(),function);
+    call.Arg(TEXT("WorldContextObject"),context).StringArg(TEXT("Command"),command)
+        .Arg(TEXT("SpecificPlayer"),static_cast<UObject*>(nullptr));call.Invoke();
+}
 }
 std::optional<bool> ReadStrictMode(){
     auto* function=Function(TEXT("/Script/Engine.KismetSystemLibrary:GetConsoleVariableStringValue"));Check(function,true);
@@ -52,12 +65,7 @@ std::optional<bool> ReadStrictMode(){
     return NativePersistencePolicy::Parse(RC::to_string(RC::StringType(*value)));
 }
 void WriteStrictMode(UObject* context,bool strict){
-    if(!context||context->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed))||!context->GetWorld())
-        throw std::runtime_error("Native recovery requires a live world context");
-    auto* function=Function(TEXT("/Script/Engine.KismetSystemLibrary:ExecuteConsoleCommand"));Check(function,false);
-    DragonWilds::ActorHelper::FunctionCall call(Library(),function);
-    call.Arg(TEXT("WorldContextObject"),context).StringArg(TEXT("Command"),std::string(NativePersistencePolicy::Variable)+(strict?" 1":" 0"))
-        .Arg(TEXT("SpecificPlayer"),static_cast<UObject*>(nullptr));call.Invoke();
+    ExecuteConsoleCommand(context,std::string(NativePersistencePolicy::Variable)+(strict?" 1":" 0"));
 }
 void EnsureSessionPolicy(UObject* context) noexcept{
     const auto& launch=PSConfig::Get()->GetSettings().quickLaunch;
@@ -86,5 +94,45 @@ void ReleaseSessionPolicy(UObject* context) noexcept{
     try{if(result==NativePersistencePolicy::Outcome::RestoreFailed)
         Log<RC::LogLevel::Warning>(STR("[SAVE-ENTRY][SESSION-POLICY][RESTORE-UNVERIFIED] Original strict mode could not be verified during shutdown.\n"));}catch(...){}
     sessionOutcome.reset();sessionThread=0;
+}
+void EnsureSkipIntroPolicy(UObject* context) noexcept{
+    if(Storefront::IsDedicatedServer()||!IsLiveWorldContext(context))return;
+    // Read [rssaves] skipNewCharacterIntro from settings.ini (default true).
+    bool skipIntro=true;
+    try{
+        std::ifstream in(HostServices::SettingsDirectory()/"settings.ini",std::ios::binary);
+        std::string line,section;
+        while(std::getline(in,line)){
+            const auto first=line.find_first_not_of(" \t\r\n");
+            if(first==std::string::npos)continue;
+            auto trimmed=line.substr(first,line.find_last_not_of(" \t\r\n")-first+1);
+            if(trimmed.empty()||trimmed.front()==';'||trimmed.front()=='#')continue;
+            if(trimmed.front()=='['){
+                const auto close=trimmed.find(']');
+                section=close==std::string::npos?std::string{}:trimmed.substr(1,close-1);
+                continue;
+            }
+            if(section!="rssaves")continue;
+            const auto eq=trimmed.find('=');
+            if(eq==std::string::npos)continue;
+            auto key=trimmed.substr(0,eq);
+            if(const auto ke=key.find_last_not_of(" \t");ke!=std::string::npos)key.resize(ke+1);
+            if(key!="skipNewCharacterIntro")continue;
+            auto val=trimmed.substr(eq+1);
+            if(const auto c=val.find_first_of(";#");c!=std::string::npos)val.resize(c);
+            if(const auto vs=val.find_first_not_of(" \t");vs!=std::string::npos)val=val.substr(vs,val.find_last_not_of(" \t")-vs+1);
+            if(val=="false")skipIntro=false;
+            else if(val=="true")skipIntro=true;
+        }
+    }catch(...){}
+    if(!skipIntro)return;
+    static bool appliedLogged=false;
+    try{
+        ExecuteConsoleCommand(context,"Dom.SkipNarrativeIntro 1");
+        if(!appliedLogged){
+            appliedLogged=true;
+            Log<RC::LogLevel::Normal>(STR("[SAVE-ENTRY][INTRO-BYPASS] Applied native Dom.SkipNarrativeIntro=1 before gameplay possession.\n"));
+        }
+    }catch(...){}
 }
 }

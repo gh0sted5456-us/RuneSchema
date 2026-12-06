@@ -277,10 +277,10 @@ inline VaultSnapshot ScanVault(const fs::path& j4sRoot) {
                     std::string slot;
                     if (row.is_object() && row.contains("Record") && row["Record"].is_object()) {
                         rec = row["Record"];
-                        slot = row.value("Slot", std::string{});
+                        slot = row.value("OriginalLoadoutSlot", row.value("Slot", std::string{}));
                     } else if (row.is_object() && row.contains("record") && row["record"].is_string()) {
                         rec = Json::parse(row["record"].get<std::string>(), nullptr, false);
-                        slot = row.value("slot", std::string{});
+                        slot = row.value("originalLoadoutSlot", row.value("slot", std::string{}));
                     } else if (row.is_object() && row.contains("ItemData")) {
                         rec = row;
                     }

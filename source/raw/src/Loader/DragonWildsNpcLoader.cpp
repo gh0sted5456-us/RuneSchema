@@ -1769,12 +1769,14 @@ namespace DragonWilds {
                 const auto mod=notice->Owners.size()==1&&notice->Owners.begin()->second==notice->Removed?notice->Owners.begin()->first:std::string{};
                 if(!PublishCleanupNotice||!PublishCleanupNotice(controller,notice->Removed,mod,notice->Summary))
                     m_events.Notify(controller,PS::LoadProtectionNotice::Message(*notice),Events::Scope::Participant);
+            } else if(notice->Bypassed||notice->Skipped){
+                m_events.Notify(controller,PS::LoadProtectionNotice::Message(*notice),Events::Scope::Participant);
             }
             PS::LoadProtectionNotice::Acknowledge(character,notice->Version);
         };
         if(auto pending=PS::LoadProtectionNotice::SessionBypasses.load(std::memory_order_relaxed);pending&&!PS::Storefront::IsDedicatedServer())try{
             ActorHelper::FunctionCall local(controller,TEXT("/Script/Engine.Controller:IsLocalController"));local.Invoke();
-            if(local.Result<bool>()){m_events.Notify(controller,"RuneSchema: fallback entry was used during this game session. Details: RuneSchema.log.",Events::Scope::Participant);
+            if(local.Result<bool>()){m_events.Notify(controller,"RuneSchema: Save Bypass entered a rejected character during this session (see [SAVE-ENTRY] in RuneSchema.log for character & gate details).",Events::Scope::Participant);
                 PS::LoadProtectionNotice::SessionBypasses.compare_exchange_strong(pending,0,std::memory_order_relaxed);}
         }catch(const std::exception& error){ErrorOnce("save-fallback-notification",PS::ToWideSafe(error.what()));}
         const auto character=DialogueCharacter(controller);
@@ -3603,155 +3605,6 @@ namespace DragonWilds {
             WriteVendorInteractionTrace();
             return;
         }
-    }
-
-    UObject* DragonWildsNpcLoader::FindCraftingApi(UWorld* world, nlohmann::json& diagnostics) const
-    {
-        auto& lookup = diagnostics["CraftingApiLookup"];
-        lookup = nlohmann::json::object();
-        const auto fail = [&](const char* reason) -> UObject* {
-            lookup["Result"] = reason;
-            throw std::runtime_error(std::string("Crafting UI lookup: ") + reason);
-        };
-        if (!world) return fail("MissingPlayerWorld");
-        lookup["PlayerWorld"] = RC::to_string(world->GetPathName());
-        auto* subsystemClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, TEXT("/Script/Dominion.HUDUISubsystem"), false);
-        auto* apiClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, TEXT("/Script/Dominion.CraftingUIAPI"), false);
-        if (!subsystemClass) return fail("MissingHUDUISubsystemClass");
-        if (!apiClass) return fail("MissingCraftingUIAPIClass");
-
-        TArray<UObject*> subsystems;
-        UECustom::UObjectGlobals::GetObjectsOfClass(subsystemClass, subsystems, true,
-            static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject
-                | RF_NeedLoad | RF_NeedPostLoad | RF_NeedInitialization
-                | RF_BeginDestroyed | RF_FinishDestroyed));
-        UObject* selected = nullptr;
-        size_t matches = 0;
-        lookup["Subsystems"] = nlohmann::json::array();
-        for (auto* subsystem : subsystems)
-        {
-            if (!subsystem) continue;
-            auto* subsystemWorld = subsystem->GetWorld();
-            auto* outer = subsystem->GetOuterPrivate();
-            const bool belongsToWorld = subsystemWorld == world
-                || (!subsystemWorld && outer == world);
-            lookup["Subsystems"].push_back({
-                {"Object", RC::to_string(subsystem->GetPathName())},
-                {"World", subsystemWorld ? RC::to_string(subsystemWorld->GetPathName()) : ""},
-                {"Outer", outer ? RC::to_string(outer->GetPathName()) : ""},
-                {"MatchesPlayerWorld", belongsToWorld}
-            });
-            if (!belongsToWorld) continue;
-            selected = subsystem;
-            ++matches;
-        }
-        lookup["MatchingSubsystemCount"] = matches;
-        if (!matches) return fail(subsystems.Num() ? "SubsystemWorldMismatch" : "NoLiveHUDUISubsystem");
-        if (matches != 1) return fail("MultipleMatchingHUDUISubsystems");
-
-        // Stock StartingBench exports reference GetCraftingAPI, not a direct field read.
-        // Validate the entire no-input/object-return signature before invoking it.
-        auto* getter = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
-            nullptr, nullptr, TEXT("/Script/Dominion.HUDUISubsystem:GetCraftingAPI"), false);
-        if (!getter) return fail("MissingGetCraftingAPI");
-        auto* returned = CastField<FObjectPropertyBase>(getter->GetReturnProperty());
-        int parameters = 0;
-        for (auto* field : TFieldRange<FProperty>(getter, EFieldIterationFlags::Default))
-            if (field->HasAnyPropertyFlags(CPF_Parm)) ++parameters;
-        auto* returnClass = returned ? returned->GetPropertyClass().Get() : nullptr;
-        if (!returned || parameters != 1 || !returnClass
-            || !returned->HasAnyPropertyFlags(CPF_Parm)
-            || !returned->HasAnyPropertyFlags(CPF_ReturnParm)
-            || returned->GetArrayDim() != 1
-            || returned->GetElementSize() != sizeof(UObject*)
-            || returned->GetOffset_Internal() != 0
-            || getter->GetParmsSize() != sizeof(UObject*)
-            || returnClass != apiClass)
-            return fail("UnsupportedGetCraftingAPISignature");
-        const auto generation = m_worldGeneration;
-        ActorHelper::FunctionCall call(selected,
-            TEXT("/Script/Dominion.HUDUISubsystem:GetCraftingAPI"));
-        call.Invoke();
-        if (generation != m_worldGeneration) return fail("WorldChangedDuringGetter");
-        auto* api = call.Result<UObject*>();
-        if (!api) return fail("GetCraftingAPIReturnedNull");
-        if (api->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject
-            | RF_NeedLoad | RF_NeedPostLoad | RF_NeedInitialization
-            | RF_BeginDestroyed | RF_FinishDestroyed))) return fail("InvalidAPIFlags");
-        if (!api->IsA(apiClass)) return fail("UnexpectedAPIClass");
-        auto* apiWorld = api->GetWorld();
-        auto* apiOuter = api->GetOuterPrivate();
-        lookup["API"] = RC::to_string(api->GetPathName());
-        lookup["APIOuter"] = apiOuter ? RC::to_string(apiOuter->GetPathName()) : "";
-        lookup["APIWorld"] = apiWorld ? RC::to_string(apiWorld->GetPathName()) : "";
-        // A UI UObject may not implement GetWorld. Its provenance here is the
-        // unique live subsystem's validated getter; reject an explicit other world.
-        if (apiWorld && apiWorld != world) return fail("APIWorldMismatch");
-        lookup["Result"] = "ResolvedViaGetCraftingAPI";
-        return api;
-    }
-
-    uint8_t DragonWildsNpcLoader::ResolveWidgetType(UFunction* function,
-        const VendorDefinition& definition, nlohmann::json& details) const
-    {
-        auto* property = function
-            ? function->FindProperty(FName(TEXT("Type"), FNAME_Find)) : nullptr;
-        UEnum* enumObject = nullptr;
-        FNumericProperty* numeric = nullptr;
-        if (auto* enumProperty = CastField<FEnumProperty>(property))
-        {
-            enumObject = enumProperty->GetEnum();
-            numeric = enumProperty->GetUnderlyingProperty();
-        }
-        else if (auto* byteProperty = CastField<FNumericProperty>(property))
-        {
-            enumObject = byteProperty->GetIntPropertyEnum();
-            numeric = byteProperty;
-        }
-        if (!property || !enumObject || !numeric || property->GetArrayDim() != 1
-            || property->GetElementSize() != 1 || numeric->GetElementSize() != 1
-            || property->GetOffset_Internal() != 8)
-        {
-            throw std::runtime_error("ShowCraftingUI Type is not the captured one-byte enum at offset 8");
-        }
-
-        const auto lower = [](std::string text) {
-            for (auto& character : text)
-                character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-            return text;
-        };
-        const auto wanted = lower(definition.WidgetType);
-        nlohmann::json names = nlohmann::json::array();
-        bool found = false;
-        int64_t resolved = 0;
-        for (const auto& pair : enumObject->GetEnumNames())
-        {
-            auto qualified = RC::to_string(pair.Key.ToString());
-            names.push_back(qualified);
-            auto shortName = qualified;
-            if (const auto separator = shortName.rfind("::"); separator != std::string::npos)
-                shortName = shortName.substr(separator + 2);
-            if (lower(shortName) == wanted || lower(qualified) == wanted)
-            {
-                if (found && resolved != pair.Value)
-                    throw std::runtime_error("WidgetType matches more than one reflected enum value");
-                found = true;
-                resolved = pair.Value;
-            }
-        }
-        details["WidgetTypeRequested"] = definition.WidgetType;
-        details["WidgetTypeEnum"] = RC::to_string(enumObject->GetPathName());
-        details["WidgetTypeMembers"] = std::move(names);
-        if (!found)
-            throw std::runtime_error(std::format(
-                "WidgetType '{}' was not found in the live EWidgetType enum",
-                definition.WidgetType));
-        if (resolved < 0 || resolved > 255)
-            throw std::runtime_error("resolved WidgetType does not fit its reflected byte storage");
-        details["WidgetTypeValue"] = resolved;
-        return static_cast<uint8_t>(resolved);
     }
 
     void DragonWildsNpcLoader::OnMerchantInteraction(

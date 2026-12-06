@@ -2071,7 +2071,7 @@ void RenderIconCacheSettings(bool advanced,bool expanded=false) {
             routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
             routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
             routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
-            routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home");
+            routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
             routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
             routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
             routes.Diagnostics=CurrentPage==Page::LiveLog;
@@ -2799,15 +2799,9 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
 #endif
         RenderSplash(t);return;
     }
-    static std::string lastVaultRoute;
     if(!CurrentPluginRoute.empty()) {
         RenderPluginTopNavigation(t,pluginTabs);
-        if(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home"){
-            if(lastVaultRoute!=CurrentPluginRoute){
-                if(CurrentPluginRoute=="RuneSchema.SaveSync.home")RecoveryVaultPanel::OpenSection(4);
-                else if(lastVaultRoute=="RuneSchema.SaveSync.home")RecoveryVaultPanel::OpenSection(0);
-                lastVaultRoute=CurrentPluginRoute;
-            }
+        if(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"){
             if(!SaveEditorPanel::OpenDeliveriesSettings)SaveEditorPanel::OpenDeliveriesSettings=[]{CurrentPluginRoute.clear();CurrentPage=Page::Settings;SettingsCategory=8;};
 #if !defined(HELPY_PREVIEW)
             if(!AuthoringClient::OfflineFallback){
@@ -2826,7 +2820,6 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
             RecoveryVaultPanel::Render();
             return;
         }
-        lastVaultRoute.clear();
         HelpyCompanionSurface::ActiveRoute=CurrentPluginRoute;
         const RuneSchemaNavUiV1 ui{sizeof(RuneSchemaNavUiV1),nullptr,
             [](void*,const char* text){if(text&&strnlen_s(text,16385)<=16384)ImGui::TextWrapped("%s",text);},
@@ -2843,7 +2836,6 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
         if(HelpyCompanionSurface::Current.ReturnHome){HelpyCompanionSurface::Current.ReturnHome=false;CurrentPluginRoute.clear();HelpyCompanionSurface::ActiveRoute.clear();}
         return;
     }
-    lastVaultRoute.clear();
     if(!HelpyCompanionSurface::ActiveRoute.empty()&&HelpyCompanionSurface::Active)HelpyCompanionSurface::Active->Suspend();
     HelpyCompanionSurface::ActiveRoute.clear();
     ItemGridPicker::ItemAction=[](const ItemGridPicker::Result& action){
@@ -3565,7 +3557,7 @@ void HelpyStandaloneWindow::ThreadMain() {
         HelpyUpdates::Tick(HelpyImGuiTheme::Current.automaticUpdateChecks,HelpyEnvironment::UpdateChecksAvailable,HelpyEnvironment::RuneSchemaVersion);
         if(renderable&&SplashEntered){
             if(NotificationsPanel::Poll())PushToast("RuneSchema and Helpy update available. See Notifications.",6.0);
-            const bool itemWorkspaceActive=ItemGridPicker::DetachedBay||WorkspaceDetached(1)||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::Recipes||CurrentPage==Page::SaveEditor||CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home";
+            const bool itemWorkspaceActive=ItemGridPicker::DetachedBay||WorkspaceDetached(1)||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::Recipes||CurrentPage==Page::SaveEditor||CurrentPluginRoute=="RuneSchema.RecoveryVault.vault";
             if(itemWorkspaceActive)HelpyCachedCatalog::WarmStartup(HelpyIconPacks::ReferencesRevision);
         }
         static bool wasRenderableForTrim=false;
@@ -3726,7 +3718,7 @@ void HelpyStandaloneWindow::RenderFrame() {
         routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
         routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
         routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
-        routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault"||CurrentPluginRoute=="RuneSchema.SaveSync.home");
+        routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
         routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
         routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
         routes.Diagnostics=CurrentPage==Page::LiveLog;

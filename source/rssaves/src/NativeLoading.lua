@@ -12,7 +12,7 @@ local function relaxed(context)
     local ok, ready = pcall(function()
         local library = StaticFindObject(libraryPath)
         if not library or not library:IsValid() then return false end
-        local value = text(library:GetConsoleVariableStringValue(variable))
+        local value = text(library:GetConsoleVariableStringValue(variable)):lower()
         if value == "0" or value == "false" then
             report("relaxed persistence verified")
             return true
@@ -26,7 +26,7 @@ local function relaxed(context)
         if not world or not world:IsValid() then world = FindFirstOf("World") end
         if not world or not world:IsValid() then return false end
         library:ExecuteConsoleCommand(world, variable .. " 0", nil)
-        value = text(library:GetConsoleVariableStringValue(variable))
+        value = text(library:GetConsoleVariableStringValue(variable)):lower()
         if value ~= "0" and value ~= "false" then
             report("relaxed persistence could not be applied; native failure status is retained")
             return false

@@ -8,7 +8,6 @@
 #include <vector>
 #include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <Windows.h>
-#include <ShlObj.h>
 #include <psapi.h>
 #include <atomic>
 #include <cstring>
@@ -30,8 +29,6 @@ saves::native::PortableSettings saves::native::ReadPortableSettings() noexcept {
 }
 #include "SaveRuntime.h"
 #include "NativeLoad.h"
-#include "PortableExport.h"
-#include <cstdio>
 
 #include "LaneStatus.h"
 
@@ -45,6 +42,8 @@ void StopSteamNativeLoad();
 j4s::LaneStatus StartGamePassCloudPreview(const std::string&);
 void StopGamePassCloudPreview();
 std::string GamePassPreviewDatabase(std::string_view);
+bool GamePassSaveProtectionActive();
+std::string GamePassActiveDatabase();
 bool GamePassImportPending();
 std::string PrepareGamePassImport(std::string_view persistencePath);
 std::string GamePassSaveResult(std::string_view controllerPath, bool success);
@@ -81,6 +80,29 @@ std::string DatabasePath(bool write) {
     if (folder.empty()) return {};
     const auto path = PS::RSSavesRoot::DatabaseFile(folder).u8string();
     return {path.begin(), path.end()};
+}
+
+std::string ActiveLaneDatabasePath(bool write) {
+#ifdef J4S_GAMEPASS_CLOUD_PREVIEW
+    if (SaveLane() == j4s::SaveRuntime::GamePass) {
+        auto activeDb = GamePassActiveDatabase();
+        if (!activeDb.empty()) return activeDb;
+    }
+#endif
+    return DatabasePath(write);
+}
+
+std::atomic<bool> saveProtectionActive = false;
+
+bool SaveProtectionReady() {
+    if (saveProtectionActive.load()) return true;
+#ifdef J4S_GAMEPASS_CLOUD_PREVIEW
+    if (SaveLane() == j4s::SaveRuntime::GamePass && GamePassSaveProtectionActive()) {
+        saveProtectionActive.store(true);
+        return true;
+    }
+#endif
+    return false;
 }
 
 std::string ModDatabasePath(std::string_view character, bool write) {
@@ -651,6 +673,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
     if (SaveLane() == j4s::SaveRuntime::Steam) status = StartSteamNativeLoad(DatabasePath(false));
 #endif
     characterLoadActive = status.characterLoad;
+    saveProtectionActive = status.saveProtection;
     const auto lane = SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported";
     HostLog(status.Complete() ? RS_LOG_INFO : RS_LOG_WARNING, j4s::DescribeLane(descriptor.Version, lane, status));
     return RS_PLUGIN_OK;
@@ -739,13 +762,24 @@ extern "C" __declspec(dllexport) int RSSavesCharacterLoadActiveV1() {
     return enabled && !standingDown && characterLoadActive ? 1 : 0;
 }
 
+// Read-only check: 1 when RSSaves has both save protection hooks armed and a complete supplied character
+// document in memory so a Save Bypass refusal can be safely restored on the next save; 0 otherwise.
+extern "C" __declspec(dllexport) int RSSavesCanProtectBypassV1() {
+    if (!enabled || standingDown || !characterLoadActive || !SaveProtectionReady()) return 0;
+    try {
+        return saves::native::CanNoteBypassed() ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 // RuneSchema calls this when the game refused the character RSSaves last supplied (its native
 // player-state load failed). The next load of that character is retried with its hand, ammo and quick
 // slots unequipped. Returns J4S_OK when that retry was recorded, J4S_CONFLICT when the refused load
 // already was the unequipped retry, and J4S_MISSING when RSSaves supplied no load in this process.
 extern "C" __declspec(dllexport) int RSSavesPlayerStateRefusedV1() {
     try {
-        switch (saves::native::NoteRefused(DatabasePath(true))) {
+        switch (saves::native::NoteRefused(ActiveLaneDatabasePath(true))) {
             case saves::native::Refusal::Recorded: return J4S_OK;
             case saves::native::Refusal::RetryFailed: return J4S_CONFLICT;
             default: return J4S_MISSING;
@@ -758,10 +792,11 @@ extern "C" __declspec(dllexport) int RSSavesPlayerStateRefusedV1() {
 // RuneSchema calls this when Save Bypass entered the character RSSaves last supplied although the game
 // refused it. RSSaves keeps that supplied document and merges its unaffected progress into the
 // character's next save (BypassRestore.h). Returns J4S_OK when recorded, J4S_MISSING when RSSaves
-// supplied no load in this process.
+// supplied no load or save protection hooks are inactive in this process.
 extern "C" __declspec(dllexport) int RSSavesPlayerStateBypassedV1() {
+    if (!enabled || standingDown || !SaveProtectionReady()) return J4S_MISSING;
     try {
-        const auto database = DatabasePath(true);
+        const auto database = ActiveLaneDatabasePath(true);
         const auto character = saves::native::NoteBypassed(database);
         if (character.empty()) return J4S_MISSING;
         // Clear any pending refusal entry for this character so the next clean load does not needlessly unequip it.

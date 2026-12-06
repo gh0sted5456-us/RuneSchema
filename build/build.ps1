@@ -635,15 +635,6 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         if (Test-Path -LiteralPath $legacyMenu -PathType Leaf) {
             Remove-Item -LiteralPath $legacyMenu -Force
         }
-        $defaultsReadme = Join-Path $SourceRoot 'settings\defaults\README.md'
-        if (Test-Path -LiteralPath $defaultsReadme -PathType Leaf) {
-            Copy-Item -LiteralPath $defaultsReadme -Destination (Join-Path $payload 'settings\defaults\README.md') -Force
-        }
-        # Retired authoring examples belong in the website, not in live jobs.
-        foreach ($retiredJob in @('character-editor.example.json', 'building-menu.example.json')) {
-            $retiredPath = Join-Path $payload "settings\jobs\$retiredJob"
-            if (Test-Path -LiteralPath $retiredPath -PathType Leaf) { Remove-Item -LiteralPath $retiredPath -Force }
-        }
         $luaBootstrap = Join-Path $SourceRoot 'ue4ss\scripts\main.lua'
         if (-not (Test-Path -LiteralPath $luaBootstrap -PathType Leaf)) {
             throw "RuneSchema UE4SS Lua bootstrap is missing: $luaBootstrap"
@@ -679,22 +670,17 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 Copy-Item -LiteralPath $_.FullName -Destination $payloadPlugins -Recurse -Force
             }
         }
-        $multiplayerDll = Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.Multiplayer.dll'
-        if (-not (Test-Path -LiteralPath $multiplayerDll -PathType Leaf)) { throw 'The RSNetworking policy DLL is missing.' }
-        $multiplayerRoot = Join-Path $payloadPlugins 'RSNetworking/dll'
-        New-Item -ItemType Directory -Path $multiplayerRoot -Force | Out-Null
-        Copy-Item -LiteralPath $multiplayerDll -Destination $multiplayerRoot
-        $regionBridgeDll = Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.RegionBridge.dll'
-        if (-not (Test-Path -LiteralPath $regionBridgeDll -PathType Leaf)) { throw 'The RuneSchema.RegionBridge DLL is missing.' }
-        $regionBridgeRoot = Join-Path $payloadPlugins 'RuneSchema.RegionBridge/dll'
-        New-Item -ItemType Directory -Path $regionBridgeRoot -Force | Out-Null
-        Copy-Item -LiteralPath $regionBridgeDll -Destination $regionBridgeRoot
-        $registryBridgeDll = Join-Path (Split-Path -Parent $CoreDll) 'RuneSchema.RegistryBridge.dll'
-        if (-not (Test-Path -LiteralPath $registryBridgeDll -PathType Leaf)) { throw 'The RuneSchema.RegistryBridge DLL is missing.' }
-        $registryBridgeRoot = Join-Path $payloadPlugins 'RuneSchema.RegistryBridge/dll'
-        New-Item -ItemType Directory -Path $registryBridgeRoot -Force | Out-Null
-        Copy-Item -LiteralPath $registryBridgeDll -Destination $registryBridgeRoot
-        New-Item -ItemType Directory -Path (Join-Path $payload 'plugins\RuneSchema.Helpy\dll') -Force | Out-Null
+        foreach ($pluginDll in @(
+            @{ File = 'RuneSchema.Multiplayer.dll'; Target = 'RSNetworking/dll'; Label = 'The RSNetworking policy DLL' },
+            @{ File = 'RuneSchema.RegionBridge.dll'; Target = 'RuneSchema.RegionBridge/dll'; Label = 'The RuneSchema.RegionBridge DLL' },
+            @{ File = 'RuneSchema.RegistryBridge.dll'; Target = 'RuneSchema.RegistryBridge/dll'; Label = 'The RuneSchema.RegistryBridge DLL' }
+        )) {
+            $dllSrc = Join-Path (Split-Path -Parent $CoreDll) $pluginDll.File
+            if (-not (Test-Path -LiteralPath $dllSrc -PathType Leaf)) { throw "$($pluginDll.Label) is missing." }
+            $dllDst = Join-Path $payloadPlugins $pluginDll.Target
+            New-Item -ItemType Directory -Path $dllDst -Force | Out-Null
+            Copy-Item -LiteralPath $dllSrc -Destination $dllDst
+        }
         & (Join-Path $BuildRoot 'build/package-optional-art.ps1') -PayloadRoot (Join-Path $payload 'plugins/RuneSchema.Helpy') -StagingRoot $DistRoot -RepositoryRoot $BuildRoot
 
         # The release package promises usable shared registry and networking
