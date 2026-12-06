@@ -5,7 +5,7 @@ hide:
 ---
 
 <section class="rs-page-hero rs-page-hero--experimental" aria-labelledby="exp-title">
-  <img class="rs-page-hero__wordmark" src="../assets/images/runeschema-wordmark.png" alt="RuneSchema" width="1024" height="341">
+  <img class="rs-page-hero__wordmark" src="assets/images/runeschema-wordmark.png" alt="RuneSchema" width="1024" height="341">
   <span class="rs-badge rs-badge--amber">Pre-release Channel · 1.0 · UE4SS v4.0.0+</span>
   <h1 id="exp-title">RuneSchema 1.0 Pre-release</h1>
   <p class="rs-hub-lead">Upcoming 1.0 runtime features, creator APIs, and platform improvements from the <code>experimental</code> branch. Standard <code>0.9</code> guides remain on <code>main</code> until promoted.</p>

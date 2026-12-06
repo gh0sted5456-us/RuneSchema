@@ -20,10 +20,10 @@ perks, radial spell wheels, multiplayer network identity sync, and character sav
 
 | Goal | JSON only? | How |
 | --- | --- | --- |
-| Create a new utility spell cloned from a vanilla/cooked template | Yes | [`NewSpells`](#new-spells-from-json) builds `/Game/RuneSchema/<Mod>/Spells/USD_<Id>.USD_<Id>` and enrolls it into `UtilitySpellDataSubsystem`. |
+| Create a new utility spell cloned from a vanilla/cooked template | Yes | [`NewSpells`](#new-spells-from-json-newspells) builds `/Game/RuneSchema/<Mod>/Spells/USD_<Id>.USD_<Id>` and enrolls it into `UtilitySpellDataSubsystem`. |
 | Unlock a new utility spell from a skill level (vanilla or `NewSkills`) | Yes | Add an [`Unlock`](#unlocking-a-spell-from-a-skill) block on the spell (auto-creates `SkillPerkData` + `SkillPerkModule_Spell` + `OwningPerk` back-link), or reference the spell path in `NewSkills.Perks[].Spell`. |
-| Tune cooldown, rune cost, stamina cost, duration, or `OwningPerk` on existing spells | Yes | [`UtilitySpells`](#patching-existing-utility-spells). |
-| Register spell combinations (`Spell1` + `Spell2` → `CombinationSpell`) | Yes | [`Combinations`](#spell-combinations) appends to `USC_UtilitySpellCombinations`. |
+| Tune cooldown, rune cost, stamina cost, duration, or `OwningPerk` on existing spells | Yes | [`UtilitySpells`](#patching-existing-utility-spells-utilityspells). |
+| Register spell combinations (`Spell1` + `Spell2` → `CombinationSpell`) | Yes | [`Combinations`](#spell-combinations-combinations) appends to `USC_UtilitySpellCombinations`. |
 | Register custom detection spell highlight colors | Yes | [`DetectionFX`](#detection-fx-and-requirement-text) adds tags to `UtilityMagicSettings.TargetTagToDetectionSpellFXConfig`. |
 | Register custom special-requirement failure messages | Yes | [`RequirementText`](#detection-fx-and-requirement-text) adds tags to `DA_UtilityMagic_SpecialRequirementsTagToText`. |
 | Register a cooked `UtilitySpellData` from a PAK | PAK + Registry/Spells | List the asset in `registry/*.json` under `NativeRegistries.UtilitySpells` (and optionally tune or combine it in `spells/*.json`). |
