@@ -488,8 +488,132 @@ inline void RetireVaultItems(const fs::path& j4sRoot, const std::string& rawGuid
 }
 
 namespace Detail {
+inline void ScrubNativeCharacterRecord(sqlite3* rawDb, const std::string& guid,
+    const std::map<std::string, std::set<std::string>>& removedProgress,
+    const std::set<std::string>& removedSkills) {
+    if (!rawDb || (removedProgress.empty() && removedSkills.empty())) return;
+    sqlite3_stmt* tblRaw = nullptr;
+    if (sqlite3_prepare_v2(rawDb,
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_characters'", -1, &tblRaw, nullptr) != SQLITE_OK || !tblRaw)
+        return;
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> tblStmt(tblRaw, sqlite3_finalize);
+    if (sqlite3_step(tblRaw) != SQLITE_ROW || sqlite3_column_int(tblRaw, 0) == 0) return;
+    tblStmt.reset();
+
+    sqlite3_stmt* readRaw = nullptr;
+    if (sqlite3_prepare_v2(rawDb, "SELECT payload FROM native_characters WHERE character=?1", -1, &readRaw, nullptr) != SQLITE_OK || !readRaw)
+        return;
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> readStmt(readRaw, sqlite3_finalize);
+    sqlite3_bind_text(readRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+    if (sqlite3_step(readRaw) != SQLITE_ROW) return;
+    const auto* pPtr = reinterpret_cast<const char*>(sqlite3_column_blob(readRaw, 0));
+    const int pLen = sqlite3_column_bytes(readRaw, 0);
+    if (!pPtr || pLen <= 0) return;
+
+    auto doc = nlohmann::ordered_json::parse(pPtr, pPtr + pLen, nullptr, false);
+    readStmt.reset();
+    if (!doc.is_object() || !doc.contains("GameProgress") || !doc["GameProgress"].is_object()) return;
+
+    bool changed = false;
+    auto& gp = doc["GameProgress"];
+    auto scrubStringArray = [&](nlohmann::ordered_json& parent, const char* key, const std::set<std::string>& ids) {
+        if (!parent.is_object() || !parent.contains(key) || !parent[key].is_array() || ids.empty()) return;
+        nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
+        for (const auto& el : parent[key]) {
+            const std::string val = el.is_string() ? el.get<std::string>() : el.dump();
+            if (ids.contains(val)) { changed = true; continue; }
+            filtered.push_back(el);
+        }
+        if (filtered.size() != parent[key].size()) parent[key] = std::move(filtered);
+    };
+
+    for (const auto& [sec, ids] : removedProgress) {
+        if (ids.empty()) continue;
+        if (gp.contains("Progress") && gp["Progress"].is_object()) {
+            scrubStringArray(gp["Progress"], sec.c_str(), ids);
+            // Also clear SelectedSpells object/array references if SpellsUnlocked or SelectedSpells was deleted
+            if ((sec == "SpellsUnlocked" || sec == "SelectedSpells") && gp["Progress"].contains("SelectedSpells")) {
+                auto& sel = gp["Progress"]["SelectedSpells"];
+                if (sel.is_array()) {
+                    nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
+                    for (const auto& el : sel) {
+                        std::string sid = el.is_string() ? el.get<std::string>() : std::string{};
+                        if (el.is_object()) {
+                            for (const char* k : {"SpellData", "SpellID", "PersistenceID"}) {
+                                if (el.contains(k) && el[k].is_string()) { sid = el[k].get<std::string>(); break; }
+                            }
+                        }
+                        if (!sid.empty() && ids.contains(sid)) { changed = true; continue; }
+                        if (ids.contains(el.dump())) { changed = true; continue; }
+                        filtered.push_back(el);
+                    }
+                    if (filtered.size() != sel.size()) sel = std::move(filtered);
+                } else if (sel.is_object()) {
+                    std::vector<std::string> dropKeys;
+                    for (const auto& [k, v] : sel.items()) {
+                        if (v.is_string() && ids.contains(v.get<std::string>())) dropKeys.push_back(k);
+                    }
+                    for (const auto& k : dropKeys) { sel.erase(k); changed = true; }
+                }
+            }
+        }
+        if ((sec == "Journals" || sec == "UnlockedEntries") && gp.contains("Journal") && gp["Journal"].is_object()) {
+            scrubStringArray(gp["Journal"], "UnlockedEntries", ids);
+        }
+        if ((sec == "MountsUnlockedList" || sec == "MountEquipped")
+            && gp.contains("Character") && gp["Character"].is_object()
+            && gp["Character"].contains("Mount") && gp["Character"]["Mount"].is_object()) {
+            auto& mount = gp["Character"]["Mount"];
+            if (sec == "MountsUnlockedList") scrubStringArray(mount, "MountsUnlockedList", ids);
+            if (sec == "MountEquipped" && mount.contains("MountEquipped") && mount["MountEquipped"].is_string()
+                && ids.contains(mount["MountEquipped"].get<std::string>())) {
+                mount.erase("MountEquipped");
+                changed = true;
+            }
+        }
+    }
+
+    if (!removedSkills.empty()) {
+        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
+            if (!gp.contains(skillContainer)) continue;
+            auto& sc = gp[skillContainer];
+            if (sc.is_object()) {
+                for (const auto& sid : removedSkills) {
+                    if (sc.contains(sid)) { sc.erase(sid); changed = true; }
+                }
+            } else if (sc.is_array()) {
+                nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
+                for (const auto& el : sc) {
+                    std::string sid;
+                    if (el.is_string()) sid = el.get<std::string>();
+                    else if (el.is_object()) {
+                        for (const char* k : {"SkillData", "SkillID", "Skill", "PersistenceID"}) {
+                            if (el.contains(k) && el[k].is_string()) { sid = el[k].get<std::string>(); break; }
+                        }
+                    }
+                    if (!sid.empty() && removedSkills.contains(sid)) { changed = true; continue; }
+                    filtered.push_back(el);
+                }
+                if (filtered.size() != sc.size()) sc = std::move(filtered);
+            }
+        }
+    }
+
+    if (!changed) return;
+    const std::string updated = doc.dump();
+    sqlite3_stmt* updRaw = nullptr;
+    if (sqlite3_prepare_v2(rawDb,
+        "UPDATE native_characters SET payload=?2, revision=revision+1 WHERE character=?1", -1, &updRaw, nullptr) != SQLITE_OK || !updRaw)
+        return;
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> updStmt(updRaw, sqlite3_finalize);
+    sqlite3_bind_text(updRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+    sqlite3_bind_blob(updRaw, 2, updated.data(), static_cast<int>(updated.size()), SQLITE_STATIC);
+    sqlite3_step(updRaw);
+}
+
 inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& rawGuid, std::string_view owner,
-    const std::function<bool(Json& doc, bool& isEmpty)>& mutator) {
+    const std::function<bool(Json& doc, bool& isEmpty)>& mutator,
+    const std::function<void(sqlite3* rawDb, const std::string& guid)>& postCommitHook = {}) {
     const auto guid = NormalizeGuid(rawGuid);
     if (guid.empty()) throw std::runtime_error("Invalid character GUID");
     const auto dbPath = PS::RSSavesRoot::DatabaseFile(j4sRoot);
@@ -561,6 +685,7 @@ inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& ra
                 }
             }
         }
+        if (postCommitHook) postCommitHook(rawDb, guid);
         if (sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK)
             throw std::runtime_error("RSSaves commit failed");
         committed = true;
@@ -573,15 +698,33 @@ inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& ra
 
 // Permanently delete a single kept-progress entry (entryKey = exact string or entry.dump()),
 // an entire section (entryKey empty), or all kept progress for the character (sectionKey empty).
+// Also scrubs the deleted IDs from RSSaves's native_characters copy so ProgressRetention never re-injects them.
 inline std::size_t DeleteKeptProgressEntry(const fs::path& j4sRoot, const std::string& rawGuid,
     const std::string& sectionKey, const std::string& entryKey = {}) {
     std::size_t removed = 0;
+    std::map<std::string, std::set<std::string>> removedBySection;
     Detail::UpdateOrDeleteSection(j4sRoot, rawGuid, KeptProgressOwner, [&](Json& doc, bool& isEmpty) -> bool {
         if (!doc.contains("progress") || !doc["progress"].is_object()) { isEmpty = true; return true; }
         auto& prog = doc["progress"];
+        auto recordRemoved = [&](const std::string& sec, const Json& el) {
+            const std::string raw = el.is_string() ? el.get<std::string>() : el.dump();
+            if (!raw.empty()) removedBySection[sec].insert(raw);
+            if (el.is_object()) {
+                for (const char* k : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"}) {
+                    if (el.contains(k) && el[k].is_string() && !el[k].get<std::string>().empty()) {
+                        removedBySection[sec].insert(el[k].get<std::string>());
+                        break;
+                    }
+                }
+            }
+        };
         if (sectionKey.empty()) {
-            for (const auto& [k, v] : prog.items())
-                if (v.is_array()) removed += v.size();
+            for (const auto& [k, v] : prog.items()) {
+                if (v.is_array()) {
+                    for (const auto& el : v) recordRemoved(k, el);
+                    removed += v.size();
+                }
+            }
             prog.clear();
             isEmpty = true;
             return true;
@@ -589,13 +732,14 @@ inline std::size_t DeleteKeptProgressEntry(const fs::path& j4sRoot, const std::s
         auto it = prog.find(sectionKey);
         if (it == prog.end() || !it->is_array()) return false;
         if (entryKey.empty()) {
+            for (const auto& el : *it) recordRemoved(sectionKey, el);
             removed = it->size();
             prog.erase(it);
         } else {
             Json remaining = Json::array();
             for (const auto& el : *it) {
                 const std::string key = el.is_string() ? el.get<std::string>() : el.dump();
-                if (key == entryKey) { ++removed; continue; }
+                if (key == entryKey) { recordRemoved(sectionKey, el); ++removed; continue; }
                 remaining.push_back(el);
             }
             if (remaining.empty()) prog.erase(it);
@@ -607,17 +751,22 @@ inline std::size_t DeleteKeptProgressEntry(const fs::path& j4sRoot, const std::s
             if (v.is_array() && !v.empty()) { isEmpty = false; break; }
         }
         return true;
+    }, [&](sqlite3* rawDb, const std::string& guid) {
+        if (!removedBySection.empty()) Detail::ScrubNativeCharacterRecord(rawDb, guid, removedBySection, {});
     });
     return removed;
 }
 
 // Permanently delete a single kept skill (or all kept skills when skillId is empty).
+// Also scrubs the deleted skill IDs from RSSaves's native_characters copy so they never come back.
 inline std::size_t DeleteKeptSkill(const fs::path& j4sRoot, const std::string& rawGuid, const std::string& skillId = {}) {
     std::size_t removed = 0;
+    std::set<std::string> removedSkills;
     Detail::UpdateOrDeleteSection(j4sRoot, rawGuid, KeptSkillsOwner, [&](Json& doc, bool& isEmpty) -> bool {
         if (!doc.contains("skills") || !doc["skills"].is_object()) { isEmpty = true; return true; }
         auto& skills = doc["skills"];
         if (skillId.empty()) {
+            for (const auto& [k, v] : skills.items()) removedSkills.insert(k);
             removed = skills.size();
             skills.clear();
             isEmpty = true;
@@ -625,10 +774,13 @@ inline std::size_t DeleteKeptSkill(const fs::path& j4sRoot, const std::string& r
         }
         auto it = skills.find(skillId);
         if (it == skills.end()) return false;
+        removedSkills.insert(skillId);
         skills.erase(it);
         removed = 1;
         isEmpty = skills.empty();
         return true;
+    }, [&](sqlite3* rawDb, const std::string& guid) {
+        if (!removedSkills.empty()) Detail::ScrubNativeCharacterRecord(rawDb, guid, {}, removedSkills);
     });
     return removed;
 }
