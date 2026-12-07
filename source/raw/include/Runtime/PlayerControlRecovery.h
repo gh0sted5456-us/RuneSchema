@@ -300,11 +300,23 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
     }
 
+    bool stuckFrozen = false;
+    if (allowLateMovementRestore && Usable(charMove)) {
+        try {
+            if (auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
+                AH::FunctionCall call(charMove, isFrozenFn);
+                call.Invoke();
+                stuckFrozen = call.Result<bool>();
+            }
+        } catch (...) {}
+    }
+
     const bool hasExplicitLockout = hasIntroWidget || stuckIntroMode || stuckCinematic || stuckMove || stuckLook || stuckViewTarget;
     const bool inGameplayMode = modeLower.find("gameplay") != std::string::npos;
     const bool actionableMovementNone = stuckMovementNone && (hasExplicitLockout || (allowLateMovementRestore && inGameplayMode));
+    const bool actionableFrozen = stuckFrozen && allowLateMovementRestore && inGameplayMode;
 
-    if (!hasExplicitLockout && !stuckFade && !actionableMovementNone) {
+    if (!hasExplicitLockout && !stuckFade && !actionableMovementNone && !actionableFrozen) {
         if (allowLateMovementRestore && inGameplayMode) {
             std::vector<std::string> lateCleared;
             DismissStuckLoadingOverlays(&lateCleared);
@@ -529,13 +541,15 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         PS::ToWideSafe(who), PS::ToWideSafe(summary), PS::ToWideSafe(inputMode.empty() ? "None" : inputMode));
 }
 
-inline void ArmSettleCheck(UObject* controller, UObject* pawn) noexcept {
+inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchdogOnly = false) noexcept {
     if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller) || !Usable(pawn)) return;
     std::lock_guard lock(g_mutex);
+    if (freezeWatchdogOnly && g_tick != Hook::ERROR_ID) return; // Do not reset an active world-entry settle check.
     g_pendingController = WeakObject(controller);
     g_pendingPawn = WeakObject(pawn);
     g_armedAtMs = GetTickCount64();
-    g_checksDone = 0;
+    // Mid-session FreezeCharacter watchdog runs a single bounded check at +3.0s (no idle ticks).
+    g_checksDone = freezeWatchdogOnly ? 10 : 0;
     if (g_tick != Hook::ERROR_ID) return;
     Hook::FCallbackOptions options{};
     options.OwnerModName = TEXT("RuneSchema");
@@ -562,6 +576,10 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn) noexcept {
                 g_checksDone = 2;
                 due = true;
                 done = true;
+            } else if (g_checksDone == 10 && elapsed >= 3000) {
+                g_checksDone = 2;
+                due = true;
+                done = true;
             }
             if (done) {
                 g_pendingController = {};
@@ -584,12 +602,13 @@ inline void Start() noexcept {
     if (Detail::g_route) return;
     Detail::g_route = ProcessEventDispatch::Add(
         ProcessEventDispatch::Phase::Post,
-        {TEXT("HandlePossessedPawnChanged"), TEXT("ClientRestart"), TEXT("ReceivePossessed"), TEXT("BP_OnPlayerControllerReady")},
+        {TEXT("HandlePossessedPawnChanged"), TEXT("ClientRestart"), TEXT("ReceivePossessed"), TEXT("BP_OnPlayerControllerReady"), TEXT("FreezeCharacter")},
         "PlayerControlRecovery",
         [](RC::Unreal::Hook::TCallbackIterationData<void>&, RC::Unreal::UObject* source,
            RC::Unreal::UFunction* fn, void*) {
             if (!Detail::Usable(source) || !fn) return;
             try {
+                const bool isFreeze = (fn->GetName() == TEXT("FreezeCharacter"));
                 RC::Unreal::UObject* ctrl = nullptr;
                 RC::Unreal::UObject* pawn = nullptr;
                 auto* pcClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Engine.PlayerController")));
@@ -605,7 +624,7 @@ inline void Start() noexcept {
                     ctrl = DragonWilds::ActorHelper::GetObjectRef(pawn, TEXT("Controller"));
                 }
                 if (Detail::Usable(ctrl) && Detail::Usable(pawn)) {
-                    Detail::ArmSettleCheck(ctrl, pawn);
+                    Detail::ArmSettleCheck(ctrl, pawn, isFreeze);
                 }
             } catch (...) {}
         });

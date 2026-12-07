@@ -33,7 +33,10 @@ namespace {
         // Only our transient, non-replicated actor is ever retired. During DLL
         // destruction do not call ProcessEvent against a shutting-down engine.
         if(destroy){
-            if(auto* source=g_mapTravel->Source.Get();ToolMapTravelAlive(source))try{ActorHelper::FunctionCall off(source,TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:DisableStreamingSource"));off.Invoke();}catch(...){}
+            if(auto* source=g_mapTravel->Source.Get();ToolMapTravelAlive(source)){
+                try{ActorHelper::FunctionCall off(source,TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:DisableStreamingSource"));off.Invoke();}catch(...){}
+                try{ActorHelper::FunctionCall killComp(source,TEXT("/Script/Engine.ActorComponent:K2_DestroyComponent"));killComp.Arg(TEXT("Object"),source).Invoke();}catch(...){}
+            }
             if(auto* actor=g_mapTravel->Anchor.Get();ToolMapTravelAlive(actor)&&actor->IsA<AActor>())try{ActorHelper::DestroyActor(static_cast<AActor*>(actor));}catch(...){}
         }
         g_mapTravel.reset();
@@ -267,7 +270,7 @@ namespace {
                                 return UECustom::UKismetSystemLibrary::LineTraceGround(activeWorld,FVector(sample.X,sample.Y,top),FVector(sample.X,sample.Y,bottom),ignored,hit,error,&component,complex);
                             });
                             if(!found){
-                                if(error.empty()&&job.DirectCoordinates&&job.DirectSurface.has_value()){
+                                if(error.empty()&&job.DirectSurface.has_value()){
                                     job.TerrainReference=*job.DirectSurface;
                                 }else{
                                     groundContractFailed=!error.empty();throw std::runtime_error(error.empty()?"No blocking terrain surface":error);
@@ -278,10 +281,10 @@ namespace {
                                     if(!std::isfinite(hit.X())||!std::isfinite(hit.Y())||!std::isfinite(hit.Z())||hit.Z()<bottom||hit.Z()>top||std::abs(hit.X()-sample.X)>1||std::abs(hit.Y()-sample.Y)>1){groundContractFailed=true;throw std::runtime_error("Terrain hit lies outside the destination column");}
                                     job.TerrainReference=hit.Z();
                                 }else{
-                                    if(job.DirectCoordinates&&!job.DirectSurface.has_value()&&std::isfinite(hit.X())&&std::isfinite(hit.Y())&&std::isfinite(hit.Z())&&hit.Z()>=bottom&&hit.Z()<=top&&std::abs(hit.X()-sample.X)<=1&&std::abs(hit.Y()-sample.Y)<=1)
+                                    if(!job.DirectSurface.has_value()&&std::isfinite(hit.X())&&std::isfinite(hit.Y())&&std::isfinite(hit.Z())&&hit.Z()>=bottom&&hit.Z()<=top&&std::abs(hit.X()-sample.X)<=1&&std::abs(hit.Y()-sample.Y)<=1)
                                         job.DirectSurface=hit.Z();
                                     auto* actor=component->GetOuterPrivate();
-                                    if(job.DirectCoordinates&&job.DirectSurface.has_value()&&job.TerrainIgnored.size()>=16){
+                                    if(job.DirectSurface.has_value()&&job.TerrainIgnored.size()>=16){
                                         job.TerrainReference=*job.DirectSurface;
                                     }else{
                                         if(!ToolMapTravelAlive(actor)||!actor->IsA<AActor>()||actor->GetWorld()!=activeWorld||std::find(ignored.begin(),ignored.end(),actor)!=ignored.end()||job.TerrainIgnored.size()>=16){groundContractFailed=true;throw std::runtime_error("Destination terrain search could not advance safely");}

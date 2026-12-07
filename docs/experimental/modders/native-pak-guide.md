@@ -98,7 +98,10 @@ Once Unreal loads the plugin's `AssetRegistry.bin` into `UAssetRegistry`, RuneSc
 Every RuneSchema system follows the same native-content-in-pak + lean-glue rule:
 
 - **Regions (`regions/` + `RuneSchema.RegionBridge`):**
-  - **Pak provides:** Cooked persistent/streaming level (`.umap`), landscape, collision, lighting, baked `AMapRegion` actors, map textures, and placed actors.
+  - **Pak provides:** Cooked streaming level (`.umap`), landscape, collision, lighting, baked `AMapRegion` actors, map textures, and placed actors.
+  - **World-Partition Blending Rule (required to prevent zone-crossing freezes):**
+    - Cook the region `.umap` as a **standard non-World-Partition streaming level** (`Enable World Partition = false` in World Settings — do **not** cook `UWorldPartition` or `UWorldPartitionRuntimeSpatialHash` inside a mounted sublevel).
+    - Set `bIsSpatiallyLoaded = false` and `RuntimeGrid = None` on sublevel actors so `ULevelStreamingDynamic::LoadLevelInstance` streams cleanly without registering unresolvable pending cells in `L_World`'s `UWorldPartitionSubsystem` (which otherwise causes `WorldPartitionAwareComponent` to freeze the player on spawn or when crossing into adjacent mainland zones such as Temple Woods).
   - **RuneSchema glue provides:** Mounting the cooked level after `DIM_Gameplay`, auto-allocating non-colliding `RegionID`s (`1..31`), registering `AMapRegion`s + `MapLayer` with `WorldMapSubsystem`, and enrolling weather/utility-magic tags.
   - See [loaders/regions.md](../reference/loaders/regions.md).
 - **Mounts (`mounts/`):**

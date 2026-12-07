@@ -487,4 +487,162 @@ inline void RetireVaultItems(const fs::path& j4sRoot, const std::string& rawGuid
     }
 }
 
+namespace Detail {
+inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& rawGuid, std::string_view owner,
+    const std::function<bool(Json& doc, bool& isEmpty)>& mutator) {
+    const auto guid = NormalizeGuid(rawGuid);
+    if (guid.empty()) throw std::runtime_error("Invalid character GUID");
+    const auto dbPath = PS::RSSavesRoot::DatabaseFile(j4sRoot);
+    const auto utf8Path = RSSavesWorldStore::WideToUtf8(dbPath.wstring());
+    sqlite3* rawDb = nullptr;
+    if (sqlite3_open_v2(utf8Path.c_str(), &rawDb, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK || !rawDb) {
+        if (rawDb) sqlite3_close(rawDb);
+        throw std::runtime_error("Could not open RSSaves.sqlite3");
+    }
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(rawDb, sqlite3_close);
+    sqlite3_busy_timeout(rawDb, 250);
+    if (sqlite3_exec(rawDb, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK)
+        throw std::runtime_error("RSSaves store is busy; retry in a moment");
+    bool committed = false;
+    auto rollback = [&] { if (!committed) sqlite3_exec(rawDb, "ROLLBACK", nullptr, nullptr, nullptr); };
+    try {
+        sqlite3_stmt* readRaw = nullptr;
+        if (sqlite3_prepare_v2(rawDb, "SELECT revision, payload FROM sections WHERE character=?1 AND owner=?2", -1, &readRaw, nullptr) != SQLITE_OK)
+            throw std::runtime_error("SQLite prepare failed");
+        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> readStmt(readRaw, sqlite3_finalize);
+        sqlite3_bind_text(readRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+        sqlite3_bind_text(readRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+        if (sqlite3_step(readRaw) == SQLITE_ROW) {
+            const auto curRev = sqlite3_column_int64(readRaw, 0);
+            const auto* pPtr = reinterpret_cast<const char*>(sqlite3_column_blob(readRaw, 1));
+            const int pLen = sqlite3_column_bytes(readRaw, 1);
+            auto doc = Json::parse(pPtr, pPtr + pLen, nullptr, false);
+            if (!doc.is_object()) throw std::runtime_error("RSSaves record is unreadable");
+            bool isEmpty = false;
+            const bool changed = mutator(doc, isEmpty);
+            readStmt.reset();
+            if (changed) {
+                if (isEmpty) {
+                    sqlite3_exec(rawDb,
+                        "CREATE TABLE IF NOT EXISTS deleted_sections("
+                        "character TEXT NOT NULL, owner TEXT NOT NULL,"
+                        "revision INTEGER NOT NULL CHECK(revision > 0),"
+                        "PRIMARY KEY(character, owner)) WITHOUT ROWID", nullptr, nullptr, nullptr);
+                    sqlite3_stmt* delRaw = nullptr;
+                    if (sqlite3_prepare_v2(rawDb, "DELETE FROM sections WHERE character=?1 AND owner=?2", -1, &delRaw, nullptr) != SQLITE_OK)
+                        throw std::runtime_error("RSSaves delete failed");
+                    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> delStmt(delRaw, sqlite3_finalize);
+                    sqlite3_bind_text(delRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+                    sqlite3_bind_text(delRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+                    if (sqlite3_step(delRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves delete step failed");
+
+                    sqlite3_stmt* tombRaw = nullptr;
+                    if (sqlite3_prepare_v2(rawDb,
+                        "INSERT INTO deleted_sections(character, owner, revision) VALUES(?1, ?2, ?3) "
+                        "ON CONFLICT(character, owner) DO UPDATE SET revision = excluded.revision", -1, &tombRaw, nullptr) == SQLITE_OK) {
+                        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> tombStmt(tombRaw, sqlite3_finalize);
+                        sqlite3_bind_text(tombRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+                        sqlite3_bind_text(tombRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+                        sqlite3_bind_int64(tombRaw, 3, curRev);
+                        sqlite3_step(tombRaw);
+                    }
+                } else {
+                    const std::string payload = doc.dump();
+                    sqlite3_stmt* updRaw = nullptr;
+                    if (sqlite3_prepare_v2(rawDb,
+                        "UPDATE sections SET revision=?3, payload=?4 WHERE character=?1 AND owner=?2", -1, &updRaw, nullptr) != SQLITE_OK)
+                        throw std::runtime_error("RSSaves update prepare failed");
+                    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> updStmt(updRaw, sqlite3_finalize);
+                    sqlite3_bind_text(updRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+                    sqlite3_bind_text(updRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+                    sqlite3_bind_int64(updRaw, 3, curRev + 1);
+                    sqlite3_bind_blob(updRaw, 4, payload.data(), static_cast<int>(payload.size()), SQLITE_STATIC);
+                    if (sqlite3_step(updRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves update step failed");
+                }
+            }
+        }
+        if (sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK)
+            throw std::runtime_error("RSSaves commit failed");
+        committed = true;
+    } catch (...) {
+        rollback();
+        throw;
+    }
+}
+} // namespace Detail
+
+// Permanently delete a single kept-progress entry (entryKey = exact string or entry.dump()),
+// an entire section (entryKey empty), or all kept progress for the character (sectionKey empty).
+inline std::size_t DeleteKeptProgressEntry(const fs::path& j4sRoot, const std::string& rawGuid,
+    const std::string& sectionKey, const std::string& entryKey = {}) {
+    std::size_t removed = 0;
+    Detail::UpdateOrDeleteSection(j4sRoot, rawGuid, KeptProgressOwner, [&](Json& doc, bool& isEmpty) -> bool {
+        if (!doc.contains("progress") || !doc["progress"].is_object()) { isEmpty = true; return true; }
+        auto& prog = doc["progress"];
+        if (sectionKey.empty()) {
+            for (const auto& [k, v] : prog.items())
+                if (v.is_array()) removed += v.size();
+            prog.clear();
+            isEmpty = true;
+            return true;
+        }
+        auto it = prog.find(sectionKey);
+        if (it == prog.end() || !it->is_array()) return false;
+        if (entryKey.empty()) {
+            removed = it->size();
+            prog.erase(it);
+        } else {
+            Json remaining = Json::array();
+            for (const auto& el : *it) {
+                const std::string key = el.is_string() ? el.get<std::string>() : el.dump();
+                if (key == entryKey) { ++removed; continue; }
+                remaining.push_back(el);
+            }
+            if (remaining.empty()) prog.erase(it);
+            else *it = std::move(remaining);
+        }
+        if (removed == 0) return false;
+        isEmpty = true;
+        for (const auto& [k, v] : prog.items()) {
+            if (v.is_array() && !v.empty()) { isEmpty = false; break; }
+        }
+        return true;
+    });
+    return removed;
+}
+
+// Permanently delete a single kept skill (or all kept skills when skillId is empty).
+inline std::size_t DeleteKeptSkill(const fs::path& j4sRoot, const std::string& rawGuid, const std::string& skillId = {}) {
+    std::size_t removed = 0;
+    Detail::UpdateOrDeleteSection(j4sRoot, rawGuid, KeptSkillsOwner, [&](Json& doc, bool& isEmpty) -> bool {
+        if (!doc.contains("skills") || !doc["skills"].is_object()) { isEmpty = true; return true; }
+        auto& skills = doc["skills"];
+        if (skillId.empty()) {
+            removed = skills.size();
+            skills.clear();
+            isEmpty = true;
+            return removed > 0;
+        }
+        auto it = skills.find(skillId);
+        if (it == skills.end()) return false;
+        skills.erase(it);
+        removed = 1;
+        isEmpty = skills.empty();
+        return true;
+    });
+    return removed;
+}
+
+// Permanently delete kept world buildings for a world slot (backing up first).
+inline bool DeleteKeptWorldBuildings(const fs::path& j4sRoot, const std::string& slot) {
+    if (!RSSavesWorldStore::ValidSlot(slot)) return false;
+    const auto file = j4sRoot / L"worlds" / L"kept-buildings" / RSSavesWorldStore::Utf8ToWide(slot + ".json");
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) return false;
+    const auto backupDir = j4sRoot / L"vault-backups" / L"deleted-kept-buildings";
+    fs::create_directories(backupDir, ec);
+    fs::copy_file(file, backupDir / file.filename(), fs::copy_options::overwrite_existing, ec);
+    return fs::remove(file, ec);
+}
+
 } // namespace PS::RecoveryVault

@@ -208,6 +208,7 @@ inline SelectedDetails Details;
 inline LiveTransferState LiveTransfer;
 inline bool PendingDeleteOpen = false;
 inline RVF::VaultEntry PendingDeleteEntry;
+inline std::string PendingKeptDeleteConfirm;
 inline std::string Status = "Open or refresh to load your character and Vault.";
 inline char LeftSearch[129]{};
 inline char RightSearch[129]{};
@@ -3105,24 +3106,229 @@ inline void RenderVaultAndRecovery() {
                         std::size_t keptSkillCount = 0, keptProgressCount = 0, keptWorldCount = 0;
                         for (const auto& c : Vault.RSSavesSnapshot.Characters) { keptSkillCount += c.Skills.size(); keptProgressCount += c.ProgressTotal(); }
                         for (const auto& w : Vault.RSSavesSnapshot.WorldBuildings) keptWorldCount += w.PieceCount;
-                        ImGui::Text("Auto-Restored Kept Progress (%zu skills, %zu unlocks, %zu world buildings)",
+                        ImGui::Text("RSSaves Kept Records (%zu skills, %zu unlocks, %zu world buildings)",
                             keptSkillCount, keptProgressCount, keptWorldCount);
-                        ImGui::TextDisabled("Automatically restored by RSSaves on load when their mod returns:");
+                        ImGui::TextDisabled("Held by RSSaves when a mod is disabled or removed. Expand to inspect IDs or permanently delete orphaned records:");
+
+                        struct PendingKeptDeleteAction {
+                            enum class Kind { None, ProgressEntry, ProgressSection, ProgressAll, Skill, WorldBuildings } ActionKind = Kind::None;
+                            std::string Guid;
+                            std::string CharacterName;
+                            std::string Section;
+                            std::string Key;
+                        };
+                        PendingKeptDeleteAction pendingKeptDelete;
+
                         if (keptSkillCount == 0 && keptProgressCount == 0 && keptWorldCount == 0) {
                             ImGui::TextDisabled("  No kept skills, unlocks, or world buildings are waiting.");
                         } else {
                             for (const auto& c : Vault.RSSavesSnapshot.Characters) {
                                 if (c.Skills.empty() && c.ProgressTotal() == 0) continue;
-                                std::string line = "  " + c.DisplayName + ": ";
-                                if (!c.Skills.empty()) line += std::to_string(c.Skills.size()) + " kept skill(s)  ";
-                                if (c.Progress.is_object()) {
-                                    for (const auto& [k, v] : c.Progress.items())
-                                        if (v.is_array() && !v.empty()) line += k + "=" + std::to_string(v.size()) + "  ";
+                                ImGui::PushID(c.Guid.c_str());
+                                const std::string charHeader = c.DisplayName + "  (" + std::to_string(c.Skills.size())
+                                    + " skill(s), " + std::to_string(c.ProgressTotal()) + " unlock(s))###kept-char";
+                                const bool charOpen = ImGui::TreeNodeEx(charHeader.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+                                if (charOpen) {
+                                    // Clear all kept progress for this character
+                                    if (c.ProgressTotal() > 0) {
+                                        const std::string clearAllConfirmKey = "all|" + c.Guid;
+                                        const bool armed = (PendingKeptDeleteConfirm == clearAllConfirmKey);
+                                        ImGui::PushStyleColor(ImGuiCol_Button, armed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
+                                        if (ImGui::SmallButton(armed ? "Confirm Clear All Unlocks##all" : "Clear All Unlocks##all")) {
+                                            if (armed) {
+                                                pendingKeptDelete = {PendingKeptDeleteAction::Kind::ProgressAll, c.Guid, c.DisplayName, {}, {}};
+                                                PendingKeptDeleteConfirm.clear();
+                                            } else {
+                                                PendingKeptDeleteConfirm = clearAllConfirmKey;
+                                            }
+                                        }
+                                        ImGui::PopStyleColor();
+                                        if (armed) {
+                                            ImGui::SameLine();
+                                            if (ImGui::SmallButton("Cancel##all")) PendingKeptDeleteConfirm.clear();
+                                        }
+                                    }
+
+                                    // Kept Skills
+                                    if (!c.Skills.empty()) {
+                                        const std::string skillHdr = "Kept Skills (" + std::to_string(c.Skills.size()) + ")###kept-skills";
+                                        if (ImGui::TreeNodeEx(skillHdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                                            for (const auto& [skillId, xp] : c.Skills) {
+                                                ImGui::PushID(skillId.c_str());
+                                                const std::string confirmKey = "skill|" + c.Guid + "|" + skillId;
+                                                const bool armed = (PendingKeptDeleteConfirm == confirmKey);
+                                                ImGui::Text("%s  (XP: %lld)", skillId.c_str(), static_cast<long long>(xp));
+                                                ImGui::SameLine();
+                                                if (ImGui::SmallButton("Copy##sk")) ImGui::SetClipboardText(skillId.c_str());
+                                                ImGui::SameLine();
+                                                ImGui::PushStyleColor(ImGuiCol_Button, armed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
+                                                if (ImGui::SmallButton(armed ? "Confirm##sk" : "Delete##sk")) {
+                                                    if (armed) {
+                                                        pendingKeptDelete = {PendingKeptDeleteAction::Kind::Skill, c.Guid, c.DisplayName, "Skills", skillId};
+                                                        PendingKeptDeleteConfirm.clear();
+                                                    } else {
+                                                        PendingKeptDeleteConfirm = confirmKey;
+                                                    }
+                                                }
+                                                ImGui::PopStyleColor();
+                                                if (armed) {
+                                                    ImGui::SameLine();
+                                                    if (ImGui::SmallButton("Cancel##sk")) PendingKeptDeleteConfirm.clear();
+                                                }
+                                                ImGui::PopID();
+                                            }
+                                            ImGui::TreePop();
+                                        }
+                                    }
+
+                                    // Kept Progress grouped by section (SpellsUnlocked, SelectedSpells, RecipesUnlocked, BuildingsUnlocked, etc.)
+                                    if (c.Progress.is_object()) {
+                                        for (const auto& [sectionName, arr] : c.Progress.items()) {
+                                            if (!arr.is_array() || arr.empty()) continue;
+                                            ImGui::PushID(sectionName.c_str());
+                                            const std::string secHdr = sectionName + " (" + std::to_string(arr.size()) + ")###kept-sec";
+                                            const bool secOpen = ImGui::TreeNodeEx(secHdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+                                            if (secOpen) {
+                                                const std::string secConfirmKey = "sec|" + c.Guid + "|" + sectionName;
+                                                const bool secArmed = (PendingKeptDeleteConfirm == secConfirmKey);
+                                                ImGui::PushStyleColor(ImGuiCol_Button, secArmed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
+                                                if (ImGui::SmallButton(secArmed ? "Confirm Clear Section##sec" : "Clear Section##sec")) {
+                                                    if (secArmed) {
+                                                        pendingKeptDelete = {PendingKeptDeleteAction::Kind::ProgressSection, c.Guid, c.DisplayName, sectionName, {}};
+                                                        PendingKeptDeleteConfirm.clear();
+                                                    } else {
+                                                        PendingKeptDeleteConfirm = secConfirmKey;
+                                                    }
+                                                }
+                                                ImGui::PopStyleColor();
+                                                if (secArmed) {
+                                                    ImGui::SameLine();
+                                                    if (ImGui::SmallButton("Cancel##sec")) PendingKeptDeleteConfirm.clear();
+                                                }
+
+                                                int rowIdx = 0;
+                                                for (const auto& el : arr) {
+                                                    ImGui::PushID(rowIdx++);
+                                                    const std::string rawKey = el.is_string() ? el.get<std::string>() : el.dump();
+                                                    std::string displayLabel = rawKey;
+                                                    std::string lookupId = el.is_string() ? el.get<std::string>() : std::string{};
+                                                    if (el.is_object()) {
+                                                        for (const char* k : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"}) {
+                                                            if (el.contains(k) && el[k].is_string()) { lookupId = el[k].get<std::string>(); break; }
+                                                        }
+                                                    }
+                                                    std::string resolvedName, resolvedMod;
+                                                    if (!lookupId.empty()) {
+                                                        if (const auto it = PersistenceCatalog.find(lookupId); it != PersistenceCatalog.end()) {
+                                                            resolvedName = it->second.Name;
+                                                            resolvedMod = it->second.ModName;
+                                                        }
+                                                    }
+                                                    if (!resolvedName.empty()) {
+                                                        ImGui::Text("%s", resolvedName.c_str());
+                                                        ImGui::SameLine();
+                                                        ImGui::TextDisabled("(%s%s%s)",
+                                                            lookupId.c_str(),
+                                                            resolvedMod.empty() ? "" : " · ",
+                                                            resolvedMod.c_str());
+                                                    } else {
+                                                        ImGui::Text("%s", displayLabel.c_str());
+                                                        ImGui::SameLine();
+                                                        ImGui::TextColored(theme.warning, "<Unknown mod (unindexed ID)>");
+                                                    }
+                                                    ImGui::SameLine();
+                                                    if (ImGui::SmallButton("Copy##row")) ImGui::SetClipboardText(lookupId.empty() ? rawKey.c_str() : lookupId.c_str());
+                                                    ImGui::SameLine();
+                                                    const std::string rowConfirmKey = "row|" + c.Guid + "|" + sectionName + "|" + rawKey;
+                                                    const bool rowArmed = (PendingKeptDeleteConfirm == rowConfirmKey);
+                                                    ImGui::PushStyleColor(ImGuiCol_Button, rowArmed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
+                                                    if (ImGui::SmallButton(rowArmed ? "Confirm##row" : "Delete##row")) {
+                                                        if (rowArmed) {
+                                                            pendingKeptDelete = {PendingKeptDeleteAction::Kind::ProgressEntry, c.Guid, c.DisplayName, sectionName, rawKey};
+                                                            PendingKeptDeleteConfirm.clear();
+                                                        } else {
+                                                            PendingKeptDeleteConfirm = rowConfirmKey;
+                                                        }
+                                                    }
+                                                    ImGui::PopStyleColor();
+                                                    if (rowArmed) {
+                                                        ImGui::SameLine();
+                                                        if (ImGui::SmallButton("Cancel##row")) PendingKeptDeleteConfirm.clear();
+                                                    }
+                                                    ImGui::PopID();
+                                                }
+                                                ImGui::TreePop();
+                                            }
+                                            ImGui::PopID();
+                                        }
+                                    }
+                                    ImGui::TreePop();
                                 }
-                                ImGui::TextWrapped("%s", line.c_str());
+                                ImGui::PopID();
                             }
-                            for (const auto& w : Vault.RSSavesSnapshot.WorldBuildings) {
-                                ImGui::Text("  World '%s': %zu kept building piece(s)", w.Slot.c_str(), w.PieceCount);
+
+                            if (!Vault.RSSavesSnapshot.WorldBuildings.empty()) {
+                                if (ImGui::TreeNodeEx("Kept World Buildings###kept-worlds", ImGuiTreeNodeFlags_DefaultOpen)) {
+                                    for (const auto& w : Vault.RSSavesSnapshot.WorldBuildings) {
+                                        ImGui::PushID(w.Slot.c_str());
+                                        ImGui::Text("World '%s': %zu kept building piece(s)", w.Slot.c_str(), w.PieceCount);
+                                        ImGui::SameLine();
+                                        const std::string wConfirmKey = "world|" + w.Slot;
+                                        const bool wArmed = (PendingKeptDeleteConfirm == wConfirmKey);
+                                        ImGui::PushStyleColor(ImGuiCol_Button, wArmed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
+                                        if (ImGui::SmallButton(wArmed ? "Confirm##wb" : "Delete##wb")) {
+                                            if (wArmed) {
+                                                pendingKeptDelete = {PendingKeptDeleteAction::Kind::WorldBuildings, {}, {}, w.Slot, {}};
+                                                PendingKeptDeleteConfirm.clear();
+                                            } else {
+                                                PendingKeptDeleteConfirm = wConfirmKey;
+                                            }
+                                        }
+                                        ImGui::PopStyleColor();
+                                        if (wArmed) {
+                                            ImGui::SameLine();
+                                            if (ImGui::SmallButton("Cancel##wb")) PendingKeptDeleteConfirm.clear();
+                                        }
+                                        ImGui::PopID();
+                                    }
+                                    ImGui::TreePop();
+                                }
+                            }
+                        }
+
+                        if (pendingKeptDelete.ActionKind != PendingKeptDeleteAction::Kind::None) {
+                            try {
+                                std::size_t deletedCount = 0;
+                                switch (pendingKeptDelete.ActionKind) {
+                                    case PendingKeptDeleteAction::Kind::ProgressEntry:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptDelete.Guid, pendingKeptDelete.Section, pendingKeptDelete.Key);
+                                        Status = "Permanently deleted " + std::to_string(deletedCount) + " kept " + pendingKeptDelete.Section + " entry from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                        break;
+                                    case PendingKeptDeleteAction::Kind::ProgressSection:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptDelete.Guid, pendingKeptDelete.Section);
+                                        Status = "Permanently cleared " + std::to_string(deletedCount) + " kept " + pendingKeptDelete.Section + " entries from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                        break;
+                                    case PendingKeptDeleteAction::Kind::ProgressAll:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptDelete.Guid, {});
+                                        Status = "Permanently cleared " + std::to_string(deletedCount) + " kept unlock(s) from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                        break;
+                                    case PendingKeptDeleteAction::Kind::Skill:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptSkill(root, pendingKeptDelete.Guid, pendingKeptDelete.Key);
+                                        Status = "Permanently deleted kept skill '" + pendingKeptDelete.Key + "' from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                        break;
+                                    case PendingKeptDeleteAction::Kind::WorldBuildings:
+                                        if (PS::RecoveryVault::DeleteKeptWorldBuildings(root, pendingKeptDelete.Section)) {
+                                            Status = "Permanently deleted kept world buildings for '" + pendingKeptDelete.Section + "' (backup saved in vault-backups/deleted-kept-buildings).";
+                                        }
+                                        break;
+                                    default:
+                                        break;
+                                }
+                                Vault = RVF::LoadUnifiedVault(root);
+                                UpdateVaultMtimeCache(root);
+                                ++VaultDataRevision;
+                            } catch (const std::exception& e) {
+                                Status = std::string("Could not delete RSSaves kept record: ") + e.what();
                             }
                         }
                     }

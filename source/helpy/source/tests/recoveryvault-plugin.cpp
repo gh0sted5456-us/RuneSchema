@@ -177,6 +177,17 @@ int main(int argc, char** argv) {
         snap = ScanVault(tempRoot);
         Need(snap.Characters[0].Items.empty(), "Final item did not retire cleanly");
 
+        // 2b. Test permanent deletion of kept-progress entries, kept skills, and kept world buildings
+        Need(DeleteKeptProgressEntry(tempRoot, guid, "RecipesUnlocked", "Mod_Rec1") == 1, "Single kept-progress delete failed");
+        snap = ScanVault(tempRoot);
+        Need(snap.Characters[0].ProgressTotal() == 1 && !snap.Characters[0].Progress.contains("RecipesUnlocked"),
+            "Partial kept-progress delete mismatch");
+        Need(DeleteKeptProgressEntry(tempRoot, guid, "BuildingsUnlocked") == 1, "Section kept-progress delete failed");
+        Need(DeleteKeptSkill(tempRoot, guid, "Mod_Smithing") == 1, "Kept skill delete failed");
+        Need(DeleteKeptWorldBuildings(tempRoot, "MyWorld"), "Kept world buildings delete failed");
+        snap = ScanVault(tempRoot);
+        Need(snap.Characters.empty() && snap.WorldBuildings.empty(), "Final kept-records deletion did not clear snapshot");
+
         // 3. Test HoldItemsInVault settings toggle
         Need(!PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "Default HoldItemsInVault must be false");
         PS::RSSavesVaultSettings::SetHoldItemsInVault(true, tempRoot);
