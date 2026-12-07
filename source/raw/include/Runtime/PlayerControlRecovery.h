@@ -175,6 +175,62 @@ inline bool HasStalledNarrativeIntroWidget(UWorld* world, std::vector<UObject*>&
     return !outWidgets.empty();
 }
 
+inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) noexcept {
+    try {
+        if (auto* alsLib = FindObj(TEXT("/Script/AsyncLoadingScreen.Default__AsyncLoadingScreenLibrary"))) {
+            AH::FunctionCall stopScreen(alsLib, TEXT("/Script/AsyncLoadingScreen.AsyncLoadingScreenLibrary:StopLoadingScreen"));
+            stopScreen.Invoke();
+            if (clearedOut) clearedOut->push_back("async_loading_screen");
+        }
+    } catch (...) {}
+    try {
+        if (auto* fadeClass = static_cast<UClass*>(FindObj(TEXT("/Script/Dominion.FadeSubsystem")))) {
+            TArray<UObject*> fadeSubsystems;
+            UECustom::UObjectGlobals::GetObjectsOfClass(fadeClass, fadeSubsystems, true);
+            bool clearedFadeSub = false;
+            for (auto* sub : fadeSubsystems) {
+                if (!Usable(sub)) continue;
+                bool needsFadeIn = false;
+                try {
+                    AH::FunctionCall statusCall(sub, TEXT("/Script/Dominion.FadeSubsystem:GetFadeStatus"));
+                    statusCall.Invoke();
+                    needsFadeIn = (statusCall.Result<uint8>() != 0); // 0 = Clear, 1 = Fading, 2 = Opaque
+                } catch (...) {
+                    needsFadeIn = true;
+                }
+                if (!needsFadeIn) continue;
+                for (const uint8 src : {uint8{0}, uint8{3}}) { // EnteringLevel=0, Teleport=3
+                    try {
+                        AH::FunctionCall fadeIn(sub, TEXT("/Script/Dominion.FadeSubsystem:FadeIn"));
+                        fadeIn.Arg(TEXT("Duration"), 0.25f).Arg(TEXT("Source"), src).Invoke();
+                        clearedFadeSub = true;
+                    } catch (...) {}
+                }
+            }
+            if (clearedFadeSub && clearedOut) clearedOut->push_back("fade_subsystem");
+        }
+    } catch (...) {}
+    try {
+        if (auto* blockerClass = static_cast<UClass*>(FindObj(TEXT("/Script/Dominion.LoadingBlockerWidget")))) {
+            TArray<UObject*> blockers;
+            UECustom::UObjectGlobals::GetObjectsOfClass(blockerClass, blockers, true);
+            bool removedBlocker = false;
+            for (auto* w : blockers) {
+                if (!Usable(w)) continue;
+                try {
+                    AH::FunctionCall inVp(w, TEXT("/Script/UMG.UserWidget:IsInViewport"));
+                    inVp.Invoke();
+                    if (!inVp.Result<bool>()) continue;
+                    AH::FunctionCall rem(w, TEXT("/Script/UMG.Widget:RemoveFromParent"));
+                    rem.Invoke();
+                    removedBlocker = true;
+                } catch (...) {}
+            }
+            if (removedBlocker && clearedOut) clearedOut->push_back("loading_blocker_widget");
+        }
+    } catch (...) {}
+}
+
 inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore = false) noexcept {
     if (!IsLocalGameplayController(controller) || !Usable(pawn)) return;
     auto* world = controller->GetWorld();
@@ -249,6 +305,21 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     const bool actionableMovementNone = stuckMovementNone && (hasExplicitLockout || (allowLateMovementRestore && inGameplayMode));
 
     if (!hasExplicitLockout && !stuckFade && !actionableMovementNone) {
+        if (allowLateMovementRestore && inGameplayMode) {
+            std::vector<std::string> lateCleared;
+            DismissStuckLoadingOverlays(&lateCleared);
+            const bool clearedRealOverlay = std::any_of(lateCleared.begin(), lateCleared.end(),
+                [](const std::string& s) { return s != "async_loading_screen"; });
+            if (clearedRealOverlay) {
+                std::string summary;
+                for (const auto& item : lateCleared) summary += (summary.empty() ? "" : ", ") + item;
+                const auto who = PS::CharacterLoadAudit::Current.Character.empty()
+                    ? std::string("(local)") : PS::CharacterLoadAudit::Current.Character;
+                PS::ConsolidatedLog<LogLevel::Normal>(
+                    STR("[RuneSchema] [PLAYER-CONTROL][RESTORED] character='{}' cleared=[{}] (input_mode='{}')\n"),
+                    PS::ToWideSafe(who), PS::ToWideSafe(summary), PS::ToWideSafe(inputMode.empty() ? "None" : inputMode));
+            }
+        }
         return;
     }
 
@@ -281,7 +352,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
         cleared.push_back("cinematic_mode");
     }
-    if (stuckMove || stuckLook || stuckIntroMode || stuckCinematic || hasIntroWidget) {
+    if (stuckMove || stuckLook || stuckIntroMode || stuckCinematic || hasIntroWidget || actionableMovementNone) {
         try {
             AH::FunctionCall resetAll(controller, TEXT("/Script/Engine.Controller:ResetIgnoreInputFlags"));
             resetAll.Invoke();
@@ -310,9 +381,49 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         AH::FunctionCall flush(controller, TEXT("/Script/Engine.PlayerController:FlushPressedKeys"));
         flush.Invoke();
     } catch (...) {}
+    if (allowLateMovementRestore && inGameplayMode && actionableMovementNone) {
+        const bool worldLoaded = ReadBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
+        if (!worldLoaded) {
+            WriteBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
+            cleared.push_back("world_loaded_flag");
+        }
+        try {
+            if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("Client_OnEveryCellsLoadedForTheFirstTime"))) {
+                AH::FunctionCall cellsLoaded(pawn, fn);
+                cellsLoaded.Invoke();
+                cleared.push_back("cells_loaded_gate");
+            }
+        } catch (...) {}
+        try {
+            if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("Client_NotifyTeleportWithDelayComplete"))) {
+                AH::FunctionCall tpDone(pawn, fn);
+                tpDone.Arg(TEXT("bDisplayLoadingScreen"), false).Invoke();
+                cleared.push_back("teleport_complete_gate");
+            }
+        } catch (...) {}
+    }
     try {
         AH::FunctionCall enable(pawn, TEXT("/Script/Engine.Actor:EnableInput"));
         enable.Arg(TEXT("PlayerController"), controller).Invoke();
+    } catch (...) {}
+    try {
+        if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("EnablePlayerInput"))) {
+            AH::FunctionCall enableDom(pawn, fn);
+            enableDom.Invoke();
+            cleared.push_back("dom_player_input");
+        }
+    } catch (...) {}
+    try {
+        if (auto* fn = controller->GetFunctionByNameInChain(TEXT("RefreshInputMode"))) {
+            AH::FunctionCall refresh(controller, fn);
+            refresh.Invoke();
+        }
+    } catch (...) {}
+    try {
+        if (auto* fn = controller->GetFunctionByNameInChain(TEXT("UpdateInputMode"))) {
+            AH::FunctionCall update(controller, fn);
+            update.Invoke();
+        }
     } catch (...) {}
 
     if (actionableMovementNone && Usable(charMove)) {
@@ -323,6 +434,68 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
             setMode.Arg(TEXT("NewMovementMode"), walking).Arg(TEXT("NewCustomMode"), custom).Invoke();
             cleared.push_back("movement_none");
         } catch (...) {}
+    }
+    if (allowLateMovementRestore && inGameplayMode && Usable(charMove)) {
+        try {
+            auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"));
+            auto* unfreezeFn = charMove->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
+            const auto checkFrozen = [&]() noexcept -> bool {
+                if (!isFrozenFn) return false;
+                try {
+                    AH::FunctionCall call(charMove, isFrozenFn);
+                    call.Invoke();
+                    return call.Result<bool>();
+                } catch (...) { return false; }
+            };
+            if (isFrozenFn && unfreezeFn && checkFrozen()) {
+                std::vector<UObject*> candidates;
+                const auto pushUnique = [&](UObject* obj) {
+                    if (Usable(obj) && std::find(candidates.begin(), candidates.end(), obj) == candidates.end()) {
+                        candidates.push_back(obj);
+                    }
+                };
+                pushUnique(AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent")));
+                pushUnique(pawn);
+                pushUnique(controller);
+                pushUnique(charMove);
+                pushUnique(world);
+                if (auto* compClass = static_cast<UClass*>(FindObj(TEXT("/Script/Engine.ActorComponent")))) {
+                    if (pawn->IsA<AActor>()) {
+                        for (auto* c : static_cast<AActor*>(pawn)->GetComponentsByClass(compClass)) pushUnique(c);
+                    }
+                    if (controller->IsA<AActor>()) {
+                        for (auto* c : static_cast<AActor*>(controller)->GetComponentsByClass(compClass)) pushUnique(c);
+                    }
+                }
+                for (const TCHAR* subClassPath : {
+                    TEXT("/Script/Dominion.TeleportSubsystem"),
+                    TEXT("/Script/Dominion.FadeSubsystem"),
+                    TEXT("/Script/Dominion.PersistenceSubsystem")
+                }) {
+                    if (auto* cls = static_cast<UClass*>(FindObj(subClassPath))) {
+                        TArray<UObject*> subs;
+                        UECustom::UObjectGlobals::GetObjectsOfClass(cls, subs, true);
+                        for (auto* s : subs) pushUnique(s);
+                    }
+                }
+                for (auto* locker : candidates) {
+                    try {
+                        AH::FunctionCall unfreeze(charMove, unfreezeFn);
+                        unfreeze.Arg(TEXT("LockerObject"), locker).Invoke();
+                    } catch (...) {}
+                    if (!checkFrozen()) {
+                        cleared.push_back("freeze_lock:" + RC::to_string(locker->GetClassPrivate()->GetName()));
+                        break;
+                    }
+                }
+                if (checkFrozen()) {
+                    cleared.push_back("freeze_lock_still_active");
+                }
+            }
+        } catch (...) {}
+    }
+    if (allowLateMovementRestore && inGameplayMode) {
+        DismissStuckLoadingOverlays(&cleared);
     }
     if (stuckFade && Usable(camera)) {
         try {
