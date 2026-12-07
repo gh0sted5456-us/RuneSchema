@@ -1,4 +1,5 @@
 #include "Loader/DragonWildsModLoaderBase.h"
+#include "Loader/PakRuneSchemaStage.h"
 #include <chrono>
 #include "Unreal/Engine/UDataTable.hpp"
 #include "Utility/JsonHelpers.h"
@@ -50,11 +51,14 @@ namespace DragonWilds {
         // OnLoad would return at once; skip the per-mod folder discovery too.
         // An uninitialized loader keeps the checks below, which decide PARTIAL.
         if (HasInitialized() && !WantsPhase(engineLifecyclePhase)) return true;
-        fs::path loaderPath;
+        std::optional<fs::path> pakLoaderPath;
+        std::optional<fs::path> looseLoaderPath;
         try {
-            const auto resolved=PS::ModFolderLayout::ResolveLoaderDirectory(modPath,m_modFolderType);
-            if(!resolved)return true;
-            loaderPath=*resolved;
+            if (const auto stageRoot = PS::PakRuneSchemaStage::StageDirForMod(modPath, RC::to_string(modName))) {
+                pakLoaderPath = PS::ModFolderLayout::ResolveLoaderDirectory(*stageRoot, m_modFolderType);
+            }
+            looseLoaderPath = PS::ModFolderLayout::ResolveLoaderDirectory(modPath, m_modFolderType);
+            if (!pakLoaderPath && !looseLoaderPath) return true;
         } catch(const std::exception& error) {
             if (!PS::StructuredDiagnosticB3D::Report("RS-LOAD-001","Warning","Skipped",
                 "Loader folder discovery failed",error.what(),m_modFolderType,"Discovery",
@@ -79,7 +83,8 @@ namespace DragonWilds {
 
         const auto started=std::chrono::steady_clock::now();
         try {
-            OnLoad(loaderPath, modName, engineLifecyclePhase);
+            if (pakLoaderPath) OnLoad(*pakLoaderPath, modName, engineLifecyclePhase);
+            if (looseLoaderPath) OnLoad(*looseLoaderPath, modName, engineLifecyclePhase);
             PS::RoutineLog(m_modFolderType, STR("[LOADER:{}][OK][MOD:{}] Section loaded.\n"),
                 RC::to_generic_string(m_modFolderType), modName);
         }

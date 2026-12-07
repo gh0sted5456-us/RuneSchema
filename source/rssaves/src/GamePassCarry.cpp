@@ -14,8 +14,8 @@ Journal ReadJournal(const char* database, const Document& current) {
     const auto status = ReadNative(database, current.guid, journal.entry);
     Require(status == Status::Ok || status == Status::Missing, "Game Pass journal unavailable");
     if (status == Status::Ok) {
-        Require(journal.entry.schema == nativeVersion && journal.entry.payload.size() <= maxDocument,
-                "Game Pass journal schema differs");
+        Require(journal.entry.schema >= minNativeVersion && journal.entry.payload.size() <= maxDocument,
+                "Game Pass journal schema invalid");
         journal.previous = Inspect(journal.entry.payload);
         Require(journal.previous.guid == current.guid, "Game Pass journal GUID differs");
     }
@@ -23,9 +23,9 @@ Journal ReadJournal(const char* database, const Document& current) {
 }
 
 void WriteJournal(const char* database, const Document& current, const Journal& journal, std::string_view bytes) {
-    if (journal.entry.payload == bytes) return;
+    if (journal.entry.payload == bytes && journal.entry.schema == current.version) return;
     int64_t revision = 0;
-    Require(WriteNative(database, current.guid, journal.entry.revision, nativeVersion, bytes, revision) == Status::Ok,
+    Require(WriteNative(database, current.guid, journal.entry.revision, current.version, bytes, revision) == Status::Ok,
             "cannot retain Game Pass save in the journal");
 }
 }

@@ -7,7 +7,7 @@
 
 namespace saves::native {
 inline constexpr size_t maxDocument = 16 * 1024 * 1024;
-inline constexpr int nativeVersion = 86;
+inline constexpr int minNativeVersion = 1;
 
 inline void Require(bool ok, const char* problem) {
     if (!ok) throw std::runtime_error(problem);
@@ -27,6 +27,7 @@ struct Document {
     std::string section;
     std::string opaqueSection;
     bool rosterOnly;
+    int version = 0;
 };
 
 inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) {
@@ -39,7 +40,8 @@ inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) 
         SELECT json_extract(?1, '$.meta_data.char_guid'), json_extract(?1, '$.SaveCount'),
                json_extract(?1, '$.J4SSaves'),
                json_remove(json_extract(?1, '$.J4SSaves'), '$.sections'),
-               json_type(?1, '$.GameProgress') IS NULL
+               json_type(?1, '$.GameProgress') IS NULL,
+               json_extract(?1, '$.Version')
         WHERE json_type(?1) = 'object'
           AND (json_type(?1, '$.GameProgress') = 'object' OR
                (?3 AND json_type(?1, '$.GameProgress') IS NULL
@@ -48,7 +50,7 @@ inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) 
                 AND json_type(?1, '$.J4SSaves') IS NULL))
           AND json_type(?1, '$.meta_data') = 'object' AND json_type(?1, '$.meta_data.char_guid') = 'text'
           AND json_type(?1, '$.SaveCount') = 'integer' AND json_extract(?1, '$.SaveCount') >= 0
-          AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') = ?2
+          AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') >= ?2
           AND (json_type(?1, '$.J4SSaves') IS NULL OR
                (json_type(?1, '$.J4SSaves') = 'object' AND json_type(?1, '$.J4SSaves.format') = 'integer'
                 AND json_extract(?1, '$.J4SSaves.format') = 1 AND json_type(?1, '$.J4SSaves.mods') = 'object'))
@@ -61,7 +63,7 @@ inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) 
             "JSON validation unavailable");
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> prepared(statement, sqlite3_finalize);
     Require(sqlite3_bind_text(statement, 1, bytes.data(), static_cast<int>(bytes.size()), SQLITE_STATIC) == SQLITE_OK &&
-            sqlite3_bind_int(statement, 2, nativeVersion) == SQLITE_OK &&
+            sqlite3_bind_int(statement, 2, minNativeVersion) == SQLITE_OK &&
             sqlite3_bind_int(statement, 3, allowNewCharacter) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW,
             "unexpected native character document");
     auto value = [&](int column) {
@@ -69,7 +71,7 @@ inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) 
         return data ? std::string(data, sqlite3_column_bytes(statement, column)) : std::string{};
     };
     return {Identity(value(0)), sqlite3_column_int64(statement, 1), value(2), value(3),
-            sqlite3_column_int(statement, 4) != 0};
+            sqlite3_column_int(statement, 4) != 0, sqlite3_column_int(statement, 5)};
 }
 
 inline std::string WithModSection(std::string_view bytes, const Document& current, std::string_view section) {

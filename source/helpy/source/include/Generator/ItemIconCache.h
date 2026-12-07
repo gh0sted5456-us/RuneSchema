@@ -44,7 +44,7 @@ namespace detail {
     constexpr std::size_t MaxDiskReadBatch=32; // files per disk reader job
     constexpr double DiskWantedSeconds=0.5;    // a disk read stays wanted this long after its icon was last drawn
     constexpr std::size_t MaxQueued=32;
-    constexpr std::size_t MaxResidentTextures=256;
+    constexpr std::size_t MaxResidentTextures=128;
     constexpr int ProtectRecentFrames=8;
     struct DiskRead {std::string Icon,Source;std::filesystem::path File;uint64_t Epoch=0;int Width=0,Height=0;std::vector<unsigned char> Pixels;bool Valid=false,Presentation=false;};
     struct CacheState {
@@ -138,7 +138,18 @@ namespace detail {
     }
     inline bool InstallPixels(DiskRead& result) {
         const auto& iconPath=result.Icon;const auto& file=result.File;
-        if(!result.Presentation&&!HelpySourceCache::Ready())return false;auto& state=State();if(state.Textures.contains(iconPath))return true;
+        if(!result.Presentation&&!HelpySourceCache::Ready())return false;auto& state=State();
+        if(const auto existing=state.Textures.find(iconPath);existing!=state.Textures.end()){
+            const auto savedKey=state.TextureSourceKeys.find(iconPath);
+            // Allow a live-captured / fingerprint-matched icon to upgrade a presentation placeholder
+            // (for example when a mod overrides a vanilla item's icon).
+            const bool canUpgrade=!result.Presentation&&savedKey!=state.TextureSourceKeys.end()&&savedKey->second=="presentation";
+            if(!canUpgrade)return true;
+            if(existing->second){existing->second->SetStatus(ImTextureStatus_WantDestroy);state.RetiredTextures.push_back(existing->second);}
+            state.Textures.erase(existing);
+            state.TextureSourceKeys.erase(iconPath);
+            state.ReadyTraced.erase(iconPath);
+        }
         const auto expected=DiskFile(iconPath);if(!result.Presentation&&(expected.empty()||file.lexically_normal()!=expected.lexically_normal()))return false;
         if(!result.Valid||result.Epoch!=state.DiskEpoch||(!result.Presentation&&result.Source!=HelpySourceCache::Fingerprint(iconPath)))return false;
         ReapRetired(state);
@@ -406,7 +417,9 @@ namespace detail {
             if(result.Epoch==state.DiskEpoch&&(result.Presentation||result.Source==HelpySourceCache::Fingerprint(result.Icon))){
                 state.DiskChecked.insert(result.Icon);
                 if(result.Valid){++uploaded;if(!InstallPixels(result))state.DiskChecked.erase(result.Icon);}
-                if(state.Textures.contains(result.Icon)){state.Queued.erase(result.Icon);std::erase(state.High,result.Icon);std::erase(state.Normal,result.Icon);}
+                const bool upgradedOrOffline=!result.Presentation||!HelpyEnvironment::NativeIconCaptureAvailable
+                    ||(PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load());
+                if(state.Textures.contains(result.Icon)&&upgradedOrOffline){state.Queued.erase(result.Icon);std::erase(state.High,result.Icon);std::erase(state.Normal,result.Icon);}
             }
             if(std::chrono::steady_clock::now()>=deadline)break;
         }
@@ -510,7 +523,7 @@ inline void InvalidateSource(bool preserveUnchanged=false){
     for(auto it=state.Textures.begin();it!=state.Textures.end();){
         const auto fingerprint=HelpySourceCache::Fingerprint(it->first);
         const auto saved=state.TextureSourceKeys.find(it->first);
-        if(preserveUnchanged&&saved!=state.TextureSourceKeys.end()&&(saved->second=="presentation"||(!fingerprint.empty()&&saved->second==fingerprint))){++it;continue;}
+        if(preserveUnchanged&&saved!=state.TextureSourceKeys.end()&&((saved->second=="presentation"&&fingerprint.empty())||(!fingerprint.empty()&&saved->second==fingerprint))){++it;continue;}
         if(auto* texture=it->second){texture->SetStatus(ImTextureStatus_WantDestroy);state.RetiredTextures.push_back(texture);}
         state.TextureSourceKeys.erase(it->first);state.ReadyTraced.erase(it->first);it=state.Textures.erase(it);
     }
@@ -585,7 +598,9 @@ inline void Update() {
     while(state.Pending.size()<maxActive) {
         bool fromHigh=false;
         auto next=detail::PopNext(state,fromHigh);if(next.empty())break;
-        if(state.Textures.contains(next)||state.Failed.contains(next)||state.Pending.contains(next))continue;
+        const auto savedKey=state.TextureSourceKeys.find(next);
+        const bool isPresentationPlaceholder=savedKey!=state.TextureSourceKeys.end()&&savedKey->second=="presentation";
+        if((state.Textures.contains(next)&&!isPresentationPlaceholder)||state.Failed.contains(next)||state.Pending.contains(next))continue;
         if(const auto cool=state.IconCooldown.find(next);cool!=state.IconCooldown.end()){
             if(now<cool->second){deferred.emplace_back(std::move(next),fromHigh);continue;}
             state.IconCooldown.erase(cool);
@@ -598,7 +613,7 @@ inline void Update() {
         }
         // An automatic/manual pack import may finish after the first disk
         // miss. Recheck at dispatch so cached pixels win over a new capture.
-        if(detail::TryInstallDisk(next))continue;
+        if(!isPresentationPlaceholder&&detail::TryInstallDisk(next))continue;
         if(state.DiskQueued.contains(next)||state.DiskActive.contains(next)
             ||std::any_of(state.DiskReady.begin(),state.DiskReady.end(),[&](const auto& row){return row.Icon==next;})){
             deferred.emplace_back(std::move(next),fromHigh);continue;
@@ -653,8 +668,12 @@ inline void Queue(const std::string& iconPath,bool highPriority=false) {
     auto& state=detail::State();state.WantedFrame[iconPath]=ImGui::GetFrameCount();
     const bool trace=HelpyIconTrace::Enabled();
     if(trace)HelpyIconTrace::Event("icon-demand",iconPath,std::string("priority='")+(highPriority?"high":"normal")+"' resident="+std::to_string(state.Textures.size()));
-    if(state.Textures.contains(iconPath)){if(trace)HelpyIconTrace::Event("icon-gate",iconPath,"reason='resident'");return;}
-    if(detail::TryInstallDisk(iconPath))return;
+    const auto savedKey=state.TextureSourceKeys.find(iconPath);
+    const bool isPresentationPlaceholder=savedKey!=state.TextureSourceKeys.end()&&savedKey->second=="presentation";
+    const bool canUpgradePresentation=isPresentationPlaceholder&&HelpyEnvironment::NativeIconCaptureAvailable
+        &&HelpySourceCache::Ready()&&!HelpySourceCache::Current.Provisional&&!HelpySourceCache::Fingerprint(iconPath).empty();
+    if(state.Textures.contains(iconPath)&&!canUpgradePresentation){if(trace)HelpyIconTrace::Event("icon-gate",iconPath,"reason='resident'");return;}
+    if(!isPresentationPlaceholder&&detail::TryInstallDisk(iconPath))return;
     if(!HelpyEnvironment::NativeIconCaptureAvailable)return;
     state.RequestSourceKeys[iconPath]=HelpySourceCache::Fingerprint(iconPath);
     if(state.Failed.contains(iconPath)){if(trace)HelpyIconTrace::Event("icon-gate",iconPath,"reason='failed'");return;}
@@ -766,6 +785,7 @@ inline void TrimMemory(bool releaseAllTextures)noexcept{
         std::deque<detail::DiskRead>().swap(state.DiskQueue);
         std::deque<detail::DiskRead>().swap(state.DiskReady);
         std::deque<std::pair<int,double>>().swap(state.FrameTimes);
+        HelpyPresentationCache::TrimIconFileCache();
         detail::ReapRetired(state);
         return;
     }
@@ -774,7 +794,7 @@ inline void TrimMemory(bool releaseAllTextures)noexcept{
         auto* texture=it->second;
         const auto wanted=state.WantedFrame.find(it->first);
         const int last=wanted==state.WantedFrame.end()?-1000000:wanted->second;
-        if(texture&&texture->Status==ImTextureStatus_OK&&frame-last>180){
+        if(texture&&texture->Status==ImTextureStatus_OK&&frame-last>30){
             const auto key=it->first;
             it=state.Textures.erase(it);
             state.TextureSourceKeys.erase(key);

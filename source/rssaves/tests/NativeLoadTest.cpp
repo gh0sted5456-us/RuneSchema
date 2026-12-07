@@ -45,12 +45,23 @@ int main(int argc, char** argv) { try {
     Require(LoadPrimary(journal.c_str(), mods.c_str(), incomplete, false).recovered,
         "verified identity could not recover a rejected native record");
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), Save(3), false);});
-    Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), Save(2,a,99), true);});
+    auto sameGenDiverged = LoadPrimary(journal.c_str(), mods.c_str(), Save(2,a,99), true);
+    Require(sameGenDiverged.recovered && sameGenDiverged.document == result.document,
+        "same-generation divergence did not prefer RSSaves authoritative primary copy");
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), Save(2,b), false);});
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), "broken JSON", false);});
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), "{}", false);});
-    auto future = Save(2); future.replace(future.find(":86"),3,":87");
-    Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), future, false);});
+    auto future = Save(3); future.replace(future.find(":86"),3,":87");
+    auto upgraded = LoadPrimary(journal.c_str(), mods.c_str(), future, true);
+    Require(Inspect(upgraded.document).version == 87 && upgraded.document.find("UnknownFutureField") != std::string::npos,
+        "version-agnostic load did not accept a newer game save version");
+    saves::Section upgradedRow;
+    Require(saves::ReadNative(journal.c_str(), a, upgradedRow) == saves::Status::Ok && upgradedRow.schema == 87,
+        "native primary store did not upgrade schema to the new game version");
+    auto invalidVersion = Save(4); invalidVersion.replace(invalidVersion.find(":86"),3,":0");
+    Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), invalidVersion, false);});
+    // Restore result.document to generation 3 (v87) for the companion check below.
+    result = upgraded;
     auto duplicate = Save(2); duplicate.insert(1,"\"SaveCount\":2,");
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), duplicate, false);});
     auto fresh = Save(0,b); auto where=fresh.find("\"GameProgress\""); auto end=fresh.find(",\"meta_data\"");

@@ -12,6 +12,7 @@
 namespace PS::ModFolderLayout {
 inline constexpr const char* PakDirectory = "paks";
 inline constexpr const char* LogicModDirectory = "logicmods";
+inline constexpr const char* MoviesDirectory = "movies";
 
 inline std::string AsciiLower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
@@ -28,9 +29,9 @@ inline bool EqualsInsensitive(std::string_view left, std::string_view right) {
     return AsciiLower(std::string(left)) == AsciiLower(std::string(right));
 }
 
-inline constexpr std::array<std::string_view,30> ContentDirectories{{
+inline constexpr std::array<std::string_view,31> ContentDirectories{{
     "assets","blueprints","buildings","courses","dialogue","effects","enums",
-    "equipment","events","journal","lore","mounts","nameplates","niagara","npc","players",
+    "equipment","events","journal","lore","mounts","movies","nameplates","niagara","npc","players",
     "quests","raw","raws","recipes","regions","registry","skills","spawns","spells","strings","ue4ss","vendors","paks","logicmods"
 }};
 

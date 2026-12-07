@@ -237,6 +237,7 @@ struct Area {
     std::optional<int32_t> JournalRegionId;
     std::optional<uint8_t> RegionId;
     int32_t PowerLevel=1;
+    bool NativePak=false;
     bool SpawnNativeRegion=true;
     bool ShowBanner=true;
     bool BannerOnEveryEntry=false;
@@ -431,6 +432,39 @@ inline Area ParseArea(const Json& body,const std::string& owner){
             attachment.Layer=ParseMapLayer(*layer,owner,area.Min,area.Max);
         }
         area.Mainland=std::move(attachment);
+    } else if (const auto topLevel=body.find("Level"); topLevel!=body.end() && !topLevel->is_null()) {
+        MainlandAttachment attachment;
+        const auto pkg=NormalizeMainlandLevelPackage(Text(body,"Level",256));
+        if (!OwnedMainlandPackage(pkg,owner))
+            throw std::runtime_error("Level must be a cooked package inside /Game/Mods/"+owner+"/");
+        std::array<double,3> origin{0.0,0.0,0.0};
+        if (const auto ori=body.find("Origin"); ori!=body.end() && !ori->is_null()) {
+            if (!ori->is_array() || ori->size()!=3)
+                throw std::runtime_error("Origin must be [X, Y, Z]");
+            origin={Number((*ori)[0],"Origin"),Number((*ori)[1],"Origin"),Number((*ori)[2],"Origin")};
+        }
+        std::array<double,3> rot{0.0,0.0,0.0};
+        bool hasRot=false;
+        if (const auto r=body.find("Rotation"); r!=body.end() && !r->is_null()) {
+            if (!r->is_array() || r->size()!=3)
+                throw std::runtime_error("Rotation must be [Pitch, Yaw, Roll]");
+            rot={Number((*r)[0],"Rotation"),Number((*r)[1],"Rotation"),Number((*r)[2],"Rotation")};
+            hasRot=(rot[0]!=0.0||rot[1]!=0.0||rot[2]!=0.0);
+        }
+        if (hasRot) {
+            MainlandLevelEntry entry;
+            entry.Level=pkg;
+            entry.Origin=origin;
+            entry.Rotation=rot;
+            attachment.Levels.push_back(std::move(entry));
+        } else {
+            attachment.Level=pkg;
+            attachment.Origin=origin;
+        }
+        area.Mainland=std::move(attachment);
+    }
+    if (body.contains("$MainlandAttachment") && body.contains("Level") && !body["Level"].is_null()) {
+        throw std::runtime_error("Region '"+area.Id+"' cannot combine top-level Level with $MainlandAttachment");
     }
     if (const auto topLayer=body.find("MapLayer"); topLayer!=body.end() && !topLayer->is_null()) {
         if (area.Mainland && (area.Mainland->Atlas || area.Mainland->Layer))
@@ -473,6 +507,20 @@ inline Area ParseArea(const Json& body,const std::string& owner){
         const auto raw=body["PowerLevel"].get<int64_t>();
         if(raw<0||raw>999)throw std::runtime_error("PowerLevel must be between 0 and 999");
         area.PowerLevel=static_cast<int32_t>(raw);
+    }
+    if(body.contains("NativePak")&&!body["NativePak"].is_null()){
+        if(!body["NativePak"].is_boolean())throw std::runtime_error("NativePak must be true or false");
+        area.NativePak=body["NativePak"].get<bool>();
+        if(area.NativePak){
+            // Native cooked paks ship their own AMapRegion / ANavMeshBoundsVolume / CellBuildingManager
+            // inside the streamed .umap; skip WorldBuilder runtime emulation by default.
+            area.SpawnNativeRegion=false;
+            area.RegionBridge.HasOverrides=true;
+            area.RegionBridge.NavMeshEnabled=false;
+            area.RegionBridge.GroundSafetyEnabled=false;
+            area.RegionBridge.EventOverlapEnabled=false;
+            area.RegionBridge.AllowBuilding=false;
+        }
     }
     if(body.contains("SpawnNativeRegion")&&!body["SpawnNativeRegion"].is_null()){
         if(!body["SpawnNativeRegion"].is_boolean())throw std::runtime_error("SpawnNativeRegion must be true or false");
@@ -747,6 +795,7 @@ inline Json ToJson(const Area& area){
     if(area.JournalRegionId)out["JournalRegionId"]=*area.JournalRegionId;
     if(area.RegionId)out["RegionId"]=*area.RegionId;
     if(area.PowerLevel!=1)out["PowerLevel"]=area.PowerLevel;
+    if(area.NativePak)out["NativePak"]=true;
     if(!area.SpawnNativeRegion)out["SpawnNativeRegion"]=false;
     if(!area.ShowBanner)out["ShowBanner"]=false;
     if(area.BannerOnEveryEntry)out["BannerOnEveryEntry"]=true;

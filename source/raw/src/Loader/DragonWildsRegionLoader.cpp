@@ -158,6 +158,18 @@ namespace DragonWilds {
 
         {
             std::lock_guard lock(m_filesMutex);
+            // Transfer ownership of overridden area/marker IDs away from earlier files (e.g. cooked
+            // configs overridden by loose /regions) so a later reload/clear of an earlier source never
+            // deletes a newer override.
+            for (auto& [otherKey, otherReg] : m_loadedFiles) {
+                if (otherKey == key || otherReg.Owner != owner) continue;
+                std::erase_if(otherReg.AreaIds, [&](const std::string& id) {
+                    return std::find(current.AreaIds.begin(), current.AreaIds.end(), id) != current.AreaIds.end();
+                });
+                std::erase_if(otherReg.MarkerIds, [&](const std::string& id) {
+                    return std::find(current.MarkerIds.begin(), current.MarkerIds.end(), id) != current.MarkerIds.end();
+                });
+            }
             m_loadedFiles[key] = std::move(current);
         }
     }

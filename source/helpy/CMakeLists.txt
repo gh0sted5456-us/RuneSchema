@@ -77,10 +77,28 @@ set_source_files_properties("${HELPY_SUPPORT_RESOURCE}" PROPERTIES OBJECT_DEPEND
 set(HELPY_UI_SOURCES source/src/Generator/HelpyStandaloneWindow.cpp source/src/Generator/HelpyControllerDevice.cpp source/src/Generator/HelpySupportPage.cpp source/src/Generator/HelpyWebPane.cpp
   source/src/Generator/ToolRequestState.cpp source/src/Generator/HelpyUpdates.cpp source/src/Generator/HelpyDownloads.cpp source/src/Generator/HelpyModCacheBuilder.cpp source/src/Generator/HelpyMapCache.cpp source/src/Generator/HelpyWikiIcons.cpp source/src/Generator/HelpyBrowser.cpp source/src/Core/HelpyZip.cpp ../raw/src/Core/ConfigFiles.cpp source/src/HelpyPaths.cpp ../raw/src/Core/ModOrderState.cpp)
 set_source_files_properties(source/src/Generator/HelpyStandaloneWindow.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+find_program(HELPY_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin" "F:/BuildCache/UserProfile/Cargo/bin" REQUIRED)
+set(RUNESCHEMA_CORE_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/Cargo.toml")
+set(RUNESCHEMA_CORE_MT_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo/runeschema_core_mt")
+set(RUNESCHEMA_CORE_MT_LIB "${RUNESCHEMA_CORE_MT_TARGET_DIR}/release/runeschema_core.lib")
+file(GLOB_RECURSE RUNESCHEMA_CORE_RS_SOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/src/*.rs"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/Cargo.toml")
+add_custom_command(
+  OUTPUT "${RUNESCHEMA_CORE_MT_LIB}"
+  COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-Ctarget-feature=+crt-static"
+    "${HELPY_CARGO}" build --release --manifest-path "${RUNESCHEMA_CORE_MANIFEST}" --target-dir "${RUNESCHEMA_CORE_MT_TARGET_DIR}"
+  DEPENDS ${RUNESCHEMA_CORE_RS_SOURCES}
+  COMMENT "Building runeschema_core (Rust /MT staticlib)"
+  VERBATIM)
+add_custom_target(runeschema_core_mt DEPENDS "${RUNESCHEMA_CORE_MT_LIB}")
+
 add_library(helpy_ui STATIC ${HELPY_UI_SOURCES})
-target_include_directories(helpy_ui PUBLIC ../raw/include)
+add_dependencies(helpy_ui runeschema_core_mt)
+target_include_directories(helpy_ui PUBLIC ../raw/include ../rust/runeschema_core/include)
 target_compile_definitions(helpy_ui PRIVATE RUNESCHEMA_PLUGIN_CLIENT=1)
-target_link_libraries(helpy_ui PUBLIC helpy_support_dependencies helpy_miniz SDL3::SDL3 helpy_imgui d3d11 dxgi d3dcompiler dwmapi shell32 windowscodecs ole32 winhttp bcrypt pdh winmm windowsapp winsqlite3)
+target_compile_definitions(helpy_ui PUBLIC RUNESCHEMA_CORE_RUST=1)
+target_link_libraries(helpy_ui PUBLIC "${RUNESCHEMA_CORE_MT_LIB}" ws2_32 userenv ntdll helpy_support_dependencies helpy_miniz SDL3::SDL3 helpy_imgui d3d11 dxgi d3dcompiler dwmapi shell32 windowscodecs ole32 winhttp bcrypt pdh winmm windowsapp winsqlite3)
 if(NOT TARGET safetyhook)
   include(FetchContent)
   FetchContent_Declare(safetyhook GIT_REPOSITORY https://github.com/cursey/safetyhook.git GIT_TAG 8a975dee560c424329dcb0e151f3649fa4b19146)

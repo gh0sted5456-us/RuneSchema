@@ -74,9 +74,10 @@ int main() try {
     Need(!plan.Save["GameProgress"]["Inventory"].contains("1") && !plan.Save["GameProgress"]["Loadout"].contains("0") &&
          !plan.Save["GameProgress"]["Loadout"].contains("1"), "unregistered items and the reference to them are removed");
     Need(RSSavesKept::Commit(call, session, plan.Removed).empty(), "kept records stored");
-    Need(rssaves.items.size() == 2, "the sword and the helm are kept; the slot reference is not");
+    Need(rssaves.items.size() == 2, "the sword and the helm are kept; the slot reference is not a separate item");
     Need(rssaves.items[0]["Section"] == "Inventory" && rssaves.items[0]["Slot"] == "1" &&
          rssaves.items[0]["Record"] == character["GameProgress"]["Inventory"]["1"], "whole bag record kept with its slot");
+    Need(rssaves.items[0].contains("LoadoutSlots") && rssaves.items[0]["LoadoutSlots"] == Json::array({"1"}), "inventory-referenced loadout slot preserved on kept item");
     Need(rssaves.items[1]["Section"] == "Loadout" && rssaves.items[1]["Record"]["ItemData"] == "helm-from-mod", "equipped item kept");
     Need(rssaves.skills.at("skill-from-mod") == 4200, "skill XP kept in RSSaves' kept-skills record");
 
@@ -101,6 +102,24 @@ int main() try {
     Need(session.ChangedDocument() && session.Remaining.empty(), "both kept items come back");
     Need(document["GameProgress"]["Inventory"]["1"] == character["GameProgress"]["Inventory"]["1"], "sword back in slot 1");
     Need(document["GameProgress"]["Loadout"]["0"]["GUID"] == "g3", "helm back in its equipment slot");
+    Need(document["GameProgress"]["Loadout"].contains("1") &&
+         document["GameProgress"]["Loadout"]["1"]["PlayerInventoryItemIndex"] == 1, "sword re-equipped in its Loadout slot");
+    // 4b. Missing Loadout object is created when restoring worn gear, and PlanAvailable-first frees orphaned Loadout slots.
+    {
+        Json orphanDoc = character;
+        orphanDoc["GameProgress"]["Loadout"]["0"] = {{"GUID", "g-orphan"}, {"ItemData", "other-removed-mod-helm"}};
+        auto cleanedFirst = SaveCleanup::PlanAvailable(orphanDoc, back);
+        Need(!cleanedFirst.Save["GameProgress"]["Loadout"].contains("0"), "orphaned helm cleared first");
+        Json keptHelm = Json::array({{{"Section", "Loadout"}, {"Slot", "0"}, {"Record", {{"GUID", "g3"}, {"ItemData", "helm-from-mod"}}}}});
+        auto restoredAfterClean = SaveCleanup::RestoreKeptItems(cleanedFirst.Save, keptHelm, back);
+        Need(restoredAfterClean.Remaining.empty() && restoredAfterClean.Save["GameProgress"]["Loadout"]["0"]["GUID"] == "g3",
+             "returning helm reclaims Loadout slot freed by PlanAvailable");
+        Json noLoadout = cleanedFirst.Save;
+        noLoadout["GameProgress"].erase("Loadout");
+        auto restoredNoLoadout = SaveCleanup::RestoreKeptItems(noLoadout, keptHelm, back);
+        Need(restoredNoLoadout.Remaining.empty() && restoredNoLoadout.Save["GameProgress"]["Loadout"]["0"]["GUID"] == "g3",
+             "missing Loadout container is recreated for restored worn gear");
+    }
     plan = SaveCleanup::PlanAvailable(document, back);
     Need(plan.Removed.empty(), "restored items survive cleanup");
     Need(RSSavesKept::Commit(call, session, plan.Removed).empty() && rssaves.items.empty(), "kept records retire once restored");

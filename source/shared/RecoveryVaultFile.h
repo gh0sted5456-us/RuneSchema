@@ -1,4 +1,7 @@
 #pragma once
+#if defined(RUNESCHEMA_CORE_RUST)
+#include "runeschema_core.h"
+#endif
 // PC-wide Vault save file (%LOCALAPPDATA%\RSDragonwilds\RuneSchema\RSSaves\recovery-vault.json, format v2 with 60-slot paginated boxes)
 // and safe backup-first character-save <-> vault item transfer engine.
 // Unifies:
@@ -486,6 +489,37 @@ inline bool RemoveVaultItemTag(const fs::path& j4sRoot, const std::string& vault
     if (it->CustomTags.size() == before) return false;
     WriteSharedVault(j4sRoot, std::move(data));
     return true;
+}
+
+inline bool SetVaultItemCount(const fs::path& j4sRoot, const std::string& vaultId, int newCount) {
+    if (vaultId.empty()) return false;
+#if defined(RUNESCHEMA_CORE_RUST)
+    const auto rootU8 = j4sRoot.u8string();
+    const std::string rootStr(reinterpret_cast<const char*>(rootU8.data()), rootU8.size());
+    char* err = nullptr;
+    const bool ok = rs_core_vault_set_item_count(rootStr.c_str(), vaultId.c_str(), newCount, &err);
+    if (err) {
+        std::string msg(err);
+        rs_core_free_string(err);
+        throw std::runtime_error(msg);
+    }
+    return ok;
+#else
+    const int clamped = std::clamp(newCount, 1, 10000);
+    auto data = ReadSharedVault(j4sRoot);
+    auto it = std::find_if(data.Items.begin(), data.Items.end(),
+        [&](const VaultEntry& e) { return e.VaultId == vaultId; });
+    if (it == data.Items.end()) return false;
+    it->Count = clamped;
+    if (it->Record.is_object()) {
+        it->Record["Count"] = clamped;
+        if (it->Record.contains("StackSize")) it->Record["StackSize"] = clamped;
+        if (it->Record.contains("Quantity")) it->Record["Quantity"] = clamped;
+        if (it->Record.contains("Amount")) it->Record["Amount"] = clamped;
+    }
+    WriteSharedVault(j4sRoot, std::move(data));
+    return true;
+#endif
 }
 
 inline bool MoveVaultItemSlot(const fs::path& j4sRoot, const std::string& vaultId, int targetBox, int targetSlot) {
@@ -1201,13 +1235,36 @@ inline OfflineTransferResult ExecuteOfflineTransfer(const fs::path& j4sRoot, con
             return true;
         };
 
+        auto placeInLoadout = [&](const std::string& originSection, const std::string& originSlot, Json& rec) -> bool {
+            if (originSection != "Loadout" && originSection != "Loadout (Rescued)") return false;
+            if (originSlot.empty() || originSlot.size() > 6 || !std::all_of(originSlot.begin(), originSlot.end(), [](unsigned char c) { return std::isdigit(c); }))
+                return false;
+            int slotNum = -1;
+            try { slotNum = std::stoi(originSlot); } catch (...) { return false; }
+            if (slotNum < 0 || slotNum > 64) return false;
+            if (!game.contains("Loadout")) game["Loadout"] = Json{{"MaxSlotIndex", std::max(11, slotNum)}};
+            if (!game["Loadout"].is_object()) return false;
+            auto& loadout = game["Loadout"];
+            if (loadout.contains(originSlot)) return false;
+            std::string guid = rec.contains("GUID") && rec["GUID"].is_string() ? rec["GUID"].get<std::string>() : std::string{};
+            if (guid.empty() || existingGuids.contains(guid)) {
+                guid = NewRandomHexGuid();
+                rec["GUID"] = guid;
+            }
+            existingGuids.insert(guid);
+            loadout[originSlot] = std::move(rec);
+            if (!loadout.contains("MaxSlotIndex") || !loadout["MaxSlotIndex"].is_number_integer() || loadout["MaxSlotIndex"].get<int>() < slotNum)
+                loadout["MaxSlotIndex"] = slotNum;
+            return true;
+        };
+
         for (const auto& entry : withdrawals) {
             Json rec = entry.Record.is_object() && !entry.Record.empty() ? entry.Record : Json{
                 {"ItemData", entry.ItemData},
                 {"GUID", entry.ItemGuid.empty() ? NewRandomHexGuid() : entry.ItemGuid},
                 {"Count", entry.Count}
             };
-            if (placeInContainer("Inventory", rec) || placeInContainer("PersonalInventory", rec)) {
+            if (placeInLoadout(entry.OriginSection, entry.OriginSlot, rec) || placeInContainer("Inventory", rec) || placeInContainer("PersonalInventory", rec)) {
                 withdrawnEntries.push_back(entry);
             }
         }

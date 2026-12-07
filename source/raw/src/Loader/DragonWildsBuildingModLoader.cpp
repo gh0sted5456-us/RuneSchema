@@ -2848,6 +2848,9 @@ namespace DragonWilds {
             }
         }
 
+        // Authored building unlocks are learn-once character progress, matching crafting recipes.
+        // Remove any legacy exclusions from BuildingsUnlockedThatShouldNotPersist so the character
+        // saves them permanently and never re-triggers unlock alerts on every load.
         auto* sessionOnlyProperty = CastField<FSetProperty>(
             PropertyHelper::GetPropertyByName(
                 progressComponent->GetClassPrivate(),
@@ -2859,7 +2862,7 @@ namespace DragonWilds {
                 sessionOnlyProperty->ContainerPtrToValuePtr<void>(progressComponent));
             for (auto* building : buildings)
             {
-                helper.Add(&building);
+                helper.Remove(&building);
             }
         }
 
@@ -2895,7 +2898,7 @@ namespace DragonWilds {
                 if (helper.Contains(&building)) ++sessionOnly;
         }
 
-        if (visible != buildings.size() || sessionOnly != buildings.size())
+        if (visible != buildings.size() || sessionOnly != 0)
         {
             PS::Log<LogLevel::Error>(STR(
                 "[BUILDING-UNLOCK][FAILED] component='{}' requested={} visible={} session_only={}.\n"),

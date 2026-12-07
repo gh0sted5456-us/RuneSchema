@@ -79,8 +79,9 @@ inline Result Commit(const fs::path& icons,const std::vector<Group>& groups,uint
             auto history=old.value("History",Json::array());if(known&&!same){history.push_back(old.at("Fingerprint"));while(history.size()>16)history.erase(history.begin());}
             auto aliases=old.value("Aliases",Json::array());if(std::find(aliases.begin(),aliases.end(),group.Owner)==aliases.end())aliases.push_back(group.Owner);if(!group.InstalledOwner.empty()){if(!ContentSource::Valid(group.InstalledOwner)||!group.InstalledOwner.starts_with("mods/"))throw std::runtime_error("[RS-CACHE-002] Invalid installed cache owner.");if(std::find(aliases.begin(),aliases.end(),group.InstalledOwner)==aliases.end())aliases.push_back(group.InstalledOwner);}if(aliases.size()>32)throw std::runtime_error("[RS-CACHE-005] Too many cache source aliases.");
             const bool changed=!known||old.value("SHA256",std::string{})!=digest||!same;
+            const auto updatedAt=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
             index["Sources"][id]={{"Owner",owner},{"Aliases",aliases},{"Locale",group.Locale},{"Fingerprint",group.Fingerprint},{"Revision",old.value("Revision",uint64_t{})+(changed?1:0)},
-                {"PublishedVersion",std::max(group.PublishedVersion,old.value("PublishedVersion",uint64_t{}))},{"SHA256",digest},{"History",history}};documents[id]=std::move(data);committed.insert(id);
+                {"PublishedVersion",std::max(group.PublishedVersion,old.value("PublishedVersion",uint64_t{}))},{"UpdatedAt",changed?updatedAt:old.value("UpdatedAt",uint64_t{})},{"SHA256",digest},{"History",history}};documents[id]=std::move(data);committed.insert(id);
             if(changed&&!result.Records)result.Records=1;
         }
     }
@@ -127,11 +128,94 @@ inline Result Commit(const fs::path& icons,const std::vector<Group>& groups,uint
     for(const auto& digest:previousPixels)if(!activePixels.contains(digest)){std::error_code error;fs::remove(folder/"pixels"/(digest+".rsicon"),error);}
     return result;
 }
+namespace Detail {
+inline int OwnerTier(const std::string& owner) noexcept {
+    if (owner.starts_with("mods/")) return 2;
+    if (owner.starts_with("plugins/")) return 1;
+    return 0; // "core" / vanilla
+}
+inline std::tuple<int,uint64_t,uint64_t,uint64_t> SourcePriority(const Json& entry) noexcept {
+    return {
+        OwnerTier(entry.value("Owner",std::string{})),
+        entry.value("PublishedVersion",uint64_t{}),
+        entry.value("Revision",uint64_t{}),
+        entry.value("UpdatedAt",uint64_t{})
+    };
+}
+}
+inline size_t UpsertNativeRecords(const fs::path& icons,const std::string& locale,const std::vector<Json>& itemRows){
+    if(icons.empty()||locale.empty()||itemRows.empty())return 0;
+    std::lock_guard guard(Mutex);
+    try{
+        const auto folder=Directory(icons);CacheBundleIO::Safe(folder);fs::create_directories(folder);
+        const auto lockFile=CacheBundleIO::NativePath(folder/"write.lock");CacheBundleIO::Safe(lockFile);
+        struct Lock{HANDLE Handle;~Lock(){if(Handle!=INVALID_HANDLE_VALUE)CloseHandle(Handle);}}lock{CreateFileW(lockFile.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
+        if(lock.Handle==INVALID_HANDLE_VALUE)return 0;
+        auto before=Index(folder),index=before;
+        const auto logical=std::string("native|")+locale;
+        const auto id=CacheBundleIO::Hash(logical);
+        const auto old=index["Sources"].value(id,Json::object());
+        Json data={{"Records",Json::array()},{"Icons",Json::object()}};
+        if(!old.empty())try{data=Data(folder,old);}catch(...){}
+        std::map<std::string,Json> records;
+        for(const auto& row:data["Records"])records[row.at("Kind").get<std::string>()+"|"+row.at("Path").get<std::string>()]=row;
+        size_t addedOrUpdated=0;
+        for(const auto& raw:itemRows){
+            if(!raw.is_object())continue;
+            const auto path=raw.value("Path",std::string{});
+            if(!CacheBundle::Asset(path))continue;
+            const auto srcKind=raw.value("SourceKind",std::string{});
+            if(srcKind=="modded")continue;
+            const bool isGamePath=path.starts_with("/Game/")&&!path.starts_with("/Game/Mods/");
+            if(srcKind!="vanilla"&&srcKind!="plugin"&&!isGamePath)continue;
+            std::string owner="core";
+            if(srcKind=="plugin"){
+                const auto srcName=raw.value("SourceName",std::string{});
+                if(!srcName.empty()&&ContentSource::Valid("plugins/"+srcName))owner="plugins/"+srcName;
+            }
+            CacheBundle::Record rec;
+            rec.Kind="items";rec.Owner=owner;rec.Source="game";rec.Path=path;
+            rec.PersistenceID=raw.value("PersistenceID",std::string{});
+            rec.Data=raw;
+            const auto key=rec.Kind+"|"+rec.Path;
+            if(records.contains(key))rec.Data=ItemName::Merge(records.at(key).at("Data"),rec.Data);
+            const auto doc=CacheBundle::Document(rec);
+            if(!records.contains(key)||records.at(key)!=doc){records[key]=doc;++addedOrUpdated;}
+        }
+        if(addedOrUpdated==0)return 0;
+        data["Records"]=Json::array();
+        for(const auto& [k,row]:records)data["Records"].push_back(row);
+        const auto text=data.dump();
+        if(text.size()>CacheBundle::MaxMetadata)return 0;
+        const auto digest=CacheBundleIO::Hash(text);
+        const auto file=folder/(digest+".json");
+        CacheBundleIO::Publish(file,text);
+        const auto updatedAt=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+        const auto fp=old.value("Fingerprint",std::string{}).empty()?CacheBundleIO::Hash("native-live|"+locale):old.at("Fingerprint").get<std::string>();
+        auto aliases=old.value("Aliases",Json::array());
+        if(std::find(aliases.begin(),aliases.end(),"core")==aliases.end())aliases.push_back("core");
+        index["Sources"][id]={{"Owner",old.value("Owner",std::string("core"))},{"Aliases",aliases},{"Locale",locale},{"Fingerprint",fp},
+            {"Revision",old.value("Revision",uint64_t{})+1},{"PublishedVersion",old.value("PublishedVersion",uint64_t{})},
+            {"UpdatedAt",updatedAt},{"SHA256",digest},{"History",old.value("History",Json::array())}};
+        CacheBundleIO::Publish(folder/"index.json",index.dump());
+        ++Epoch;
+        if(!old.empty()){
+            const auto oldDigest=old.value("SHA256",std::string{});
+            if(!oldDigest.empty()&&oldDigest!=digest){std::error_code ec;fs::remove(folder/(oldDigest+".json"),ec);}
+        }
+        return addedOrUpdated;
+    }catch(...){return 0;}
+}
 inline std::vector<CacheBundle::Record> ParsedRecords(const fs::path& icons,const std::string& locale,const std::string& kind={}){
     const auto folder=Directory(icons);std::vector<CacheBundle::Record> result;const auto index=Index(folder);std::set<std::string> seen;std::vector<Json> entries;
     for(const auto& [id,entry]:index["Sources"].items())entries.push_back(entry);
     const auto rank=[&](const Json& entry){const auto language=entry.value("Locale",std::string{});return language==locale?0:language=="en-US"?1:2;};
-    std::stable_sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
+    // Higher-tier / newer sources (mods > plugins > core, newer version/revision) win first-wins deduplication.
+    std::stable_sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){
+        const int ra=rank(a),rb=rank(b);
+        if(ra!=rb)return ra<rb;
+        return Detail::SourcePriority(a)>Detail::SourcePriority(b);
+    });
     for(const auto& entry:entries)try{
         auto rows=ParsedDataRecords(folder,entry);
         const auto& entryLocale=entry.at("Locale");const auto aliases=entry.value("Aliases",Json::array());
@@ -152,19 +236,26 @@ inline Json Records(const fs::path& icons,const std::string& locale,const std::s
     for(const auto& row:ParsedRecords(icons,locale,kind))result.push_back(CacheBundle::Document(row));
     return result;
 }
+namespace Detail {
+struct IconFolderCache {
+    std::chrono::steady_clock::time_point Next{};
+    uint64_t Epoch=~uint64_t{};
+    fs::file_time_type Stamp{};
+    bool HasIndex=false;
+    std::unordered_map<std::string,fs::path> Files;
+};
+inline std::mutex& IconCacheMutex(){static std::mutex m;return m;}
+inline std::map<fs::path,IconFolderCache>& IconCaches(){static std::map<fs::path,IconFolderCache> c;return c;}
+}
+inline void TrimIconFileCache()noexcept{
+    std::lock_guard lock(Detail::IconCacheMutex());
+    std::map<fs::path,Detail::IconFolderCache>().swap(Detail::IconCaches());
+}
 inline fs::path IconFile(const fs::path& icons,const std::string& icon){
     // Called by the existing thumbnail file worker, never by the UI renderer.
-    struct FolderCache {
-        std::chrono::steady_clock::time_point Next{};
-        uint64_t Epoch=~uint64_t{};
-        fs::file_time_type Stamp{};
-        bool HasIndex=false;
-        std::unordered_map<std::string,fs::path> Files;
-    };
-    static std::mutex mutex;static std::map<fs::path,FolderCache> caches;
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(Detail::IconCacheMutex());
     const auto folder=Directory(icons).lexically_normal();
-    auto& cache=caches[folder];
+    auto& cache=Detail::IconCaches()[folder];
     const auto now=std::chrono::steady_clock::now();
     const auto curEpoch=Epoch.load();
     if(cache.Epoch!=curEpoch||now>=cache.Next){
@@ -177,7 +268,13 @@ inline fs::path IconFile(const fs::path& icons,const std::string& icon){
         cache.Epoch=curEpoch;cache.HasIndex=hasIndex;cache.Stamp=modified;cache.Files.clear();
         if(hasIndex)try{
             const auto index=Index(folder);
-            for(const auto& [id,entry]:index["Sources"].items())try{
+            std::vector<Json> ordered;
+            for(const auto& [id,entry]:index["Sources"].items())ordered.push_back(entry);
+            // Lowest priority first (core < plugins < mods, oldest < newest) so modded / latest icons always overwrite vanilla.
+            std::stable_sort(ordered.begin(),ordered.end(),[](const Json& a,const Json& b){
+                return Detail::SourcePriority(a)<Detail::SourcePriority(b);
+            });
+            for(const auto& entry:ordered)try{
                 const auto data=ParseVerifiedDocument(folder,entry);
                 for(const auto& [path,pixel]:data.at("Icons").items())
                     cache.Files[path]=folder/"pixels"/(pixel.at("SHA256").get<std::string>()+".rsicon");

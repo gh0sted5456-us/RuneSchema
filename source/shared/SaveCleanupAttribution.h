@@ -638,6 +638,21 @@ inline std::string PrimaryModForNotice(const std::map<std::string, std::size_t>&
     return singleKnown;
 }
 
+inline std::string FormatSlotLabel(const std::string& kind, const std::string& slot) {
+    if (slot.empty()) return {};
+    if (kind == "Loadout") {
+        static constexpr const char* kSlotNames[12] = {
+            "Head", "Body", "Legs", "Cape", "Trinket", "Trinket2",
+            "Ammo", "MagicAmmo1", "HeldRight", "HeldLeft", "CrossbowBolts", "FishingBait"
+        };
+        try {
+            const auto idx = std::stoll(slot);
+            if (idx >= 0 && idx < 12) return std::string(kSlotNames[idx]) + " (#" + slot + ")";
+        } catch (...) {}
+    }
+    return "#" + slot;
+}
+
 inline std::string FormatCompactSummary(const CleanupReceiptEvent& ev, std::size_t maxItems = 6) {
     if (ev.TotalRemoved == 0) return {};
     std::string modsText;
@@ -651,7 +666,8 @@ inline std::string FormatCompactSummary(const CleanupReceiptEvent& ev, std::size
         if (shown >= maxItems) break;
         if (!itemsText.empty()) itemsText += ", ";
         const std::string label = !item.Name.empty() ? (item.Name + " [" + item.Id + "]") : item.Id;
-        itemsText += item.Kind + ": " + label;
+        const std::string slotLabel = FormatSlotLabel(item.Kind, item.Slot);
+        itemsText += item.Kind + (slotLabel.empty() ? std::string{} : (" " + slotLabel)) + ": " + label;
         if (item.Count > 1) itemsText += " x" + std::to_string(item.Count);
         if (item.Xp >= 0) itemsText += " (" + std::to_string(item.Xp) + " XP)";
         itemsText += " <" + item.Mod + ">";
@@ -660,7 +676,15 @@ inline std::string FormatCompactSummary(const CleanupReceiptEvent& ev, std::size
     if (ev.Items.size() > shown) {
         itemsText += ", +" + std::to_string(ev.Items.size() - shown) + " more";
     }
-    return "mods=[" + modsText + "] | affected=[" + itemsText + "]";
+    std::string out;
+    if (!ev.TargetName.empty()) out += ev.TargetName + " | ";
+    out += "mods=[" + modsText + "] | affected=[" + itemsText + "]";
+    out += ev.KeptByRSSaves ? " | kept by RSSaves" : " | snapshot backup only";
+    if (out.size() > 500) {
+        out.resize(497);
+        out += "...";
+    }
+    return out;
 }
 
 inline Json EventToJson(const CleanupReceiptEvent& ev) {

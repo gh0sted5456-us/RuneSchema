@@ -22,7 +22,7 @@ IdentityRecord ReadIdentity(std::string_view bytes) {
           AND json_type(?1, '$.meta_data') = 'object'
           AND json_type(?1, '$.meta_data.char_guid') = 'text'
           AND json_type(?1, '$.SaveCount') = 'integer' AND json_extract(?1, '$.SaveCount') >= 0
-          AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') = ?2
+          AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') >= ?2
           AND NOT EXISTS (SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*) > 1)
           AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.meta_data') GROUP BY key HAVING count(*) > 1)
     )SQL";
@@ -30,7 +30,7 @@ IdentityRecord ReadIdentity(std::string_view bytes) {
             "native identity validation unavailable");
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(stmt, sqlite3_finalize);
     Require(sqlite3_bind_text(stmt, 1, bytes.data(), static_cast<int>(bytes.size()), SQLITE_STATIC) == SQLITE_OK &&
-            sqlite3_bind_int(stmt, 2, nativeVersion) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW,
+            sqlite3_bind_int(stmt, 2, minNativeVersion) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW,
             "native load has no verified character identity and generation");
     const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
     return {Identity(std::string(text, sqlite3_column_bytes(stmt, 0))), sqlite3_column_int64(stmt, 1)};
@@ -68,8 +68,8 @@ NativeLoad LoadPrimary(const char* journal, const char* sections, std::string_vi
     Require(status == Status::Ok || status == Status::Missing, "native primary store unavailable");
     std::optional<Document> previous;
     if (status == Status::Ok) {
-        Require(retained.schema == nativeVersion && retained.payload.size() <= maxDocument,
-                "native primary schema differs");
+        Require(retained.schema >= minNativeVersion && retained.payload.size() <= maxDocument,
+                "native primary schema invalid");
         previous = Inspect(retained.payload);
         Require(previous->guid == identity.guid, "native primary GUID differs");
     }
@@ -78,9 +78,8 @@ NativeLoad LoadPrimary(const char* journal, const char* sections, std::string_vi
     if (failed)
         Require(previous && previous->generation >= identity.generation,
                 "no complete native primary copy can recover this load without rolling back newer progress");
-    const bool primary = failed || (previous && previous->generation > identity.generation);
-    if (!primary && previous && previous->generation == identity.generation)
-        Require(SameNativeFields(bytes, retained.payload), "same-generation native character conflict; originals retained");
+    const bool primary = failed || (previous && previous->generation > identity.generation)
+        || (previous && previous->generation == identity.generation && !SameNativeFields(bytes, retained.payload));
     auto selected = primary ? retained.payload : std::string(bytes);
     auto current = primary ? *previous : *incoming;
     auto envelope = current.section;
@@ -92,9 +91,9 @@ NativeLoad LoadPrimary(const char* journal, const char* sections, std::string_vi
                 == Status::Ok, "cannot compose primary mod sections");
     auto complete = WithModSection(selected, current, envelope);
     Require(Inspect(complete).guid == identity.guid, "native primary load changed the character GUID");
-    if (retained.payload != complete) {
+    if (retained.payload != complete || retained.schema != current.version) {
         int64_t revision = 0;
-        Require(WriteNative(journal, identity.guid, retained.revision, nativeVersion, complete, revision) == Status::Ok,
+        Require(WriteNative(journal, identity.guid, retained.revision, current.version, complete, revision) == Status::Ok,
                 "cannot retain complete native primary load");
     }
     return {complete, complete != bytes || !providerSucceeded, primary, identity.guid, current.generation};

@@ -40,6 +40,11 @@ inline void Record(const std::string& id,std::size_t removed,std::size_t skipped
 inline std::optional<Notice> Peek(const std::string& id){const auto key=Key(id);std::lock_guard lock(Mutex);const auto found=Pending.find(key);return found==Pending.end()?std::optional<Notice>{}:found->second;}
 inline void Acknowledge(const std::string& id,std::uint64_t version){std::lock_guard lock(Mutex);const auto found=Pending.find(Key(id));if(found!=Pending.end()&&found->second.Version==version)Pending.erase(found);}
 inline std::string Message(const Notice& notice){
-    return CleanupNotice::Message(notice.Removed,notice.Owners.size()==1&&notice.Owners.begin()->second==notice.Removed?notice.Owners.begin()->first:std::string{});
+    if(notice.Removed>0)
+        return CleanupNotice::Message(notice.Removed,notice.Owners.size()==1&&notice.Owners.begin()->second==notice.Removed?notice.Owners.begin()->first:std::string{});
+    if(!notice.Summary.empty())return notice.Summary;
+    if(notice.Bypassed)return "RuneSchema Player Protection: Save Bypass entered a refused character. Check HELPY > Saves > Cleanup Log or [SAVE-ENTRY] in RuneSchema.log for which gate/items triggered recovery.";
+    if(notice.Skipped)return "RuneSchema Player Protection: skipped " + std::to_string(notice.Skipped) + " unfamiliar save section(s) while keeping them intact. See [PERSISTENCE-PRUNER] in RuneSchema.log for details.";
+    return {};
 }
 }

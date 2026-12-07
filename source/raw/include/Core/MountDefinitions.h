@@ -82,73 +82,6 @@ inline constexpr const char* DefaultUnlockerCategoryIcon =
     "/Game/Art/UI/Icons/Types/T_RewardingRewards_Vestige.T_RewardingRewards_Vestige";
 inline constexpr const char* DefaultUnlockerStaticMesh =
     "/Game/Art/Item/Resources/Jewelers_Box/SM_Jewelers_Box_01.SM_Jewelers_Box_01";
-inline constexpr const char* ProxySkeletalMesh =
-    "/Game/Art/Skeleton/Armour/Terrorbird/Mount_Terrorbird_Saddle_01/SK_Mount_Terrorbird_Saddle_01.SK_Mount_Terrorbird_Saddle_01";
-inline constexpr const char* ProxyAnimBP =
-    "/Game/Art/Skeleton/NPC/Avian/Terrorbird_01/ABP_Terrorbird_Mount.ABP_Terrorbird_Mount_C";
-inline constexpr const char* SharedMountActorClassPath =
-    "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C";
-inline constexpr const char* SharedMountBridgeComponentClassPath =
-    "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C";
-
-struct MountAnimationsSpec {
-    std::string Idle;
-    std::string Walk;
-    std::string Run;
-    std::string Sprint;
-    std::string Jump;
-    std::string Fly;
-    std::string Hover;
-    double WalkSpeedThreshold = 35.0;
-    double RunSpeedThreshold = 340.0;
-    double SprintSpeedThreshold = 780.0;
-    double ReferenceWalkSpeed = 240.0;
-    double ReferenceRunSpeed = 580.0;
-    double ReferenceSprintSpeed = 900.0;
-    double ReferenceFlySpeed = 1400.0;
-};
-
-struct MountVisualRigSpec {
-    std::string SkeletalMesh;
-    std::string AnimBP;
-    std::optional<MountAnimationsSpec> Animations;
-    std::vector<std::string> MaterialOverrides;
-    std::string SaddleMesh;
-    std::string SaddleSocket = "Root";
-    std::string SaddleSeatSocket = "Socket_Mount_Player";
-    double SaddleScale = 1.0;
-    std::array<double, 3> SaddleOffset{0.0, 0.0, 0.0};
-    std::array<double, 3> SaddleRotation{0.0, 0.0, 0.0};
-    std::string RiderSocket = "Socket_Mount_Player";
-    std::string RiderAnimBP;
-    double Scale = 1.0;
-    std::array<double, 3> MeshOffset{0.0, 0.0, 0.0};
-    std::array<double, 3> MeshRotation{0.0, -90.0, 0.0};
-    bool AlignToCapsuleBottom = false;
-    std::array<double, 3> RiderOffset{0.0, 0.0, 0.0};
-    std::array<double, 3> RiderRotation{0.0, 0.0, 0.0};
-    bool AttachRiderToVisualRig = true;
-    bool HideStockMountMesh = true;
-};
-
-struct MountFlightSpec {
-    bool Enabled = true;
-    double MaxFlySpeed = 1800.0;
-    double BoostMultiplier = 1.45;
-    double AscendSpeed = 850.0;
-    double DescendSpeed = 900.0;
-    double Acceleration = 2400.0;
-    double BrakingDeceleration = 1200.0;
-    double MaxBankRoll = 35.0;
-    double PitchSpeedInfluence = 0.25;
-    bool HoverAllowed = true;
-};
-
-struct MountBridgeProfile {
-    std::string Owner, Source, MountPath, PrimaryAssetId;
-    std::optional<MountVisualRigSpec> VisualRig;
-    std::optional<MountFlightSpec> Flight;
-};
 
 struct MountCameraSpec {
     std::optional<double> ArmLength;
@@ -205,7 +138,6 @@ struct MountOverrides {
     std::optional<std::string> MountedTag;
     std::optional<std::vector<std::string>> MountedTags;
     std::optional<double> CarryWeight;
-    bool ProxyVisuals = false;
     std::optional<std::string> SkeletalMesh;
     std::optional<std::string> AnimBP;
     std::optional<std::vector<std::string>> MaterialOverrides;
@@ -243,8 +175,6 @@ struct MountOverrides {
     bool UnlockByDefault = false;
     std::string UnlockOnQuest;
     std::optional<MountSkillUnlockSpec> UnlockOnSkill;
-    std::optional<MountVisualRigSpec> VisualRig;
-    std::optional<MountFlightSpec> Flight;
     std::vector<PlayerComponentSpec> RuntimeComponents;
 };
 
@@ -423,7 +353,6 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
     if (body.contains("MountedTag")) out.MountedTag = tagField("MountedTag");
     if (body.contains("MountedTags")) out.MountedTags = SpellDefinitions::Detail::ParseTagList(body["MountedTags"], label + ": MountedTags");
     if (body.contains("CarryWeight")) out.CarryWeight = SpellDefinitions::Detail::Number(body["CarryWeight"], -10000.0, 100000.0, label + ": CarryWeight");
-    if (body.contains("ProxyVisuals")) out.ProxyVisuals = SpellDefinitions::Detail::Boolean(body["ProxyVisuals"], label + ": ProxyVisuals");
     if (body.contains("SkeletalMesh")) out.SkeletalMesh = objPath("SkeletalMesh");
     if (body.contains("AnimBP")) out.AnimBP = clsPath("AnimBP");
 
@@ -531,166 +460,6 @@ inline MountOverrides ParseMountOverrides(const nlohmann::json& body, const std:
         if (!body["Properties"].is_object() || body["Properties"].size() > 64)
             throw std::runtime_error(label + ": Properties must be an object of at most 64 reflected fields");
         out.Properties = body["Properties"];
-    }
-
-    if (body.contains("VisualRig")) {
-        const auto& vr = body["VisualRig"];
-        const auto where = label + " VisualRig";
-        if (!vr.is_object() || vr.empty())
-            throw std::runtime_error(where + " must be a non-empty object");
-        SkillDefinitions::Detail::Keys(vr, {
-            "SkeletalMesh", "AnimBP", "Animations", "MaterialOverrides",
-            "SaddleMesh", "SaddleSocket", "SaddleSeatSocket", "SaddleScale", "SaddleOffset", "SaddleRotation",
-            "RiderSocket", "RiderAnimBP", "Scale", "MeshOffset", "MeshRotation", "AlignToCapsuleBottom",
-            "RiderOffset", "RiderRotation", "AttachRiderToVisualRig", "HideStockMountMesh"
-        }, where);
-        if (!vr.contains("SkeletalMesh") || !vr["SkeletalMesh"].is_string()
-            || !SkillDefinitions::Detail::ObjectPath(vr["SkeletalMesh"].get<std::string>()))
-            throw std::runtime_error(where + ": SkeletalMesh is required and must be a SkeletalMesh object path");
-        MountVisualRigSpec spec;
-        spec.SkeletalMesh = vr["SkeletalMesh"].get<std::string>();
-        if (vr.contains("AnimBP")) {
-            if (!vr["AnimBP"].is_string() || !SpellDefinitions::Detail::ClassPath(vr["AnimBP"].get<std::string>()))
-                throw std::runtime_error(where + ": AnimBP must be an AnimBlueprint generated class path (..._C)");
-            spec.AnimBP = vr["AnimBP"].get<std::string>();
-        }
-        if (vr.contains("Animations")) {
-            const auto& anims = vr["Animations"];
-            const auto animWhere = where + " Animations";
-            if (!anims.is_object() || anims.empty())
-                throw std::runtime_error(animWhere + " must be a non-empty object");
-            SkillDefinitions::Detail::Keys(anims, {
-                "Idle", "Walk", "Run", "Sprint", "Jump", "Fly", "Hover",
-                "WalkSpeedThreshold", "RunSpeedThreshold", "SprintSpeedThreshold",
-                "ReferenceWalkSpeed", "ReferenceRunSpeed", "ReferenceSprintSpeed", "ReferenceFlySpeed"
-            }, animWhere);
-            MountAnimationsSpec animSpec;
-            const auto animPath = [&](const char* k, std::string& dst) {
-                if (!anims.contains(k)) return;
-                if (!anims[k].is_string() || !SkillDefinitions::Detail::ObjectPath(anims[k].get<std::string>()))
-                    throw std::runtime_error(animWhere + ": " + k + " must be an AnimationAsset object path (/Mount/Path/Anim.Anim)");
-                dst = anims[k].get<std::string>();
-            };
-            animPath("Idle", animSpec.Idle);
-            animPath("Walk", animSpec.Walk);
-            animPath("Run", animSpec.Run);
-            animPath("Sprint", animSpec.Sprint);
-            animPath("Jump", animSpec.Jump);
-            animPath("Fly", animSpec.Fly);
-            animPath("Hover", animSpec.Hover);
-            if (animSpec.Idle.empty() && animSpec.Walk.empty() && animSpec.Run.empty()
-                && animSpec.Sprint.empty() && animSpec.Jump.empty() && animSpec.Fly.empty() && animSpec.Hover.empty())
-                throw std::runtime_error(animWhere + " must specify at least one animation clip (Idle, Walk, Run, Sprint, Jump, Fly, or Hover)");
-            if (anims.contains("WalkSpeedThreshold"))
-                animSpec.WalkSpeedThreshold = SpellDefinitions::Detail::Number(anims["WalkSpeedThreshold"], 1.0, 10000.0, animWhere + ": WalkSpeedThreshold");
-            if (anims.contains("RunSpeedThreshold"))
-                animSpec.RunSpeedThreshold = SpellDefinitions::Detail::Number(anims["RunSpeedThreshold"], 1.0, 20000.0, animWhere + ": RunSpeedThreshold");
-            if (anims.contains("SprintSpeedThreshold"))
-                animSpec.SprintSpeedThreshold = SpellDefinitions::Detail::Number(anims["SprintSpeedThreshold"], 1.0, 20000.0, animWhere + ": SprintSpeedThreshold");
-            if (anims.contains("ReferenceWalkSpeed"))
-                animSpec.ReferenceWalkSpeed = SpellDefinitions::Detail::Number(anims["ReferenceWalkSpeed"], 10.0, 20000.0, animWhere + ": ReferenceWalkSpeed");
-            if (anims.contains("ReferenceRunSpeed"))
-                animSpec.ReferenceRunSpeed = SpellDefinitions::Detail::Number(anims["ReferenceRunSpeed"], 10.0, 20000.0, animWhere + ": ReferenceRunSpeed");
-            if (anims.contains("ReferenceSprintSpeed"))
-                animSpec.ReferenceSprintSpeed = SpellDefinitions::Detail::Number(anims["ReferenceSprintSpeed"], 10.0, 20000.0, animWhere + ": ReferenceSprintSpeed");
-            if (anims.contains("ReferenceFlySpeed"))
-                animSpec.ReferenceFlySpeed = SpellDefinitions::Detail::Number(anims["ReferenceFlySpeed"], 10.0, 20000.0, animWhere + ": ReferenceFlySpeed");
-            spec.Animations = std::move(animSpec);
-        }
-        if (vr.contains("MaterialOverrides")) {
-            const auto& mats = vr["MaterialOverrides"];
-            if (!mats.is_array() || mats.size() > MaxMaterialOverrides)
-                throw std::runtime_error(where + ": MaterialOverrides must be an array of at most 32 material object paths");
-            for (std::size_t i = 0; i < mats.size(); ++i) {
-                if (mats[i].is_null()) {
-                    spec.MaterialOverrides.emplace_back();
-                    continue;
-                }
-                if (!mats[i].is_string())
-                    throw std::runtime_error(where + ": MaterialOverrides[" + std::to_string(i) + "] must be a string or null");
-                const auto m = mats[i].get<std::string>();
-                if (!m.empty() && m != "None" && !SkillDefinitions::Detail::ObjectPath(m))
-                    throw std::runtime_error(where + ": MaterialOverrides[" + std::to_string(i) + "] must be an object path, empty string, or 'None'");
-                spec.MaterialOverrides.push_back(m);
-            }
-        }
-        if (vr.contains("SaddleMesh")) {
-            if (!vr["SaddleMesh"].is_string() || !SkillDefinitions::Detail::ObjectPath(vr["SaddleMesh"].get<std::string>()))
-                throw std::runtime_error(where + ": SaddleMesh must be a SkeletalMesh object path");
-            spec.SaddleMesh = vr["SaddleMesh"].get<std::string>();
-        }
-        if (vr.contains("SaddleSocket")) {
-            if (!vr["SaddleSocket"].is_string() || !SkillDefinitions::Detail::Identity(vr["SaddleSocket"].get<std::string>()))
-                throw std::runtime_error(where + ": SaddleSocket must be a valid socket name");
-            spec.SaddleSocket = vr["SaddleSocket"].get<std::string>();
-        }
-        if (vr.contains("SaddleSeatSocket")) {
-            if (!vr["SaddleSeatSocket"].is_string())
-                throw std::runtime_error(where + ": SaddleSeatSocket must be a socket name string");
-            const auto s = vr["SaddleSeatSocket"].get<std::string>();
-            if (!s.empty() && !SkillDefinitions::Detail::Identity(s))
-                throw std::runtime_error(where + ": SaddleSeatSocket must be empty or a valid socket name");
-            spec.SaddleSeatSocket = s;
-        }
-        if (vr.contains("SaddleScale")) spec.SaddleScale = SpellDefinitions::Detail::Number(vr["SaddleScale"], 0.05, 20.0, where + ": SaddleScale");
-        if (vr.contains("SaddleOffset")) spec.SaddleOffset = ParseVec3(vr["SaddleOffset"], -10000.0, 10000.0, where + ": SaddleOffset");
-        if (vr.contains("SaddleRotation")) spec.SaddleRotation = ParseVec3(vr["SaddleRotation"], -360.0, 360.0, where + ": SaddleRotation");
-        if (vr.contains("RiderSocket")) {
-            if (!vr["RiderSocket"].is_string() || !SkillDefinitions::Detail::Identity(vr["RiderSocket"].get<std::string>()))
-                throw std::runtime_error(where + ": RiderSocket must be a valid socket name");
-            spec.RiderSocket = vr["RiderSocket"].get<std::string>();
-        }
-        if (vr.contains("RiderAnimBP")) {
-            if (!vr["RiderAnimBP"].is_string() || !SpellDefinitions::Detail::ClassPath(vr["RiderAnimBP"].get<std::string>()))
-                throw std::runtime_error(where + ": RiderAnimBP must be an AnimBlueprint generated class path (..._C)");
-            spec.RiderAnimBP = vr["RiderAnimBP"].get<std::string>();
-        }
-        if (vr.contains("Scale")) spec.Scale = SpellDefinitions::Detail::Number(vr["Scale"], 0.05, 20.0, where + ": Scale");
-        if (vr.contains("MeshOffset")) spec.MeshOffset = ParseVec3(vr["MeshOffset"], -10000.0, 10000.0, where + ": MeshOffset");
-        if (vr.contains("MeshRotation")) spec.MeshRotation = ParseVec3(vr["MeshRotation"], -360.0, 360.0, where + ": MeshRotation");
-        if (vr.contains("AlignToCapsuleBottom"))
-            spec.AlignToCapsuleBottom = SpellDefinitions::Detail::Boolean(vr["AlignToCapsuleBottom"], where + ": AlignToCapsuleBottom");
-        if (vr.contains("RiderOffset")) spec.RiderOffset = ParseVec3(vr["RiderOffset"], -10000.0, 10000.0, where + ": RiderOffset");
-        if (vr.contains("RiderRotation")) spec.RiderRotation = ParseVec3(vr["RiderRotation"], -360.0, 360.0, where + ": RiderRotation");
-        if (vr.contains("AttachRiderToVisualRig"))
-            spec.AttachRiderToVisualRig = SpellDefinitions::Detail::Boolean(vr["AttachRiderToVisualRig"], where + ": AttachRiderToVisualRig");
-        if (vr.contains("HideStockMountMesh"))
-            spec.HideStockMountMesh = SpellDefinitions::Detail::Boolean(vr["HideStockMountMesh"], where + ": HideStockMountMesh");
-        out.VisualRig = std::move(spec);
-        if (!body.contains("ProxyVisuals") && !out.SkeletalMesh) {
-            out.ProxyVisuals = true;
-        }
-    }
-
-    if (body.contains("Flight")) {
-        const auto& fl = body["Flight"];
-        const auto where = label + " Flight";
-        if (!fl.is_object())
-            throw std::runtime_error(where + " must be an object");
-        SkillDefinitions::Detail::Keys(fl, {
-            "Enabled", "MaxFlySpeed", "BoostMultiplier", "AscendSpeed", "DescendSpeed",
-            "Acceleration", "BrakingDeceleration", "MaxBankRoll", "PitchSpeedInfluence", "HoverAllowed"
-        }, where);
-        MountFlightSpec spec;
-        if (fl.contains("Enabled")) spec.Enabled = SpellDefinitions::Detail::Boolean(fl["Enabled"], where + ": Enabled");
-        if (fl.contains("MaxFlySpeed")) spec.MaxFlySpeed = SpellDefinitions::Detail::Number(fl["MaxFlySpeed"], 100.0, 20000.0, where + ": MaxFlySpeed");
-        if (fl.contains("BoostMultiplier")) spec.BoostMultiplier = SpellDefinitions::Detail::Number(fl["BoostMultiplier"], 1.0, 10.0, where + ": BoostMultiplier");
-        if (fl.contains("AscendSpeed")) spec.AscendSpeed = SpellDefinitions::Detail::Number(fl["AscendSpeed"], 50.0, 20000.0, where + ": AscendSpeed");
-        if (fl.contains("DescendSpeed")) spec.DescendSpeed = SpellDefinitions::Detail::Number(fl["DescendSpeed"], 50.0, 20000.0, where + ": DescendSpeed");
-        if (fl.contains("Acceleration")) spec.Acceleration = SpellDefinitions::Detail::Number(fl["Acceleration"], 50.0, 50000.0, where + ": Acceleration");
-        if (fl.contains("BrakingDeceleration")) spec.BrakingDeceleration = SpellDefinitions::Detail::Number(fl["BrakingDeceleration"], 0.0, 50000.0, where + ": BrakingDeceleration");
-        if (fl.contains("MaxBankRoll")) spec.MaxBankRoll = SpellDefinitions::Detail::Number(fl["MaxBankRoll"], 0.0, 85.0, where + ": MaxBankRoll");
-        if (fl.contains("PitchSpeedInfluence")) spec.PitchSpeedInfluence = SpellDefinitions::Detail::Number(fl["PitchSpeedInfluence"], 0.0, 2.0, where + ": PitchSpeedInfluence");
-        if (fl.contains("HoverAllowed")) spec.HoverAllowed = SpellDefinitions::Detail::Boolean(fl["HoverAllowed"], where + ": HoverAllowed");
-        out.Flight = spec;
-    }
-
-    if (out.ProxyVisuals) {
-        if (!out.SkeletalMesh) out.SkeletalMesh = ProxySkeletalMesh;
-        if (!out.AnimBP) out.AnimBP = ProxyAnimBP;
-        if (!out.AttachSocketName) out.AttachSocketName = "Root";
-        if (!out.AttachImmediately) out.AttachImmediately = true;
-        if (!out.FXData && !out.SilentFX) out.SilentFX = true;
     }
 
     if (body.contains("UnlockerItem")) {
@@ -952,7 +721,6 @@ struct ParsedMountDocument {
     std::vector<CookedMount> CookedMounts;
     std::vector<MountCategorySpec> Categories;
     std::vector<PlayerComponentSpec> PlayerComponents;
-    std::vector<MountBridgeProfile> BridgeProfiles;
 };
 
 inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const std::string& owner, const std::string& source) {
@@ -978,14 +746,14 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
             if (!body.is_object()) throw std::runtime_error(label + " must map to an object");
             SkillDefinitions::Detail::Keys(body, {
                 "Name", "Description", "Template", "Icon", "MountType", "CategoryHeader", "LockedIcon",
-                "MountedTag", "MountedTags", "CarryWeight", "ProxyVisuals", "SkeletalMesh", "AnimBP",
+                "MountedTag", "MountedTags", "CarryWeight", "SkeletalMesh", "AnimBP",
                 "MaterialOverrides", "AttachSocketName", "AttachImmediately",
                 "MountedBlendSpace", "MountingSequence", "MountingMontage", "UnmountingSequence", "DismountMontage",
                 "IdleCameraProfile", "WalkingCameraProfile", "SprintingCameraProfile", "Camera",
                 "FXData", "AudioMountTag", "UseCustomCollision", "CapsuleRadius", "CapsuleHalfHeight",
                 "JumpZVelocity", "GroundFriction", "RotationRate", "GravityScale", "MaxAccelerationScale",
                 "AirControlScale", "BrakingDecelerationScale", "CanWalkOnWater", "WalkingToFallingMaintainsZ",
-                "ScorchExposureScale", "AppliedEffects", "Properties", "VisualRig", "Flight",
+                "ScorchExposureScale", "AppliedEffects", "Properties",
                 "UnlockerItem", "UnlockByDefault", "UnlockOnQuest", "UnlockOnSkill", "RuntimeComponents"
             }, label);
             NewMount m;
@@ -1000,14 +768,6 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
             }
             m.Config = Detail::ParseMountOverrides(body, owner, source, id, true, label);
             for (const auto& comp : m.Config.RuntimeComponents) result.PlayerComponents.push_back(comp);
-            if (m.Config.VisualRig.has_value() || (m.Config.Flight.has_value() && m.Config.Flight->Enabled)) {
-                result.PlayerComponents.push_back(PlayerComponentSpec{
-                    owner, source, SharedMountBridgeComponentClassPath, /*Client=*/true, /*Server=*/true
-                });
-                result.BridgeProfiles.push_back(MountBridgeProfile{
-                    owner, source, m.Path, m.PrimaryAssetId, m.Config.VisualRig, m.Config.Flight
-                });
-            }
             if (m.Config.MountType && (m.Config.CategoryHeader || m.Config.LockedIcon)) {
                 MountCategorySpec cat{
                     owner,
@@ -1040,14 +800,14 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
             const auto label = "Mount '" + path + "'";
             SkillDefinitions::Detail::Keys(body, {
                 "Name", "Description", "Icon", "MountType", "CategoryHeader", "LockedIcon",
-                "MountedTag", "MountedTags", "CarryWeight", "ProxyVisuals", "SkeletalMesh", "AnimBP",
+                "MountedTag", "MountedTags", "CarryWeight", "SkeletalMesh", "AnimBP",
                 "MaterialOverrides", "AttachSocketName", "AttachImmediately",
                 "MountedBlendSpace", "MountingSequence", "MountingMontage", "UnmountingSequence", "DismountMontage",
                 "IdleCameraProfile", "WalkingCameraProfile", "SprintingCameraProfile", "Camera",
                 "FXData", "AudioMountTag", "UseCustomCollision", "CapsuleRadius", "CapsuleHalfHeight",
                 "JumpZVelocity", "GroundFriction", "RotationRate", "GravityScale", "MaxAccelerationScale",
                 "AirControlScale", "BrakingDecelerationScale", "CanWalkOnWater", "WalkingToFallingMaintainsZ",
-                "ScorchExposureScale", "AppliedEffects", "Properties", "VisualRig", "Flight",
+                "ScorchExposureScale", "AppliedEffects", "Properties",
                 "UnlockerItem", "UnlockByDefault", "UnlockOnQuest", "UnlockOnSkill", "RuntimeComponents"
             }, label);
             const auto dot = path.rfind('.');
@@ -1061,14 +821,6 @@ inline ParsedMountDocument ParseDocument(const nlohmann::json& document, const s
             m.PrimaryAssetId = PrimaryAssetIdFromPath(path);
             m.Config = Detail::ParseMountOverrides(body, owner, source, assetToken, false, label);
             for (const auto& comp : m.Config.RuntimeComponents) result.PlayerComponents.push_back(comp);
-            if (m.Config.VisualRig.has_value() || (m.Config.Flight.has_value() && m.Config.Flight->Enabled)) {
-                result.PlayerComponents.push_back(PlayerComponentSpec{
-                    owner, source, SharedMountBridgeComponentClassPath, /*Client=*/true, /*Server=*/true
-                });
-                result.BridgeProfiles.push_back(MountBridgeProfile{
-                    owner, source, m.Path, m.PrimaryAssetId, m.Config.VisualRig, m.Config.Flight
-                });
-            }
             if (m.Config.MountType && (m.Config.CategoryHeader || m.Config.LockedIcon)) {
                 MountCategorySpec cat{
                     owner,
@@ -1309,41 +1061,6 @@ private:
     std::vector<PlayerComponentSpec> m_components;
 };
 
-class MountBridgeProfileRegistry {
-public:
-    static MountBridgeProfileRegistry& Get() { static MountBridgeProfileRegistry value; return value; }
-    void Add(const std::vector<MountBridgeProfile>& profiles) {
-        std::lock_guard lock(m_mutex);
-        for (const auto& p : profiles) {
-            const auto foldedPath = CookedPakRegistryManifest::Detail::Fold(p.MountPath);
-            auto it = std::find_if(m_profiles.begin(), m_profiles.end(), [&](const MountBridgeProfile& cur) {
-                return CookedPakRegistryManifest::Detail::Fold(cur.MountPath) == foldedPath;
-            });
-            if (it != m_profiles.end()) *it = p;
-            else m_profiles.push_back(p);
-        }
-    }
-    std::vector<MountBridgeProfile> Snapshot() const {
-        std::lock_guard lock(m_mutex);
-        return m_profiles;
-    }
-    std::optional<MountBridgeProfile> Lookup(const std::string& pathOrPrimaryId) const {
-        std::lock_guard lock(m_mutex);
-        const auto folded = CookedPakRegistryManifest::Detail::Fold(pathOrPrimaryId);
-        for (const auto& p : m_profiles) {
-            if (CookedPakRegistryManifest::Detail::Fold(p.MountPath) == folded
-                || CookedPakRegistryManifest::Detail::Fold(p.PrimaryAssetId) == folded) {
-                return p;
-            }
-        }
-        return std::nullopt;
-    }
-    void Clear() { std::lock_guard lock(m_mutex); m_profiles.clear(); }
-private:
-    mutable std::mutex m_mutex;
-    std::vector<MountBridgeProfile> m_profiles;
-};
-
 // Applies one parsed mounts file all-or-nothing. NewMounts and CookedMounts are checked together against both
 // registries (paths, PrimaryAssetIds, generated unlocker ids and names) before anything is added; only those two
 // registries can refuse a declaration, so after the check every registry accepts its part. Declarations are
@@ -1376,7 +1093,6 @@ inline void Declare(const ParsedMountDocument& parsed) {
     CookedMountRegistry::Get().Add(parsed.CookedMounts);
     MountCategoryRegistry::Get().Add(parsed.Categories);
     MountPlayerComponentRegistry::Get().Add(parsed.PlayerComponents);
-    MountBridgeProfileRegistry::Get().Add(parsed.BridgeProfiles);
 }
 
 // Set when the mounts loader has finished this session's declarations (every file read, generated unlockers built).
@@ -1390,7 +1106,6 @@ inline void ClearAllRegistries() {
     CookedMountRegistry::Get().Clear();
     MountCategoryRegistry::Get().Clear();
     MountPlayerComponentRegistry::Get().Clear();
-    MountBridgeProfileRegistry::Get().Clear();
 }
 
 } // namespace PS::MountDefinitions

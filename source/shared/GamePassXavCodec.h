@@ -12,10 +12,12 @@
 #include <Windows.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -501,6 +503,205 @@ inline std::vector<WgsContainerEntry> ListWgsContainers(const fs::path& wgsRoot 
 
 inline std::string ReadWgsBlobShared(const fs::path& blobPath, std::size_t maxBytes = RSSavesWorldStore::MaximumWorldBytes) {
     return detail::ReadSharedFile(blobPath, maxBytes);
+}
+
+inline bool HasWgsWorldContainer(const std::string& slot, const fs::path& wgsRoot = DefaultXboxWgsRoot()) {
+    if (slot.empty()) return false;
+    const auto wanted = RSSavesWorldStore::SanitizeSlot(slot);
+    for (const auto& c : ListWgsContainers(wgsRoot)) {
+        if (c.IsWorldXav && c.DecodedSlot == wanted) return true;
+    }
+    return false;
+}
+
+// Safely deletes matching local Game Pass WGS container(s) by blob path or decoded slot name.
+// Atomically updates containers.index (decrementing count and removing matching records verbatim),
+// saves a safety backup under RSSaves/vault-backups/deleted-wgs/, and removes the <FolderHex> dir(s).
+// Caller MUST ensure Dragonwilds is closed before calling.
+inline std::size_t DeleteWgsContainerByBlobOrSlot(
+    const fs::path& targetBlobPath,
+    const std::string& slotMatch,
+    bool isWorld,
+    std::string* statusOut = nullptr,
+    const fs::path& wgsRoot = DefaultXboxWgsRoot())
+{
+    std::error_code ec;
+    if (wgsRoot.empty() || !fs::is_directory(wgsRoot, ec)) {
+        if (statusOut) *statusOut = "Xbox WGS directory not found.";
+        return 0;
+    }
+
+    const std::string targetFolderHex = (!targetBlobPath.empty() && targetBlobPath.has_parent_path())
+        ? targetBlobPath.parent_path().filename().string() : std::string{};
+    const std::string cleanSlot = isWorld ? RSSavesWorldStore::SanitizeSlot(slotMatch) : slotMatch;
+
+    auto upperAscii = [](std::string s) {
+        for (auto& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return s;
+    };
+    const std::string targetFolderHexUpper = upperAscii(targetFolderHex);
+
+    auto matchesName = [&](const std::string& name1) -> bool {
+        if (cleanSlot.empty()) return false;
+        std::string stem = name1;
+        if (stem.ends_with("Qbak") || stem.ends_with(".bak")) stem = stem.substr(0, stem.size() - 4);
+        if (isWorld) {
+            if (stem.ends_with("Qxav") || stem.ends_with(".xav") || stem.ends_with(".sav")) {
+                return RSSavesWorldStore::SanitizeSlot(stem.substr(0, stem.size() - 4)) == cleanSlot;
+            }
+        } else {
+            if (stem.ends_with("Qjson") || stem.ends_with(".json")) {
+                return stem.substr(0, stem.size() - 5) == cleanSlot;
+            }
+        }
+        return false;
+    };
+
+    const auto stamp = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    fs::path backupBase;
+    try {
+        const auto rsRoot = RSSavesRoot::CanonicalDir(RSSavesRoot::LocalAppDataDir());
+        if (!rsRoot.empty()) {
+            backupBase = rsRoot / L"vault-backups" / L"deleted-wgs" / RSSavesWorldStore::Utf8ToWide(stamp);
+        }
+    } catch (...) {}
+
+    std::size_t removedContainers = 0;
+    for (const auto& userDir : fs::directory_iterator(wgsRoot, ec)) {
+        if (!userDir.is_directory(ec) || userDir.path().filename() == L"t") continue;
+        const fs::path indexFile = userDir.path() / L"containers.index";
+        if (!fs::is_regular_file(indexFile, ec)) continue;
+
+        std::string raw;
+        try { raw = detail::ReadSharedFile(indexFile, 8 * 1024 * 1024); }
+        catch (...) { continue; }
+        if (raw.size() < 28) continue;
+
+        const auto* b = reinterpret_cast<const std::uint8_t*>(raw.data());
+        const std::size_t end = raw.size();
+        std::size_t pos = 0;
+        const auto need = [&](std::size_t bytes) { return pos + bytes <= end; };
+
+        const std::uint32_t version = detail::ReadLe32(b + pos); pos += 4;
+        const std::uint32_t count = detail::ReadLe32(b + pos); pos += 4;
+        if (version == 0 || version > 32 || count > 4096 || !need(8)) continue;
+        pos += 4; // reserved
+        const std::uint32_t appLen = detail::ReadLe32(b + pos); pos += 4;
+        if (appLen > 512 || !need(std::size_t(appLen) * 2u + 16u)) continue;
+        pos += std::size_t(appLen) * 2u + 8u + 4u;
+        const std::uint32_t scidLen = detail::ReadLe32(b + pos); pos += 4;
+        if (scidLen > 256 || !need(std::size_t(scidLen) * 2u + 8u)) continue;
+        pos += std::size_t(scidLen) * 2u + 8u;
+        const std::size_t headerEnd = pos;
+
+        struct RecSpan { std::size_t Start = 0, End = 0; std::string FolderHex; bool Remove = false; };
+        std::vector<RecSpan> spans;
+        spans.reserve(count);
+        bool parseOk = true;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (!need(4)) { parseOk = false; break; }
+            const std::size_t recStart = pos;
+            const std::uint32_t n1 = detail::ReadLe32(b + pos); pos += 4;
+            if (n1 > 512 || !need(std::size_t(n1) * 2u + 4u)) { parseOk = false; break; }
+            const std::string name1 = detail::DecodeUtf16Ascii(b + pos, n1);
+            pos += std::size_t(n1) * 2u;
+            const std::uint32_t n2 = detail::ReadLe32(b + pos); pos += 4;
+            if (n2 > 512 || !need(std::size_t(n2) * 2u + 4u)) { parseOk = false; break; }
+            pos += std::size_t(n2) * 2u;
+            const std::uint32_t n3 = detail::ReadLe32(b + pos); pos += 4;
+            if (n3 > 512 || !need(std::size_t(n3) * 2u + 1u + 4u + 16u + 24u)) { parseOk = false; break; }
+            pos += std::size_t(n3) * 2u + 1u + 4u;
+            const std::string folderHex = detail::GuidBytesToUpperHex(b + pos);
+            pos += 16u + 24u;
+
+            const bool match = (!targetFolderHexUpper.empty() && upperAscii(folderHex) == targetFolderHexUpper)
+                || matchesName(name1);
+            spans.push_back(RecSpan{recStart, pos, folderHex, match});
+        }
+        if (!parseOk) continue;
+
+        std::uint32_t removeHere = 0;
+        for (const auto& s : spans) if (s.Remove) ++removeHere;
+        if (removeHere == 0) continue;
+
+        // Backup original containers.index + matched container folders
+        if (!backupBase.empty()) {
+            fs::create_directories(backupBase, ec);
+            fs::copy_file(indexFile, backupBase / L"containers.index", fs::copy_options::overwrite_existing, ec);
+            for (const auto& s : spans) {
+                if (!s.Remove) continue;
+                const fs::path cdir = userDir.path() / RSSavesWorldStore::Utf8ToWide(s.FolderHex);
+                if (fs::is_directory(cdir, ec)) {
+                    fs::copy(cdir, backupBase / RSSavesWorldStore::Utf8ToWide(s.FolderHex),
+                        fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+                }
+            }
+        }
+
+        // Rebuild containers.index with updated count
+        std::string rebuilt;
+        rebuilt.reserve(raw.size());
+        rebuilt.append(raw.data(), headerEnd);
+        const std::uint32_t newCount = count - removeHere;
+        rebuilt[4] = static_cast<char>(newCount & 0xFFu);
+        rebuilt[5] = static_cast<char>((newCount >> 8) & 0xFFu);
+        rebuilt[6] = static_cast<char>((newCount >> 16) & 0xFFu);
+        rebuilt[7] = static_cast<char>((newCount >> 24) & 0xFFu);
+        for (const auto& s : spans) {
+            if (!s.Remove) rebuilt.append(raw.data() + s.Start, s.End - s.Start);
+        }
+        if (pos < end) rebuilt.append(raw.data() + pos, end - pos);
+
+        const fs::path tmpIndex = userDir.path() / L"containers.index.rstmp";
+        {
+            std::ofstream out(tmpIndex, std::ios::binary | std::ios::trunc);
+            if (!out.is_open()) {
+                if (statusOut) *statusOut = "Could not open temporary containers.index for writing.";
+                return removedContainers;
+            }
+            out.write(rebuilt.data(), static_cast<std::streamsize>(rebuilt.size()));
+            out.flush();
+            if (!out.good()) {
+                if (statusOut) *statusOut = "Failed writing updated containers.index.";
+                return removedContainers;
+            }
+        }
+        if (!MoveFileExW(tmpIndex.c_str(), indexFile.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            fs::remove(tmpIndex, ec);
+            if (statusOut) *statusOut = "Could not replace containers.index (is Gaming Services or Dragonwilds locking it?).";
+            return removedContainers;
+        }
+
+        for (const auto& s : spans) {
+            if (!s.Remove) continue;
+            const fs::path cdir = userDir.path() / RSSavesWorldStore::Utf8ToWide(s.FolderHex);
+            if (fs::is_directory(cdir, ec)) {
+                fs::remove_all(cdir, ec);
+            }
+            ++removedContainers;
+        }
+    }
+
+    // Fallback: handle unindexed WGS blob discovered by depth-2 walk
+    if (removedContainers == 0 && !targetBlobPath.empty() && fs::is_regular_file(targetBlobPath, ec)) {
+        const auto normRoot = wgsRoot.lexically_normal().wstring();
+        const auto normTarget = targetBlobPath.lexically_normal().wstring();
+        if (normTarget.size() > normRoot.size() && _wcsnicmp(normTarget.c_str(), normRoot.c_str(), normRoot.size()) == 0) {
+            if (!backupBase.empty()) {
+                fs::create_directories(backupBase, ec);
+                fs::copy_file(targetBlobPath, backupBase / targetBlobPath.filename(), fs::copy_options::overwrite_existing, ec);
+            }
+            if (fs::remove(targetBlobPath, ec) && !ec) ++removedContainers;
+        }
+    }
+
+    if (statusOut) {
+        *statusOut = removedContainers > 0
+            ? ("Deleted " + std::to_string(removedContainers) + " local Game Pass WGS container(s).")
+            : "No matching Game Pass WGS container found.";
+    }
+    return removedContainers;
 }
 
 } // namespace PS::GamePassXavCodec

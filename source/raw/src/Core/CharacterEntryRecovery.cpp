@@ -51,10 +51,8 @@ std::string CurrentLaneLabel() noexcept {
     catch (...) { return "Unknown"; }
 }
 std::string CurrentCharacterLabel() noexcept {
-    try {
-        if (!PS::CharacterLoadAudit::Current.Character.empty()) return PS::CharacterLoadAudit::Current.Character;
-        return "(unattributed)";
-    } catch (...) { return "(unattributed)"; }
+    try { return PS::CharacterLoadAudit::DisplayLabel(); }
+    catch (...) { return "(unattributed)"; }
 }
 void ReportPlayerStateKept()noexcept{try{
     if(PlayerStateKept.exchange(true))return;
@@ -112,14 +110,16 @@ bool ReportRefusalToRSSaves()noexcept{try{
 }catch(...){return false;}}
 // Save Bypass entered a refused character: everything after the failing section runs with defaults. RSSaves
 // keeps the document it supplied and merges the unaffected progress into the character's next save.
-void ReportBypassToRSSaves()noexcept{try{
+bool ReportBypassToRSSaves()noexcept{try{
     const auto bypassed=CallRSSavesIntExport("RSSavesPlayerStateBypassedV1");
-    if(bypassed&&*bypassed==0)
+    if(bypassed&&*bypassed==0){
         PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][BYPASS-RESTORE] Save Bypass entered a refused character. RSSaves will restore earlier progress (recipes, quests, journal, map, inventory) on the next save and move missing equipped pieces to inventory or personal storage (or back them up for manual splicing if full).\n"));
-    else
-        PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] lane={} character='{}': Save Bypass entered a refused character and RSSaves could not protect its earlier progress (save protection inactive or no supplied document). Quit without saving and restore a backup if progress is missing.\n"),
-            PS::ToWideSafe(CurrentLaneLabel()),PS::ToWideSafe(CurrentCharacterLabel()));
-}catch(...){}}
+        return true;
+    }
+    PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][PLAYER-STATE][BYPASS-UNPROTECTED] lane={} character='{}': Save Bypass entered a refused character and RSSaves could not protect its earlier progress (save protection inactive or no supplied document). Quit without saving and restore a backup if progress is missing.\n"),
+        PS::ToWideSafe(CurrentLaneLabel()),PS::ToWideSafe(CurrentCharacterLabel()));
+    return false;
+}catch(...){return false;}}
 bool StandaloneBypassEnabledOrLoaded() {
     // enabled.txt starts after mods.txt, regardless of a mods.txt :0 entry.
     const auto mods=PS::HostServices::WorkingDirectory()/"Mods";
@@ -222,11 +222,13 @@ void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
     if(!MayBypass())return;
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
     const auto token=PS::CharacterLoadAudit::Token();
-    if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true);
+    const auto who=CurrentCharacterLabel();
+    if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true,{},false,
+        "Player Protection: Save Bypass entered '"+who+"' after native character validation rejected the save. Check RuneSchema.log [SAVE-ENTRY] and HELPY > Saves > Cleanup Log.");
     const bool first=token?PS::CharacterLoadAudit::Bypassed(PS::CharacterLoadAudit::Gate::Validation):!Reported.exchange(true);
     if(!first)return;
     if(!token)PS::LoadProtectionNotice::SessionBypasses.fetch_add(1,std::memory_order_relaxed);
-    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [info] [SAVE-ENTRY][BYPASSED] Save Bypass initiated (character validation). Details: RuneSchema.log.\n"));
+    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [info] [SAVE-ENTRY][BYPASSED] Save Bypass initiated (character validation) for '{}'. Details: RuneSchema.log.\n"),PS::ToWideSafe(who));
     if(token)PS::DiagnosticLog::Formatted(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][BYPASSED] load={} native character validation rejected; acceptance overridden. This is not a record-rejection, world-entry or persisted-save receipt.\n"),false,token);
     else PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][BYPASSED][UNATTRIBUTED] Native character validation rejected; the configured policy accepted its return. No reflected gameplay preflight receipt was observed. Pruning, world entry and progress retention are not verified; keep your backup.\n"));
 }
@@ -236,13 +238,17 @@ void CharacterEntryRecovery::AcceptPlayerState(SafetyHookContext& context) {
     if(!MayBypass())return;
     if(!MayBypassPlayerState()&&!ProtectedByRSSaves()){ReportPlayerStateKept();return;}
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
-    ReportBypassToRSSaves();
+    const bool rssavesProtected=ReportBypassToRSSaves();
     const auto token=PS::CharacterLoadAudit::Token();
-    if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true);
+    const auto who=CurrentCharacterLabel();
+    if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true,{},false,
+        std::string("Player Protection: Save Bypass entered '")+who+"' after ProcessPlayerStateLoad refused the save" +
+        (rssavesProtected ? " (RSSaves will restore progress & rescue equipped gear on next save; see RuneSchema.log)."
+                          : " (WARNING: RSSaves protection inactive — restore a backup if progress is missing)."));
     const bool first=token?PS::CharacterLoadAudit::Bypassed(PS::CharacterLoadAudit::Gate::PlayerState):!PlayerStateReported.exchange(true);
     if(!first)return;
     if(!token)PS::LoadProtectionNotice::SessionBypasses.fetch_add(1,std::memory_order_relaxed);
-    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [info] [SAVE-ENTRY][BYPASSED][PLAYER-STATE] Save Bypass initiated (player state). Details: RuneSchema.log.\n"));
+    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [info] [SAVE-ENTRY][BYPASSED][PLAYER-STATE] Save Bypass initiated (player state) for '{}' (rssaves_protected={}). Details: RuneSchema.log.\n"),PS::ToWideSafe(who),rssavesProtected?STR("yes"):STR("no"));
     if(token)PS::DiagnosticLog::Formatted(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][BYPASSED][PLAYER-STATE] load={} native player-state rejection overridden after native work. World entry and persisted save remain unverified.\n"),false,token);
     else PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][BYPASSED][PLAYER-STATE][UNATTRIBUTED] Native ProcessPlayerStateLoad rejected; the configured policy accepted its return. Native loading ran once. No reflected gameplay preflight receipt was observed; world entry and progress retention remain unverified.\n"));
 }

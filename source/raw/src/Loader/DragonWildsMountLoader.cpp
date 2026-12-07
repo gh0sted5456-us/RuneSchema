@@ -1,7 +1,6 @@
 #include "Loader/DragonWildsMountLoader.h"
 #include "Core/RegistryEnrollment.h"
 #include "Generator/CharacterNativeData.h"
-#include "Loader/MountBridgeRuntime.h"
 #include "Loader/MountRuntime.h"
 #include "Loader/SpellBookSkillOrderFix.h"
 #include "Utility/Config.h"
@@ -210,19 +209,9 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     const auto cookedMounts = PS::MountDefinitions::CookedMountRegistry::Get().Snapshot();
     const auto categories = PS::MountDefinitions::MountCategoryRegistry::Get().Snapshot();
     const auto playerComponents = PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot();
-    const auto bridgeProfiles = PS::MountDefinitions::MountBridgeProfileRegistry::Get().Snapshot();
 
-    // Exclude internal auto-injected BPC_RuneSchemaMountBridge_C when counting user-declared entries.
-    std::size_t userComponents = 0;
-    const auto sharedBridgeFolded = PS::CookedPakRegistryManifest::Detail::Fold(
-        PS::MountDefinitions::SharedMountBridgeComponentClassPath);
-    for (const auto& comp : playerComponents) {
-        if (PS::CookedPakRegistryManifest::Detail::Fold(comp.ClassPath) != sharedBridgeFolded) {
-            ++userComponents;
-        }
-    }
-    const auto totalDeclared = newMounts.size() + cookedMounts.size() + categories.size() + userComponents;
-    if (totalDeclared == 0 && bridgeProfiles.empty()) return;
+    const auto totalDeclared = newMounts.size() + cookedMounts.size() + categories.size() + playerComponents.size();
+    if (totalDeclared == 0) return;
 
     m_unlockRules.clear();
     std::vector<std::string> networkRows;
@@ -297,29 +286,26 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         "mounts",
         totalDeclared,
         builtNew,
-        enrolledCooked + categories.size() + userComponents,
+        enrolledCooked + categories.size() + playerComponents.size(),
         injectedCategories,
         failed);
     if (builtNew || enrolledCooked || injectedCategories) {
         PS::Log<LogLevel::Normal>(
-            STR("[REGISTRY][MOUNTS][ADDED] count={} categories={} components={} bridge_profiles={} errors={} verified={}.\n"),
+            STR("[REGISTRY][MOUNTS][ADDED] count={} categories={} components={} errors={} verified={}.\n"),
             builtNew + enrolledCooked, injectedCategories, playerComponents.size(),
-            bridgeProfiles.size(), failed, failed == 0);
+            failed, failed == 0);
     }
 }
 
-void DragonWildsMountLoader::InitializePlayerSubject(UObject* subject, bool hasPlayerComponents,
-                                                     bool hasBridgeProfiles, bool hasUnlockRules) {
+void DragonWildsMountLoader::InitializePlayerSubject(UObject* subject, bool hasPlayerComponents, bool hasUnlockRules) {
     if (!MountRuntime::Detail::Usable(subject)) return;
     UObject* characterObj = nullptr;
     UObject* ctrlObj = nullptr;
     MountRuntime::Detail::ResolvePlayerCharacterAndController(subject, characterObj, ctrlObj);
-    if (MountRuntime::Detail::Usable(characterObj) && characterObj->IsA<AActor>()) {
+    if (hasPlayerComponents && MountRuntime::Detail::Usable(characterObj) && characterObj->IsA<AActor>()) {
         auto* playerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
         if (!playerClass || characterObj->IsA(playerClass)) {
-            auto* charActor = static_cast<AActor*>(characterObj);
-            if (hasPlayerComponents) (void)MountRuntime::AttachDeclaredComponentsToPlayer(charActor);
-            if (hasBridgeProfiles) MountBridgeRuntime::Controller::Get().BindPlayerMountEvents(charActor);
+            (void)MountRuntime::AttachDeclaredComponentsToPlayer(static_cast<AActor*>(characterObj));
         }
     }
     if (hasUnlockRules && (MountRuntime::Detail::Usable(characterObj) || MountRuntime::Detail::Usable(ctrlObj))) {
@@ -368,19 +354,7 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
 
     const bool hasCategories = !PS::MountDefinitions::MountCategoryRegistry::Get().Snapshot().empty();
     const bool hasPlayerComponents = !PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot().empty();
-    const bool hasBridgeProfiles = !PS::MountDefinitions::MountBridgeProfileRegistry::Get().Snapshot().empty();
     const bool hasUnlockRules = !m_unlockRules.empty();
-
-    if (hasBridgeProfiles) {
-        Hook::FCallbackOptions resetOpts{};
-        resetOpts.OwnerModName = TEXT("RuneSchema");
-        resetOpts.HookName = TEXT("RuneSchemaMountsWorldReset");
-        m_initGameStateHook = Hook::RegisterInitGameStatePreCallback(
-            [](Hook::TCallbackIterationData<void>&, AGameModeBase*) {
-                MountBridgeRuntime::Controller::Get().Reset();
-            },
-            resetOpts);
-    }
 
     if ((hasCategories || hasUnlockRules) && !PS::Storefront::IsDedicatedServer()) {
         m_spellBookUiRoute = PS::ProcessEventDispatch::Add(
@@ -395,24 +369,20 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
             });
     }
 
-    if (hasPlayerComponents || hasUnlockRules || hasBridgeProfiles) {
+    if (hasPlayerComponents || hasUnlockRules) {
         Hook::FCallbackOptions options{};
         options.OwnerModName = TEXT("RuneSchema");
         options.HookName = TEXT("RuneSchemaMountsPlayerBeginPlay");
         m_beginPlayHook = Hook::RegisterBeginPlayPostCallback(
-            [this, hasPlayerComponents, hasUnlockRules, hasBridgeProfiles](Hook::TCallbackIterationData<void>&, AActor* actor) {
+            [this, hasPlayerComponents, hasUnlockRules](Hook::TCallbackIterationData<void>&, AActor* actor) {
                 if (!MountRuntime::Detail::Usable(actor)) return;
                 auto* playerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
                 if (!playerClass || !actor->IsA(playerClass)) return;
-                InitializePlayerSubject(actor, hasPlayerComponents, hasBridgeProfiles, hasUnlockRules);
+                InitializePlayerSubject(actor, hasPlayerComponents, hasUnlockRules);
             },
             options);
 
         // WinGDK + Steam + Co-op + Respawn + Async Save Hydration coverage:
-        // Hook::RegisterBeginPlayPostCallback does not fire for gameplay actors in L_World on WinGDK,
-        // and APawn::PossessedBy is native C++. ProcessEvent lifecycle/save/progression callbacks
-        // reliably initialize PlayerComponents, BPC_RuneSchemaMountBridge, and UnlockOnSkill/UnlockOnQuest
-        // across Standalone, Listen Server, Dedicated Server, and Remote Clients with zero idle polling!
         m_playerLifecycleRoute = PS::ProcessEventDispatch::Add(
             PS::ProcessEventDispatch::Phase::Post,
             {TEXT("ReceiveBeginPlay"), TEXT("ClientRestart"), TEXT("ReceivePossessed"),
@@ -421,7 +391,7 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
              TEXT("ProcessPlayerStateLoad"), TEXT("LoadStateFromJson"), TEXT("Server_ReceiveLoadFromDisk"),
              TEXT("BP_OnSkillXPChanged"), TEXT("OnQuestStateChanged")},
             "MountLoaderPlayerLifecycle",
-            [this, hasPlayerComponents, hasUnlockRules, hasBridgeProfiles](
+            [this, hasPlayerComponents, hasUnlockRules](
                 Hook::TCallbackIterationData<void>&, UObject* source, UFunction* fn, void*) {
                 if (!MountRuntime::Detail::Usable(source) || !fn) return;
                 static const FName fnSkillXp(TEXT("BP_OnSkillXPChanged"), FNAME_Add);
@@ -431,8 +401,6 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
                     if (hasUnlockRules) EvaluateUnlockRulesForSubject(source);
                     return;
                 }
-                // ReceiveBeginPlay fires for every actor in the world: only a player character or controller can
-                // be a mount subject, so check that with two cached class tests before any player resolution.
                 static const FName fnBeginPlay(TEXT("ReceiveBeginPlay"), FNAME_Add);
                 if (fnName == fnBeginPlay) {
                     static UClass* playerClass = nullptr;
@@ -441,39 +409,18 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
                     if (!controllerClass) controllerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Engine.PlayerController"));
                     if (!(playerClass && source->IsA(playerClass)) && !(controllerClass && source->IsA(controllerClass))) return;
                 }
-                InitializePlayerSubject(source, hasPlayerComponents, hasBridgeProfiles, hasUnlockRules);
-            });
-    }
-
-    if (hasBridgeProfiles) {
-        m_mountBridgeRoute = PS::ProcessEventDispatch::Add(
-            PS::ProcessEventDispatch::Phase::Post,
-            {TEXT("RS_OnMountStateChanged"), TEXT("OnRep_ActiveMountActor"), TEXT("OnRep_ActiveMountId"),
-             TEXT("Mount"), TEXT("ServerMount"), TEXT("ServerDismount"),
-             TEXT("OnRep_ReplicatedMountState"), TEXT("OnRep_EquippedMountData"),
-             TEXT("RS_OnClientInputTimer"), TEXT("ServerUpdateMountFlightInput"),
-             TEXT("RS_OnServerFlightTimer"), TEXT("RS_OnClientVisualTimer"),
-             TEXT("OnRep_MountConfigPayload"), TEXT("RS_OnMountActorEndPlay"), TEXT("ReceiveEndPlay")},
-            "MountLoaderSharedBridge",
-            [](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* fn, void* parms) {
-                MountBridgeRuntime::Controller::Get().OnProcessEventPost(source, fn, parms);
+                InitializePlayerSubject(source, hasPlayerComponents, hasUnlockRules);
             });
     }
 }
 
 void DragonWildsMountLoader::StopRuntimeHooks() noexcept {
-    MountBridgeRuntime::Controller::Get().Reset();
-    if (m_initGameStateHook != Hook::ERROR_ID) {
-        Hook::UnregisterCallback(m_initGameStateHook);
-        m_initGameStateHook = Hook::ERROR_ID;
-    }
     if (m_beginPlayHook != Hook::ERROR_ID) {
         Hook::UnregisterCallback(m_beginPlayHook);
         m_beginPlayHook = Hook::ERROR_ID;
     }
     PS::ProcessEventDispatch::Remove(m_spellBookUiRoute);
     PS::ProcessEventDispatch::Remove(m_playerLifecycleRoute);
-    PS::ProcessEventDispatch::Remove(m_mountBridgeRoute);
 }
 
 } // namespace DragonWilds

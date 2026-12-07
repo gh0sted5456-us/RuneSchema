@@ -160,6 +160,89 @@ inline void StudioHeader(){
         if(Opened){StudioPendingSave=File;StudioPendingName=StudioSaveName;StudioPendingGuid=Browser.value("CharacterGuid",std::string{});StudioSwitchSave=true;}
         else if(AuthoringClient::Submit("SaveEditorOpen",{{"Path",File},{"CopyOnly",true}}))Invalidate();
     }ImGui::EndDisabled();
+    std::string selectedProvider;std::string selectedStorage;std::string selectedGuid;
+    if(list.contains("Files"))for(const auto& file:list["Files"])if(file.value("Path",std::string{})==File){
+        selectedProvider=file.value("Provider",std::string{});
+        selectedStorage=file.value("Storage",std::string{});
+        selectedGuid=file.value("CharacterGuid",std::string{});
+        break;
+    }
+    const bool isGamePassSave=(selectedProvider=="GamePass");
+    const bool isSteamEpicSave=(selectedProvider=="SteamEpic");
+    const bool gameStopped=HelpyGameProcess::GameStopped();
+    const bool canDeleteSave=File[0]&&!AuthoringClient::Busy()&&((!isSteamEpicSave&&!isGamePassSave)||gameStopped);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canDeleteSave);
+    ImGui::PushStyleColor(ImGuiCol_Text,HelpyImGuiTheme::Current.error);
+    if(HelpyImGuiTheme::SoftButton("Delete save...##studio-del-btn")){ImGui::OpenPopup("Delete character save?##studio-delete-save");}
+    ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
+        if((isSteamEpicSave||isGamePassSave)&&!gameStopped)HelpyImGuiTheme::Tooltip("Close Dragonwilds before deleting a Steam/Epic or Game Pass character save.");
+    }
+    static bool studioDeleteConfirm=false;
+    static std::string studioDeleteStatus;
+    if(HelpyImGuiTheme::BeginCenteredModal("Delete character save?##studio-delete-save",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        if(ImGui::IsWindowAppearing()){studioDeleteConfirm=false;studioDeleteStatus.clear();}
+        ImGui::TextWrapped("Permanently delete character save '%s'?",StudioSaveName.empty()?File:StudioSaveName.c_str());
+        if(!selectedStorage.empty())ImGui::TextDisabled("Storage: %s",selectedStorage.c_str());
+        ImGui::TextDisabled("File: %s",File);
+        if(isGamePassSave){
+            ImGui::Spacing();
+            ImGui::TextColored(HelpyImGuiTheme::Current.warning,"Deletes the local Game Pass WGS container and updates containers.index.");
+            ImGui::TextDisabled("A safety backup is saved in RSSaves/vault-backups/deleted-wgs/. If Xbox Cloud Sync is on, Xbox Live may re-download cloud saves unless also deleted in-game.");
+        }
+        ImGui::Checkbox("I understand this permanently deletes this save file##studio-del-chk",&studioDeleteConfirm);
+        ImGui::BeginDisabled(!studioDeleteConfirm||!canDeleteSave);
+        ImGui::PushStyleColor(ImGuiCol_Button,HelpyImGuiTheme::Current.error);
+        ImGui::PushStyleColor(ImGuiCol_Text,HelpyImGuiTheme::Current.onAccent);
+        if(HelpyImGuiTheme::SoftButton("Delete permanently##studio-del-ok")){
+            try{
+                const std::filesystem::path target=std::filesystem::u8path(File);
+                std::error_code ec;
+                bool deletedOk=false;
+                if(isGamePassSave){
+                    if(Opened)(void)AuthoringClient::Submit("SaveEditorClose");
+                    std::string wgsStatus;
+                    const auto removed=PS::GamePassXavCodec::DeleteWgsContainerByBlobOrSlot(target,"",false,&wgsStatus);
+                    if(removed>0){deletedOk=true;studioDeleteStatus=wgsStatus;}
+                    else{studioDeleteStatus=wgsStatus.empty()?"Could not delete Game Pass WGS container.":wgsStatus;}
+                }else if(std::filesystem::is_regular_file(target,ec)&&!ec&&HelpyCacheSources::Lower(target.extension().string())==".json"){
+                    if(Opened)(void)AuthoringClient::Submit("SaveEditorClose");
+                    if(std::filesystem::remove(target,ec)&&!ec){deletedOk=true;studioDeleteStatus="Deleted character save.";}
+                    else{studioDeleteStatus="Could not delete file: "+ec.message();}
+                }else{studioDeleteStatus="Target is not a deletable save file.";}
+                if(deletedOk){
+                    // Also clean up any matching local RSSaves mirror / Game Pass queue copy
+                    if(!selectedGuid.empty()){
+                        try{
+                            const auto rsRoot=PS::RSSavesRoot::CanonicalDir(PS::RSSavesRoot::LocalAppDataDir());
+                            if(!rsRoot.empty()){
+                                const auto guid8=selectedGuid.substr(0,std::min<size_t>(8,selectedGuid.size()));
+                                std::filesystem::remove(rsRoot/"vault-gamepass-queue"/(selectedGuid+".json"),ec);
+                                if(std::filesystem::is_directory(rsRoot/"characters",ec)){
+                                    for(const auto& entry:std::filesystem::directory_iterator(rsRoot/"characters",ec)){
+                                        if(entry.is_regular_file(ec)&&entry.path().filename().string().find(guid8)!=std::string::npos){
+                                            std::filesystem::remove(entry.path(),ec);
+                                        }
+                                    }
+                                }
+                            }
+                        }catch(...){}
+                    }
+                    File[0]=0;StudioSaveName.clear();Invalidate();
+                    (void)AuthoringClient::Submit("SaveEditorList");
+                    ImGui::CloseCurrentPopup();
+                }
+            }catch(const std::exception& e){studioDeleteStatus=e.what();}
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if(HelpyImGuiTheme::SoftButton("Cancel##studio-del-cancel"))ImGui::CloseCurrentPopup();
+        if(!studioDeleteStatus.empty())ImGui::TextColored(HelpyImGuiTheme::Current.warning,"%s",studioDeleteStatus.c_str());
+        ImGui::EndPopup();
+    }
     if(list.contains("Files"))for(const auto& file:list["Files"])if(file.value("Path",std::string{})==File){ProviderIcon(file);ImGui::TextDisabled("%s",file.value("Storage",std::string{}).c_str());break;}
     ImGui::TextDisabled("Saved snapshot · edits export a copy, not the live character");
     if(Opened&&!StudioAppearanceRequested&&!AuthoringClient::Busy())StudioAppearanceRequested=AuthoringClient::Submit("SaveEditorAppearance");

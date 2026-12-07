@@ -335,12 +335,20 @@ void PumpCatalog(State* state){
             request["Reset"]=false;request["HasMore"]=false;request["Error"]="The runtime did not accept this request. Retry when the world is ready.";
             PS::LazyCatalog::ApplyWindow(request,0);}
     }
+    {
+        std::deque<nlohmann::json> queries;uint64_t rev=0;
+        {std::lock_guard lock(state->ToolsMutex);if(!state->QueryResults.empty()){queries.swap(state->QueryResults);rev=state->ToolsRevision;}}
+        if(!queries.empty())PS::LazyCatalog::Apply(nlohmann::json{{"_QueryResults",nlohmann::json(std::move(queries))}},rev);
+    }
     while(!state->CatalogQueue.empty()){
         auto request=std::move(state->CatalogQueue.front());state->CatalogQueue.pop_front();
         const bool inspect=ItemInspection(request);const int category=request.value("Category",-1);
         if(!inspect&&(category<0||category>2))continue;
-        if(request.value("_Connection",uint64_t{})!=state->ConnectionEpoch.load()||request.value("_Generation",uint64_t{})!=state->ToolsGeneration.load())continue;
-        if(!inspect&&(request.value("ClientGeneration",uint64_t{})!=state->ToolsGeneration.load()||request.value("CancelGeneration",uint64_t{})!=PS::LazyCatalog::For(category).CancelGeneration))continue;
+        if(request.value("_Connection",uint64_t{})!=state->ConnectionEpoch.load()||request.value("_Generation",uint64_t{})!=state->ToolsGeneration.load()
+            ||(!inspect&&(request.value("ClientGeneration",uint64_t{})!=state->ToolsGeneration.load()||request.value("CancelGeneration",uint64_t{})!=PS::LazyCatalog::For(category).CancelGeneration))){
+            if(!inspect){auto& cat=PS::LazyCatalog::For(category);if(cat.Pending&&cat.ActiveRequestId==request.value("RequestId",uint64_t{})){cat.Pending=false;cat.ActiveRequestId=0;}}
+            continue;
+        }
         request.erase("_Connection");request.erase("_Generation");
         const auto connection=state->ConnectionEpoch.load(),generation=state->ToolsGeneration.load();
         state->CatalogSubmit=state->CatalogSubmits.Post([state,request=std::move(request),connection,generation,inspect]()mutable{
@@ -459,13 +467,12 @@ void ConfigureTransport(State* state) {
         PS::SpawnToolRequests::RemoteReadQuick=[state](uint64_t& revision,int category,nlohmann::json& snapshot){
             PumpCatalog(state);SyncHost(state,false,category==-2);
             SharedSnapshot result;CatalogPieces catalog;
-            nlohmann::json players,mapGround;std::deque<nlohmann::json> queries;uint64_t current;
+            nlohmann::json players,mapGround;uint64_t current;
             {
                 std::lock_guard lock(state->ToolsMutex);if(revision==state->ToolsRevision)return false;
                 catalog=state->ToolsCatalog;current=state->ToolsRevision;
                 if(category!=-2){
                     result=state->ToolsResult;players=state->Players;mapGround=state->MapGroundReply;
-                    queries.swap(state->QueryResults);
                 }
             }
             const auto copy=[&](const char* key){if(const auto it=catalog.find(key);it!=catalog.end())snapshot[key]=*it->second;};
@@ -473,7 +480,6 @@ void ConfigureTransport(State* state) {
             if(category==-2){copy("ServerMods");copy("RemoteAccess");revision=current;return true;}
             snapshot["_Category"]=category;
             if(!mapGround.empty())snapshot["MapGround"]=std::move(mapGround);
-            if(!queries.empty())snapshot["_QueryResults"]=nlohmann::json(std::move(queries));
             snapshot["Players"]=std::move(players);copy("PlayerRoles");copy("ServerMods");copy("RemoteAccess");
             if(category==0){copy("Items");copy("CookedVisuals");copy("CatalogIssues");}
             else if(category==1||category==2){if(const auto it=catalog.find("Definitions");it!=catalog.end()&&it->second->is_array()){

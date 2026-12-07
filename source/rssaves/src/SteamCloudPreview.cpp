@@ -1,5 +1,6 @@
 #include "Store.h"
 #include "BypassRestore.h"
+#include "ProgressRetention.h"
 #include "NativeLoadHook.h"
 #include "NativeLoad.h"
 #include "NativeSaveFile.h"
@@ -96,7 +97,7 @@ int Prepare(const Lua& lua) {
             Require(status == saves::Status::Ok || status == saves::Status::Missing, "local save journal unavailable");
             if (status == saves::Status::Missing || Inspect(journal.payload).generation < old.generation) {
                 int64_t revision = 0;
-                Require(saves::WriteNative(databasePath.c_str(), old.guid, journal.revision, nativeVersion, original,
+                Require(saves::WriteNative(databasePath.c_str(), old.guid, journal.revision, old.version, original,
                                            revision) == saves::Status::Ok, "cannot preserve the previous save");
             }
         }
@@ -139,7 +140,7 @@ int Import(const Lua& lua) {
 std::string Merge(std::string_view bytes, const Document& current, const Document& previous) {
     Require(current.guid == previous.guid &&
             previous.generation < std::numeric_limits<int64_t>::max() &&
-            current.generation == previous.generation + 1, "save did not advance the same character once");
+            current.generation >= previous.generation, "save did not advance or preserve the same character");
 
     saves::Section stored;
     const auto status = saves::ReadNative(databasePath.c_str(), current.guid, stored);
@@ -158,7 +159,7 @@ std::string Merge(std::string_view bytes, const Document& current, const Documen
             "cannot merge Steam mod sections");
     auto draft = WithModSection(bytes, current, section);
     int64_t revision = 0;
-    Require(saves::WriteNative(databasePath.c_str(), current.guid, stored.revision, nativeVersion, draft, revision) ==
+    Require(saves::WriteNative(databasePath.c_str(), current.guid, stored.revision, current.version, draft, revision) ==
             saves::Status::Ok, "cannot journal complete save");
 
     return draft;
@@ -192,6 +193,11 @@ bool IsWorldSaveTarget(const fs::path& target) {
     return _wcsicmp(target.parent_path().filename().c_str(), L"SaveGames") == 0;
 }
 
+bool IsCharacterSaveTarget(const fs::path& target) {
+    const auto ext = target.extension().wstring();
+    const auto parent = target.parent_path().filename().wstring();
+    return _wcsicmp(ext.c_str(), L".json") == 0 && _wcsicmp(parent.c_str(), L"SaveCharacters") == 0;
+}
 bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept {
     if (!source || !destination) return true;
     // Mirror Steam SPUD world saves to %LOCALAPPDATA%\J4SSaves\worlds\ (read-only, never blocks native save).
@@ -222,28 +228,49 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
     bool matchedPrimary=false;
     try {
         std::lock_guard lock(pendingMutex);
-        if (pending.controller.empty()) return true;
         const auto target = NativePath(destination);
-        if (_wcsicmp(target.c_str(), pending.slot.c_str()) != 0) return true;
-        matchedPrimary=true;
+        const bool hasPending = !pending.controller.empty() && _wcsicmp(target.c_str(), pending.slot.c_str()) == 0;
+        const bool directCharSave = !hasPending && !databasePath.empty() && IsCharacterSaveTarget(target);
+        if (!hasPending && !directCharSave) return true;
+        matchedPrimary = hasPending;
         const auto staged = NativePath(source);
         if (!staged.is_absolute() || _wcsicmp(staged.c_str(), target.c_str()) == 0 ||
             _wcsicmp(staged.parent_path().c_str(), target.parent_path().c_str()) != 0) return true;
         const auto raw = ReadSlot(OpenSlot(staged));
-        if (!pending.precommitted.empty() && pending.precommitted == raw) return true;
-        // After Save Bypass entered this character, bring back its unaffected progress first (BypassRestore.h).
+        if (hasPending && !pending.precommitted.empty() && pending.precommitted == raw) return true;
+        if (directCharSave) {
+            if (raw.size() < 64 || raw[0] != '{' || raw.find("\"char_guid\"") == std::string::npos || raw.find("\"GameProgress\"") == std::string::npos)
+                return true;
+            matchedPrimary = true;
+        }
+        // After Save Bypass entered this character, bring back its unaffected progress first (BypassRestore.h),
+        // then monotonically retain unlocked progress and annotate held items from RSSaves's authoritative copy.
         std::string source = raw, bypassGuid;
         try {
             const auto who = Inspect(raw).guid;
             auto applied = saves::native::ApplyPendingBypassRestore(databasePath, who, raw, LoadLog);
             if (!applied.document.empty()) source = std::move(applied.document);
             bypassGuid = std::move(applied.bypassGuidToClear);
+            if (auto retained = saves::native::ApplyProgressRetentionForSave(databasePath, databasePath, who, source, LoadLog, "Steam");
+                !retained.empty()) {
+                source = std::move(retained);
+            }
         } catch (const std::exception& e) {
             source = raw;
-            LoadLog(std::string("Save Bypass restore skipped; the save is written as the game made it: ") + e.what());
+            LoadLog(std::string("Save Bypass / progress retention skipped; the save is written as the game made it: ") + e.what());
         }
         const auto current = Inspect(source);
-        auto draft = Merge(source, current, pending.previous);
+        Document baseline = hasPending ? pending.previous : current;
+        if (!hasPending) {
+            saves::Section stored;
+            if (saves::ReadNative(databasePath.c_str(), current.guid, stored) == saves::Status::Ok) {
+                try {
+                    const auto prior = Inspect(stored.payload);
+                    if (prior.guid == current.guid && prior.generation <= current.generation) baseline = prior;
+                } catch (...) {}
+            }
+        }
+        auto draft = Merge(source, current, baseline);
         if (draft != raw) {
             PreserveNative(raw, current);
             if (ReadSlot(OpenSlot(staged)) != raw) return false;
@@ -264,9 +291,13 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
                 }
             }
         }
-        pending.precommitted = std::move(draft);
-        // Defer ClearBypass until Complete() verifies the final file on disk so a failed MoveFile/ReplaceFile never drops the backup.
-        if (!bypassGuid.empty()) pending.bypassGuid = std::move(bypassGuid);
+        if (hasPending) {
+            pending.precommitted = std::move(draft);
+            // Defer ClearBypass until Complete() verifies the final file on disk so a failed MoveFile/ReplaceFile never drops the backup.
+            if (!bypassGuid.empty()) pending.bypassGuid = std::move(bypassGuid);
+        } else if (!bypassGuid.empty()) {
+            try { saves::native::ClearBypass(databasePath, bypassGuid); } catch (...) {}
+        }
     } catch (const std::exception& e) {
         if (!matchedPrimary) return true;
         LoadLog(std::string("Native character save held; existing slot retained: ")+e.what());
@@ -356,9 +387,13 @@ int Complete(const Lua& lua) {
             lua.set_string("published before final move" + receipt);
             return 1;
         }
-        // Fallback path when BeforeFinalMove did not intercept the temp-file swap: still restore any pending Save Bypass progress before Merge.
+        // Fallback path when BeforeFinalMove did not intercept the temp-file swap: still restore any pending Save Bypass progress and retain monotonic unlocks before Merge.
         auto applied = saves::native::ApplyPendingBypassRestore(databasePath, current.guid, bytes, LoadLog, "fallback");
-        const std::string source = applied.document.empty() ? bytes : std::move(applied.document);
+        std::string source = applied.document.empty() ? bytes : std::move(applied.document);
+        if (auto retained = saves::native::ApplyProgressRetentionForSave(databasePath, databasePath, current.guid, source, LoadLog, "Steam fallback");
+            !retained.empty()) {
+            source = std::move(retained);
+        }
         const auto fallbackBypassGuid = std::move(applied.bypassGuidToClear);
         const auto mergeCurrent = source == bytes ? current : Inspect(source);
         const auto draft = Merge(source, mergeCurrent, saved.previous);

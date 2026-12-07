@@ -98,7 +98,7 @@ inline Json ExtractUnlockSnapshot(const Json& characterDoc, const std::set<std::
         }
         for (const char* k : {"MilestoneMaterialsPickedUp", "RecipesUnlocked", "RecipesNew",
                               "BuildingsUnlocked", "BuildingPiecesNew", "BuildingsFavourited",
-                              "SpellsUnlocked", "SpellsNew"}) {
+                              "SpellsUnlocked", "SpellsNew", "KilledOnceAIs"}) {
             auto vals = ReadStringArray(prog, k);
             if (!vals.empty()) snap[k] = std::move(vals);
         }
@@ -121,6 +121,15 @@ inline Json ExtractUnlockSnapshot(const Json& characterDoc, const std::set<std::
     if (game.contains("RevealedLandmarks") && (game["RevealedLandmarks"].is_array() || game["RevealedLandmarks"].is_object())
         && !game["RevealedLandmarks"].empty()) {
         snap["RevealedLandmarks"] = game["RevealedLandmarks"];
+    }
+    if (game.contains("MapCustomization") && (game["MapCustomization"].is_array() || game["MapCustomization"].is_object())
+        && !game["MapCustomization"].empty()) {
+        snap["MapCustomization"] = game["MapCustomization"];
+    }
+    if (game.contains("Character") && game["Character"].is_object()
+        && game["Character"].contains("Mount") && game["Character"]["Mount"].is_object()) {
+        if (auto mounts = ReadStringArray(game["Character"]["Mount"], "MountsUnlockedList"); !mounts.empty())
+            snap["MountsUnlockedList"] = std::move(mounts);
     }
     if (!discoveredRegions.empty()) {
         Json regs = Json::array();
@@ -170,7 +179,8 @@ inline bool ApplyRestoredUnlockAnnotations(Json& characterDoc, const Json& snaps
     const bool hasProgressSnap = snapshot.is_object() && (
         snapshot.contains("ItemsPickedUp") || snapshot.contains("MilestoneMaterialsPickedUp")
         || snapshot.contains("RecipesUnlocked") || snapshot.contains("BuildingsUnlocked")
-        || snapshot.contains("BuildingsFavourited") || snapshot.contains("SpellsUnlocked"));
+        || snapshot.contains("BuildingsFavourited") || snapshot.contains("SpellsUnlocked")
+        || snapshot.contains("KilledOnceAIs"));
 
     if (hasProgressSnap || (game.contains("Progress") && game["Progress"].is_object())) {
         if (!game.contains("Progress") || !game["Progress"].is_object()) {
@@ -178,7 +188,8 @@ inline bool ApplyRestoredUnlockAnnotations(Json& characterDoc, const Json& snaps
         }
         auto& prog = game["Progress"];
         for (const char* key : {"ItemsPickedUp", "MilestoneMaterialsPickedUp", "RecipesUnlocked",
-                                "BuildingsUnlocked", "BuildingsFavourited", "SpellsUnlocked"}) {
+                                "BuildingsUnlocked", "BuildingsFavourited", "SpellsUnlocked",
+                                "KilledOnceAIs"}) {
             const auto vals = ReadStringArray(snapshot, key);
             if (vals.empty()) continue;
             if (!prog.contains(key) || !prog[key].is_array()) prog[key] = Json::array();
@@ -244,6 +255,36 @@ inline bool ApplyRestoredUnlockAnnotations(Json& characterDoc, const Json& snaps
             for (const auto& [k, v] : snapLandmarks.items()) {
                 if (!game["RevealedLandmarks"].contains(k)) game["RevealedLandmarks"][k] = v;
             }
+        }
+    }
+
+    if (snapshot.is_object() && snapshot.contains("MapCustomization")) {
+        const auto& snapMap = snapshot["MapCustomization"];
+        if (snapMap.is_array()) {
+            if (!game.contains("MapCustomization") || !game["MapCustomization"].is_array())
+                game["MapCustomization"] = Json::array();
+            std::set<std::string> seen;
+            for (const auto& el : game["MapCustomization"]) seen.insert(el.dump());
+            for (const auto& el : snapMap) {
+                if (seen.insert(el.dump()).second) game["MapCustomization"].push_back(el);
+            }
+        } else if (snapMap.is_object()) {
+            if (!game.contains("MapCustomization") || !game["MapCustomization"].is_object())
+                game["MapCustomization"] = Json::object();
+            for (const auto& [k, v] : snapMap.items()) {
+                if (!game["MapCustomization"].contains(k)) game["MapCustomization"][k] = v;
+            }
+        }
+    }
+
+    if (snapshot.is_object() && snapshot.contains("MountsUnlockedList")) {
+        const auto snapMounts = ReadStringArray(snapshot, "MountsUnlockedList");
+        if (!snapMounts.empty() && game.contains("Character") && game["Character"].is_object()) {
+            auto& ch = game["Character"];
+            if (!ch.contains("Mount") || !ch["Mount"].is_object()) ch["Mount"] = Json::object();
+            if (!ch["Mount"].contains("MountsUnlockedList") || !ch["Mount"]["MountsUnlockedList"].is_array())
+                ch["Mount"]["MountsUnlockedList"] = Json::array();
+            AppendUniqueStrings(ch["Mount"]["MountsUnlockedList"], snapMounts);
         }
     }
 

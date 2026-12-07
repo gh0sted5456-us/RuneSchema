@@ -84,6 +84,9 @@ inline bool IsLocalGameplayController(UObject* controller) noexcept {
 
 inline std::string ReadInputModeTag(UObject* controller) noexcept {
     try {
+        if (auto* modeObj = AH::GetObjectRef(controller, TEXT("CurrentInputMode")); Usable(modeObj)) {
+            return RC::to_string(modeObj->GetName());
+        }
         auto* prop = CastField<FStructProperty>(
             DragonWilds::PropertyHelper::GetPropertyByName(controller->GetClassPrivate(), TEXT("CurrentInputMode")));
         if (!prop || !prop->GetStruct()) return {};
@@ -95,6 +98,18 @@ inline std::string ReadInputModeTag(UObject* controller) noexcept {
         }
     } catch (...) {}
     return {};
+}
+
+inline bool IsPlayerReady(UObject* controller) noexcept {
+    if (!Usable(controller)) return false;
+    try {
+        auto* fn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+            nullptr, nullptr, TEXT("/Script/Dominion.DominionPlayerController:IsPlayerReady"), false);
+        if (!fn) return true; // If contract unavailable, do not block recovery.
+        AH::FunctionCall call(controller, fn);
+        call.Invoke();
+        return call.Result<bool>();
+    } catch (...) { return true; }
 }
 
 inline bool IsLegitimateUiInputMode(const std::string& modeLower) noexcept {
@@ -160,7 +175,7 @@ inline bool HasStalledNarrativeIntroWidget(UWorld* world, std::vector<UObject*>&
     return !outWidgets.empty();
 }
 
-inline void InspectAndRestore(UObject* controller, UObject* pawn) noexcept {
+inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore = false) noexcept {
     if (!IsLocalGameplayController(controller) || !Usable(pawn)) return;
     auto* world = controller->GetWorld();
     if (!world || pawn->GetWorld() != world) return;
@@ -173,6 +188,14 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn) noexcept {
     std::vector<UObject*> introWidgets;
     const bool hasIntroWidget = HasStalledNarrativeIntroWidget(world, introWidgets);
     const bool stuckIntroMode = modeLower.find("narrativeintro") != std::string::npos;
+    // While Dominion is still in its initial load/spawn transition (inputMode == "None" or empty,
+    // or IsPlayerReady() == false), the engine intentionally holds the pawn in MOVE_None behind
+    // the loading screen while World Partition cells stream in. Forcing MOVE_Walking or
+    // SetInputMode_GameOnly here drops/wedges the pawn before terrain collision loads.
+    const bool inInitialTransition = modeLower.empty() || modeLower == "none";
+    if ((inInitialTransition || !IsPlayerReady(controller)) && !hasIntroWidget && !stuckIntroMode) {
+        return;
+    }
     const bool stuckCinematic = ReadBool(controller, TEXT("bCinematicMode"), false);
     const bool stuckMove = IsMoveOrLookIgnored(controller, TEXT("/Script/Engine.Controller:IsMoveInputIgnored"));
     const bool stuckLook = IsMoveOrLookIgnored(controller, TEXT("/Script/Engine.Controller:IsLookInputIgnored"));
@@ -221,8 +244,11 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn) noexcept {
         } catch (...) {}
     }
 
-    if (!hasIntroWidget && !stuckIntroMode && !stuckCinematic && !stuckMove && !stuckLook
-        && !stuckFade && !stuckMovementNone && !stuckViewTarget) {
+    const bool hasExplicitLockout = hasIntroWidget || stuckIntroMode || stuckCinematic || stuckMove || stuckLook || stuckViewTarget;
+    const bool inGameplayMode = modeLower.find("gameplay") != std::string::npos;
+    const bool actionableMovementNone = stuckMovementNone && (hasExplicitLockout || (allowLateMovementRestore && inGameplayMode));
+
+    if (!hasExplicitLockout && !stuckFade && !actionableMovementNone) {
         return;
     }
 
@@ -289,7 +315,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn) noexcept {
         enable.Arg(TEXT("PlayerController"), controller).Invoke();
     } catch (...) {}
 
-    if (stuckMovementNone && Usable(charMove)) {
+    if (actionableMovementNone && Usable(charMove)) {
         try {
             const uint8 walking = 1; // EMovementMode::MOVE_Walking
             const uint8 custom = 0;
@@ -356,10 +382,10 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn) noexcept {
                 return;
             }
             const uint64_t elapsed = GetTickCount64() - g_armedAtMs;
-            if (g_checksDone == 0 && elapsed >= 300) {
+            if (g_checksDone == 0 && elapsed >= 1500) {
                 g_checksDone = 1;
                 due = true;
-            } else if (g_checksDone == 1 && elapsed >= 1200) {
+            } else if (g_checksDone == 1 && elapsed >= 6000) {
                 g_checksDone = 2;
                 due = true;
                 done = true;
@@ -371,7 +397,7 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn) noexcept {
                 iteration.RemoveSelf();
             }
         }
-        if (due) InspectAndRestore(ctrl, pwn);
+        if (due) InspectAndRestore(ctrl, pwn, done);
     }, options);
 }
 } // namespace Detail
@@ -385,7 +411,7 @@ inline void Start() noexcept {
     if (Detail::g_route) return;
     Detail::g_route = ProcessEventDispatch::Add(
         ProcessEventDispatch::Phase::Post,
-        {TEXT("HandlePossessedPawnChanged"), TEXT("ClientRestart"), TEXT("ReceivePossessed")},
+        {TEXT("HandlePossessedPawnChanged"), TEXT("ClientRestart"), TEXT("ReceivePossessed"), TEXT("BP_OnPlayerControllerReady")},
         "PlayerControlRecovery",
         [](RC::Unreal::Hook::TCallbackIterationData<void>&, RC::Unreal::UObject* source,
            RC::Unreal::UFunction* fn, void*) {

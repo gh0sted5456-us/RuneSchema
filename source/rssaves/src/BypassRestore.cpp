@@ -200,6 +200,52 @@ std::size_t MergeSkills(Json& current, const Json& before) {
     }
     return changed;
 }
+std::size_t MergeSelectedSpells(Json& current, const Json& before) {
+    auto* curSlots = Child(current, "SelectedSpells");
+    const auto* oldSlots = Child(before, "SelectedSpells");
+    if (!curSlots || !oldSlots || !curSlots->is_array() || !oldSlots->is_array()) return 0;
+    std::set<std::string> alreadyBound;
+    for (const auto& s : *curSlots)
+        if (s.is_string() && !s.get<std::string>().empty()) alreadyBound.insert(s.get<std::string>());
+    std::size_t changed = 0;
+    const std::size_t count = std::min(curSlots->size(), oldSlots->size());
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!(*curSlots)[i].is_string() || !(*curSlots)[i].get<std::string>().empty()) continue;
+        if (!(*oldSlots)[i].is_string()) continue;
+        const auto id = (*oldSlots)[i].get<std::string>();
+        if (id.empty() || !alreadyBound.insert(id).second) continue;
+        (*curSlots)[i] = id;
+        ++changed;
+    }
+    return changed;
+}
+std::size_t MergeMounts(Json& current, const Json& before) {
+    const auto* oldMount = Child(before, "Mount");
+    if (!oldMount || !oldMount->is_object()) return 0;
+    auto* curMount = Child(current, "Mount");
+    if (!curMount) {
+        current["Mount"] = *oldMount;
+        return 1;
+    }
+    if (!curMount->is_object()) return 0;
+    std::size_t changed = 0;
+    if (const auto* oldUnlocked = Child(*oldMount, "MountsUnlockedList"); oldUnlocked && oldUnlocked->is_array()) {
+        if (!Child(*curMount, "MountsUnlockedList")) (*curMount)["MountsUnlockedList"] = Json::array();
+        if (auto* curUnlocked = Child(*curMount, "MountsUnlockedList"); curUnlocked && curUnlocked->is_array())
+            changed += Union(*curUnlocked, *oldUnlocked);
+    }
+    if (const auto* oldEquipped = Child(*oldMount, "MountEquipped"); oldEquipped && oldEquipped->is_string()) {
+        const auto oldId = oldEquipped->get<std::string>();
+        auto* curEquipped = Child(*curMount, "MountEquipped");
+        const std::string curId = (curEquipped && curEquipped->is_string()) ? curEquipped->get<std::string>() : std::string{};
+        const bool curDefault = curId.empty() || curId == "Mount_Terrorbird";
+        if (!oldId.empty() && oldId != curId && curDefault) {
+            (*curMount)["MountEquipped"] = oldId;
+            ++changed;
+        }
+    }
+    return changed;
+}
 void CollectGuids(const Json& container, std::set<std::string>& guids) {
     if (!container.is_object()) return;
     for (const auto& [key, value] : container.items())
@@ -265,15 +311,34 @@ std::size_t MergeContainer(Json& progress, const Json& oldProgress, const char* 
     if (restored) OrderContainerSlots(*container, highest);
     return restored;
 }
+std::string BypassLoadoutSlotLabel(const std::string& key) {
+    static constexpr const char* kSlotNames[12] = {
+        "Head", "Body", "Legs", "Cape", "Trinket", "Trinket2",
+        "Ammo", "MagicAmmo1", "HeldRight", "HeldLeft", "CrossbowBolts", "FishingBait"
+    };
+    try {
+        const auto idx = std::stoll(key);
+        if (idx >= 0 && idx < 12) return std::string(kSlotNames[idx]) + " (#" + key + ")";
+    } catch (...) {}
+    return "Slot #" + key;
+}
+bool ContainerHasExactRecord(const Json* container, const Json& value) {
+    if (!container || !container->is_object()) return false;
+    for (const auto& [k, v] : container->items())
+        if (k != "MaxSlotIndex" && v == value) return true;
+    return false;
+}
 // Moves missing worn Loadout items into a free Inventory slot first, then PersonalInventory.
 // Items that cannot fit in either are collected in unplaced so a durable manual-splice backup is written.
 void RescueLoadoutEquipment(Json& progress, const Json& oldProgress, std::set<std::string>& present,
                             std::size_t& movedToInventory, std::size_t& movedToPersonal,
-                            std::vector<UnplacedLoadoutItem>& unplaced) {
+                            std::vector<UnplacedLoadoutItem>& unplaced,
+                            std::vector<std::string>& loadoutDetails) {
     const auto* oldLoadout = Child(oldProgress, "Loadout");
     if (!oldLoadout || !oldLoadout->is_object()) return;
     auto* inventory = Child(progress, "Inventory");
     auto* personal = Child(progress, "PersonalInventory");
+    const auto* currentLoadout = Child(progress, "Loadout");
     std::vector<std::pair<std::int64_t, std::string>> slots;
     for (const auto& [key, value] : oldLoadout->items()) {
         if (key == "MaxSlotIndex") continue;
@@ -285,17 +350,25 @@ void RescueLoadoutEquipment(Json& progress, const Json& oldProgress, std::set<st
         if (!value.is_object() || IsInventoryReferenceOnly(value)) continue;
         const auto* itemData = Child(value, "ItemData");
         if (!itemData || !itemData->is_string() || itemData->get<std::string>().empty()) continue;
+        const std::string itemId = itemData->get<std::string>();
         const auto* guid = Child(value, "GUID");
         const std::string itemGuid = guid && guid->is_string() ? guid->get<std::string>() : std::string{};
-        if (!itemGuid.empty() && present.count(itemGuid)) continue;
+        if (!itemGuid.empty()) {
+            if (present.count(itemGuid)) continue;
+        } else if (ContainerHasExactRecord(inventory, value) || ContainerHasExactRecord(personal, value) || ContainerHasExactRecord(currentLoadout, value)) {
+            continue;
+        }
         if (inventory && PlaceIntoFreeSlot(*inventory, value)) {
             if (!itemGuid.empty()) present.insert(itemGuid);
             ++movedToInventory;
+            loadoutDetails.push_back(BypassLoadoutSlotLabel(key) + " (" + itemId + ") -> Inventory");
         } else if (personal && PlaceIntoFreeSlot(*personal, value)) {
             if (!itemGuid.empty()) present.insert(itemGuid);
             ++movedToPersonal;
+            loadoutDetails.push_back(BypassLoadoutSlotLabel(key) + " (" + itemId + ") -> Personal Storage");
         } else {
             unplaced.push_back({key, value.dump()});
+            loadoutDetails.push_back(BypassLoadoutSlotLabel(key) + " (" + itemId + ") -> Recovery Vault backup");
         }
     }
 }
@@ -348,7 +421,7 @@ BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before
     note("inventory items", MergeContainer(*progress, *oldProgress, "Inventory", present));
     note("personal storage items", MergeContainer(*progress, *oldProgress, "PersonalInventory", present));
     std::size_t movedToInventory = 0, movedToPersonal = 0;
-    RescueLoadoutEquipment(*progress, *oldProgress, present, movedToInventory, movedToPersonal, merge.unplacedLoadout);
+    RescueLoadoutEquipment(*progress, *oldProgress, present, movedToInventory, movedToPersonal, merge.unplacedLoadout, merge.loadoutDetails);
     note("equipped items moved to inventory", movedToInventory);
     note("equipped items moved to personal storage", movedToPersonal);
     std::set<std::string> heldItemIds;
@@ -389,6 +462,10 @@ BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before
     }
     if (auto* skills = Child(*progress, "Skills"); skills && Child(*oldProgress, "Skills"))
         note("skills", MergeSkills(*skills, *Child(*oldProgress, "Skills")));
+    if (auto* spellcasting = Child(*progress, "Spellcasting"); spellcasting && Child(*oldProgress, "Spellcasting"))
+        note("selected spells", MergeSelectedSpells(*spellcasting, *Child(*oldProgress, "Spellcasting")));
+    if (auto* character = Child(*progress, "Character"); character && Child(*oldProgress, "Character"))
+        note("mounts", MergeMounts(*character, *Child(*oldProgress, "Character")));
     // Sections the save does not have at all come back whole, except the loadout.
     for (auto it = oldProgress->begin(); it != oldProgress->end(); ++it)
         if (it.key() != "Loadout" && !Child(*progress, it.key().c_str())) {
@@ -477,16 +554,27 @@ AppliedBypassRestore ApplyPendingBypassRestore(const std::string& sections, std:
                              "); keeping the full bypass record on disk.");
             }
         }
+        std::string loadoutDetailText;
+        if (!merge.loadoutDetails.empty()) {
+            loadoutDetailText = " [equipped: ";
+            for (std::size_t i = 0; i < merge.loadoutDetails.size() && i < 8; ++i) {
+                if (i) loadoutDetailText += "; ";
+                loadoutDetailText += merge.loadoutDetails[i];
+            }
+            if (merge.loadoutDetails.size() > 8)
+                loadoutDetailText += "; +" + std::to_string(merge.loadoutDetails.size() - 8) + " more";
+            loadoutDetailText += "]";
+        }
         if (!merge.restored.empty()) {
             out.document = std::move(merge.document);
-            std::string msg = prefix + ": brought back " + what + " from before the bypassed load";
+            std::string msg = prefix + ": brought back " + what + " from before the bypassed load" + loadoutDetailText;
             if (!unplacedBackup.empty())
                 msg += "; kept " + std::to_string(merge.unplacedLoadout.size()) +
-                       " unplaced equipped item(s) for manual splicing at " + unplacedBackup;
+                       " unplaced equipped item(s) for Recovery Vault/splicing at " + unplacedBackup;
             if (log) log(msg);
         } else if (!unplacedBackup.empty()) {
             if (log) log(prefix + ": kept " + std::to_string(merge.unplacedLoadout.size()) +
-                         " unplaced equipped item(s) for manual splicing at " + unplacedBackup);
+                         " unplaced equipped item(s) for Recovery Vault/splicing at " + unplacedBackup + loadoutDetailText);
         } else {
             if (log) log(prefix + ": nothing was missing from this save");
         }

@@ -34,16 +34,20 @@ void Check(UFunction* function,bool getter){
         const bool returned=field->HasAnyPropertyFlags(CPF_ReturnParm);
         const bool text=(getter&&(name==TEXT("VariableName")||name==TEXT("ReturnValue")))||(!getter&&name==TEXT("Command"));
         const bool object=!getter&&(name==TEXT("WorldContextObject")||name==TEXT("SpecificPlayer"));
+        const bool optBool=!getter&&name==TEXT("bWriteToLog");
         if(!DragonWilds::ReflectedContract::Fits(field,function->GetParmsSize())
             ||(returned?!DragonWilds::ReflectedContract::Output(field,function):!DragonWilds::ReflectedContract::Input(field,function))
             ||(text&&(!CastField<FStrProperty>(field)||field->GetElementSize()!=sizeof(FString)))
             ||(object&&(!CastField<FObjectPropertyBase>(field)||field->GetElementSize()!=sizeof(UObject*)))
-            ||(!text&&!object)||returned!=(getter&&name==TEXT("ReturnValue")))
+            ||(optBool&&(!CastField<FBoolProperty>(field)||field->GetElementSize()!=1))
+            ||(!text&&!object&&!optBool)||returned!=(getter&&name==TEXT("ReturnValue")))
             throw std::runtime_error("Console function layout is unverified");
     }
     const std::set<RC::StringType> expected=getter?std::set<RC::StringType>{TEXT("VariableName"),TEXT("ReturnValue")}
         :std::set<RC::StringType>{TEXT("WorldContextObject"),TEXT("Command"),TEXT("SpecificPlayer")};
-    if(seen!=expected)throw std::runtime_error("Console function parameters changed");
+    auto requiredSeen=seen;
+    if(!getter)requiredSeen.erase(TEXT("bWriteToLog"));
+    if(requiredSeen!=expected)throw std::runtime_error("Console function parameters changed");
 }
 bool IsLiveWorldContext(UObject* context) noexcept {
     return context && !context->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)) && context->GetWorld();
@@ -132,6 +136,12 @@ void EnsureSkipIntroPolicy(UObject* context) noexcept{
         if(!appliedLogged){
             appliedLogged=true;
             Log<RC::LogLevel::Normal>(STR("[SAVE-ENTRY][INTRO-BYPASS] Applied native Dom.SkipNarrativeIntro=1 before gameplay possession.\n"));
+        }
+    }catch(const std::exception& error){
+        static bool warnLogged=false;
+        if(!warnLogged){
+            warnLogged=true;
+            Log<RC::LogLevel::Warning>(STR("[SAVE-ENTRY][INTRO-BYPASS][UNAVAILABLE] Could not apply Dom.SkipNarrativeIntro=1: {}.\n"),ToWideSafe(error.what()));
         }
     }catch(...){}
 }

@@ -81,10 +81,6 @@ int main() {
         ClearAllRegistries();
         PS::RegistryEnrollment::Reset();
 
-        // 0. Shared MountBridge package paths MUST reside under /Game/RuneSchema/MountBridge (always mounted in UE 5.6 Shipping).
-        assert(std::string(SharedMountActorClassPath) == "/Game/RuneSchema/MountBridge/Blueprints/BP_RuneSchemaMountActor.BP_RuneSchemaMountActor_C");
-        assert(std::string(SharedMountBridgeComponentClassPath) == "/Game/RuneSchema/MountBridge/Blueprints/BPC_RuneSchemaMountBridge.BPC_RuneSchemaMountBridge_C");
-
         // 1. Full mounts document covering NewMounts, Mounts, Categories, PlayerComponents, UnlockerItem, and tags
         const json doc = {
             {"$schema", "../../docs/schemas/mounts.schema.json"},
@@ -119,10 +115,14 @@ int main() {
                         {"Level", 20}
                     }}
                 }},
-                {"SkyProxy", {
-                    {"Name", "Sky Proxy"},
+                {"SkyCarpet", {
+                    {"Name", "Sky Carpet"},
                     {"Template", "MagicCarpet"},
-                    {"ProxyVisuals", true},
+                    {"SkeletalMesh", "/MyMod/Mounts/SK_Carpet.SK_Carpet"},
+                    {"AnimBP", "/MyMod/Mounts/ABP_Carpet.ABP_Carpet_C"},
+                    {"AttachSocketName", "Root"},
+                    {"AttachImmediately", true},
+                    {"FXData", "Silent"},
                     {"UnlockByDefault", true}
                 }}
             }},
@@ -157,7 +157,7 @@ int main() {
         const auto parsed = ParseDocument(doc, "MyMod", "mounts/10-mounts.jsonc");
         assert(parsed.NewMounts.size() == 2);
         const auto& shadow = parsed.NewMounts[0].Id == "ShadowTerrorbird" ? parsed.NewMounts[0] : parsed.NewMounts[1];
-        const auto& proxy = parsed.NewMounts[0].Id == "SkyProxy" ? parsed.NewMounts[0] : parsed.NewMounts[1];
+        const auto& carpet = parsed.NewMounts[0].Id == "SkyCarpet" ? parsed.NewMounts[0] : parsed.NewMounts[1];
 
         assert(shadow.Path == "/Game/RuneSchema/MyMod/Mounts/DA_Mount_ShadowTerrorbird.DA_Mount_ShadowTerrorbird");
         assert(shadow.PrimaryAssetId == "MountDataAsset:DA_Mount_ShadowTerrorbird");
@@ -171,14 +171,14 @@ int main() {
         assert(shadow.Config.UnlockerItem->GeneratedPath == "/Game/RuneSchema/MyMod/Mounts/ITEM_MountUnlock_ShadowTerrorbird.ITEM_MountUnlock_ShadowTerrorbird");
         assert(shadow.Config.UnlockOnSkill && shadow.Config.UnlockOnSkill->Level == 20);
 
-        // ProxyVisuals populates stock dummy saddle mesh, AnimBP, Root socket, immediate attach, and SilentFX
-        assert(proxy.Template == DefaultMagicCarpetTemplate);
-        assert(proxy.Config.SkeletalMesh && *proxy.Config.SkeletalMesh == ProxySkeletalMesh);
-        assert(proxy.Config.AnimBP && *proxy.Config.AnimBP == ProxyAnimBP);
-        assert(proxy.Config.AttachSocketName && *proxy.Config.AttachSocketName == "Root");
-        assert(proxy.Config.AttachImmediately && *proxy.Config.AttachImmediately);
-        assert(proxy.Config.SilentFX);
-        assert(proxy.Config.UnlockByDefault);
+        // Cooked appearance/mesh overrides and SilentFX
+        assert(carpet.Template == DefaultMagicCarpetTemplate);
+        assert(carpet.Config.SkeletalMesh && *carpet.Config.SkeletalMesh == "/MyMod/Mounts/SK_Carpet.SK_Carpet");
+        assert(carpet.Config.AnimBP && *carpet.Config.AnimBP == "/MyMod/Mounts/ABP_Carpet.ABP_Carpet_C");
+        assert(carpet.Config.AttachSocketName && *carpet.Config.AttachSocketName == "Root");
+        assert(carpet.Config.AttachImmediately && *carpet.Config.AttachImmediately);
+        assert(carpet.Config.SilentFX);
+        assert(carpet.Config.UnlockByDefault);
 
         assert(parsed.CookedMounts.size() == 2);
         assert(parsed.Categories.size() == 2);
@@ -287,103 +287,15 @@ int main() {
         Rejects([&] { ParseDocument(json{{"NewMounts", {{"X", {{"Name", "X"}, {"MountType", "Bad..Tag"}}}}}}, "MyMod", "m"); }, "bad MountType tag");
         Rejects([&] { ParseDocument(json{{"PlayerComponents", json::array({{{"Class", "/MyMod/BP_Comp.BP_Comp_C"}, {"Client", false}, {"Server", false}}})}}, "MyMod", "m"); }, "Client=false and Server=false");
 
-        // 3b. Shared RuneSchema.RegistryBridge VisualRig + Flight single-mount contract
-        const json skyscaleDoc = {
-            {"NewMounts", {
-                {"SkyscaleMount", {
-                    {"Name", "Skyscale Mount"},
-                    {"MountType", "Mount.Type.Skyscale"},
-                    {"CategoryHeader", "Skyscales"},
-                    {"VisualRig", {
-                        {"SkeletalMesh", "/MyMod/Mounts/Skyscale/SK_Skyscale.SK_Skyscale"},
-                        {"Animations", {
-                            {"Idle", "/MyMod/Mounts/Skyscale/A_Skyscale_Idle.A_Skyscale_Idle"},
-                            {"Walk", "/MyMod/Mounts/Skyscale/A_Skyscale_Walk.A_Skyscale_Walk"},
-                            {"Run", "/MyMod/Mounts/Skyscale/A_Skyscale_Run.A_Skyscale_Run"},
-                            {"Fly", "/MyMod/Mounts/Skyscale/A_Skyscale_Fly.A_Skyscale_Fly"},
-                            {"Hover", "/MyMod/Mounts/Skyscale/A_Skyscale_Hover.A_Skyscale_Hover"}
-                        }},
-                        {"MaterialOverrides", json::array({nullptr, "", "None", "/MyMod/Mounts/Skyscale/MI_Body.MI_Body"})},
-                        {"SaddleMesh", ProxySkeletalMesh},
-                        {"SaddleSocket", "neck_01"},
-                        {"SaddleScale", 1.15},
-                        {"SaddleOffset", json::array({8.0, 0.0, 6.0})},
-                        {"RiderSocket", "neck_01"},
-                        {"RiderAnimBP", "/MyMod/Mounts/Skyscale/ABP_Rider.ABP_Rider_C"},
-                        {"AlignToCapsuleBottom", true},
-                        {"Scale", 1.15}
-                    }},
-                    {"Flight", {
-                        {"Enabled", true},
-                        {"MaxFlySpeed", 1950.0},
-                        {"BoostMultiplier", 1.5},
-                        {"MaxBankRoll", 38.0}
-                    }}
-                }}
-            }}
-        };
-        const auto skyscaleParsed = ParseDocument(skyscaleDoc, "MyMod", "mounts/skyscale.jsonc");
-        assert(skyscaleParsed.NewMounts.size() == 1);
-        assert(skyscaleParsed.BridgeProfiles.size() == 1);
-        assert(skyscaleParsed.PlayerComponents.size() == 1);
-        assert(skyscaleParsed.PlayerComponents[0].ClassPath == SharedMountBridgeComponentClassPath);
-        assert(skyscaleParsed.NewMounts[0].Config.ProxyVisuals);
-        assert(skyscaleParsed.NewMounts[0].Config.SilentFX);
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig && skyscaleParsed.BridgeProfiles[0].VisualRig->RiderSocket == "neck_01");
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->RiderAnimBP == "/MyMod/Mounts/Skyscale/ABP_Rider.ABP_Rider_C");
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->MaterialOverrides.size() == 4);
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->SaddleSocket == "neck_01");
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->SaddleScale == 1.15);
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->AlignToCapsuleBottom);
-        assert(skyscaleParsed.BridgeProfiles[0].VisualRig->Animations.has_value());
-        assert(!skyscaleParsed.BridgeProfiles[0].VisualRig->Animations->Fly.empty());
-        assert(skyscaleParsed.BridgeProfiles[0].Flight && skyscaleParsed.BridgeProfiles[0].Flight->MaxFlySpeed == 1950.0);
-        MountBridgeProfileRegistry::Get().Add(skyscaleParsed.BridgeProfiles);
-        assert(MountBridgeProfileRegistry::Get().Lookup("MountDataAsset:DA_Mount_SkyscaleMount").has_value());
-
-        // 3c. Quaternion rider/saddle composition verification (proving zero Pitch/Roll axis swap at -90 deg Yaw)
-        {
-            // Player mesh forward in mesh-local space is +Y = (0, 1, 0), up is +Z = (0, 0, 1).
-            // Under SceneRoot with +30 deg ClimbPitch (nose up), RiderAnchor has relative Yaw = -90 deg.
-            const Quat4 qClimb = MulQuat(EulerToQuat(30.0, 0.0, 0.0), EulerToQuat(0.0, -90.0, 0.0));
-            const auto fwdClimb = RotateVecByQuat(qClimb, {0.0, 1.0, 0.0});
-            const auto upClimb = RotateVecByQuat(qClimb, {0.0, 0.0, 1.0});
-            // Forward (+Y mesh) must point forward (+X) and UP (+Z = sin(30) = +0.5), with zero sideways Y!
-            assert(std::abs(fwdClimb[0] - std::cos(30.0 * 3.14159265358979323846 / 180.0)) < 1e-6);
-            assert(std::abs(fwdClimb[1]) < 1e-6);
-            assert(std::abs(fwdClimb[2] - 0.5) < 1e-6);
-            assert(std::abs(upClimb[1]) < 1e-6); // Zero sideways shoulder lean!
-
-            // Under SceneRoot with +35 deg BankRoll (right wing down), RiderAnchor has relative Yaw = -90 deg.
-            const Quat4 qBank = MulQuat(EulerToQuat(0.0, 0.0, 35.0), EulerToQuat(0.0, -90.0, 0.0));
-            const auto fwdBank = RotateVecByQuat(qBank, {0.0, 1.0, 0.0});
-            // Forward (+Y mesh) must remain strictly horizontal (+X = 1, Y = 0, Z = 0) with zero forward faceplant!
-            assert(std::abs(fwdBank[0] - 1.0) < 1e-6);
-            assert(std::abs(fwdBank[1]) < 1e-6);
-            assert(std::abs(fwdBank[2]) < 1e-6);
-        }
-
-        // 3d. Static source contract checks on MountBridgeRuntime.h & DragonWildsMountLoader.cpp
+        // 3b. Static source contract checks on DragonWildsMountLoader.cpp (lean cooked-pak glue, no MountBridgeRuntime)
         {
             const std::filesystem::path thisFile(__FILE__);
             const auto rawRoot = thisFile.parent_path().parent_path();
-            const std::string bridgeHdr = ReadFileText(rawRoot / "include" / "Loader" / "MountBridgeRuntime.h");
             const std::string loaderCpp = ReadFileText(rawRoot / "src" / "Loader" / "DragonWildsMountLoader.cpp");
 
-            // Zero perpetual idle polling timer
-            assert(bridgeHdr.find("RS_OnMountWatchTimer") == std::string::npos);
+            // Lean mount glue: no MountBridgeRuntime emulation or idle polling timers
+            assert(loaderCpp.find("MountBridgeRuntime") == std::string::npos);
             assert(loaderCpp.find("RS_OnMountWatchTimer") == std::string::npos);
-
-            // Correct UE 5.6 UHT class paths for skeletal mesh assignment & ground movement check
-            assert(bridgeHdr.find("/Script/Engine.SkeletalMeshComponent:SetSkeletalMeshAsset") != std::string::npos);
-            assert(bridgeHdr.find("/Script/Engine.SkinnedMeshComponent:SetSkeletalMeshAsset") == std::string::npos);
-            assert(bridgeHdr.find("/Script/Engine.NavMovementComponent:IsMovingOnGround") != std::string::npos);
-            assert(bridgeHdr.find("/Script/Engine.CharacterMovementComponent:IsMovingOnGround") == std::string::npos);
-
-            // Scene-hierarchy attachment & RiderAnimBP support
-            assert(bridgeHdr.find("AttachMountActorToCharacter") != std::string::npos);
-            assert(bridgeHdr.find("RiderAnimBP") != std::string::npos);
-            assert(bridgeHdr.find("OnMountStateChanged") != std::string::npos);
 
             // WinGDK + Steam + Co-op player lifecycle & persistence hydration hooks
             assert(loaderCpp.find("ReceiveBeginPlay") != std::string::npos);
@@ -392,25 +304,6 @@ int main() {
             assert(loaderCpp.find("ProcessPlayerStateLoad") != std::string::npos);
             assert(loaderCpp.find("InitializePlayerSubject") != std::string::npos);
 
-            // Mount actor end-play erases by key: TeardownSession already removed the entry an iterator would point at.
-            {
-                const auto begin = bridgeHdr.find("void OnActorEndPlay(");
-                const auto end = bridgeHdr.find("void TeardownSession(", begin);
-                assert(begin != std::string::npos && end != std::string::npos);
-                const auto endPlay = bridgeHdr.substr(begin, end - begin);
-                assert(endPlay.find("m_actorToCharacter.erase(actor);") != std::string::npos);
-                assert(endPlay.find("m_actorToCharacter.erase(mapIt);") == std::string::npos);
-            }
-            // The rider mesh is never zeroed under a parent RuneSchema does not own, and the un-mounted path only
-            // restores riders RuneSchema moved.
-            {
-                const auto begin = bridgeHdr.find("static void RestoreCharacterMeshTransform(");
-                const auto end = bridgeHdr.find("static void BindMountStateDelegateOnce(", begin);
-                assert(begin != std::string::npos && end != std::string::npos);
-                const auto restore = bridgeHdr.substr(begin, end - begin);
-                assert(restore.find("FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0)") == std::string::npos);
-            }
-            assert(bridgeHdr.find("if (m_riderRestorePending.erase(character))") != std::string::npos);
             // Files apply all-or-nothing; unreadable files reject the Mount lane; finishing is recorded for cleanup.
             assert(loaderCpp.find("PS::MountDefinitions::Declare(parsed);") != std::string::npos);
             assert(loaderCpp.find("PS::RegistryEnrollment::Reject(mod + \"/mounts\"") != std::string::npos);

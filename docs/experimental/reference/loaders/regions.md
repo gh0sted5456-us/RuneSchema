@@ -13,6 +13,34 @@ The `regions` loader lets a RuneSchema mod declare custom world regions, map bou
 
 Regions declared here load early in `PostEngineInit` (before `journal`, `lore`, `quests`, and `spawns`), populate the shared `MapRegistry` automatically, and support **live auto-reload** when edited.
 
+## Quick Start: Mounting a Custom Cooked `.pak` Region (`NativePak`)
+
+Custom regions ship as cooked `.pak` files containing your `.umap` (with your own terrain, `AMapRegion` actor + `BoundarySpline`, `ANavMeshBoundsVolume`, spawners, etc.) plus a `GameplayTagTableRow` DataTable for `Location.Region.<Id>`.
+
+Bundle a single `RuneSchema/regions/<name>.json` file right inside your `.pak` (or in `Mods/RuneSchema/mods/<YourMod>/regions/`):
+
+```jsonc
+{
+  "MyIsland": {
+    "Title": "My Custom Island",
+    "NativePak": true,
+    "Level": "/Game/Mods/MyMod/L_MyIsland",
+    "Origin": [250000, -150000, 0],
+    "Min": [200000, -200000],
+    "Max": [300000, -100000],
+    "RegionTag": "Location.Region.MyIsland",
+    "MapLayer": {
+      "Texture": "/Game/Mods/MyMod/T_MyIsland_Map.T_MyIsland_Map"
+    }
+  }
+}
+```
+
+When `L_World` finishes loading, `RuneSchema.RegionBridge` acts as lightweight mount glue:
+- Streams `Level` at `Origin` (and optional `Rotation`) at normal background priority (`0`) after the player's spawn area settles.
+- Adopts any cooked `AMapRegion` actors baked inside the streamed `.umap`, assigns a non-colliding `RegionID` bit (`1..31`) if needed, and registers them with `WorldMapSubsystem`.
+- Enrolls `RegionTag` into `RegionSpecificGlobalWeatherActor` and `UtilitySpellPlacementVisualizer` CDOs, registers any custom `QuestRegion` into `EQuestRegion` at `PostEngineInit`, ensures a global `CellBuildingManager` for far-coordinate paks, and mounts optional `MapLayer` textures on the world map.
+
 ## File layout
 
 Place one or more `.json` or `.jsonc` files inside your mod's `regions/` folder. Each top-level key (except `$schema` or `$`-prefixed comments) is the region's `Id`:

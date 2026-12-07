@@ -31,6 +31,7 @@ struct BypassMerge {
     std::string document;                         // Equal to current when nothing was restored.
     std::vector<std::string> restored;            // What was brought back, for the log.
     std::vector<UnplacedLoadoutItem> unplacedLoadout; // Worn items that could not fit in Inventory or PersonalInventory.
+    std::vector<std::string> loadoutDetails;      // Per-item worn loadout rescue breakdown (slot, ItemData, destination).
 };
 BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before);
 

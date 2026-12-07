@@ -1,5 +1,6 @@
 #pragma once
 #include "Core/VideoReference.h"
+#include "Loader/MovieSubloader.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Runtime/HostServices.h"
 #include "Runtime/Storefront.h"
@@ -51,6 +52,10 @@ inline std::optional<std::filesystem::path> FindExistingModBk2(const std::string
         if (auto resolved = PS::VideoReference::ResolveModBk2Path(root, relativePath)) {
             if (std::filesystem::is_regular_file(*resolved, ec) && !ec) return resolved;
         }
+    }
+    if (auto indexed = PS::MovieSubloader::ResolveUrl(relativePath)) {
+        std::filesystem::path p(*indexed);
+        if (std::filesystem::is_regular_file(p, ec) && !ec) return p;
     }
     return std::nullopt;
 }
@@ -113,6 +118,7 @@ inline UObject* ResolvePlayer(const PS::VideoReference::Spec& spec, const std::s
                 PS::ToWideSafe(spec.Path));
             return nullptr;
         }
+        PS::MovieSubloader::RewritePlayer(loaded);
         return loaded;
     }
 

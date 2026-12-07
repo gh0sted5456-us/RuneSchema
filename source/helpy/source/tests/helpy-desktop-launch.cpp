@@ -40,6 +40,13 @@ int main(int argc,char** argv)try{
     SetEnvironmentVariableW(L"SteamGameId",previousSize?previous:nullptr);
     for(int i=0;i<200&&!fs::exists(report);++i)Sleep(25);assert(fs::is_regular_file(report));
     const auto result=HelpyDesktop::Json::parse(ConfigFiles::Read(report));assert(result.at("PackageResult")==APPMODEL_ERROR_NO_PACKAGE&&!result.at("InheritedSteamContext").get<bool>());
+    // Verify the alternate-shell DirectLaunch fallback also strips Steam session state and escapes package context.
+    const auto directReport=fixture/"child-direct.json";
+    SetEnvironmentVariableW(L"SteamGameId",L"RuneSchema-direct-launch-test");
+    try{DirectLaunch(app,L"\""+directReport.wstring()+L"\"");}catch(...){SetEnvironmentVariableW(L"SteamGameId",previousSize?previous:nullptr);throw;}
+    SetEnvironmentVariableW(L"SteamGameId",previousSize?previous:nullptr);
+    for(int i=0;i<200&&!fs::exists(directReport);++i)Sleep(25);assert(fs::is_regular_file(directReport));
+    const auto directResult=HelpyDesktop::Json::parse(ConfigFiles::Read(directReport));assert(directResult.at("PackageResult")==APPMODEL_ERROR_NO_PACKAGE&&!directResult.at("InheritedSteamContext").get<bool>());
     fs::create_directories(root/"Helpy");fs::copy_file(executable,root/"Helpy/Helpy.exe");fs::copy_file(source.parent_path()/"SDL3.dll",root/"Helpy/SDL3.dll");
     assert(Application(root)==root/"Helpy/Helpy.exe"&&InstanceName(root)==name);
     assert(RuntimePaths::ModFromBinary(Application(root))==root);

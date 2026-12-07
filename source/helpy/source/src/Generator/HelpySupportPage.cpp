@@ -107,8 +107,10 @@ code{background:#2c261a;border-radius:3px;padding:.15rem .3rem;overflow-wrap:any
 bool Docs(std::wstring_view url){return url.starts_with(Site);}
 bool Local(std::wstring_view url){return url==LocalUrl||url.starts_with(std::wstring_view(L"https://helpy-guide.invalid/index.html#"));}
 void OpenExternal(HWND parent,std::wstring_view uri){
-    if(uri.starts_with(L"https://www.nexusmods.com/runescapedragonwilds/mods/570"))
-        ShellExecuteW(parent,L"open",BugsUrl,nullptr,nullptr,SW_SHOWNORMAL);
+    if(uri.starts_with(L"https://")||uri.starts_with(L"http://")){
+        const std::wstring target(uri);
+        ShellExecuteW(parent,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+    }
 }
 
 struct Browser {
@@ -257,6 +259,14 @@ void ShowBrowser(bool visible){
     if(!browser||!browser->Controller||browser->Showing==visible)return;
     browser->Controller->put_IsVisible(visible);
     browser->Showing=visible;
+    if(browser->Page){
+        ComPtr<ICoreWebView2_19> v19;
+        if(SUCCEEDED(browser->Page.As(&v19))&&v19)v19->put_MemoryUsageTargetLevel(visible?COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL:COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        if(!visible){
+            ComPtr<ICoreWebView2_3> v3;
+            if(SUCCEEDED(browser->Page.As(&v3))&&v3)v3->TrySuspend(nullptr);
+        }
+    }
     if(!visible&&IsChild(browser->Window,GetFocus()))SetFocus(browser->Window);
 }
 

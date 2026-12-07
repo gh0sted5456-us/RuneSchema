@@ -25,7 +25,7 @@ inline int Section=0; // 0=Portable Worlds, 1=Character Snapshots, 2=World Snaps
 inline std::chrono::steady_clock::time_point NextStopCheck{};
 inline std::string Platform,Selected,SelectedPortable,Status;inline char Query[257]{},PortableQuery[257]{},PortableTargetSlot[181]{},CleanupQuery[257]{};inline int NarrowSection=0,PortableBackupIndex=0,PortableDetailTab=0,SelectedCleanupIdx=0;
 inline std::string WorldEditSlot,WorldEditError;inline fs::path WorldEditPath;inline RSSavesWorldSettings::WorldConfig WorldEditDraft{};inline char WorldNameDraft[129]{},WorldSettingsFilter[129]{};inline bool WorldEditDirty=false,WorldEditAutoCustom=true;
-inline bool CopyWorldModalOpen=false,CopyWriteToSteam=true,CopyQueueGamePass=false;
+inline bool CopyWorldModalOpen=false,DeleteWorldModalOpen=false,CopyWriteToSteam=true,CopyQueueGamePass=false;
 inline int CopyWorldTypeChoice=0; // 0=Keep current, 1=Standard, 2=Hard, 3=Creative, 4=Custom, 5=Hardcore
 inline std::string CopySourceSlot,PendingSelectPortable;
 inline char CopyWorldName[129]{},CopyWorldSlot[181]{};
@@ -797,6 +797,14 @@ inline void RenderPortableWorldsPane(){
                         if(HelpyImGuiTheme::SoftButton("Edit World Settings"))PortableDetailTab=1;
                         ImGui::SameLine();
                         if(HelpyImGuiTheme::SoftButton("Transfer / Backups"))PortableDetailTab=2;
+                        ImGui::SameLine();
+                        ImGui::BeginDisabled(Busy());
+                        ImGui::PushStyleColor(ImGuiCol_Text,theme.error);
+                        if(HelpyImGuiTheme::SoftButton("Delete World...##portable-del-btn")){
+                            DeleteWorldModalOpen=true;
+                        }
+                        ImGui::PopStyleColor();
+                        ImGui::EndDisabled();
                     }PS::HelpyImGuiTheme::EndPanel();
                 }else if(PortableDetailTab==1){
                     RenderWorldSettingsEditor(*w);
@@ -980,6 +988,72 @@ inline void RenderPortableWorldsPane(){
         }
         ImGui::EndPopup();
     }
+    static bool delWorldSteam=true,delWorldGamePass=true,delWorldMirror=true,delWorldConfirm=false;
+    if(DeleteWorldModalOpen){
+        DeleteWorldModalOpen=false;
+        ImGui::OpenPopup("Delete World?##portable-delete-world");
+    }
+    if(HelpyImGuiTheme::BeginCenteredModal("Delete World?##portable-delete-world",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        if(ImGui::IsWindowAppearing()){delWorldSteam=Current.Stopped;delWorldGamePass=Current.Stopped;delWorldMirror=true;delWorldConfirm=false;}
+        const RSSavesWorldStore::WorldSummary* selected=nullptr;
+        for(const auto& item:Current.PortableWorlds)if(item.Slot==SelectedPortable){selected=&item;break;}
+        if(selected){
+            const auto steamIt=Current.SteamWorldFiles.find(selected->Slot);
+            const bool hasSteam=steamIt!=Current.SteamWorldFiles.end()&&fs::is_regular_file(steamIt->second);
+            const bool hasGamePass=GamePassXavCodec::HasWgsWorldContainer(selected->Slot);
+            const bool hasMirror=!selected->MirrorFile.empty()&&fs::is_regular_file(selected->MirrorFile);
+            const std::string title=selected->WorldName.empty()?selected->Slot:selected->WorldName;
+            ImGui::TextWrapped("Delete world '%s' (slot: %s)?",title.c_str(),selected->Slot.c_str());
+            ImGui::Spacing();
+            if(hasSteam){
+                ImGui::BeginDisabled(!Current.Stopped);
+                ImGui::Checkbox("Delete local Steam/Epic save (.sav)",&delWorldSteam);
+                ImGui::EndDisabled();
+                if(!Current.Stopped)ImGui::TextColored(theme.warning,"Close Dragonwilds to delete the active Steam/Epic .sav file.");
+            }else{delWorldSteam=false;}
+            if(hasGamePass){
+                ImGui::BeginDisabled(!Current.Stopped);
+                ImGui::Checkbox("Delete local Game Pass WGS container (updates containers.index)",&delWorldGamePass);
+                ImGui::EndDisabled();
+                if(!Current.Stopped)ImGui::TextColored(theme.warning,"Close Dragonwilds to delete the Game Pass WGS container.");
+                else ImGui::TextDisabled("Safety backup saved in RSSaves/vault-backups/deleted-wgs/. Xbox Cloud Sync may re-download unless also deleted in-game.");
+            }else{delWorldGamePass=false;}
+            if(hasMirror){
+                ImGui::Checkbox("Delete RSSaves mirror, rolling backups & metadata",&delWorldMirror);
+            }else{delWorldMirror=false;}
+            ImGui::Spacing();
+            ImGui::Checkbox("I understand this permanently deletes the selected files",&delWorldConfirm);
+            const bool canDelete=delWorldConfirm&&!Busy()&&((hasSteam&&delWorldSteam&&Current.Stopped)||(hasGamePass&&delWorldGamePass&&Current.Stopped)||(hasMirror&&delWorldMirror));
+            ImGui::BeginDisabled(!canDelete);
+            ImGui::PushStyleColor(ImGuiCol_Button,theme.error);
+            ImGui::PushStyleColor(ImGuiCol_Text,theme.onAccent);
+            if(HelpyImGuiTheme::SoftButton("Delete permanently##portable-del-confirm")){
+                const auto root=Root();const auto runtime=Platform;
+                const auto slot=selected->Slot;
+                const auto steamPath=hasSteam?steamIt->second:fs::path{};
+                const bool rmSteam=hasSteam&&delWorldSteam;
+                const bool rmGamePass=hasGamePass&&delWorldGamePass;
+                const bool rmMirror=hasMirror&&delWorldMirror;
+                SelectedPortable.clear();
+                Start([root,runtime,slot,steamPath,rmSteam,rmGamePass,rmMirror]{
+                    const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
+                    std::size_t removed=RSSavesWorldStore::DeleteWorld(worldsRoot,slot,steamPath,rmSteam,rmMirror,GameStopped);
+                    if(rmGamePass&&GameStopped()){
+                        removed+=GamePassXavCodec::DeleteWgsContainerByBlobOrSlot({},slot,true);
+                    }
+                    auto result=Scan(root,runtime);
+                    result.Status="Deleted world '"+slot+"' ("+std::to_string(removed)+" item(s) removed).";
+                    return result;
+                });
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Cancel##portable-del-cancel"))ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 inline void RenderSnapshotsPane(bool worldsOnly){
     const auto& theme=HelpyImGuiTheme::Current;
@@ -1083,10 +1157,54 @@ inline void RenderSnapshotsPane(bool worldsOnly){
                 HelpyPreviewHooks::RecoveryRestore=HelpyPreviewHooks::LastRect();
 #endif
                 ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(Busy()||review);
+                ImGui::PushStyleColor(ImGuiCol_Text,theme.error);
+                if(HelpyImGuiTheme::SoftButton("Delete snapshot...##snap-del-btn")){ImGui::OpenPopup("Confirm delete snapshot");}
+                ImGui::PopStyleColor();
+                ImGui::EndDisabled();
                 if(HelpyImGuiTheme::BeginCenteredModal("Confirm save recovery",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
                     ImGui::TextWrapped("Restore %s from %s? The current save is backed up before any replacement. Reacquire required mods yourself.",row->Backup.Name.c_str(),row->Backup.CreatedUtc.empty()?"this older snapshot":row->Backup.CreatedUtc.c_str());
                     ImGui::Checkbox("I have reviewed the selected save and required mods",&Confirm);ImGui::BeginDisabled(!Confirm||Busy());
                     if(ImGui::Button("Restore")){Restore(*row);ImGui::CloseCurrentPopup();}ImGui::EndDisabled();ImGui::SameLine();if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();ImGui::EndPopup();
+                }
+                static bool delSnapConfirm=false;
+                if(HelpyImGuiTheme::BeginCenteredModal("Confirm delete snapshot",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+                    if(ImGui::IsWindowAppearing())delSnapConfirm=false;
+                    ImGui::TextWrapped("Permanently delete snapshot '%s' (%s)?",row->Backup.Name.c_str(),row->Backup.CreatedUtc.empty()?"unknown date":row->Backup.CreatedUtc.c_str());
+                    ImGui::TextDisabled("This removes the .bak snapshot and its metadata from Helpy's backup store.");
+                    ImGui::Checkbox("I understand this cannot be undone##del-snap-chk",&delSnapConfirm);
+                    ImGui::BeginDisabled(!delSnapConfirm||Busy());
+                    ImGui::PushStyleColor(ImGuiCol_Button,theme.error);
+                    ImGui::PushStyleColor(ImGuiCol_Text,theme.onAccent);
+                    if(HelpyImGuiTheme::SoftButton("Delete snapshot##del-snap-ok")){
+                        const auto root=Root();const auto runtime=Platform;
+                        const auto guid=row->Backup.Guid;const auto hash=row->Backup.Hash;const bool world=row->World;
+                        Selected.clear();
+                        Start([root,runtime,guid,hash,world]{
+                            std::error_code ec;
+                            if(world){
+                                const auto dir=WorldBackups::Directory(root,runtime);
+                                const auto f=WorldBackups::File(dir,guid,hash);
+                                fs::remove(f,ec);
+                                fs::remove(SaveBackups::Metadata(f),ec);
+                            }else{
+                                const auto dir=SaveBackups::Directory(root,runtime);
+                                const auto f=SaveBackups::File(dir,guid,hash);
+                                fs::remove(f,ec);
+                                fs::remove(SaveBackups::Metadata(f),ec);
+                            }
+                            auto result=Scan(root,runtime);
+                            result.Status="Snapshot deleted.";
+                            return result;
+                        });
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::PopStyleColor(2);
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if(HelpyImGuiTheme::SoftButton("Cancel##del-snap-cancel"))ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
                 }
             }else ImGui::TextWrapped("Select a snapshot on the left to review its save identity, backup reason, and active mod record.");
         }PS::HelpyImGuiTheme::EndPanel();
@@ -1170,9 +1288,17 @@ inline void RenderCleanupLogPane(){
                     ev.TimestampUtc.empty()?"Unknown":ev.TimestampUtc.c_str(),
                     ev.Runtime.empty()?"":("  ·  Runtime: "+ev.Runtime).c_str(),
                     ev.BackupRef.empty()?"":("  ·  Backup: "+ev.BackupRef).c_str());
+                const bool vaultHold = RSSavesVaultSettings::HoldItemsInVault();
                 if(ev.KeptByRSSaves){
                     ImGui::PushStyleColor(ImGuiCol_Text,theme.accentHover);
-                    ImGui::TextWrapped("Protected by RSSaves: removed items, skills, unlocks, and world buildings were kept safely and restore automatically when you re-enable their mod.");
+                    if(vaultHold)
+                        ImGui::TextWrapped("Protected by RSSaves (Recovery Vault Hold): removed items are held in HELPY > Recovery Vault > Recovery for manual claim (equipped Loadout items restore into their original slots when free).");
+                    else
+                        ImGui::TextWrapped("Protected by RSSaves: removed items (including equipped Loadout gear), skills, unlocks, and world buildings were kept safely and restore automatically when you re-enable their mod.");
+                    ImGui::PopStyleColor();
+                } else {
+                    ImGui::PushStyleColor(ImGuiCol_Text,theme.warning);
+                    ImGui::TextWrapped("Snapshot backup only: RSSaves was inactive during this cleanup. Re-enable the missing mod and restore a Character/World Snapshot to recover removed records.");
                     ImGui::PopStyleColor();
                 }
                 if(HelpyImGuiTheme::SoftButton("Copy Diagnostic Report")){
@@ -1185,7 +1311,10 @@ inline void RenderCleanupLogPane(){
                         report+="  - ["+it.Mod+"] "+it.Kind+": "+(it.Name.empty()?it.Id:(it.Name+" ("+it.Id+")"));
                         if(it.Count>1)report+=" x"+std::to_string(it.Count);
                         if(it.Xp>=0)report+=" ("+std::to_string(it.Xp)+" XP)";
-                        if(!it.Slot.empty())report+=" [slot "+it.Slot+"]";
+                        if(!it.Slot.empty()){
+                            const auto slotLabel=SaveCleanupAttribution::FormatSlotLabel(it.Kind,it.Slot);
+                            report+=" ["+slotLabel+"]";
+                        }
                         report+="\n";
                     }
                     ImGui::SetClipboardText(report.c_str());
@@ -1208,7 +1337,14 @@ inline void RenderCleanupLogPane(){
                         ImGui::TableNextColumn();
                         ImGui::Text("%zu",cnt);
                         ImGui::TableNextColumn();
-                        ImGui::TextDisabled("%s",unknown?"Check deleted pak/JSON mods":("Re-enable '"+modName+"' to restore").c_str());
+                        if(unknown)
+                            ImGui::TextDisabled("%s",ev.KeptByRSSaves?"Check deleted pak/JSON mods (kept by RSSaves)":"Check deleted pak/JSON mods (snapshot backup only)");
+                        else if(!ev.KeptByRSSaves)
+                            ImGui::TextDisabled("Re-enable '%s' & restore snapshot (RSSaves inactive)",modName.c_str());
+                        else if(vaultHold)
+                            ImGui::TextDisabled("Re-enable '%s' & claim in Recovery Vault",modName.c_str());
+                        else
+                            ImGui::TextDisabled("Re-enable '%s' to restore automatically",modName.c_str());
                     }
                     ImGui::EndTable();
                 }
@@ -1229,7 +1365,10 @@ inline void RenderCleanupLogPane(){
                         ImGui::TextUnformatted(it.Mod.c_str());
                         ImGui::PopStyleColor();
                         ImGui::TableNextColumn();
-                        if(!it.Slot.empty())ImGui::Text("%s (#%s)",it.Kind.c_str(),it.Slot.c_str());
+                        if(!it.Slot.empty()){
+                            const auto slotLabel=SaveCleanupAttribution::FormatSlotLabel(it.Kind,it.Slot);
+                            ImGui::Text("%s %s",it.Kind.c_str(),slotLabel.c_str());
+                        }
                         else ImGui::TextUnformatted(it.Kind.c_str());
                         ImGui::TableNextColumn();
                         ImGui::TextUnformatted(it.Name.empty()?it.Id.c_str():it.Name.c_str());

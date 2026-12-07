@@ -187,8 +187,19 @@ inline bool ResolveTreeMethods(UClass* managerClass, ResolvedTreeApi& api, int* 
     }
     if (!IsReadableCommittedRange(fnStart, fnEnd > fnStart ? (fnEnd - fnStart) : 0)) return false;
 
-    // 3. Inside InitializeManager, locate SingletonManager from any RIP-relative MOV load/store whose global slot
-    //    points to a live UGameplayTagsManager instance, and collect all direct CALL/JMP targets in the function.
+    // 3. Safely locate live UGameplayTagsManager instance(s) via GUObjectArray, then inside
+    //    InitializeManager find the RIP-relative MOV whose global slot equals a live manager pointer
+    //    (never call IsA() on arbitrary global pointers — non-UObject globals will access-violate).
+    std::vector<UObject*> liveManagers;
+    UObjectGlobals::FindAllOf(STR("GameplayTagsManager"), liveManagers);
+    std::erase_if(liveManagers, [&](UObject* obj) {
+        return !obj || !obj->IsA(managerClass) || obj->HasAnyFlags(RF_ClassDefaultObject);
+    });
+    if (liveManagers.empty()) {
+        if (failStepOut) *failStepOut = 4;
+        return false;
+    }
+
     UObject** foundSingleton = nullptr;
     std::vector<std::uintptr_t> callCandidates;
     const auto* p = reinterpret_cast<const std::uint8_t*>(fnStart);
@@ -203,7 +214,7 @@ inline bool ResolveTreeMethods(UClass* managerClass, ResolvedTreeApi& api, int* 
                 && IsReadableCommittedRange(globalVa, sizeof(void*))) {
                 auto** candidatePtr = reinterpret_cast<UObject**>(globalVa);
                 UObject* mgr = *candidatePtr;
-                if (mgr && IsReadableCommittedRange(reinterpret_cast<std::uintptr_t>(mgr), 64) && mgr->IsA(managerClass)) {
+                if (mgr && std::find(liveManagers.begin(), liveManagers.end(), mgr) != liveManagers.end()) {
                     foundSingleton = candidatePtr;
                 }
             }
@@ -222,12 +233,34 @@ inline bool ResolveTreeMethods(UClass* managerClass, ResolvedTreeApi& api, int* 
     if (!foundSingleton || callCandidates.empty()) return false;
 
     // 4. Identify (DestroyGameplayTagTree, ConstructGameplayTagTree) by finding which call target from InitializeManager
-    //    has a rebuild caller in executable code of the form:
+    //    has a rebuild caller of the form:
     //    `mov rcx, reg; call DestroyTree; ... (<=24B, including mov rcx, reg) ...; call/jmp ConstructTree`.
+    //    Require translation-unit locality (<= 512 KiB of InitializeManager) and exact .pdata function entry points
+    //    so generic helpers (TArray/FMemory/etc.) elsewhere in .text can never false-match on Dedicated Server.
+    constexpr std::uintptr_t kLocalWindow = 512u * 1024u;
+    auto isLocalExactFunction = [&](std::uintptr_t va) noexcept -> bool {
+        if (!isInExec(va) || va == fnStart) return false;
+        const std::uintptr_t dist = va >= fnStart ? (va - fnStart) : (fnStart - va);
+        if (dist > kLocalWindow) return false;
+        DWORD64 fnBase = 0;
+        PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(static_cast<DWORD64>(va), &fnBase, nullptr);
+        return entry && fnBase == base && (base + entry->BeginAddress) == va;
+    };
+    std::erase_if(callCandidates, [&](std::uintptr_t cand) { return !isLocalExactFunction(cand); });
+    if (failStepOut) *failStepOut = 4;
+    if (callCandidates.empty()) return false;
+
     std::uintptr_t constructVa = 0;
     std::uintptr_t destroyVa = 0;
+    const std::uintptr_t scanLo = fnStart > kLocalWindow ? (fnStart - kLocalWindow) : base;
+    const std::uintptr_t scanHi = fnStart + kLocalWindow;
     for (const auto& sp : execSpans) {
-        for (std::size_t i = 11; i + 5 <= sp.size && !destroyVa; ++i) {
+        const std::uintptr_t spBegin = reinterpret_cast<std::uintptr_t>(sp.ptr);
+        const std::uintptr_t spEnd = spBegin + sp.size;
+        if (spEnd <= scanLo || spBegin >= scanHi) continue;
+        const std::size_t iStart = std::max<std::size_t>(11, scanLo > spBegin ? static_cast<std::size_t>(scanLo - spBegin) : 0);
+        const std::size_t iEnd = std::min<std::size_t>(sp.size, scanHi < spEnd ? static_cast<std::size_t>(scanHi - spBegin) : sp.size);
+        for (std::size_t i = iStart; i + 5 <= iEnd && !destroyVa; ++i) {
             if (sp.ptr[i] != 0xE8 && sp.ptr[i] != 0xE9) continue;
             std::int32_t rel = 0;
             std::memcpy(&rel, sp.ptr + i + 1, 4);
@@ -258,7 +291,7 @@ inline bool ResolveTreeMethods(UClass* managerClass, ResolvedTreeApi& api, int* 
                 std::memcpy(&prevRel, sp.ptr + prevCallIdx + 1, 4);
                 const std::uintptr_t prevCallVa = reinterpret_cast<std::uintptr_t>(sp.ptr + prevCallIdx);
                 const std::uintptr_t candDestroy = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(prevCallVa + 5) + prevRel);
-                if (isInExec(candDestroy) && candDestroy != targetConstruct) {
+                if (isLocalExactFunction(candDestroy) && candDestroy != targetConstruct) {
                     constructVa = targetConstruct;
                     destroyVa = candDestroy;
                     break;
@@ -309,10 +342,9 @@ inline std::size_t AppendRowsToGameplayTagsSettings(const std::map<std::string, 
         helper.InitializeValue(row);
         const auto wideTag = to_generic_string(tag);
         tagField->SetPropertyValue(tagField->ContainerPtrToValuePtr<void>(row.GetData()), FName(wideTag.c_str(), FNAME_Add));
-        if (commentField) {
-            const auto wideComment = to_generic_string(GameplayTagsPak::Detail::SanitizeComment(comment));
-            commentField->SetPropertyValue(commentField->ContainerPtrToValuePtr<void>(row.GetData()), FString(wideComment.c_str()));
-        }
+        // DevComment is editor-only; leaving it empty avoids cross-allocator FString allocation at runtime.
+        (void)commentField;
+        (void)comment;
         helper.Add(row);
         existing.insert(tag);
         ++added;

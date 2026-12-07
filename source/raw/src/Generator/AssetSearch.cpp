@@ -605,7 +605,9 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     scanBudget=std::clamp<std::size_t>(scanBudget,128,8192);timeBudgetMicros=std::clamp<std::uint64_t>(timeBudgetMicros,100,5000);
     // The game-thread budget covers the whole slice, including roster refreshes below.
     const auto sliceStart=std::chrono::steady_clock::now();
-    json rows=json::array();ItemSearchExpression::Expression queryTokens;std::string categoryFilter,searchQuery=query;
+    json rows=json::array();ItemSearchExpression::Expression queryTokens;std::string categoryFilter,slotFilter,searchQuery=query;
+    constexpr std::string_view slotPrefix="__helpyslot:";
+    if(searchQuery.starts_with(slotPrefix)){const auto split=searchQuery.find(' ');slotFilter=searchQuery.substr(slotPrefix.size(),split==std::string::npos?std::string::npos:split-slotPrefix.size());if(!LoadoutEligibility::Valid(slotFilter))throw std::runtime_error("Invalid native loadout slot filter");searchQuery=split==std::string::npos?std::string{}:searchQuery.substr(split+1);}
     const auto sourceFilter=ItemSource::TakeFilter(searchQuery);
     const auto providerFilter=ItemSource::TakeProvider(searchQuery);
     const ItemSource::ProviderMatcher providerMatch(providerFilter);
@@ -617,11 +619,11 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
     static std::shared_ptr<const HelpyCacheSources::Plan> epochPlan;static std::shared_ptr<const std::set<std::string>> epochPlugins;static std::uint64_t sourceEpoch=0;
     if(epochPlan!=sharedPlan||epochPlugins!=sharedPlugins){epochPlan=sharedPlan;epochPlugins=sharedPlugins;++sourceEpoch;}
     constexpr std::string_view categoryPrefix="__helpycat:";
-    if(searchQuery.starts_with(categoryPrefix)){const auto split=searchQuery.find(' ');categoryFilter=AssetTemplate::Fold(searchQuery.substr(categoryPrefix.size(),split==std::string::npos?std::string::npos:split-categoryPrefix.size()));searchQuery=split==std::string::npos?std::string{}:searchQuery.substr(split+1);}
+    if(searchQuery.starts_with(categoryPrefix)){const auto split=searchQuery.find(' ');categoryFilter=HelpyCacheSources::Lower(searchQuery.substr(categoryPrefix.size(),split==std::string::npos?std::string::npos:split-categoryPrefix.size()));searchQuery=split==std::string::npos?std::string{}:searchQuery.substr(split+1);}
     const auto familyFilter=ItemFamily::TakeFilter(searchQuery);
     if(searchQuery.size()>256)throw std::runtime_error("Catalog search text exceeds 256 characters.");
-    // Same boolean syntax as Helpy (OR, NOT/-, parentheses, "phrases"); terms fold exactly like the candidate text.
-    queryTokens=ItemSearchExpression::Expression::Parse(searchQuery,[](std::string word){return AssetTemplate::Fold(std::move(word));});
+    // Same boolean syntax and lowercase normalization as Helpy (ItemCatalogFilter::Query).
+    queryTokens=ItemSearchExpression::Expression::Parse(searchQuery,[](std::string word){return HelpyCacheSources::Lower(std::move(word));});
     const auto matchesFolded=[&](std::string_view text){return queryTokens.Matches(text);};
     auto* itemType=Class("assets");if(!itemType)throw std::runtime_error("ItemData class is not ready.");
     const auto objectCount=FUObjectArray::GetNumElements();
@@ -739,7 +741,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
             // Name and search text depend only on the path; the source decision on the plan/manifest epoch.
             if(!cachedHint){
                 auto name=QuickDecorations::ReadableAssetName(record.path);
-                auto searchable=AssetTemplate::Fold(record.path+" "+name);
+                auto searchable=HelpyCacheSources::Lower(record.path+" "+name+" "+record.type);
                 cachedHint.emplace();cachedHint->Name=std::move(name);cachedHint->Search=std::move(searchable);
             }
             const auto mountedSource=[&]()->const ItemSource::Info&{
@@ -764,12 +766,14 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
             }else{
             const auto& name=cachedHint->Name;
             const auto category=HelpyBroadItemCategory(nullptr,record.path,name,{},record.type);
-            if(!categoryFilter.empty()&&AssetTemplate::Fold(category)!=categoryFilter)continue;
+            if(!categoryFilter.empty()&&HelpyCacheSources::Lower(category)!=categoryFilter)continue;
             const auto& source=mountedSource();
             if(!providerMatch.Matches(sourceFilter,source)||!ItemFamily::Matches(familyFilter,name))continue;
             auto entry=json{{"StableId",HelpyStableId(record.path)},{"Path",record.path},{"Name",name},{"Class",record.type},{"Category",category},
                 {"Cooked",true},{"Mounted",true},{"Loaded",false},{"Available",true},{"Reason","Mounted ItemData candidate; native fields and inventory compatibility are checked when loaded"}};
-            entry.update(ItemSource::Fields(source));rows.push_back(std::move(entry));
+            entry.update(ItemSource::Fields(source));
+            if(!slotFilter.empty()&&!LoadoutEligibility::Matches(entry,slotFilter))continue;
+            rows.push_back(std::move(entry));
             continue;
             }
         }
@@ -791,8 +795,8 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         if(segment==1&&prioritySet.contains(path))continue;
         const auto describe=[&](LoadedHint& hint){
             hint.Object.Assign(object);hint.Path=path;hint.Internal=CheapText(object,"InternalName");hint.Name=CachedItemName(object);hint.Tags=ItemTags(object);
-            hint.Category=HelpyBroadItemCategory(object,path,hint.Name,hint.Internal,hint.Tags);hint.FoldedCategory=AssetTemplate::Fold(hint.Category);
-            hint.Search=AssetTemplate::Fold(path+" "+hint.Internal+" "+hint.Name+" "+hint.Tags+" "+hint.Category+" "+to_string(object->GetClassPrivate()->GetName()));
+            hint.Category=HelpyBroadItemCategory(object,path,hint.Name,hint.Internal,hint.Tags);hint.FoldedCategory=HelpyCacheSources::Lower(hint.Category);
+            hint.Search=HelpyCacheSources::Lower(path+" "+hint.Internal+" "+hint.Name+" "+CheapText(object,"PersistenceID")+" "+hint.Tags+" "+hint.Category+" "+to_string(object->GetClassPrivate()->GetName()));
             const auto provenance=AssetProvenance::Lookup(object);const auto declared=AssetMetadata::Lookup(object);
             const bool runtimeClone=provenance.is_object()&&provenance.value("Confirmed",false);
             hint.Source=ItemSource::Describe(path,sourcePlan,nativePlugins,
@@ -813,7 +817,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         // Reuse this slice's source decision: copying the full mount/owner
         // census again for every schema clone made large mod lists expensive.
         auto entry=fieldSet=="Detail"||segment==0?DescribeItemWithSource(object,&source):DescribeItemBasic(object,path,name,internal,tags,broadCategory);
-        if(entry.is_object()){entry["StableId"]=HelpyStableId(path);entry["Category"]=broadCategory;entry.update(ItemSource::Fields(source));rows.push_back(std::move(entry));}
+        if(entry.is_object()){entry["StableId"]=HelpyStableId(path);entry["Category"]=broadCategory;entry.update(ItemSource::Fields(source));if(slotFilter.empty()||LoadoutEligibility::Matches(entry,slotFilter))rows.push_back(std::move(entry));}
     }
     if(mountedFirst){
         LearnedIndexRefresh.SearchSlice(std::chrono::steady_clock::now(),visited<total);
@@ -924,6 +928,7 @@ json AlphabeticalItemWindow(const std::string& query,const std::string& cursor,s
         BrowsePolicy=policy;
     }
     if(!policy.CacheFirst&&fieldSet=="BasicRow"&&!ItemRefreshPumping&&!GameFirstWindow){
+        if(!query.empty()){auto live=focused(0);live["Reset"]=true;return live;}
         GameFirstWindow=true;struct Reset{~Reset(){GameFirstWindow=false;}} reset;
         auto ordered=policy;ordered.CacheFirst=true;
         return LiveWindowRows(AlphabeticalItemWindow(query,cursor,limit,fieldSet,ordered));

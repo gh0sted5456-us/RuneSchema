@@ -13,6 +13,8 @@
 #include "Core/PlayerStatus.h"
 #include "Core/LoadoutEligibility.h"
 #include "Generator/DeliveryFlagsPanel.h"
+#include "Core/HelpyGameProcess.h"
+#include "GamePassXavCodec.h"
 #include <set>
 #include <commdlg.h>
 #pragma comment(lib,"comdlg32.lib")

@@ -32,6 +32,7 @@ namespace DragonWilds {
     class DragonWildsDataRegistrar {
     public:
         void Initialize();
+        void ReattachNativeLoadingCompleteHook();
         bool IsInitialized() const { return m_initialized; }
         void CleanLocalCharacterSaves(std::wstring_view selectedName={},std::string_view expectedGuid={});
         nlohmann::json NetworkIdentityManifest() const;
@@ -75,6 +76,9 @@ namespace DragonWilds {
         RC::Unreal::UFunction* m_nativePlayerLoadFunction = nullptr;
         int32_t m_nativePlayerLoadPreHookId = 0;
         int32_t m_nativePlayerLoadPostHookId = 0;
+        RC::Unreal::UFunction* m_nativeLoadingCompleteFunction = nullptr;
+        int32_t m_nativeLoadingCompletePreHookId = 0;
+        int32_t m_nativeLoadingCompletePostHookId = 0;
         RC::Unreal::UObject* m_nativePolicyContext=nullptr;
         RC::Unreal::UFunction* m_nativePolicyFunction=nullptr;
         void* m_nativePolicyParameters=nullptr;
@@ -152,6 +156,8 @@ namespace DragonWilds {
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();
+        void AttachNativeLoadBoundary(const RC::Unreal::TCHAR* fullPath, const RC::Unreal::TCHAR* label,
+            RC::Unreal::UFunction*& outFn, int32_t& outPreId, int32_t& outPostId);
         void RegisterAll();
         void BootstrapCombatRegistries(RC::Unreal::UWorld* world = nullptr);
         bool RegisterMissing(RC::Unreal::UClass* dataClass,

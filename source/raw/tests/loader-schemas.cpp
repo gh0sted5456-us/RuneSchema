@@ -134,8 +134,8 @@ int RunLoaderSchemas(int argc,char** argv) {
         const auto& mprops=mounts.at("properties");
         assert(mprops.at("NewMounts").at("maxProperties")==64 && mprops.at("NewMounts").at("propertyNames").at("pattern")=="^[A-Za-z0-9_]{1,48}$");
         assert(mprops.at("NewMounts").at("additionalProperties").at("required")==nlohmann::json::array({"Name"}));
-        const auto& vrig=mprops.at("NewMounts").at("additionalProperties").at("properties").at("VisualRig").at("properties");
-        assert(vrig.contains("RiderAnimBP") && vrig.at("Animations").at("anyOf").size()==7);
+        const auto& mfields=mprops.at("NewMounts").at("additionalProperties").at("properties");
+        assert(mfields.contains("SkeletalMesh") && mfields.contains("AnimBP") && mfields.contains("MaterialOverrides") && !mfields.contains("VisualRig") && !mfields.contains("Flight"));
         assert(mprops.at("Mounts").at("maxProperties")==64);
         assert(mprops.at("Categories").at("additionalProperties").at("required")==nlohmann::json::array({"HeaderText"}));
         assert(mprops.at("PlayerComponents").at("maxItems")==32);

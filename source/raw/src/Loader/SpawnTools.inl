@@ -190,6 +190,9 @@ namespace {
             const auto path=RC::to_string(type->GetPathName()),kind=std::string(npc?"NPC":ai?"AI":"Resource");
             if(path.empty()||authoredIdentities.contains(kind+path))continue;
             nlohmann::json light={{"Key",std::string(npc?"@loaded-npc:":ai?"@loaded-ai:":"@loaded-resource:")+path},{"Name",ToolReadableName(path)},{"Class",path},{"Type",kind},{"StableId",ToolStableId(kind+":"+path)}};
+            UObject* defaults=type->GetClassDefaultObject().Get();
+            const bool usableDefaults=defaults&&!defaults->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad));
+            if(usableDefaults){if(const auto name=PS::AssetSearch::PresentationName(defaults);!name.empty()){light["Name"]=name;light["DisplayName"]=name;}}
             if(!ToolWindowMatches(light,match))continue;
             if(fieldSet=="Detail") {
                 auto detailed=ToolDefinitionRow(type,light["Key"].get<std::string>(),ai,npc?"NPC":"");detailed["StableId"]=light["StableId"];
@@ -197,7 +200,7 @@ namespace {
             } else {
                 const bool concrete=!ActorHelper::IsAbstract(type);light["Available"]=concrete;light["Loaded"]=true;light["Reason"]=concrete?"":"Abstract base definition; not spawnable";
                 if(ai)light["SpawnableCharacter"]=concrete;
-                if(auto* defaults=type->GetClassDefaultObject().Get();defaults&&!defaults->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad))){light["Icon"]=PS::AssetSearch::PresentationIcon(defaults);if(const auto name=PS::AssetSearch::PresentationName(defaults);!name.empty()){light["Name"]=name;light["DisplayName"]=name;}}
+                if(usableDefaults)light["Icon"]=PS::AssetSearch::PresentationIcon(defaults);
                 if(npc) {light["TemporaryAllowed"]=false;light["PermanentAllowed"]=false;light["TemporaryReason"]="Vanilla NPC definition: browse-only.";light["PermanentReason"]="Vanilla narrative NPC copying is not enabled.";}
                 else if(!ai) {
                     std::string family;std::size_t depth=0;for(UStruct* base=type;base&&depth++<64;base=base->GetSuperStruct()) {const auto name=PS::QuickCatalogRules::Lower(RC::to_string(base->GetName()));if(name.find("fellabletree")!=name.npos||name.find("felledtree")!=name.npos||name.find("splittablelog")!=name.npos||name.find("sapling")!=name.npos){family="Tree";break;}if(PS::QuickCatalogRules::MiningName(name))family="Mineral";}light["ResourceFamily"]=family;

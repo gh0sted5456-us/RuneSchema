@@ -521,6 +521,51 @@ inline void CancelWorldImport(const fs::path& root, std::string_view targetSlot)
     fs::remove(fs::path(dest.wstring() + L".processing"), ec);
 }
 
+inline std::size_t DeleteWorld(const fs::path& root, std::string_view targetSlot,
+    const fs::path& steamWorldFile, bool deleteSteamSave, bool deleteMirrorAndBackups,
+    const std::function<bool()>& gameStopped) {
+    const auto slot = RequireSlot(targetSlot);
+    if (deleteSteamSave && (!gameStopped || !gameStopped())) {
+        throw std::runtime_error("Close Dragonwilds before deleting a local Steam/Epic world save");
+    }
+    std::size_t removed = 0;
+    std::error_code ec;
+    if (deleteSteamSave && !steamWorldFile.empty() && fs::is_regular_file(steamWorldFile, ec) && !ec) {
+        if (fs::remove(steamWorldFile, ec) && !ec) ++removed;
+        else if (ec) throw std::runtime_error("Could not delete local world save: " + ec.message());
+    }
+    if (deleteMirrorAndBackups) {
+        for (const auto& p : {
+            MirrorPath(root, slot),
+            MetaPath(root, slot),
+            KeptBuildingsPath(root, slot),
+            ImportPath(root, slot),
+            fs::path(ImportPath(root, slot).wstring() + L".processing"),
+            fs::path(ImportPath(root, slot).wstring() + L".loaded")
+        }) {
+            ec.clear();
+            if (fs::is_regular_file(p, ec) && !ec && fs::remove(p, ec) && !ec) ++removed;
+        }
+        ec.clear();
+        const auto bdir = BackupsDir(root, slot);
+        if (fs::is_directory(bdir, ec) && !ec) {
+            const auto n = fs::remove_all(bdir, ec);
+            if (!ec && n != static_cast<std::uintmax_t>(-1)) removed += static_cast<std::size_t>(n);
+        }
+    }
+    return removed;
+}
+
+inline bool DeleteWorldBackup(const fs::path& root, std::string_view targetSlot, const fs::path& backupFile) {
+    const auto slot = RequireSlot(targetSlot);
+    const auto bdir = BackupsDir(root, slot);
+    std::error_code ec;
+    const auto canonDir = fs::weakly_canonical(bdir, ec);
+    const auto canonFile = fs::weakly_canonical(backupFile, ec);
+    if (ec || canonFile.parent_path() != canonDir || !fs::is_regular_file(canonFile, ec) || ec) return false;
+    return fs::remove(canonFile, ec) && !ec;
+}
+
 // Consumes a queued one-shot world import for `slot`: backs up currentBytes first, runs apply(imported),
 // and marks the import file as .loaded so it can never replay on subsequent loads.
 inline bool ApplyQueuedWorldImport(const fs::path& root, std::string_view slotName,

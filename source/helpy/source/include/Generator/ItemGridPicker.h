@@ -1032,7 +1032,7 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
     if(!state.SourceNotice.empty())ImGui::TextDisabled("%s",state.SourceNotice.c_str());
     if(PersonalizationPanel::Filters(state.FavoritesOnly,state.PersonalTag)){state.CatalogRevision=0;state.Matches.clear();state.PageIndex=0;state.ResetScroll=true;}
     if(state.ActiveCategory!="All"||state.SourceFilter!=ItemSource::Kind::All||!state.SourceProvider.empty()||state.FavoritesOnly||!state.PersonalTag.empty()||!state.FamilyKey.empty()){
-        HelpyMenu::NextControl("Clear filters");if(ImGui::SmallButton("Clear filters")){
+        HelpyMenu::NextControl("Clear filters");if(HelpyImGuiTheme::SoftButton("Clear filters")){
             state.ActiveCategory="All";state.SourceFilter=ItemSource::Kind::All;state.SourceProvider.clear();state.FamilyKey.clear();state.FavoritesOnly=false;state.PersonalTag.clear();
             HelpyImGuiTheme::Current.itemCategory="All";HelpyImGuiTheme::Current.itemSource="all";HelpyImGuiTheme::SaveCurrent();filterChanged();
         }
@@ -1044,9 +1044,9 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
         auto label=state.FamilyKey;std::replace(label.begin(),label.end(),'_',' ');for(size_t i=0;i<label.size();++i)if(i==0||label[i-1]==' ')label[i]=static_cast<char>(std::toupper(static_cast<unsigned char>(label[i])));
         if(ImGui::BeginTable("##family-filter",2,ImGuiTableFlags_SizingStretchProp)){
             ImGui::TableSetupColumn("Family",ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Clear",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Clear family").x+ImGui::GetStyle().FramePadding.x*2);
-            ImGui::TableNextColumn();ImGui::TextWrapped("Family: %s",label.c_str());ImGui::TableNextColumn();
-            if(ImGui::SmallButton("Clear family")){state.FamilyKey.clear();state.PageIndex=0;state.ResetScroll=true;state.CatalogRevision=0;state.Matches.clear();if(!localCatalog)LazyCatalog::Search(0,BackendQuery(state));}
+            ImGui::TableSetupColumn("Clear",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Clear family").x+ImGui::GetStyle().FramePadding.x*2+theme.X(8));
+            ImGui::TableNextColumn();ImGui::AlignTextToFramePadding();ImGui::TextWrapped("Family: %s",label.c_str());ImGui::TableNextColumn();
+            if(HelpyImGuiTheme::SoftButton("Clear family")){state.FamilyKey.clear();state.PageIndex=0;state.ResetScroll=true;state.CatalogRevision=0;state.Matches.clear();if(!localCatalog)LazyCatalog::Search(0,BackendQuery(state));}
             ImGui::EndTable();
         }
     }
@@ -1077,8 +1077,8 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
         if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Toggle cards with a mouse click or controller confirm. Ctrl+click also changes individual selections. Click a card's check box to add or remove it.");
         if(state.MultiSelect){
         HelpyMenu::NextControl("Select page");
-        if(ImGui::SmallButton("Select page"))for(size_t i=0;i<page.Count&&state.SelectedPaths.size()<ItemCart::Model::Limit;++i){const auto index=state.Matches[page.First+i];const auto& row=catalog.at("Items").at(index);const auto path=ItemPresentation::Text(row,"Path");if(!IsSelected(state,path))ApplySelection(state,path,selected,selectedCapacity,true,true,&row,false);}
-        HelpyMenu::NextControl("Clear selection");if(ImGui::SmallButton("Clear selection")){state.SelectedPaths.clear();state.SelectedRows=json::object();state.SelectedPath.clear();selected[0]=0;state.SelectedRevision=0;out.Changed=true;}
+        if(HelpyImGuiTheme::SoftButton("Select page"))for(size_t i=0;i<page.Count&&state.SelectedPaths.size()<ItemCart::Model::Limit;++i){const auto index=state.Matches[page.First+i];const auto& row=catalog.at("Items").at(index);const auto path=ItemPresentation::Text(row,"Path");if(!IsSelected(state,path))ApplySelection(state,path,selected,selectedCapacity,true,true,&row,false);}
+        HelpyMenu::NextControl("Clear selection");if(HelpyImGuiTheme::SoftButton("Clear selection")){state.SelectedPaths.clear();state.SelectedRows=json::object();state.SelectedPath.clear();selected[0]=0;state.SelectedRevision=0;out.Changed=true;}
         }
     }
     if(quickActions&&allowMulti){
@@ -1086,8 +1086,9 @@ inline Result Render(const char* id,const json& catalog,char* filter,size_t filt
         if(HelpyControllerInput::Selection.Controller&&!ImGui::IsAnyItemActive()&&!ImGui::GetIO().WantTextInput&&!ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId)&&ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)&&ImGui::IsKeyPressed(ImGuiKey_GamepadStart,false))SendSelectionToCart(catalog,state,selected,selectedCapacity);
         const bool dropping=CartPayload(ImGui::GetDragDropPayload());
         const bool canDrop=SharedCart.Delivery()==0;
-        ImGui::BeginDisabled((state.SelectedPaths.empty()&&!dropping)||!canDrop);
         const auto label=(dropping?std::string("Drop into cart"):"Send to cart ("+std::to_string(state.SelectedPaths.size())+")")+"###send-selection-to-cart";
+        HelpyMenu::NextControl(label.c_str());
+        ImGui::BeginDisabled((state.SelectedPaths.empty()&&!dropping)||!canDrop);
         if(ImGui::Button(label.c_str(),{ImGui::GetContentRegionAvail().x,0})&&!dropping)SendSelectionToCart(catalog,state,selected,selectedCapacity);
 #if defined(HELPY_PREVIEW)
         HelpyPreviewHooks::BaySendToCart=HelpyPreviewHooks::LastRect();

@@ -18,7 +18,7 @@ inline CacheBundleItems::Store Files;
 inline std::optional<nlohmann::json> Pending;
 inline std::deque<uint64_t> PassiveRequests;
 inline std::chrono::steady_clock::time_point NextPassive{};
-struct LiveCheck {nlohmann::json Request;std::string Key,Cursor="F:0";uint64_t Id=0;unsigned Slices=0,Found=0;bool Waiting=false,Interactive=false;std::chrono::steady_clock::time_point Next{},Deadline{},ReplyDeadline{};};
+struct LiveCheck {nlohmann::json Request;std::string Key,Cursor="F:0";uint64_t Id=0;unsigned Slices=0,Found=0;bool Waiting=false,Interactive=false,Fast=false;std::chrono::steady_clock::time_point Next{},Deadline{},ReplyDeadline{};};
 inline std::optional<LiveCheck> Check;
 inline BoundedLru<std::string,std::chrono::steady_clock::time_point> Checked{64};
 inline BoundedLru<std::string,std::string> Resume{64};
@@ -106,10 +106,23 @@ inline void MaybePruneStale(const HelpySourceCache::Snapshot& snapshot,bool forc
     });
 }
 inline void PruneStaleNow(){MaybePruneStale(HelpySourceCache::Current,true);}
+inline void PersistNativeRowsAsync(std::vector<nlohmann::json> nativeRows){
+    if(nativeRows.empty())return;
+    const auto dir=HelpySourceCache::Directory(false);
+    if(dir.empty())return;
+    const auto locale=CacheBundleStore::Locale();
+    std::thread([dir,locale,rows=std::move(nativeRows)]()mutable{
+        (void)HelpyPresentationCache::UpsertNativeRecords(dir,locale,rows);
+    }).detach();
+}
 inline void WarmStartup(uint64_t cacheRevision=0){
+    if(!LazyCatalog::OnLiveNativeItems)LazyCatalog::OnLiveNativeItems=PersistNativeRowsAsync;
     HelpySourceCache::PollSaved();const auto& snapshot=HelpySourceCache::Current;
     MaybePruneStale(snapshot);
-    if(snapshot.Key.empty()||Pending)return;
+    const auto dir=HelpySourceCache::Directory(false);
+    std::error_code ec;
+    const bool hasPresentationIndex=!dir.empty()&&std::filesystem::exists(HelpyPresentationCache::Directory(dir)/"index.json",ec);
+    if((snapshot.Key.empty()&&!hasPresentationIndex)||Pending)return;
     const auto key=snapshot.Key+"|"+snapshot.CatalogKey+"|"+std::to_string(HelpySourceCache::Revision)+"|"+std::to_string(cacheRevision);
     if(WarmKey!=key){WarmKey=key;Warming=true;Files.Invalidate();LazyCatalog::For(0).Cache.clear();}
     const auto now=std::chrono::steady_clock::now();
@@ -160,7 +173,7 @@ inline bool RefreshSearch(const std::string& query){
     if(state.Query!=query)LazyCatalog::Search(0,query);
     ++state.CancelGeneration;LazyCatalog::QueueCancel(0,state.CancelGeneration);Pending.reset();
     if(!QueueCheck({{"Query",query},{"ClientGeneration",state.RuntimeGeneration},{"CancelGeneration",state.CancelGeneration}},true)){state.Pending=false;state.ActiveRequestId=0;state.CheckingChanges=false;return false;}
-    Check->Interactive=true;state.Stopped=false;state.StartupBrowse=false;state.Started=true;state.Pending=true;state.ActiveRequestId=0;state.RequestedAt=std::chrono::steady_clock::now();
+    Check->Interactive=true;Check->Deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);state.Stopped=false;state.StartupBrowse=false;state.Started=true;state.Pending=true;state.ActiveRequestId=0;state.RequestedAt=std::chrono::steady_clock::now();
     state.Refreshing=false;state.RefreshRows=nlohmann::json::array();state.RefreshRequired=0;state.PreparingAlphabetical=false;state.LastError.clear();
     state.PopulationStage="searching-live-items";state.PopulationDone=state.PopulationTotal=0;
     if(state.Rows.empty())state.HasMore=false;
@@ -171,7 +184,7 @@ inline bool ReceiveCheck(const nlohmann::json& window){
     auto& job=*Check;job.Waiting=false;
     // An interactive check has a player waiting on it: continue after about two frames. Each slice stays bounded
     // by the game thread's own 1.8 ms / 4,096-candidate budget. Background checks keep the gentler 200 ms pace.
-    job.Next=std::chrono::steady_clock::now()+std::chrono::milliseconds(job.Interactive?33:200);
+    job.Next=std::chrono::steady_clock::now()+std::chrono::milliseconds((job.Interactive||job.Fast)?33:200);
     auto& state=LazyCatalog::For(0);bool changed=false;
     if(job.Request.value("ClientGeneration",uint64_t{})!=state.RuntimeGeneration||job.Request.value("CancelGeneration",uint64_t{})!=state.CancelGeneration){StopCheck("Live session or search changed; existing cache retained.");return true;}
     if(job.Interactive)state.PopulationDone=window.value("PopulationDone",state.PopulationDone);
@@ -179,18 +192,27 @@ inline bool ReceiveCheck(const nlohmann::json& window){
         const ItemCatalogFilter::Query match(state.Query);
         // Fold each visible path once per slice. A linear search that refolded every visible path per incoming
         // row cost about 48 ms per 64-row slice at 4,000 visible rows on the UI thread. Order and dedup are unchanged.
+        const bool mergeVisible=job.Interactive||state.Query==job.Request.value("Query",std::string{});
         std::unordered_map<std::string,size_t> visible;
-        if(job.Interactive){visible.reserve(state.Rows.size()+window["Rows"].size());for(size_t i=0;i<state.Rows.size();++i)visible.emplace(HelpyCacheSources::Lower(state.Rows[i].value("Path",std::string{})),i);}
+        if(mergeVisible){visible.reserve(state.Rows.size()+window["Rows"].size());for(size_t i=0;i<state.Rows.size();++i)visible.emplace(HelpyCacheSources::Lower(state.Rows[i].value("Path",std::string{})),i);}
         // A folded search keeps one card per base item: a live variant of a group already shown is not added again.
-        const bool collapse=HelpyRuntimePreferences::CollapseVariants.load();std::unordered_set<std::string> groups;if(job.Interactive&&collapse)for(const auto& row:state.Rows)groups.insert(ItemVariants::Key(row));
-        for(const auto& row:window["Rows"]){if(!row.is_object())continue;++job.Found;if(!match(row))continue;const auto path=row.value("Path",std::string{});if(path.empty())continue;
-            if(!job.Interactive)continue;
+        const bool collapse=HelpyRuntimePreferences::CollapseVariants.load();std::unordered_set<std::string> groups;if(mergeVisible&&collapse)for(const auto& row:state.Rows)groups.insert(ItemVariants::Key(row));
+        std::vector<nlohmann::json> nativeDiscovered;
+        for(const auto& row:window["Rows"]){if(!row.is_object())continue;++job.Found;
+            const auto srcKind=row.value("SourceKind",std::string{});
+            const auto rowPath=row.value("Path",std::string{});
+            if((srcKind=="vanilla"||srcKind=="plugin"||(srcKind.empty()&&rowPath.starts_with("/Game/")&&!rowPath.starts_with("/Game/Mods/")))&&!rowPath.empty()){
+                nativeDiscovered.push_back(row);
+            }
+            if(!match(row))continue;const auto path=rowPath;if(path.empty())continue;
+            if(!mergeVisible)continue;
             const auto key=HelpyCacheSources::Lower(path);
             const auto found=visible.find(key);
             if(found==visible.end()){if(collapse&&!groups.insert(ItemVariants::Key(row)).second)continue;
                 if(state.Rows.size()<4096){visible.emplace(key,state.Rows.size());state.Rows.push_back(row);changed=true;}}
             else if(row.value("Loaded",true)){auto& current=state.Rows[found->second];auto merged=ItemName::Merge(current,row);if(merged!=current){current=std::move(merged);changed=true;}}
         }
+        if(!nativeDiscovered.empty())PersistNativeRowsAsync(std::move(nativeDiscovered));
     }
     if(changed){state.RowsRevision=++LazyCatalog::RowsClock;LazyCatalog::SaveCache(0);}
     if(!window.value("Error",std::string{}).empty()){StopCheck("Live check unavailable; existing cached results retained.");return true;}
@@ -201,7 +223,7 @@ inline bool ReceiveCheck(const nlohmann::json& window){
 inline void PumpCheck(){
     if(!Check)return;const auto now=std::chrono::steady_clock::now();auto& job=*Check;
     if(job.Request.value("ClientGeneration",uint64_t{})!=LazyCatalog::For(0).RuntimeGeneration||job.Request.value("CancelGeneration",uint64_t{})!=LazyCatalog::For(0).CancelGeneration){StopCheck("Live session or search changed; existing cache retained.");return;}
-    if(now>=job.Deadline||job.Slices>=32){Resume.Put(job.Key,job.Cursor);StopCheck("Bounded check finished; discoveries retained. Refresh again to continue.");return;}
+    if(now>=job.Deadline||job.Slices>=((job.Interactive||job.Fast)?256u:32u)){Resume.Put(job.Key,job.Cursor);StopCheck("Bounded check finished; discoveries retained. Refresh again to continue.");return;}
     if(job.Waiting){if(now>=job.ReplyDeadline)StopCheck("Live check timed out; cached results remain available.");return;}
     if(now<job.Next)return;
     auto request=job.Request;job.Id=++LazyCatalog::NextRequestId;request["Operation"]="CatalogWindow";request["Category"]=0;request["RequestId"]=job.Id;request["Cursor"]=job.Cursor;request["Mode"]="Alphabetical";request["Limit"]=64;request["Priority"]=job.Interactive?1:2;request["FieldSet"]="BasicRow";request["Reset"]=false;
@@ -211,7 +233,7 @@ inline void PumpCheck(){
 inline bool Submit(const nlohmann::json& request){
     const bool offline=PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load();
     const auto cursor=request.value("Cursor",std::string{});
-    if(cursor.starts_with("S:")||cursor.starts_with("F:")||request.value("Category",-1)!=0||request.value("Mode",std::string{})=="Random"||(!offline&&!HelpyRuntimePreferences::CacheFirst.load()&&HelpySourceCache::Ready()))return false;
+    if(cursor.starts_with("S:")||cursor.starts_with("F:")||request.value("Category",-1)!=0||request.value("Mode",std::string{})=="Random"||(!offline&&!HelpyRuntimePreferences::CacheFirst.load()))return false;
     Pending=request;return true;
 }
 inline void Pump(){
@@ -225,7 +247,7 @@ inline void Pump(){
         // Exhausting a saved catalogue with no matches is a live-search miss,
         // including when filtering required several local continuation pages.
         if(page&&page->at("Rows").empty()&&!page->value("HasMore",true)&&!request.value("Query",std::string{}).empty()
-            &&(state.Refreshing?state.RefreshRows:state.Rows).empty())page.reset();
+            &&((state.Refreshing?state.RefreshRows:state.Rows).empty()||(!state.Refreshing&&state.Provisional)))page.reset();
         if(!page&&!Files.Awaiting()&&PluginRuntimeServices::ExternalDesktop&&!PluginRuntimeServices::GameProcessId.load())
             page=nlohmann::json{{"Rows",nlohmann::json::array()},{"HasMore",false},{"AlphabeticalReady",true},{"CacheHit",true},{"CachePreview",true},{"Coverage","Offline cache only. Connect the assigned game to discover uncached items; existing cached references remain browsable."}};
         if(page){
@@ -234,6 +256,12 @@ inline void Pump(){
             (*page)["Reset"]=request.value("Reset",false)||page->value("Reset",false);(*page)["CachePreview"]=provisional;(*page)["PopulationStage"]=provisional?"cached-items-verifying":"cached-items";(*page)["CheckingChanges"]=provisional;
             ApplyWindow(*page,state.AppliedRevision+1);
             PresentedCacheKey=Files.ContentKey();
+            const auto q=request.value("Query",std::string{});
+            if(Connected()&&!q.empty()&&request.value("Reset",false)&&(!Check||Check->Request.value("Query",std::string{})!=q)){
+                if(QueueCheck({{"Query",q},{"ClientGeneration",state.RuntimeGeneration},{"CancelGeneration",state.CancelGeneration}})){
+                    Check->Fast=true;Check->Deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+                }
+            }
         }else if(!Files.Awaiting()){
             Pending.reset();state.RequestedAt=std::chrono::steady_clock::now();auto native=request;
             if(!request.value("Query",std::string{}).empty()){native["Mode"]="Alphabetical";native["Cursor"]="F:0";}

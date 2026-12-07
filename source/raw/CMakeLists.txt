@@ -223,9 +223,26 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../helpy" "${CMAKE_CURRENT_BINARY_
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../rssaves" "${CMAKE_CURRENT_BINARY_DIR}/rssaves")
 add_dependencies(${TARGET} RSSavesPlugin)
 
+find_program(RUNESCHEMA_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin" "F:/BuildCache/UserProfile/Cargo/bin" REQUIRED)
+set(RUNESCHEMA_CORE_MD_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/Cargo.toml")
+set(RUNESCHEMA_CORE_MD_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo/runeschema_core_md")
+set(RUNESCHEMA_CORE_MD_LIB "${RUNESCHEMA_CORE_MD_TARGET_DIR}/release/runeschema_core.lib")
+file(GLOB_RECURSE RUNESCHEMA_CORE_MD_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/src/*.rs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/Cargo.toml")
+add_custom_command(
+    OUTPUT "${RUNESCHEMA_CORE_MD_LIB}"
+    COMMAND "${RUNESCHEMA_CARGO}" build --release --manifest-path "${RUNESCHEMA_CORE_MD_MANIFEST}" --target-dir "${RUNESCHEMA_CORE_MD_TARGET_DIR}"
+    DEPENDS ${RUNESCHEMA_CORE_MD_SOURCES}
+    COMMENT "Building runeschema_core (Rust /MD staticlib)"
+    VERBATIM)
+add_custom_target(runeschema_core_md DEPENDS "${RUNESCHEMA_CORE_MD_LIB}")
+add_dependencies(${TARGET} runeschema_core_md)
+
 target_include_directories(${TARGET} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rust/runeschema_core/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
@@ -233,10 +250,15 @@ target_compile_definitions(${TARGET} PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     _CRT_SECURE_NO_WARNINGS
+    RUNESCHEMA_CORE_RUST=1
     RUNESCHEMA_UE4SS_PIN="${RUNESCHEMA_UE4SS_TAG}"
     RUNESCHEMA_UE4SS_VERSION="${RUNESCHEMA_UE4SS_VERSION}"
 )
 target_link_libraries(${TARGET} PRIVATE
+    "${RUNESCHEMA_CORE_MD_LIB}"
+    ws2_32
+    userenv
+    ntdll
     RuneSchemaJsonCore
     UE4SS
     nlohmann_json::nlohmann_json

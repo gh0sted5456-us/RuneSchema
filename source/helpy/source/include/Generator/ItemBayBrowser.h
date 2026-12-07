@@ -51,6 +51,6 @@ inline void Controls(ItemGridPicker::State& state,const nlohmann::json& catalog,
     if(!state.SourceNotice.empty())ImGui::TextDisabled("%s",state.SourceNotice.c_str());
     ImGui::SetNextItemWidth(-1);ItemGridPicker::SourceControl(state,catalog,revision,refresh,categories,filter,capacity);
     if(PersonalizationPanel::Filters(state.FavoritesOnly,state.PersonalTag)){state.CatalogRevision=0;state.Matches.clear();state.PageIndex=0;state.ResetScroll=true;}
-    ImGui::TextDisabled("Item library");if(!state.FamilyKey.empty()){ImGui::SameLine();if(ImGui::SmallButton("Clear family")){state.FamilyKey.clear();refresh();}}
+    ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextDisabled("Item library");if(!state.FamilyKey.empty()){ImGui::SameLine();if(HelpyImGuiTheme::SoftButton("Clear family")){state.FamilyKey.clear();refresh();}}
 }
 }

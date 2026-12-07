@@ -1,4 +1,7 @@
 #pragma once
+#if defined(RUNESCHEMA_CORE_RUST)
+#include "runeschema_core.h"
+#endif
 
 #include "Core/RuneSchemaDataRoot.h"
 #include "MapAreas.h"
@@ -609,6 +612,13 @@ inline size_t PruneUninstalledMods(
     const std::set<std::string>& installedLowerOwners)
 {
     if (cacheDir.empty()) return 0;
+#if defined(RUNESCHEMA_CORE_RUST)
+    const auto dirU8 = cacheDir.u8string();
+    const std::string dirStr(reinterpret_cast<const char*>(dirU8.data()), dirU8.size());
+    Json arr = Json::array();
+    for (const auto& o : installedLowerOwners) arr.push_back(o);
+    return rs_core_mod_maps_prune_uninstalled(dirStr.c_str(), arr.dump().c_str());
+#else
     Json doc = ReadIndexDocument(cacheDir);
     size_t removed = 0;
     std::set<std::string> keptFiles;
@@ -660,6 +670,88 @@ inline size_t PruneUninstalledMods(
 
     if (removed > 0) WriteIndexDocument(cacheDir, doc);
     return removed;
+#endif
+}
+
+// Reconciles the persistent Mod Map Cache against an authoritative live session snapshot:
+// upserts every currently loaded area/marker and prunes any stale/unloaded entries and orphaned PNGs.
+inline size_t ReconcileLive(
+    const std::filesystem::path& cacheDir,
+    const std::vector<MapAreas::Area>& liveAreas,
+    const std::vector<MapAreas::Marker>& liveMarkers = {})
+{
+    if (cacheDir.empty()) return 0;
+    if (!liveAreas.empty() || !liveMarkers.empty()) {
+        Upsert(cacheDir, liveAreas, liveMarkers);
+    }
+#if defined(RUNESCHEMA_CORE_RUST)
+    const auto dirU8 = cacheDir.u8string();
+    const std::string dirStr(reinterpret_cast<const char*>(dirU8.data()), dirU8.size());
+    Json areaArr = Json::array();
+    for (const auto& a : liveAreas) areaArr.push_back(Detail::Lower(a.Key()));
+    Json markerArr = Json::array();
+    for (const auto& m : liveMarkers) markerArr.push_back(Detail::Lower(m.Key()));
+    return rs_core_mod_maps_reconcile_live(dirStr.c_str(), areaArr.dump().c_str(), markerArr.dump().c_str());
+#else
+    std::set<std::string> liveAreaKeys;
+    for (const auto& a : liveAreas) liveAreaKeys.insert(Detail::Lower(a.Key()));
+    std::set<std::string> liveMarkerKeys;
+    for (const auto& m : liveMarkers) liveMarkerKeys.insert(Detail::Lower(m.Key()));
+
+    Json doc = ReadIndexDocument(cacheDir);
+    size_t removed = 0;
+    std::set<std::string> keptFiles;
+
+    if (doc.contains("Areas") && doc["Areas"].is_object()) {
+        auto& areasObj = doc["Areas"];
+        for (auto it = areasObj.begin(); it != areasObj.end();) {
+            std::string owner, id;
+            if (it->is_object() && it->contains("Area") && (*it)["Area"].is_object()) {
+                owner = (*it)["Area"].value("Owner", std::string{});
+                id = (*it)["Area"].value("Id", std::string{});
+            }
+            const std::string key = (!owner.empty() && !id.empty()) ? Detail::Lower(owner + "/" + id) : Detail::Lower(it.key());
+            if (!liveAreaKeys.contains(key)) {
+                it = areasObj.erase(it);
+                ++removed;
+            } else {
+                keptFiles.insert(Detail::Lower(CachedPngFilename(owner, id)));
+                ++it;
+            }
+        }
+    }
+    if (doc.contains("Markers") && doc["Markers"].is_object()) {
+        auto& markersObj = doc["Markers"];
+        for (auto it = markersObj.begin(); it != markersObj.end();) {
+            const std::string owner = it->is_object() ? it->value("Owner", std::string{}) : std::string{};
+            const std::string id = it->is_object() ? it->value("Id", std::string{}) : std::string{};
+            const std::string key = (!owner.empty() && !id.empty()) ? Detail::Lower(owner + "/" + id) : Detail::Lower(it.key());
+            if (!liveMarkerKeys.contains(key)) {
+                it = markersObj.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    std::error_code ec;
+    const auto imgDir = ImagesDir(cacheDir);
+    if (std::filesystem::is_directory(imgDir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(imgDir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            if (!keptFiles.contains(Detail::Lower(entry.path().filename().string()))) {
+                std::error_code rmEc;
+                std::filesystem::remove(entry.path(), rmEc);
+                if (!rmEc) ++removed;
+            }
+        }
+    }
+
+    if (removed > 0) WriteIndexDocument(cacheDir, doc);
+    return removed;
+#endif
 }
 
 } // namespace PS::ModMapCacheStore

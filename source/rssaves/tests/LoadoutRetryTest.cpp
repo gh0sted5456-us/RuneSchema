@@ -26,6 +26,7 @@ int main(int argc, char** argv) try {
                    "8":{"PlayerInventoryItemIndex":106},"9":{"PlayerInventoryItemIndex":185},"MaxSlotIndex":11}}})";
     auto pass = UnequipInventoryLoadout(document);
     CHECK(pass.slots.size() == 3 && pass.slots[0] == "7" && pass.slots[2] == "9");
+    CHECK(pass.itemDetails.size() == 3 && pass.itemDetails[0].find("MagicAmmo1 (#7)") != std::string::npos && pass.itemDetails[0].find("rifle") != std::string::npos);
     CHECK(pass.document.find("PlayerInventoryItemIndex") == std::string::npos);
     CHECK(pass.document.find("\"helm\"") != std::string::npos);          // worn item kept in Stage 1
     CHECK(pass.document.find("\"rifle\"") != std::string::npos);         // inventory untouched
@@ -37,6 +38,17 @@ int main(int argc, char** argv) try {
     // Stage 2: moves worn Loadout pieces into Inventory first, then PersonalInventory, and returns overflow for backup.
     auto stage2 = UnequipAllLoadout(document);
     CHECK(stage2.movedToInventory == 1 && stage2.movedToPersonal == 0 && stage2.unplaced.empty());
+    CHECK(!stage2.itemDetails.empty() && stage2.itemDetails[0].find("Head (#0)") != std::string::npos && stage2.itemDetails[0].find("helm") != std::string::npos);
+    // Stage 2 also clears malformed loadout entries that could otherwise keep refusing the load.
+    {
+        const std::string malformed = R"({"SaveCount":5,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},
+            "GameProgress":{"Inventory":{"MaxSlotIndex":0},"PersonalInventory":{"MaxSlotIndex":0},
+            "Loadout":{"0":{"NotItemData":123},"MaxSlotIndex":11}}})";
+        auto malformedPass = UnequipAllLoadout(malformed);
+        CHECK(malformedPass.malformedCleared == 1 && malformedPass.slots.size() == 1 && malformedPass.slots[0] == "0");
+        const auto parsedMalformed = Json::parse(malformedPass.document);
+        CHECK(!parsedMalformed["GameProgress"]["Loadout"].contains("0"));
+    }
     {
         const auto parsed = Json::parse(stage2.document);
         CHECK(!parsed["GameProgress"]["Loadout"].contains("0"));

@@ -336,13 +336,31 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
 // entries that only point at a bag slot are not kept: the item itself is.
 // A kept entry: {"Section":"Inventory"|"PersonalInventory"|"Loadout","Slot":"12","Record":{...}}.
 inline Json KeptItemsFrom(const std::vector<Json>& removed){
+    std::map<std::string,std::vector<std::string>> invToLoadoutSlots;
+    for(const auto& row:removed){
+        if(row.value("Kind",std::string{})!="Loadout"||!row.contains("Record"))continue;
+        const auto& record=row.at("Record");
+        if(!SavedLoadout::InventoryReference(record))continue;
+        const auto& idx=record.at("PlayerInventoryItemIndex");
+        if(!idx.is_number_integer()||idx.get<std::int64_t>()<0)continue;
+        const auto loadoutSlot=row.value("Slot",std::string{});
+        if(loadoutSlot.empty())continue;
+        auto& slots=invToLoadoutSlots[std::to_string(idx.get<std::int64_t>())];
+        if(std::find(slots.begin(),slots.end(),loadoutSlot)==slots.end())slots.push_back(loadoutSlot);
+    }
     Json kept=Json::array();
     for(const auto& row:removed){
         const auto kind=row.value("Kind",std::string{});
         if((kind!="Inventory"&&kind!="PersonalInventory"&&kind!="Loadout")||!row.contains("Record"))continue;
         const auto& record=row.at("Record");
         if(!record.is_object()||!record.contains("ItemData")||!record.at("ItemData").is_string()||SavedLoadout::InventoryReference(record))continue;
-        kept.push_back({{"Section",kind},{"Slot",row.value("Slot",std::string{})},{"Record",record}});
+        const auto slot=row.value("Slot",std::string{});
+        Json entry={{"Section",kind},{"Slot",slot},{"Record",record}};
+        if(kind=="Inventory"){
+            if(const auto found=invToLoadoutSlots.find(slot);found!=invToLoadoutSlots.end()&&!found->second.empty())
+                entry["LoadoutSlots"]=found->second;
+        }
+        kept.push_back(std::move(entry));
     }
     return kept;
 }
@@ -383,11 +401,21 @@ inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,con
         const auto guid=record.contains("GUID")&&record["GUID"].is_string()?record["GUID"].get<std::string>():std::string{};
         if(!guid.empty()&&guids.contains(guid)){result.Restored.push_back({{"Section",section},{"Id",id},{"Slot",nullptr},{"Retired","GUID already in the save"}});continue;}
         const auto preferred=entry.value("Slot",std::string{});
+        const auto validLoadoutSlot=[&](const std::string& key)->std::optional<int>{
+            const auto num=slotNumber(key);
+            if(!num||*num<0||*num>64)return std::nullopt;
+            return num;
+        };
         std::optional<std::string> slot;std::string target=section;
         if(section=="Loadout"){
-            if(slotNumber(preferred)&&game.contains("Loadout")&&game["Loadout"].is_object()&&!game["Loadout"].contains(preferred))slot=preferred;
-            else if(auto bag=place("Inventory",{},true)){target="Inventory";slot=bag;}
-            else {target="PersonalInventory";slot=place("PersonalInventory",{},true);}
+            if(const auto num=validLoadoutSlot(preferred)){
+                if(!game.contains("Loadout"))game["Loadout"]=Json{{"MaxSlotIndex",std::max(11,*num)}};
+                if(game["Loadout"].is_object()&&!game["Loadout"].contains(preferred))slot=preferred;
+            }
+            if(!slot){
+                if(auto bag=place("Inventory",{},true)){target="Inventory";slot=bag;}
+                else {target="PersonalInventory";slot=place("PersonalInventory",{},true);}
+            }
         } else slot=place(section.c_str(),preferred,false);
         if(!slot){result.Remaining.push_back(entry);continue;}
         auto& entries=game[target];
@@ -395,7 +423,24 @@ inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,con
         const auto number=*slotNumber(*slot);
         if(!entries.contains("MaxSlotIndex")||!entries["MaxSlotIndex"].is_number_integer()||entries["MaxSlotIndex"].get<int>()<number)entries["MaxSlotIndex"]=number;
         if(!guid.empty())guids.insert(guid);
-        result.Restored.push_back({{"Section",target},{"Id",id},{"Slot",*slot}});
+        Json restoredRow={{"Section",target},{"Id",id},{"Slot",*slot}};
+        if(target=="Inventory"&&entry.contains("LoadoutSlots")&&entry["LoadoutSlots"].is_array()){
+            Json reequipped=Json::array();
+            for(const auto& ls:entry["LoadoutSlots"]){
+                if(!ls.is_string())continue;
+                const auto lsKey=ls.get<std::string>();
+                const auto lsNum=validLoadoutSlot(lsKey);
+                if(!lsNum)continue;
+                if(!game.contains("Loadout"))game["Loadout"]=Json{{"MaxSlotIndex",std::max(11,*lsNum)}};
+                if(!game["Loadout"].is_object()||game["Loadout"].contains(lsKey))continue;
+                game["Loadout"][lsKey]=Json{{"PlayerInventoryItemIndex",number}};
+                if(!game["Loadout"].contains("MaxSlotIndex")||!game["Loadout"]["MaxSlotIndex"].is_number_integer()||game["Loadout"]["MaxSlotIndex"].get<int>()<*lsNum)
+                    game["Loadout"]["MaxSlotIndex"]=*lsNum;
+                reequipped.push_back(lsKey);
+            }
+            if(!reequipped.empty())restoredRow["ReequippedSlots"]=std::move(reequipped);
+        }
+        result.Restored.push_back(std::move(restoredRow));
         if(game.contains("Progress")&&game["Progress"].is_object()){SaveUnlockAnnotations::EnsureInventoryItemsAnnotated(result.Save,false);}
     }
     return result;

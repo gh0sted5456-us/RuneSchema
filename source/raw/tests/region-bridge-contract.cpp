@@ -1,5 +1,6 @@
 #include "Core/FogPolygonTriangulator.h"
 #include "Core/MapProjection.h"
+#include "MapAreas.h"
 #include <nlohmann/json.hpp>
 
 #include <cassert>
@@ -36,34 +37,58 @@ int main(int argc, char** argv) {
     const std::string runtimeSrc = ReadAllText(runtimeCppPath);
     const std::string runtimeHdr = ReadAllText(runtimeHeaderPath);
 
-    // 1. Zero-EngineTick contract: RegionBridge must never register UE4SS EngineTick hooks.
+    // 1. Zero-EngineTick & zero-BeginPlay/EndPlay contract: lean cooked-pak region mount glue.
     assert(runtimeSrc.find("RegisterEngineTickPostCallback") == std::string::npos);
     assert(runtimeSrc.find("RegisterEngineTickPreCallback") == std::string::npos);
-    assert(runtimeSrc.find("EnsureMaintenanceTick") == std::string::npos);
-    assert(runtimeHdr.find("EnsureMaintenanceTick") == std::string::npos);
+    assert(runtimeSrc.find("RegisterBeginPlayPostCallback") == std::string::npos);
+    assert(runtimeSrc.find("RegisterEndPlayPreCallback") == std::string::npos);
+    assert(runtimeSrc.find("RegisterProcessEventPreCallback") == std::string::npos);
+    assert(runtimeSrc.find("TickGroundSafety") == std::string::npos);
+    assert(runtimeSrc.find("TickMainlandCellEdits") == std::string::npos);
     assert(runtimeSrc.find("BP_RegionBridgeCoordinator") != std::string::npos);
     assert(runtimeSrc.find("RS_BindLevelStreaming") != std::string::npos);
     assert(runtimeHdr.find("m_inInternalDispatch") != std::string::npos);
     assert(runtimeHdr.find("m_syncTimerArmed") != std::string::npos);
     assert(runtimeSrc.find("if (m_inInternalDispatch || m_spawningInternalActor || m_inCoordinatorCallback) return;") != std::string::npos);
 
-    // 2. NavMesh & Building invariants:
-    //    - Must NOT set bFixedTilePoolSize=true or bGenerateNavigationOnlyAroundNavigationInvokers=true
-    //    - Must NOT write dead bCheatAlwaysAllowBuilding property
-    //    - Must provide global CellBuildingManager (bIsGlobal=true) and BuildingBlockingVolume support
-    assert(runtimeSrc.find("SetBoolProp(nav, TEXT(\"bFixedTilePoolSize\"), true)") == std::string::npos);
-    assert(runtimeSrc.find("SetBoolProp(navSys, TEXT(\"bGenerateNavigationOnlyAroundNavigationInvokers\"), true)") == std::string::npos);
-    assert(runtimeSrc.find("bCheatAlwaysAllowBuilding") == std::string::npos);
+    // 2. Cooked-pak mount & native registration invariants:
+    //    - Mounts cooked .umaps at normal background priority (0), never preempting vanilla World Partition
+    //    - Adopts cooked AMapRegion actors and registers with WorldMapSubsystem
+    //    - Enrolls weather + utility magic tags and ensures global CellBuildingManager for far regions
+    assert(runtimeSrc.find("MountPakLevels") != std::string::npos);
+    assert(runtimeSrc.find("AdoptCookedMapRegions") != std::string::npos);
+    assert(runtimeSrc.find("EnrollWeatherTags") != std::string::npos);
+    assert(runtimeSrc.find("EnrollUtilityMagicTags") != std::string::npos);
     assert(runtimeSrc.find("EnsureGlobalBuildingCell") != std::string::npos);
-    assert(runtimeSrc.find("BuildingBlockingVolume") != std::string::npos);
-    assert(runtimeSrc.find("RegisterNavigationInvoker") != std::string::npos);
+    assert(runtimeSrc.find("SyncMapLayers") != std::string::npos);
+    assert(runtimeSrc.find("SetPriority\")).Int32(TEXT(\"NewPriority\"), 0)") != std::string::npos);
 
-    // 3. Fog of War contract:
-    //    - Uses exact "Region Texture" parameter name (with space) on FogMatInst
-    //    - Preserves bit 0 of RevealedMapRegionsBitmap as 0 (RegionId 0 reserved)
-    assert(runtimeSrc.find("TEXT(\"Region Texture\")") != std::string::npos);
-    assert(runtimeSrc.find("SyncFogOfWar") != std::string::npos);
-    assert(runtimeSrc.find("BLEND_AlphaHoldout") != std::string::npos);
+    // 3. NativePak + top-level Level/Origin shorthand contract in MapAreas.h
+    {
+        const nlohmann::json nativePakDoc = {
+            {"Id", "ScorchedIsle"},
+            {"Title", "Scorched Isle"},
+            {"NativePak", true},
+            {"Level", "/Game/Mods/MyRegionMod/L_ScorchedIsle"},
+            {"Origin", {250000.0, -150000.0, 0.0}},
+            {"Min", {200000.0, -200000.0}},
+            {"Max", {300000.0, -100000.0}},
+            {"RegionTag", "Location.Region.ScorchedIsle"}
+        };
+        const auto area = PS::MapAreas::ParseArea(nativePakDoc, "MyRegionMod");
+        assert(area.NativePak);
+        assert(!area.SpawnNativeRegion);
+        assert(area.Mainland.has_value());
+        assert(area.Mainland->Level == "/Game/Mods/MyRegionMod/L_ScorchedIsle");
+        assert(area.Mainland->Origin[0] == 250000.0 && area.Mainland->Origin[1] == -150000.0);
+        assert(area.RegionBridge.WeatherEnabled);
+        assert(area.RegionBridge.UtilityMagicEnabled);
+        assert(!area.RegionBridge.NavMeshEnabled);
+        assert(!area.RegionBridge.GroundSafetyEnabled);
+        const auto rt = PS::MapAreas::ToJson(area);
+        assert(rt.value("NativePak", false) == true);
+        assert(rt.value("SpawnNativeRegion", true) == false);
+    }
 
     // 4. Cooked pak & CONTENT-RECEIPT.json verification
     const auto receipt = nlohmann::json::parse(ReadAllText(receiptPath));

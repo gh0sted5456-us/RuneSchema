@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/ItemCatalogFilter.h"
 #include "Generator/ToolRequest.h"
 #include "Generator/HelpyRuntimePreferences.h"
 #include "Core/ItemSource.h"
@@ -131,7 +132,7 @@ inline const char* BrowseMode(int category){return category==0?"Alphabetical":"S
 inline std::string CacheKey(const State& state,int category){return std::to_string(HelpyRuntimePreferences::CacheFirst.load())+std::to_string(HelpyRuntimePreferences::PassiveRefresh.load())+(category==0&&HelpyRuntimePreferences::CollapseVariants.load()?"v":"")+":"+(category==0&&state.Query.empty()?"@alphabetical":state.Query);}
 inline void SaveCache(int category) {
     auto& state=For(category);if(state.Provisional||state.Refreshing||!state.Started||!state.RuntimeGeneration||!state.LastError.empty()
-        ||(state.Rows.empty()&&(state.HasMore||state.Pending))||state.Rows.size()>MaxRowsPerQuery)return;
+        ||(state.Rows.empty()&&(state.HasMore||state.Pending||state.CachePreview))||state.Rows.size()>MaxRowsPerQuery)return;
     const auto key=CacheKey(state,category);
     // Evict only the least recently used query, with both row and query caps.
     const auto retainedRows=[&]{size_t count=state.Rows.size();for(const auto& [name,window]:state.Cache)if(name!=key)count+=window.Rows.size();return count;};
@@ -202,21 +203,22 @@ inline bool Search(int category,const std::string& query) {
         return true; // Last-good results remain browsable even if refresh cannot submit.
     }
     if(!Request(category,BrowseMode(category),query,true,InitialRows,{},1))return false;
-    // A plain-text search shows matching items Helpy already knows straight away; the game's reply replaces them.
-    if(category==0&&!query.empty()&&query.size()<=128&&query.find_first_of("!:|")==std::string::npos&&!query.starts_with("__")&&state.Rows.empty()){
-        const auto needle=HelpyCacheSources::Lower(query);
-        json found=json::array();std::unordered_set<std::string> seen;
-        const auto contains=[&](const json& row,const char* key){const auto value=row.find(key);return value!=row.end()&&value->is_string()&&HelpyCacheSources::Lower(value->get<std::string>()).find(needle)!=std::string::npos;};
-        ForEachKnownItem(generation,[&](const json& rows){
-            if(!rows.is_array())return;
-            for(const auto& row:rows){
-                if(found.size()>=size_t(InitialRows))return;
-                if(!row.is_object()||!(contains(row,"Name")||contains(row,"DisplayName")||contains(row,"InternalName")))continue;
-                const auto path=row.value("Path",std::string{});if(path.empty()||!seen.insert(HelpyCacheSources::Lower(path)).second)continue;
-                found.push_back(row);
-            }
-        });
-        if(!found.empty()){state.Rows=std::move(found);state.Provisional=true;state.RowsRevision=++RowsClock;}
+    // Show matching items Helpy already knows straight away (including family/source/category filters); the game's reply replaces them.
+    if(category==0&&!query.empty()&&query.size()<=256&&state.Rows.empty()){
+        try{
+            const ItemCatalogFilter::Query filter(query);
+            json found=json::array();std::unordered_set<std::string> seen;
+            ForEachKnownItem(generation,[&](const json& rows){
+                if(!rows.is_array())return;
+                for(const auto& row:rows){
+                    if(found.size()>=size_t(InitialRows))return;
+                    if(!row.is_object()||!filter(row))continue;
+                    const auto path=row.value("Path",std::string{});if(path.empty()||!seen.insert(HelpyCacheSources::Lower(path)).second)continue;
+                    found.push_back(row);
+                }
+            });
+            if(!found.empty()){state.Rows=std::move(found);state.Provisional=true;state.RowsRevision=++RowsClock;}
+        }catch(...){}
     }
     return true;
 }
@@ -275,6 +277,8 @@ inline void PumpBackendSignal(){
     state.StartupBrowse=true;
     if(Request(0,BrowseMode(0),{},true,InitialRows,{},2)){FirstOpenPendingGeneration=0;state.LastError.clear();}
 }
+inline std::function<void(std::vector<json>)> OnLiveNativeItems;
+
 inline void ApplyWindow(const json& window,uint64_t revision) {
     if(IgnoreResponse&&IgnoreResponse(window))return;
     const int category=window.value("Category",-1);if(category<0||category>2)return;auto& state=For(category);
@@ -313,10 +317,19 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
             destination[found->second].update(destination[index]);destination.erase(destination.begin()+index);appendOnly=false;
         }
     }
+    std::vector<json> liveNativeRows;
+    const bool fromDiskCache=window.value("FromDiskCache",false);
     if(window.contains("Rows")&&window["Rows"].is_array())for(const auto& row:window["Rows"]) {
         if(!row.is_object())continue;
         if(randomItems){const auto identity=RandomIdentity(row);if(!identity.empty()&&!state.RandomSeen.insert(identity).second)continue;}
         auto current=row;if(category==0){ItemName::Repair(current);ItemCategory::Repair(current);const auto icon=NativeIcons.find(row.value("Path",std::string{}));if(icon!=NativeIcons.end())current["Icon"]=icon->second;}
+        if(category==0&&!fromDiskCache&&OnLiveNativeItems){
+            const auto srcKind=current.value("SourceKind",std::string{});
+            const auto rowPath=current.value("Path",std::string{});
+            if(!rowPath.empty()&&(srcKind=="vanilla"||srcKind=="plugin"||(srcKind.empty()&&rowPath.starts_with("/Game/")&&!rowPath.starts_with("/Game/Mods/")))){
+                liveNativeRows.push_back(current);
+            }
+        }
         if(category==0){const auto key=itemKey(current);if(!key.empty()){
             const auto [found,inserted]=itemRows.emplace(key,destination.size());
             // Source badges and newly discovered fields update one asset row; names never define identity.
@@ -347,6 +360,7 @@ inline void ApplyWindow(const json& window,uint64_t revision) {
     state.StalledWindows=!cacheWait&&!reset&&state.HasMore&&received==before&&state.NextCursor==previousCursor?state.StalledWindows+1:0;
     if(state.StalledWindows>=3&&state.LastError.empty())state.LastError="No additional items returned. Refresh the current list to retry.";
     SaveCache(category);
+    if(!liveNativeRows.empty()&&OnLiveNativeItems)OnLiveNativeItems(std::move(liveNativeRows));
     if(!state.Stopped&&state.Started&&state.HasMore&&state.LastError.empty()&&(state.Refreshing||static_cast<int>(state.Rows.size())<state.FillTarget))RequestMore(category);
 }
 inline void Apply(const json& snapshot,uint64_t revision) {

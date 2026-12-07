@@ -201,9 +201,22 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
                 std::string msg = std::string(movedPrefix) + " (to inventory=" +
                                   std::to_string(fullPass.movedToInventory) + ", to personal storage=" +
                                   std::to_string(fullPass.movedToPersonal);
+                if (fullPass.malformedCleared)
+                    msg += ", malformed cleared=" + std::to_string(fullPass.malformedCleared);
                 if (!fullPass.unplaced.empty())
-                    msg += ", backed up for manual splicing=" + std::to_string(fullPass.unplaced.size()) + " at " + backupPath;
-                msg += ").";
+                    msg += ", backed up for Recovery Vault/splicing=" + std::to_string(fullPass.unplaced.size()) + " at " + backupPath;
+                msg += ")";
+                if (!fullPass.itemDetails.empty()) {
+                    msg += " [";
+                    for (std::size_t i = 0; i < fullPass.itemDetails.size() && i < 8; ++i) {
+                        if (i) msg += "; ";
+                        msg += fullPass.itemDetails[i];
+                    }
+                    if (fullPass.itemDetails.size() > 8)
+                        msg += "; +" + std::to_string(fullPass.itemDetails.size() - 8) + " more";
+                    msg += "]";
+                }
+                msg += ".";
                 log(msg);
             }
         } else {
@@ -218,12 +231,14 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
                 auto pass = saves::native::UnequipInventoryLoadout(document);
                 if (!pass.slots.empty()) {
                     std::string slots;
-                    for (const auto& slot : pass.slots) slots += (slots.empty() ? "" : ", ") + slot;
+                    for (const auto& detail : pass.itemDetails) slots += (slots.empty() ? "" : "; ") + detail;
+                    if (slots.empty())
+                        for (const auto& slot : pass.slots) slots += (slots.empty() ? "" : ", ") + slot;
                     document = std::move(pass.document);
                     unequipped = true;
                     appliedStage = saves::native::RetryStage::References;
-                    if (log) log("Loadout retry (stage 1): the game refused this character's last load. Unequipped loadout slot(s) " + slots +
-                                 " for this load; those items stay in the inventory. Re-equip them in game.");
+                    if (log) log("Loadout retry (stage 1): the game refused this character's last load. Unequipped loadout slot(s) [" + slots +
+                                 "] for this load; those items stay in the inventory. Re-equip them in game.");
                 } else {
                     // No hand/ammo/quick slots were equipped; escalate directly to moving worn equipment.
                     applyStage2("Loadout retry (stage 2): moved equipped items out of Loadout",

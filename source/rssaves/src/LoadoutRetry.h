@@ -19,7 +19,9 @@ struct LoadoutPass {
     std::vector<std::string> slots;               // Loadout slot keys that were unequipped or moved.
     std::size_t movedToInventory = 0;             // Worn items moved into free Inventory slots.
     std::size_t movedToPersonal = 0;              // Worn items moved into free PersonalInventory slots.
+    std::size_t malformedCleared = 0;             // Malformed/corrupt loadout entries cleared in Stage 2.
     std::vector<UnplacedLoadoutItem> unplaced;    // Worn items that could not fit in either container.
+    std::vector<std::string> itemDetails;         // Human-readable slot/ItemData/destination breakdown for diagnostics.
 };
 // Stage 1: removes GameProgress.Loadout slots that hold only a PlayerInventoryItemIndex. Worn items
 // stored in the loadout itself (armour, rings) are kept. Documents without a loadout are unchanged.

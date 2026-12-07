@@ -52,7 +52,7 @@ inline std::string_view Body(std::string_view raw) {
     }
     return raw;
 }
-inline bool LimitDetail(std::string& message){
+inline bool LimitDetail(std::string& message, size_t maxBytes = 160){
     // Byte limits alone cannot bound a message containing many short lines.
     std::string compact;compact.reserve(message.size());unsigned lines=0;
     for(const unsigned char c:message){
@@ -61,7 +61,7 @@ inline bool LimitDetail(std::string& message){
         else compact+=static_cast<char>(c);
     }
     message.swap(compact);
-    constexpr size_t maxBytes=160;
+    // maxBytes passed as parameter (default 160, 320 for cleanup/recovery details)
     if(message.size()<=maxBytes)return false;
     size_t limit=maxBytes;
     while(limit>0 && (static_cast<unsigned char>(message[limit])&0xC0)==0x80)--limit;
@@ -100,7 +100,7 @@ inline Display Format(const DiagnosticToastFeed::Notice& card,const ServerModVer
     if(Body(card.Text).starts_with("[RS-SAVE-006] ")){
         const auto packet=nlohmann::json::parse(Body(card.Text).substr(sizeof("[RS-SAVE-006] ")-1),nullptr,false);
         const auto message=CleanupNotice::Message(packet);
-        if(!message.empty()){result.Success=true;result.Level="Cleanup";result.Title=message;if(packet.contains("Summary")&&packet["Summary"].is_string()&&!packet["Summary"].get_ref<const std::string&>().empty()){result.Detail=packet["Summary"].get<std::string>();result.Truncated=LimitDetail(result.Detail);}result.Subtitle="Full item & mod breakdown in HELPY > Saves > Cleanup Log";return result;}
+        if(!message.empty()){result.Success=true;result.Level="Cleanup";result.Title=message;if(packet.contains("Summary")&&packet["Summary"].is_string()&&!packet["Summary"].get_ref<const std::string&>().empty()){result.Detail=packet["Summary"].get<std::string>();result.Truncated=LimitDetail(result.Detail,320);}result.Subtitle="Full item & mod breakdown in HELPY > Saves > Cleanup Log";return result;}
     }
     if(Body(card.Text).starts_with("[RS-NET-004] Server supplied ")){
         result.WorldMods=true;result.Level="Connected";result.Title="Entering a RuneSchema world";

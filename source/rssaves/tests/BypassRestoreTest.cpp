@@ -1,5 +1,6 @@
 // Save Bypass restore: unaffected progress from before a bypassed load returns in the next save.
 #include "BypassRestore.h"
+#include "ProgressRetention.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
@@ -26,12 +27,13 @@ int main(int argc, char** argv) try {
 
     // Before the refused load: full progress, rifle equipped, items past the default bag size.
     const std::string before = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":536,
-      "GameProgress":{"Version":86,"Character":{"Playtime_wall":100.5},
+      "GameProgress":{"Version":86,"Character":{"Playtime_wall":100.5,"Mount":{"MountsUnlockedList":["Mount_Terrorbird","Mount_Dragon"],"MountEquipped":"Mount_Dragon"}},
         "Inventory":{"5":{"GUID":"keep","ItemData":"a"},"96":{"GUID":"kit","ItemData":"k","Count":44},
                      "106":{"GUID":"rifle","ItemData":"r","AddedToInventoryTimestamp":6.3931602373069005e+17},"MaxSlotIndex":188},
         "PersonalInventory":{"MaxSlotIndex":0},
         "Loadout":{"0":{"GUID":"helm","ItemData":"h"},"7":{"PlayerInventoryItemIndex":106},"MaxSlotIndex":11},
         "Progress":{"RecipesUnlocked":["r1","r2","r3"],"ItemsPickedUp":["i1","i2"],"KilledOnceAIs":["boss"]},
+        "Spellcasting":{"SelectedSpells":["sp_fire","sp_ice",""]},
         "QuestProgress":{"Quests":[{"QuestId":"main","QuestState":2,"QuestInts":[],"QuestBools":[{"QuestVariableName":"HasBed","QuestVariableValue":true}]},
                                    {"QuestId":"side","QuestState":0,"QuestInts":[],"QuestBools":[]}],
                          "QuestLocations":[{"QuestLocationId":"loc","QuestLocationsState":true}]},
@@ -41,11 +43,12 @@ int main(int argc, char** argv) try {
         "MapCustomization":{"Pins":[{"Id":"p"}]}}})";
     // The save after the bypass: defaults past the failing section, plus what happened this session.
     const std::string after = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":542,
-      "GameProgress":{"Version":86,"Character":{"Playtime_wall":160.0},
+      "GameProgress":{"Version":86,"Character":{"Playtime_wall":160.0,"Mount":{"MountsUnlockedList":["Mount_Terrorbird"],"MountEquipped":"Mount_Terrorbird"}},
         "Inventory":{"5":{"GUID":"keep","ItemData":"a"},"20":{"GUID":"new","ItemData":"n"},"MaxSlotIndex":95},
         "PersonalInventory":{"MaxSlotIndex":0},
         "Loadout":{"0":{"GUID":"armour","ItemData":"x"},"MaxSlotIndex":11},
         "Progress":{"RecipesUnlocked":["r1","r9"],"ItemsPickedUp":[],"KilledOnceAIs":[]},
+        "Spellcasting":{"SelectedSpells":["","sp_wind",""]},
         "QuestProgress":{"Quests":[{"QuestId":"main","QuestState":0,"QuestInts":[],"QuestBools":[]},
                                    {"QuestId":"side","QuestState":1,"QuestInts":[],"QuestBools":[]}],"QuestLocations":[]},
         "RevealedFog":{"RevealedRegionsBitmap":129},
@@ -65,6 +68,7 @@ int main(int argc, char** argv) try {
     CHECK(g["Inventory"].size() == 6 && g["Inventory"]["MaxSlotIndex"] == 106);
     CHECK(g["Inventory"].items().begin().key() == "0");
     CHECK(merge.unplacedLoadout.empty());
+    CHECK(merge.loadoutDetails.size() == 1 && merge.loadoutDetails[0].find("Head (#0)") != std::string::npos && merge.loadoutDetails[0].find("Inventory") != std::string::npos);
     // Loadout is the affected data: it stays as saved (the old rifle slot is not re-equipped, and helm moved to Inventory instead of Loadout).
     CHECK(!g["Loadout"].contains("7") && g["Loadout"]["0"]["GUID"] == "armour");
     // Character and scalars stay as saved.
@@ -87,6 +91,11 @@ int main(int argc, char** argv) try {
     CHECK(g["QuestProgress"]["QuestLocations"].size() == 1);
     CHECK(g["RevealedFog"]["RevealedRegionsBitmap"] == 135);
     CHECK(g["Skills"]["Skills"][0]["Xp"] == 520);
+    // Spellcasting wheel: empty slot 0 restores sp_fire; occupied slot 1 keeps sp_wind.
+    CHECK(g["Spellcasting"]["SelectedSpells"][0] == "sp_fire" && g["Spellcasting"]["SelectedSpells"][1] == "sp_wind");
+    // Mounts: unlocked dragon returns and default Terrorbird restores to equipped Dragon.
+    CHECK(Has(g["Character"]["Mount"]["MountsUnlockedList"], "Mount_Dragon"));
+    CHECK(g["Character"]["Mount"]["MountEquipped"] == "Mount_Dragon");
     // Idempotent: a second pass finds nothing missing (including the moved helm).
     CHECK(RestoreAfterBypass(merge.document, before).restored.empty());
     // Another character's record never applies.
@@ -134,6 +143,84 @@ int main(int argc, char** argv) try {
     ClearBypass(db, guid);
     CHECK(!PendingBypass(db, guid));
     CHECK(!PendingBypass(db, "../escape"));
+
+    // Monotonic progress retention & unlock annotation on normal saves (ProgressRetention.h).
+    {
+        const std::string prevSave = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":20,
+          "GameProgress":{
+            "Inventory":{"0":{"GUID":"g1","ItemData":"mod_axe"},"MaxSlotIndex":10},
+            "Loadout":{"0":{"GUID":"g2","ItemData":"mod_helm"},"MaxSlotIndex":11},
+            "Progress":{
+              "BuildingsUnlocked":["bld_vanilla","bld_mod_wall","bld_uninstalled"],
+              "BuildingPiecesNew":[],
+              "BuildingsFavourited":["bld_mod_wall"],
+              "RecipesUnlocked":["rec_1","rec_mod"],
+              "ItemsPickedUp":["i1"],
+              "SpellsUnlocked":["sp_1"],
+              "KilledOnceAIs":["boss_dragon"]
+            },
+            "Journal":{"UnlockedEntries":["j1","j2"],"UnreadEntries":[]},
+            "RevealedFog":{"RevealedRegionsBitmap":15},
+            "RevealedLandmarks":["lm1"],
+            "MapCustomization":{"Pins":[{"Id":"home"}]},
+            "Character":{"Mount":{"MountsUnlockedList":["mount_bird","mount_dragon"]}}
+          }})";
+        // Outgoing vanilla save drops building unlocks, favourites, fog bit, mount, and does not annotate held items.
+        const std::string outgoingSave = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":21,
+          "GameProgress":{
+            "Inventory":{"0":{"GUID":"g1","ItemData":"mod_axe"},"MaxSlotIndex":10},
+            "Loadout":{"0":{"GUID":"g2","ItemData":"mod_helm"},"MaxSlotIndex":11},
+            "Progress":{
+              "BuildingsUnlocked":["bld_vanilla"],
+              "BuildingPiecesNew":["bld_mod_wall"],
+              "BuildingsFavourited":[],
+              "RecipesUnlocked":["rec_1"],
+              "ItemsPickedUp":[],
+              "SpellsUnlocked":[],
+              "KilledOnceAIs":[]
+            },
+            "Journal":{"UnlockedEntries":["j1"],"UnreadEntries":["j2"]},
+            "RevealedFog":{"RevealedRegionsBitmap":1},
+            "RevealedLandmarks":[],
+            "MapCustomization":{"Pins":[]},
+            "Character":{"Mount":{"MountsUnlockedList":["mount_bird"]}}
+          }})";
+        // bld_uninstalled is currently held in rssaves.kept-progress for a removed mod and must not be re-injected.
+        const std::string keptProgress = R"({"BuildingsUnlocked":["bld_uninstalled"]})";
+        const auto retained = RetainProgressOnSave(outgoingSave, prevSave, keptProgress);
+        CHECK(!retained.document.empty() && !retained.retained.empty());
+        const auto doc = Json::parse(retained.document);
+        const auto& gp = doc["GameProgress"];
+        CHECK(Has(gp["Progress"]["BuildingsUnlocked"], "bld_mod_wall"));
+        CHECK(!Has(gp["Progress"]["BuildingsUnlocked"], "bld_uninstalled"));
+        CHECK(!Has(gp["Progress"]["BuildingPiecesNew"], "bld_mod_wall")); // already acknowledged in prevSave
+        CHECK(Has(gp["Progress"]["BuildingsFavourited"], "bld_mod_wall"));
+        CHECK(Has(gp["Progress"]["RecipesUnlocked"], "rec_mod"));
+        CHECK(Has(gp["Progress"]["ItemsPickedUp"], "mod_axe") && Has(gp["Progress"]["ItemsPickedUp"], "mod_helm") && Has(gp["Progress"]["ItemsPickedUp"], "i1"));
+        CHECK(Has(gp["Progress"]["SpellsUnlocked"], "sp_1"));
+        CHECK(Has(gp["Progress"]["KilledOnceAIs"], "boss_dragon"));
+        CHECK(Has(gp["Journal"]["UnlockedEntries"], "j2") && !Has(gp["Journal"]["UnreadEntries"], "j2"));
+        CHECK(gp["RevealedFog"]["RevealedRegionsBitmap"] == 15);
+        CHECK(Has(gp["RevealedLandmarks"], "lm1"));
+        CHECK(gp["MapCustomization"]["Pins"].size() == 1);
+        CHECK(Has(gp["Character"]["Mount"]["MountsUnlockedList"], "mount_dragon"));
+        // Idempotent on second pass.
+        CHECK(RetainProgressOnSave(retained.document, prevSave, keptProgress).document.empty());
+
+        // Version-agnostic future fields: future save version (87) with unknown Progress unlock arrays
+        // and unknown GameProgress sections are automatically retained if dropped on save.
+        const std::string prevV87 = R"({"Version":87,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":30,
+          "GameProgress":{"Progress":{"TitlesUnlocked":["title_founder"],"FutureNew":["ignore_me"]},
+            "FutureGuildSystem":{"Rank":4,"UnlockedPerks":["p1"]}}})";
+        const std::string outV87 = R"({"Version":87,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":31,
+          "GameProgress":{"Progress":{"TitlesUnlocked":[],"FutureNew":[]}}})";
+        const auto retainedV87 = RetainProgressOnSave(outV87, prevV87);
+        CHECK(!retainedV87.document.empty());
+        const auto docV87 = Json::parse(retainedV87.document);
+        CHECK(Has(docV87["GameProgress"]["Progress"]["TitlesUnlocked"], "title_founder"));
+        CHECK(docV87["GameProgress"]["Progress"]["FutureNew"].empty()); // transient *New list not re-added
+        CHECK(docV87["GameProgress"]["FutureGuildSystem"]["Rank"] == 4);
+    }
 
     std::cout << "Bypass restore checks passed.\n";
     return 0;

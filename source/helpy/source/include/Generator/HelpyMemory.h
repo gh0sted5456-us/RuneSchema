@@ -177,6 +177,10 @@ inline std::string TrimNow(ID3D11Device* device, ID3D11DeviceContext* context, b
         }
         PlayerInventoryPanel::TrimMemory(false);
         PlayerPortraitPicker::TrimMemory(false);
+        if (!active.Journal) NativeJournalCache::TrimMemory(false);
+        ModsPanel::TrimMemory(false);
+        SpawnToolsPanel::TrimMemory(false);
+        if (!active.Settings) HelpySupportPage::ReleaseImages();
         if (!active.Recipes) RecipeStudioPanel::TrimMemory(false);
         if (!active.Authoring) AuthoringPanel::TrimMemory(false);
         if (!active.Diagnostics) DiagnosticsPanel::TrimMemory(false);

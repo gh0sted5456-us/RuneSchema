@@ -72,7 +72,7 @@ hide:
       <span class="rs-channel__ver">1.0</span>
       <span class="rs-badge rs-badge--amber">Pre-release</span>
     </div>
-    <p>Built on <strong>UE4SS v4.0.0+</strong>. Adds bundled RSSaves, the <code>skills</code>, <code>spells</code> (UtilityMagic), and <code>regions</code> loaders, Bink <code>.bk2</code> video support, parallel per-page icon streaming, sticky intro HUD, and unified Windows/Game Pass/Proton Vortex FOMOD.</p>
+    <p>Built on <strong>UE4SS v4.0.0+</strong> with a shared Rust core (<code>runeschema_core</code>). Adds unified <strong>Items &amp; Vault</strong> (free quantity editing, <code>+ Add Items</code>, safe save/world deletion), in-app <strong>Help</strong> browser, pak-bundled <code>RuneSchema/</code> folders with loose override/append, <code>/movies</code> Bink <code>.bk2</code> subloader, bundled RSSaves, automatic attached-region cleanup, and low-memory trimming.</p>
     <span class="rs-channel__cta">Explore 1.0 pre-release &amp; status →</span>
   </a>
 </div>

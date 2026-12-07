@@ -28,26 +28,18 @@ the displayed triggers for sections, bumpers for panes, and the face buttons
 for Select, Back, and Actions. Change bindings under **Settings → Helpy →
 Controllers**. [Controller guide](CONTROLLER-NAVIGATION.md)
 
-## Items and carts
+## Items, carts, and Vault
 
 ![Items with the search, source filter, item results, and cart](assets/helpy-support/items.png)
 
-1. Open **Items**. Search by display name, then use the category and source
-   filters to narrow the results. Choose a mod in the source filter to see
-   its entries.
-2. Drag an item to the cart or enable **Select multiple**, select several
-   cards, and choose **Send to cart**.
-3. To deliver one item, open its actions and choose **Send to player**.
-   Set the quantity and select a connected player. To deliver a cart,
-   select a recipient and use **Give items**.
+**Items & Vault** combines the **Item Browser** and **Vault** into one workspace:
 
-Cached items, pictures, and carts can be browsed while Dragonwilds is
-closed. Live delivery needs a connected game and permission. **Refresh
-search** checks for new matches when the game is connected. The Item Bay
-cog switches between display names and internal names.
+1. Open **Items & Vault** → **Item Browser**. Search by display name, PersistenceID, or boolean query (`OR`, `NOT`/`-`, `"phrases"`), and narrow with category, source, or right-click **View family** / **Show Mod Family** filters (families load immediately from known items while live results merge in).
+2. Cached hits appear instantly while connected searches automatically merge in uncached live items (such as vanilla runes or newly mounted mods). Drag an item to the cart or enable **Select multiple**, pick cards, and choose **Send to cart**.
+3. To deliver one item, open its actions and choose **Send to player** (or **Send to Vault**). To deliver a cart, select a recipient and use **Give items**.
+4. Switch to the **Vault** tab to manage shared 60-slot Vault boxes, **freely edit item quantities** (`1–10,000` in the Inspector or right-click menu), use **`+ Add Items`** to deposit items directly into a box, transfer items between characters, or manage **Worlds & Backups** and **Character & Saves** (including safe **Delete World**, **Delete snapshot**, and **Delete save** actions with confirmation dialogs).
 
-**Clone** and **Recipes** are optional tabs. Enable either from
-**Settings → Helpy → Topics → Items**. [Delivery guide](ITEM-DELIVERY.md)
+Cached items, pictures, carts, and Vault boxes can be browsed while Dragonwilds is closed. Live delivery needs a connected game and permission. **Refresh search** checks for new matches when the game is connected. [Delivery guide](ITEM-DELIVERY.md)
 
 ## World map
 
@@ -62,6 +54,9 @@ cog switches between display names and internal names.
 - Open **Scorned Wilderness** for its separate artwork and coordinate
   space. Click the map to select X/Y coordinates. Available travel actions
   use the host's confirmation and ground checks.
+- **Automatic region cleanup:** Helpy automatically prunes old or unloaded
+  attached regions from its mod-map cache when mods are disabled, uninstalled,
+  or reconciled against a live game session.
 
 ![Scorned Wilderness in its own coordinate view](assets/helpy-support/scorned.png)
 
@@ -75,13 +70,16 @@ cog switches between display names and internal names.
 | Build an individual mod cache or prepare a package | **Tools → Utilities → Authoring tools** |
 | Verify and repair RuneSchema's base files | **Tools → Utilities → Repair**, with Dragonwilds closed |
 | Edit a compatible mod's settings | **Mods → Mod Menu 2**, with the activation key and option enabled |
-| Review a character snapshot and restore it | **Save Recovery**, with Dragonwilds closed for restoration |
+| Review, restore, or safely delete character/world saves and snapshots | **Items & Vault → Vault** (**Worlds & Backups** / **Character & Saves**) |
 
-Mod changes apply the next time the game launches. Offline Mod Menu 2 writes
-supported settings to the mod's declared config. Buttons and features that
-depend on a live character or running game are available when connected.
-Save Recovery records which mods were active at the time of a snapshot.
-World recovery is an opt-in setting.
+Mod changes apply the next time the game launches. Mods can also cook
+`RuneSchema/<subloader>/*` folders (including `/movies` `.bk2` videos) directly
+inside their `.pak` archives while loose `mods/<Mod>/<subloader>/` files
+cleanly append or override on top. Offline Mod Menu 2 writes supported settings
+to the mod's declared config. Buttons and features that depend on a live
+character or running game are available when connected. Save Recovery records
+which mods were active at the time of a snapshot. World recovery is an opt-in
+setting.
 
 [Mod and loader controls](MOD-METADATA-AND-CONTROLS.md) ·
 [Mod Menu 2](../MOD-MENU-2-AND-HUD.md) · [Save recovery](SAVE-RECOVERY.md)
@@ -135,9 +133,11 @@ event. The [complete code reference](../ERROR-CODES.md) explains each code.
 
 ![Helpy Help tab with the illustrated guide, diagnostic reference, and bug report](assets/helpy-support/help.png)
 
-Choose **Settings → Helpy → Help** to read this guide inside Helpy. The
-desktop window displays the website and can use the bundled copy offline.
-The game overlay displays the guide in its own scrollable panel.
+Open **Help** from Home or the sidebar (just like **Wiki**) to browse Helpy's
+GitHub Pages documentation directly in Helpy's in-app browser — working in both
+desktop and game-overlay modes — with one-click shortcuts to **Helpy Guide**,
+**Docs Home**, and **Diagnostic Codes**, plus automatic offline fallback to the
+bundled guide. You can also reach it from **Settings → Helpy → Help**.
 When reporting a bug,
 include the RuneSchema and Helpy versions, Steam or Game Pass, UE4SS build,
 reproduction steps, and the relevant code or log excerpt. For an overlay

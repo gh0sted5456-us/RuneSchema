@@ -796,6 +796,7 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
                 ImGui::BeginDisabled(delivering||CartNeedsReview);
                 bool allOutcomes=!cart.OutcomeSelection().empty()&&cart.OutcomeSelection().size()==static_cast<size_t>(std::count_if(cart.Outcomes().begin(),cart.Outcomes().end(),[](const auto& o){return o.State=="Confirmed";}));
                 if(ImGui::Checkbox("All confirmed",&allOutcomes))cart.SelectAllOutcomes(allOutcomes);
+                ImGui::SameLine();
                 ImGui::BeginDisabled(cart.OutcomeSelection().empty());
                 if(HelpyImGuiTheme::SoftButton("Reorder selected")){
                     ItemGridPicker::CartStatus=cart.ReorderSelected()?"Selected delivery items added to cart. Review quantities and recipients before giving.":"Selected items could not fit in the cart; no quantities changed.";
@@ -837,7 +838,7 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
         ImGui::Separator();ImGui::TextDisabled("Give to");recipient();
         ImGui::BeginDisabled(delivering);HelpyImGuiTheme::Toggle("Equip on receipt",&equipOnReceipt);ImGui::EndDisabled();
         if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("Opt-in native equipment transfer. One new equipment instance per item type; empty slots only. Non-equipment stays in inventory. Equip errors never repeat delivery.");
-        if(CartNeedsReview){ImGui::Checkbox("I checked affected inventories",&CartReviewAcknowledged);ImGui::BeginDisabled(!CartReviewAcknowledged);if(ImGui::SmallButton("Allow a new delivery")){CartNeedsReview=false;CartReviewAcknowledged=false;ItemGridPicker::CartStatus="Cart unlocked after inventory review. Quantities are per selected player.";}ImGui::EndDisabled();}
+        if(CartNeedsReview){ImGui::Checkbox("I checked affected inventories",&CartReviewAcknowledged);ImGui::SameLine();ImGui::BeginDisabled(!CartReviewAcknowledged);if(HelpyImGuiTheme::SoftButton("Allow a new delivery")){CartNeedsReview=false;CartReviewAcknowledged=false;ItemGridPicker::CartStatus="Cart unlocked after inventory review. Quantities are per selected player.";}ImGui::EndDisabled();}
         const auto recipientsNow=EffectiveCartRecipients();
         const bool giveDisabled=recipientsNow.empty()||!live||delivering||DirectGiveId||empty||CartNeedsReview;
         ImGui::BeginDisabled(giveDisabled);

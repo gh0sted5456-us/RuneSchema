@@ -5,22 +5,14 @@
   "Version": "1.0.0",
   "BuiltForRuneSchema": "1.0.0",
   "EntryPoint": "RuneSchema.RegionBridge.dll",
-  "ConsoleMessage": "RuneSchema event-driven region bridge content is available.",
+  "ConsoleMessage": "RuneSchema cooked-pak region mount glue is available.",
   "Capabilities": [
     "regions.bridge-content",
-    "regions.event-overlap",
-    "regions.far-navmesh",
+    "regions.pak-mount",
+    "regions.native-coordinator",
     "regions.weather-enrollment",
     "regions.utility-magic",
-    "regions.ground-safety",
-    "regions.far-spell-payload",
-    "regions.mainland-cell-edits",
-    "regions.water-volumes",
-    "regions.boundary-warnings",
-    "regions.ai-patrols",
-    "regions.cave-rivers",
-    "regions.native-coordinator",
-    "regions.fog-of-war"
+    "regions.far-spell-payload"
   ],
   "CookedObjects": [
     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume",

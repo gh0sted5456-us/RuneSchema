@@ -869,15 +869,17 @@ void LoadBrandTextures(ID3D11Device* device) {
     GameBrandTexture=LoadBrand(device,"dragonwilds.png");
     BrandWordmarkStackedTexture=LoadBrand(device,"runeschema-wordmark-stacked.png");
     BrandWordmarkWideTexture=LoadBrand(device,"runeschema-wordmark.png");
-    HomeBannerTexture=LoadBrand(device,"home-banner.png");
     MapPanel::LoadScornedArtwork=[device,attempted=false]() mutable{
         if(!attempted){attempted=true;ScornedReferenceTexture=LoadBrand(device,"Scorned-Art.png");}
         return ImTextureRef(ScornedReferenceTexture);
     };
+#if defined(HELPY_PREVIEW)
+    HomeBannerTexture=LoadBrand(device,"home-banner.png");
     const std::array detailAssets{"github-details.png","nexus-details.png","curseforge-details.png"};
     for(size_t i=0;i<detailAssets.size();++i){auto& image=HomeDetailImages[i];std::vector<unsigned char> pixels;
         if(ReadBrandPixels(detailAssets[i],image.Width,image.Height,pixels))image.Texture=UploadBrandPixels(device,image.Width,image.Height,pixels);
     }
+#endif
     for(size_t i=0;i<HomeLinks.size();++i){
         if(i!=1){UINT width=0,height=0;std::vector<unsigned char> pixels;if(ReadBrandPixels(HomeLinks[i].Asset,width,height,pixels)){for(size_t p=0;p<pixels.size();p+=4)HelpyBranding::MonochromeMask(pixels.data()+p);HelpyBranding::NormalizeMark(width,height,pixels);HomeLinkTextures[i]=UploadBrandPixels(device,width,height,pixels);}continue;}
         UINT width=0,height=0;std::vector<unsigned char> pixels;
@@ -1071,7 +1073,7 @@ void DrawRuneExit(ImDrawList* draw,ImVec2 a,ImVec2 b,const HelpyImGuiTheme::Them
 }
 constexpr std::array HomeDestinations{
     HomeDestination{Page::Mods,"Mods",HelpyNavigation::Description(Page::Mods)},
-    HomeDestination{Page::Items,"Items","Browse items, build carts and inspect gear."},
+    HomeDestination{Page::Items,"Items & Vault","Browse items, build carts, manage Vault boxes and saves."},
     HomeDestination{Page::Map,"World","Ashenfall map, party, spawning and journal."},
     HomeDestination{Page::Settings,"Settings","Appearance, item caches and RuneSchema settings."},
     HomeDestination{Page::Tools,"Tools",HelpyNavigation::Description(Page::Tools)},
@@ -1081,6 +1083,7 @@ constexpr std::array HomeDestinations{
     HomeDestination{Page::DedicatedServer,"Server / Co-op",HelpyNavigation::Description(Page::DedicatedServer)}
 };
 static_assert(HomeDestinations.size()+1==HelpyNavigation::SidebarPages.size(),"Every top-level workspace needs a Home tile");
+int ItemsWorkspaceSubTab=0;
 size_t HomeFocused=0;
 double HomeLinkTouched=0;
 ImVec2 HomeLinkAnchor{};
@@ -1176,6 +1179,7 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     std::vector<HelpyPluginNavigation::Tab> corePlugins,externalPlugins;
     bool hasGrandExchange=false;
     for(const auto& tab:plugins){
+        if(tab.Route=="RuneSchema.RecoveryVault.vault")continue;
         if(IsExternalPluginTab(tab)){
             if(tab.Owner=="GrandExchange"||tab.Title.find("Grand Exchange")!=std::string::npos)hasGrandExchange=true;
             externalPlugins.push_back(tab);
@@ -2071,7 +2075,7 @@ void RenderIconCacheSettings(bool advanced,bool expanded=false) {
             routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
             routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
             routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
-            routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
+            routes.Vault=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab==1)||(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
             routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
             routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
             routes.Diagnostics=CurrentPage==Page::LiveLog;
@@ -2568,8 +2572,9 @@ void RenderServerAccessPrompt(){
 int SettingsCategory=0;
 void OpenVaultWorkspace(int section){
     RecoveryVaultPanel::OpenSection(section);
-    CurrentPage=Page::Home;
-    CurrentPluginRoute="RuneSchema.RecoveryVault.vault";
+    ItemsWorkspaceSubTab=1;
+    CurrentPluginRoute.clear();
+    CurrentPage=Page::Items;
 }
 void RenderHelpyTopics(){
     static int topic=0;
@@ -2583,8 +2588,7 @@ void RenderHelpyTopics(){
     switch(topic){
     case 0:
         if(HelpyImGuiTheme::SoftButton("Item cache & purge settings"))RuneSchemaSettingsPanel::QuickSection=2;
-        if(HelpyImGuiTheme::SoftButton("Configure Clone & Recipes workspaces"))SettingsCategory=7;
-        open("Open Items",Page::Items);
+        open("Open Items & Vault",Page::Items);
         break;
     case 1:
         if(HelpyImGuiTheme::SoftButton("Map HUD settings"))RuneSchemaSettingsPanel::QuickSection=5;
@@ -2641,8 +2645,8 @@ void RenderSettingsPage(const HelpyImGuiTheme::Theme& t){
             if(!HelpyMenu::BeginBody("Workspace settings body",0)){HelpyMenu::EndBody();break;}
             auto& options=HelpyImGuiTheme::Current.workspaces;bool changed=false;
             ImGui::TextWrapped("Choose the workspaces and tabs shown in navigation. Hidden workspaces keep their drafts.");
-            changed|=HelpyImGuiTheme::Toggle("Clone tab (inside Items)",&options.Clone);
-            changed|=HelpyImGuiTheme::Toggle("Recipes tab (inside Items)",&options.Recipes);
+            options.Clone=false;
+            options.Recipes=false;
             changed|=HelpyImGuiTheme::Toggle("Journal tab (inside World)",&options.Journal);
             changed|=HelpyImGuiTheme::Toggle("Authoring (inside Tools)",&options.Authoring);
             changed|=HelpyImGuiTheme::Toggle("Session tools (inside Tools)",&options.Tools);
@@ -2755,8 +2759,19 @@ void RenderVaultLivePlayers(){
     if(table)ImGui::EndTable();
 }
 void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
+#if !defined(HELPY_PREVIEW)
+    static bool helpTabRegistered=false;
+    if(!helpTabRegistered){
+        helpTabRegistered=true;
+        const RuneSchemaNavTabV1 helpTab{sizeof(RuneSchemaNavTabV1),"RuneSchema.Helpy.help","Help","?",[](void*,const RuneSchemaNavUiV1*)->int32_t{return RS_PLUGIN_OK;},nullptr,"Browse Helpy's GitHub documentation in-app.",nullptr,0,nullptr};
+        (void)HelpyPluginNavigation::Register("RuneSchema.Helpy",&helpTab);
+    }
+#endif
+    HelpyImGuiTheme::Current.workspaces.Clone=false;
+    HelpyImGuiTheme::Current.workspaces.Recipes=false;
     if(auto requested=HelpyPluginNavigation::TakePendingRoute();!requested.empty()){
         if(requested=="RuneSchema.SaveSync.home"){OpenVaultWorkspace(4);}
+        else if(requested=="RuneSchema.RecoveryVault.vault"){OpenVaultWorkspace(0);}
         else{CurrentPage=Page::Home;CurrentPluginRoute=std::move(requested);}
     }
     if(CurrentPage!=Page::Home)CurrentPluginRoute.clear();
@@ -2818,6 +2833,25 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
             if(!RecoveryVaultPanel::RenderCharacterSaves)RecoveryVaultPanel::RenderCharacterSaves=[]{SpawnToolsPanel::RefreshSnapshot(0);SaveEditorPanel::Render(SpawnToolsPanel::UiSnapshot,SpawnToolsPanel::UiRevision);};
             if(!RecoveryVaultPanel::RenderLivePlayers)RecoveryVaultPanel::RenderLivePlayers=RenderVaultLivePlayers;
             RecoveryVaultPanel::Render();
+            return;
+        }
+        if(CurrentPluginRoute=="RuneSchema.Helpy.help"){
+            static std::string helpNavigate;
+            static uint64_t helpNavigateId=0;
+            if(HelpyImGuiTheme::SoftButton("Helpy Guide##help-web-guide")){helpNavigate="https://gh0sted5456-us.github.io/RuneSchema/experimental/HELPY-SUPPORT/";++helpNavigateId;}
+            ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Docs Home##help-web-home")){helpNavigate="https://gh0sted5456-us.github.io/RuneSchema/";++helpNavigateId;}
+            ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Diagnostic Codes##help-web-codes")){helpNavigate="https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/";++helpNavigateId;}
+            ImGui::SameLine();
+            if(HelpyImGuiTheme::SoftButton("Open in browser##help-web-ext")){ShellExecuteW(nullptr,L"open",L"https://gh0sted5456-us.github.io/RuneSchema/experimental/HELPY-SUPPORT/",nullptr,nullptr,SW_SHOWNORMAL);}
+            ImGui::Separator();
+            const RuneSchemaWebPageV1 page{sizeof(RuneSchemaWebPageV1),"https://gh0sted5456-us.github.io","https://gh0sted5456-us.github.io/RuneSchema/experimental/HELPY-SUPPORT/",helpNavigate.empty()?nullptr:helpNavigate.c_str(),helpNavigateId};
+            const auto state=HelpyWebPane::Draw("RuneSchema.Helpy.help",&page);
+            if(state==RS_WEB_UNAVAILABLE||state==RS_WEB_FAILED){
+                ImGui::Separator();
+                HelpySupportPage::Render();
+            }
             return;
         }
         HelpyCompanionSurface::ActiveRoute=CurrentPluginRoute;
@@ -2936,7 +2970,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
             else if(ImGui::IsItemHovered()||ImGui::IsItemFocused())PS::HelpyImGuiTheme::Tooltip("%s",tab.Title.c_str());
             ImGui::PopID();
         };
-        for(const auto& tab:pluginTabs)if(!IsExternalPluginTab(tab))drawSidebarPlugin(tab);
+        for(const auto& tab:pluginTabs)if(!IsExternalPluginTab(tab)&&tab.Route!="RuneSchema.RecoveryVault.vault")drawSidebarPlugin(tab);
         if(hasSidebarExternal){
             if(!collapsed){
                 ImGui::Spacing();
@@ -3010,7 +3044,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     const float minimumBayHeight=t.Y(t.gridCardHeight+2*t.contentPaddingY+48)+ImGui::GetFrameHeightWithSpacing()*8;
     const float bayHeight=ItemBayLayout::PaneHeight(t.Y(t.dockedBayHeight),std::max(1.0f,ImGui::GetContentRegionAvail().y-t.Y(150)),minimumBayHeight);
     const float editorHeight=dockBay?(ItemGridPicker::Bay.Expanded?1.f:std::max(t.Y(110),ImGui::GetContentRegionAvail().y-bayHeight-ImGui::GetFrameHeightWithSpacing())):0;
-    const bool pinned=CurrentPage==Page::Settings||CurrentPage==Page::Mods||CurrentPage==Page::ModMenu2||CurrentPage==Page::Tools||CurrentPage==Page::Spawns||CurrentPage==Page::LiveLog||CurrentPage==Page::Journal||CurrentPage==Page::Authoring||CurrentPage==Page::Notifications;
+    const bool pinned=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab==1)||CurrentPage==Page::Settings||CurrentPage==Page::Mods||CurrentPage==Page::ModMenu2||CurrentPage==Page::Tools||CurrentPage==Page::Spawns||CurrentPage==Page::LiveLog||CurrentPage==Page::Journal||CurrentPage==Page::Authoring||CurrentPage==Page::Notifications;
     HelpyMenu::FocusContent();
     // Confirm enters a contained pane; D-pad movement does not leave the current section.
     const bool scrollVisible=pinned?HelpyImGuiTheme::BeginPanel(scrollId.c_str(),{0,editorHeight},false,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse,!pinned):HelpyImGuiTheme::BeginScroll(scrollId.c_str(),ImVec2(0,editorHeight),false,true);
@@ -3029,7 +3063,31 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                     const bool hasVault=std::any_of(pluginTabs.begin(),pluginTabs.end(),[](const auto& tab){return tab.Route=="RuneSchema.RecoveryVault.vault";});
                     if(hasVault)OpenVaultWorkspace(2);else CurrentPage=Page::SaveEditor;
                 }break;
-                case Page::Items:SpawnToolsPanel::Render(SpawnToolsPanel::View::Items);break;
+                case Page::Items:{
+                    constexpr std::array itemsTabs{"Item Browser","Vault"};
+                    HelpyMenu::Tabs("items-vault-tabs",itemsTabs,ItemsWorkspaceSubTab,false);
+                    if(ItemsWorkspaceSubTab==1){
+                        if(!SaveEditorPanel::OpenDeliveriesSettings)SaveEditorPanel::OpenDeliveriesSettings=[]{CurrentPluginRoute.clear();CurrentPage=Page::Settings;SettingsCategory=8;};
+#if !defined(HELPY_PREVIEW)
+                        if(!AuthoringClient::OfflineFallback){
+                            AuthoringClient::OfflineFallback=[](const nlohmann::json& req,nlohmann::json& rep){
+                                const auto act=req.value("Action",std::string{});
+                                if(act=="AuthoringSnapshot"){rep=OfflineSaveEditor::Snapshot();return true;}
+                                if(act=="AuthoringSubmit"&&req.contains("Request")){rep=OfflineSaveEditor::Submit(req["Request"]);return true;}
+                                if(act=="AuthoringActivate"){rep={{"Accepted",true}};return true;}
+                                return false;
+                            };
+                        }
+#endif
+                        if(!RecoveryVaultPanel::RenderWorldsBackups)RecoveryVaultPanel::RenderWorldsBackups=[]{SaveRecoveryPanel::Render(true);};
+                        if(!RecoveryVaultPanel::RenderCharacterSaves)RecoveryVaultPanel::RenderCharacterSaves=[]{SpawnToolsPanel::RefreshSnapshot(0);SaveEditorPanel::Render(SpawnToolsPanel::UiSnapshot,SpawnToolsPanel::UiRevision);};
+                        if(!RecoveryVaultPanel::RenderLivePlayers)RecoveryVaultPanel::RenderLivePlayers=RenderVaultLivePlayers;
+                        RecoveryVaultPanel::Render();
+                    }else{
+                        SpawnToolsPanel::Render(SpawnToolsPanel::View::Items);
+                    }
+                    break;
+                }
                 case Page::Creation:SpawnToolsPanel::Render(SpawnToolsPanel::View::ItemLab);break;
                 case Page::Recipes:if(!DetachedWorkspaces[1])SpawnToolsPanel::Render(SpawnToolsPanel::View::Recipes);else ImGui::TextWrapped("Recipes is open in a separate window. The shared Item Bay remains available below or detached.");break;
                 case Page::Map:if(!DetachedWorkspaces[0])MapPanel::Render();else ImGui::TextWrapped("Map is open in a separate window. Minimized windows can be restored from Helpy's taskbar.");break;
@@ -3177,7 +3235,7 @@ bool HelpyStandaloneWindow::OpenPopup(bool desktop) {
         if(GameWindow(m_gameWindow)&&GetForegroundWindow()!=m_gameWindow)SetForegroundWindow(m_gameWindow);
         m_gameOverlay.Restore(m_hwnd);ShowWindow(m_hwnd,SW_HIDE);m_nativeOverlay.Show();m_visible=true;
         if(m_bayWindow)ShowWindow(m_bayWindow,SW_HIDE);if(m_cacheWindow)ShowWindow(m_cacheWindow,SW_HIDE);for(auto& panel:m_workspaces)if(panel.Window)ShowWindow(panel.Window,SW_HIDE);
-        LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());QueuePlayerRefresh(true);return true;
+        if(ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::SaveEditor)LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());QueuePlayerRefresh(true);return true;
     }
     m_nativeOverlay.Hide();NativeCaption.RefreshControls(m_hwnd);
     // Fit the hidden surface first; reopening the tray must not resize it twice.
@@ -3192,7 +3250,7 @@ bool HelpyStandaloneWindow::OpenPopup(bool desktop) {
 #if !defined(HELPY_PREVIEW)
     if(!LazyCatalog::LocalSubmit)HelpyCachedCatalog::Configure();
 #endif
-    LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());QueuePlayerRefresh(true);return true;
+    if(ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::SaveEditor)LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());QueuePlayerRefresh(true);return true;
 }
 void HelpyStandaloneWindow::ClosePopup(){
     HelpySupportPage::Close();HelpyWebPane::Suspend();
@@ -3332,7 +3390,7 @@ void HelpyStandaloneWindow::ThreadMain() {
         const auto picture=reinterpret_cast<HICON>(SendMessageW(m_hwnd,WM_GETICON,ICON_SMALL,0));
         if(PluginRuntimeServices::ExternalDesktop&&!m_tray.Add(m_hwnd,picture,trayLabel))SetError("System tray unavailable; Helpy will minimize to the taskbar instead.");
         if(PluginRuntimeServices::StartHidden){ClosePopup();}else{ShowWindow(m_hwnd,SW_SHOWNOACTIVATE);m_visible=true;}
-        if(m_visible.load()){LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());QueuePlayerRefresh(true);}
+        if(m_visible.load()){if(ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::SaveEditor)LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());QueuePlayerRefresh(true);}
     }
     const auto kind=HelpyEnvironment::Current;
     const auto lane=kind==HelpyEnvironment::Kind::Steam?"steam":kind==HelpyEnvironment::Kind::Epic?"epic":kind==HelpyEnvironment::Kind::GamePass?"gamepass":HelpyEnvironment::Server()?"server":"unknown";
@@ -3393,7 +3451,7 @@ void HelpyStandaloneWindow::ThreadMain() {
             if(!RuneSchemaSettingsPanel::Loaded&&!RuneSchemaSettingsPanel::Dirty)RuneSchemaSettingsPanel::Load();
             HelpySourceCache::Next={};
             LazyCatalog::ResetForGeneration(0);LazyCatalog::ClearPending();SpawnToolsPanel::UiSnapshot=nlohmann::json::object();
-            if(m_visible.load())LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());
+            if(m_visible.load())if(ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::SaveEditor)LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());
         }
         // Hotkeys belong to Helpy's window thread. No engine tick callback,
         // viewport input hook, or UE4SS C++ ABI is needed by this plugin.
@@ -3709,7 +3767,7 @@ void HelpyStandaloneWindow::RenderFrame() {
     static auto trimSettleAt=std::chrono::steady_clock::time_point{};
     if(lastTrimPage!=CurrentPage||lastTrimPlugin!=CurrentPluginRoute||lastSplashEntered!=SplashEntered){
         lastTrimPage=CurrentPage;lastTrimPlugin=CurrentPluginRoute;lastSplashEntered=SplashEntered;
-        trimSettleAt=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        trimSettleAt=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     }else if(trimSettleAt!=std::chrono::steady_clock::time_point{}&&std::chrono::steady_clock::now()>=trimSettleAt){
         trimSettleAt={};
 #if !defined(HELPY_PREVIEW)
@@ -3718,14 +3776,14 @@ void HelpyStandaloneWindow::RenderFrame() {
         routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
         routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
         routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
-        routes.Vault=(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
+        routes.Vault=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab==1)||(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
         routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
         routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
         routes.Diagnostics=CurrentPage==Page::LiveLog;
         routes.LiveLog=CurrentPage==Page::LiveLog;
         routes.Journal=CurrentPage==Page::Journal||CurrentPage==Page::Spawns;
         routes.Settings=CurrentPage==Page::Settings;
-        (void)HelpyMemory::TrimNow(m_device,m_context,false,routes,false);
+        (void)HelpyMemory::TrimNow(m_device,m_context,false,routes,true);
 #endif
     }
     if(PendingWikiInitialAssets&&!HelpyMapCache::Busy()&&HelpyMapCache::Current().Data&&!HelpyWikiIcons::Busy()){
@@ -3863,7 +3921,7 @@ void HelpyStandaloneWindow::RenderFrame() {
     const auto framePosition=MainSurfacePosition,frameSize=MainSurfaceSize;
     MainSurfacePosition.y+=NativeCaption.Height;MainSurfaceSize.y=std::max(1.f,MainSurfaceSize.y-NativeCaption.Height);
     ItemGridPicker::DetailsSurfaceMin=MainSurfacePosition;ItemGridPicker::DetailsSurfaceSize=MainSurfaceSize;
-    LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());
+    if(ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::SaveEditor)LazyCatalog::FirstOpen(SpawnToolRequests::CurrentGeneration());
     HelpyWindowChrome::Bounds(MainSurfacePosition,MainSurfaceSize);
     // Dialogs, hover cards and drags live on Helpy's own surface and end with their page.
     HelpyImGuiTheme::SetCanvas(MainSurfacePosition,MainSurfaceSize);HelpyImGuiTheme::CloseOrphanedPopups();

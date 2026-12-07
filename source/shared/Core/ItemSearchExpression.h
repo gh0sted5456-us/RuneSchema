@@ -1,10 +1,14 @@
 #pragma once
 #include <cctype>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+#if defined(RUNESCHEMA_CORE_RUST)
+#include "runeschema_core.h"
+#endif
 // Boolean item search, shared by Helpy and the RuneSchema core (keep both copies identical).
 //   sword shield     both terms: implicit AND, the original behaviour
 //   sword OR axe     either term; "|" works too
@@ -32,6 +36,10 @@ public:
         }
         result.Root=Combine(Node::Kind::All,std::move(parts));
         if(result.Root)result.Collect(*result.Root,true);
+#if defined(RUNESCHEMA_CORE_RUST)
+        if(auto* compiled=rs_core_query_compile(std::string(text).c_str()))
+            result.RustQuery=std::shared_ptr<RsCoreQuery>(compiled,rs_core_query_free);
+#endif
         return result;
     }
     bool Empty()const{return !Root.has_value();}
@@ -42,12 +50,20 @@ public:
     const std::vector<std::string>& Required()const{return Needed;}
     // Every term, positive or negated, for callers that only need to know what was typed.
     const std::vector<std::string>& Terms()const{return All;}
-    bool Matches(std::string_view text)const{return !Root||Evaluate(*Root,text);}
+    bool Matches(std::string_view text)const{
+#if defined(RUNESCHEMA_CORE_RUST)
+        if(RustQuery)return rs_core_query_matches(RustQuery.get(),std::string(text).c_str());
+#endif
+        return !Root||Evaluate(*Root,text);
+    }
 private:
     enum class Token:unsigned char{Open,Close,Or,And,Not,Term};
     struct Lexeme{Token Type;std::string Text;bool Phrase=false;};
     static constexpr int MaxDepth=16;
     std::optional<Node> Root;std::vector<std::string> Needed,All;bool Simple=true;
+#if defined(RUNESCHEMA_CORE_RUST)
+    std::shared_ptr<RsCoreQuery> RustQuery;
+#endif
     static bool Space(char c){return std::isspace(static_cast<unsigned char>(c))!=0;}
     static bool Delimiter(char c){return Space(c)||c=='('||c==')'||c=='"'||c=='|';}
     static std::vector<Lexeme> Lex(std::string_view text){

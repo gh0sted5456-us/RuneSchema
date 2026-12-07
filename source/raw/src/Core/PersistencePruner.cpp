@@ -231,7 +231,7 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
             && source.at("meta_data").is_object()
             ? source.at("meta_data").value("char_name", std::string{})
             : std::string{};
-        CharacterLoadAudit::BindCharacter(characterId);
+        CharacterLoadAudit::BindCharacter(characterId, characterName);
         LoadProtectionNotice::Record(characterId,0,0,false,{},true);
 
         bool restoredUnlocksChanged = false;
@@ -247,18 +247,8 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         // Plan is idempotent and uses only the certified registry snapshot;
         // this does not rescan assets or mutate registries on world transitions.
 
-        // RSSaves keeps what cleanup removes; registered kept items come back first.
-        const RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PluginHost::Call("RuneSchema.Core",service,request);};
-        const auto kept=RSSavesKept::Begin(keptCall,characterId,source,*registry,RSSavesVaultSettings::HoldItemsInVault());
-        if(!kept.Available&&!kept.Problem.empty()&&kept.Problem.find("Plugin service unavailable")==std::string::npos)
-            Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][UNAVAILABLE] Kept records could not be read: {}. Cleanup continues without keeping.\n"),ToWideSafe(kept.Problem));
-        const auto commitKept=[&](const std::vector<nlohmann::json>& removed){
-            if(!kept.Available)return;
-            const auto problem=RSSavesKept::Commit(keptCall,kept,removed);
-            if(problem.empty())Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][RSSAVES] {}.\n"),ToWideSafe(RSSavesKept::Summary(kept,removed)));
-            else Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][NOT-KEPT] {}: {}. The whole original load payload is in the prune backup.\n"),ToWideSafe(RSSavesKept::Summary(kept,removed)),ToWideSafe(problem));
-        };
-
+        // Clean unregistered/orphaned entries FIRST so freed Loadout and Inventory slots are
+        // immediately available when RSSaves restores returning equipped and bag items.
         SaveCleanup::Preview cleaned{source};
         cleaned = SaveCleanup::PlanAvailable(cleaned.Save, *registry);
         if (!cleaned.Removed.empty()) {
@@ -269,7 +259,46 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         }
         for(const auto& skipped:cleaned.Skipped)Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][SECTION-SKIPPED] {}: {}. Other verified sections continue; native loading is not blocked.\n"),
             ToWideSafe(skipped.at("Section").get<std::string>()),ToWideSafe(skipped.at("Reason").get<std::string>()));
-        if(!cleaned.Skipped.empty())LoadProtectionNotice::Record(characterId,0,cleaned.Skipped.size(),false);
+        if(!cleaned.Skipped.empty()){
+            std::string skippedNames;
+            for(const auto& skipped:cleaned.Skipped){
+                if(!skippedNames.empty())skippedNames+=", ";
+                skippedNames+=skipped.value("Section",std::string{"Unknown"});
+            }
+            const std::string who=characterName.empty()?characterId:characterName;
+            LoadProtectionNotice::Record(characterId,0,cleaned.Skipped.size(),false,{},false,
+                "Player Protection skipped unfamiliar section(s) ["+skippedNames+"] on '"+who+"' (retained safely; see RuneSchema.log).");
+        }
+
+        // RSSaves keeps what cleanup removes; registered kept items (including Loadout gear) come back now.
+        const RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PluginHost::Call("RuneSchema.Core",service,request);};
+        const auto kept=RSSavesKept::Begin(keptCall,characterId,cleaned.Save,*registry,RSSavesVaultSettings::HoldItemsInVault());
+        if(!kept.Available&&!kept.Problem.empty()&&kept.Problem.find("Plugin service unavailable")==std::string::npos)
+            Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][UNAVAILABLE] Kept records could not be read: {}. Cleanup continues without keeping.\n"),ToWideSafe(kept.Problem));
+        if(kept.ChangedDocument()){
+            std::size_t restoredItems=0, restoredLoadout=0, reequippedRefs=0;
+            for(const auto& row:kept.Restored){
+                if(row.contains("Retired"))continue;
+                const auto sec=row.value("Section",std::string{});
+                if(sec=="Loadout"){++restoredItems;++restoredLoadout;}
+                else if(sec=="Inventory"||sec=="PersonalInventory"){
+                    ++restoredItems;
+                    if(row.contains("ReequippedSlots")&&row["ReequippedSlots"].is_array())
+                        reequippedRefs+=row["ReequippedSlots"].size();
+                }
+            }
+            if(restoredItems>0||restoredLoadout>0||reequippedRefs>0){
+                const std::string who=characterName.empty()?characterId:characterName;
+                Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][RSSAVES][RESTORED] character='{}' restored {} kept item(s) (worn_loadout_restored={}, inventory_loadout_reequipped={}).\n"),
+                    ToWideSafe(who), restoredItems, restoredLoadout, reequippedRefs);
+            }
+        }
+        const auto commitKept=[&](const std::vector<nlohmann::json>& removed){
+            if(!kept.Available)return;
+            const auto problem=RSSavesKept::Commit(keptCall,kept,removed);
+            if(problem.empty())Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][RSSAVES] {}.\n"),ToWideSafe(RSSavesKept::Summary(kept,removed)));
+            else Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][NOT-KEPT] {}: {}. The whole original load payload is in the prune backup.\n"),ToWideSafe(RSSavesKept::Summary(kept,removed)),ToWideSafe(problem));
+        };
         nlohmann::json restored = nlohmann::json::array();
         const auto recovery = PSConfig::Get()->GetSettings().defaultRecovery;
         std::optional<nlohmann::json> external;
@@ -360,6 +389,10 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         std::map<std::string, std::size_t> counts;
         std::size_t orphanCount = 0;
         std::size_t appearanceCount = 0;
+        constexpr std::size_t maxNormalDetailLines = 8;
+        std::size_t detailLogged = 0;
+        const std::string who = characterName.empty() ? characterId : (characterName + " (" + (characterId.size() > 8 ? characterId.substr(0, 8) : characterId) + ")");
+        const char* stashState = kept.Available ? (RSSavesVaultSettings::HoldItemsInVault() ? "held-in-RecoveryVault" : "kept-by-RSSaves") : "snapshot-backup-only";
         for (const auto& row : cleaned.Removed) {
             const auto kind = row.value("Kind", std::string("Unknown"));
             if (kind == "Appearance") ++appearanceCount;
@@ -369,10 +402,24 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
                 const auto id = row.value("Id", std::string("<unknown>"));
                 const auto mod = row.value("Mod", std::string("Unknown"));
                 const auto name = row.value("Name", std::string{});
+                const auto slot = row.value("Slot", std::string{});
+                if (detailLogged < maxNormalDetailLines) {
+                    ++detailLogged;
+                    Log<LogLevel::Normal>(STR(
+                        "[PERSISTENCE-PRUNER][DETAIL] character='{}' section='{}'{} id='{}' name='{}' mod='{}' status={} (not found in active live registry).\n"),
+                        ToWideSafe(who), ToWideSafe(kind),
+                        ToWideSafe(slot.empty() ? std::string{} : (" slot=" + slot)),
+                        ToWideSafe(id), ToWideSafe(name.empty() ? "(unnamed)" : name),
+                        ToWideSafe(mod), ToWideSafe(stashState));
+                }
                 Log<LogLevel::Verbose>(STR(
-                    "[PERSISTENCE-PRUNER][ORPHAN-REMOVED] {} persistence ID '{}' (name='{}', mod='{}') did not resolve in its complete applicable live registry.\n"),
-                    ToWideSafe(kind.c_str()), ToWideSafe(id.c_str()), ToWideSafe(name.c_str()), ToWideSafe(mod.c_str()));
+                    "[PERSISTENCE-PRUNER][ORPHAN-REMOVED] {} persistence ID '{}' (name='{}', mod='{}', slot='{}') did not resolve in its complete applicable live registry.\n"),
+                    ToWideSafe(kind.c_str()), ToWideSafe(id.c_str()), ToWideSafe(name.c_str()), ToWideSafe(mod.c_str()), ToWideSafe(slot.c_str()));
             }
+        }
+        if (orphanCount > detailLogged) {
+            Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][DETAIL] ... +{} more removed record(s) for '{}' (full breakdown in HELPY > Saves > Cleanup Log).\n"),
+                orphanCount - detailLogged, ToWideSafe(who));
         }
         std::string summary;
         for (const auto& [kind, count] : counts) {

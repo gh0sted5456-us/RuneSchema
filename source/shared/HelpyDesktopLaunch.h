@@ -72,6 +72,17 @@ inline std::vector<wchar_t> SanitizedWineEnvironment(){
     block.push_back(L'\0');
     return block;
 }
+inline HANDLE OpenUnpackagedShellParent(){
+    const DWORD selfPid=GetCurrentProcessId();
+    for(HWND hwnd:{FindWindowW(L"Shell_TrayWnd",nullptr),GetShellWindow()}){
+        if(!hwnd)continue;
+        DWORD pid=0;
+        GetWindowThreadProcessId(hwnd,&pid);
+        if(!pid||pid==selfPid)continue;
+        if(HANDLE h=OpenProcess(PROCESS_CREATE_PROCESS,FALSE,pid))return h;
+    }
+    return nullptr;
+}
 inline void DirectLaunch(const fs::path& executable,const std::wstring& arguments){
     std::wstring command=L"\""+executable.wstring()+L"\"";
     if(!arguments.empty()){command.push_back(L' ');command+=arguments;}
@@ -79,37 +90,88 @@ inline void DirectLaunch(const fs::path& executable,const std::wstring& argument
     cmdBuffer.push_back(L'\0');
     const auto directory=executable.parent_path().wstring();
     auto env=SanitizedWineEnvironment();
-    STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESHOWWINDOW;startup.wShowWindow=SW_SHOWNOACTIVATE;
-    PROCESS_INFORMATION process{};
     const DWORD envFlag=env.empty()?0u:CREATE_UNICODE_ENVIRONMENT;
     LPVOID envPtr=env.empty()?nullptr:env.data();
-    BOOL created=CreateProcessW(executable.c_str(),cmdBuffer.data(),nullptr,nullptr,FALSE,
-        CREATE_NEW_PROCESS_GROUP|CREATE_BREAKAWAY_FROM_JOB|envFlag,envPtr,directory.c_str(),&startup,&process);
-    if(!created)created=CreateProcessW(executable.c_str(),cmdBuffer.data(),nullptr,nullptr,FALSE,
-        CREATE_NEW_PROCESS_GROUP|envFlag,envPtr,directory.c_str(),&startup,&process);
-    if(!created)throw std::runtime_error("Could not launch Helpy inside the Proton/Wine prefix");
+    PROCESS_INFORMATION process{};
+    BOOL created=FALSE;
+    // On native Windows (e.g. when an alternate shell/file manager like rustyfiles replaces Explorer's
+    // SWC_DESKTOP COM window), parent Helpy to the live unpackaged taskbar/shell process and request
+    // desktop-app breakaway so Helpy spawns completely outside any MSIX/Game Pass package.
+    if(!WineRuntime::Active()){
+        HANDLE parentHandle=OpenUnpackagedShellParent();
+        struct HandleGuard{HANDLE H;~HandleGuard(){if(H)CloseHandle(H);}} parentGuard{parentHandle};
+        auto tryWithAttributes=[&](bool useParent){
+            const DWORD attrCount=useParent?2u:1u;
+            SIZE_T attrSize=0;
+            InitializeProcThreadAttributeList(nullptr,attrCount,0,&attrSize);
+            if(attrSize==0)return false;
+            std::vector<std::byte> attrBuf(attrSize);
+            auto* attrList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+            if(!InitializeProcThreadAttributeList(attrList,attrCount,0,&attrSize))return false;
+            struct ListGuard{LPPROC_THREAD_ATTRIBUTE_LIST L;~ListGuard(){DeleteProcThreadAttributeList(L);}} listGuard{attrList};
+            if(useParent&&!UpdateProcThreadAttribute(attrList,0,PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,&parentHandle,sizeof(parentHandle),nullptr,nullptr))
+                return false;
+            DWORD policy=PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_OVERRIDE|PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
+            if(!UpdateProcThreadAttribute(attrList,0,PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,&policy,sizeof(policy),nullptr,nullptr))
+                return false;
+            STARTUPINFOEXW startupEx{};
+            startupEx.StartupInfo.cb=sizeof(startupEx);
+            startupEx.StartupInfo.dwFlags=STARTF_USESHOWWINDOW;
+            startupEx.StartupInfo.wShowWindow=SW_SHOWNOACTIVATE;
+            startupEx.lpAttributeList=attrList;
+            std::vector<wchar_t> cmdTry=cmdBuffer;
+            if(CreateProcessW(executable.c_str(),cmdTry.data(),nullptr,nullptr,FALSE,
+                EXTENDED_STARTUPINFO_PRESENT|CREATE_NEW_PROCESS_GROUP|CREATE_BREAKAWAY_FROM_JOB|envFlag,
+                envPtr,directory.c_str(),&startupEx.StartupInfo,&process))return true;
+            cmdTry=cmdBuffer;
+            return CreateProcessW(executable.c_str(),cmdTry.data(),nullptr,nullptr,FALSE,
+                EXTENDED_STARTUPINFO_PRESENT|CREATE_NEW_PROCESS_GROUP|envFlag,
+                envPtr,directory.c_str(),&startupEx.StartupInfo,&process)!=FALSE;
+        };
+        if(parentHandle)created=tryWithAttributes(true);
+        if(!created)created=tryWithAttributes(false);
+    }
+    if(!created){
+        STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESHOWWINDOW;startup.wShowWindow=SW_SHOWNOACTIVATE;
+        std::vector<wchar_t> cmdTry=cmdBuffer;
+        created=CreateProcessW(executable.c_str(),cmdTry.data(),nullptr,nullptr,FALSE,
+            CREATE_NEW_PROCESS_GROUP|CREATE_BREAKAWAY_FROM_JOB|envFlag,envPtr,directory.c_str(),&startup,&process);
+        if(!created){
+            cmdTry=cmdBuffer;
+            created=CreateProcessW(executable.c_str(),cmdTry.data(),nullptr,nullptr,FALSE,
+                CREATE_NEW_PROCESS_GROUP|envFlag,envPtr,directory.c_str(),&startup,&process);
+        }
+    }
+    if(!created)throw std::runtime_error("Could not launch Helpy");
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 }
 inline void FromDesktop(const fs::path& executable,const std::wstring& arguments){
     if(WineRuntime::Active()){DirectLaunch(executable,arguments);return;}
-    // Explorer supplies its own package/job/environment instead of inheriting the game session.
-    const auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    struct Apartment{HRESULT Result;~Apartment(){if(SUCCEEDED(Result))CoUninitialize();}} apartment{initialized};
-    if(FAILED(initialized)&&initialized!=RPC_E_CHANGED_MODE)throw std::runtime_error("Windows desktop automation is unavailable");
-    const auto check=[](HRESULT result){if(FAILED(result))throw std::runtime_error("Could not ask the Windows desktop to launch Helpy");};
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IShellWindows> windows;check(CoCreateInstance(CLSID_ShellWindows,nullptr,CLSCTX_LOCAL_SERVER,IID_PPV_ARGS(&windows)));
-    VARIANT location{},empty{};location.vt=VT_I4;location.lVal=CSIDL_DESKTOP;long window=0;ComPtr<IDispatch> desktop;
-    check(windows->FindWindowSW(&location,&empty,SWC_DESKTOP,&window,SWFO_NEEDDISPATCH,&desktop));if(!desktop)throw std::runtime_error("Windows Explorer desktop is unavailable");
-    ComPtr<IServiceProvider> services;check(desktop.As(&services));ComPtr<IShellBrowser> browser;check(services->QueryService(SID_STopLevelBrowser,IID_PPV_ARGS(&browser)));
-    ComPtr<IShellView> view;check(browser->QueryActiveShellView(&view));ComPtr<IDispatch> background;check(view->GetItemObject(SVGIO_BACKGROUND,IID_PPV_ARGS(&background)));
-    ComPtr<IShellFolderViewDual> folder;check(background.As(&folder));ComPtr<IDispatch> application;check(folder->get_Application(&application));ComPtr<IShellDispatch2> shell;check(application.As(&shell));
-    using Text=std::unique_ptr<OLECHAR,decltype(&SysFreeString)>;
-    Text file(SysAllocString(executable.c_str()),SysFreeString),args(SysAllocString(arguments.c_str()),SysFreeString),directory(SysAllocString(executable.parent_path().c_str()),SysFreeString),operation(SysAllocString(L"open"),SysFreeString);
-    if(!file||!args||!directory||!operation)throw std::bad_alloc();
-    VARIANT a{},d{},o{},show{};a.vt=d.vt=o.vt=VT_BSTR;a.bstrVal=args.get();d.bstrVal=directory.get();o.bstrVal=operation.get();show.vt=VT_I4;show.lVal=SW_SHOWNOACTIVATE;
-    check(shell->ShellExecute(file.get(),a,d,o,show));
+    // Prefer Explorer's desktop COM automation when available so Explorer supplies its own
+    // package/job/environment; if an alternate shell/file manager (e.g. rustyfiles) is active
+    // and SWC_DESKTOP is unavailable, fall back to sanitized DirectLaunch with MSIX breakaway.
+    try{
+        const auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        struct Apartment{HRESULT Result;~Apartment(){if(SUCCEEDED(Result))CoUninitialize();}} apartment{initialized};
+        if(FAILED(initialized)&&initialized!=RPC_E_CHANGED_MODE)throw std::runtime_error("Windows desktop automation is unavailable");
+        const auto check=[](HRESULT result){if(FAILED(result))throw std::runtime_error("Could not ask the Windows desktop to launch Helpy");};
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IShellWindows> windows;check(CoCreateInstance(CLSID_ShellWindows,nullptr,CLSCTX_LOCAL_SERVER,IID_PPV_ARGS(&windows)));
+        VARIANT location{},empty{};location.vt=VT_I4;location.lVal=CSIDL_DESKTOP;long window=0;ComPtr<IDispatch> desktop;
+        check(windows->FindWindowSW(&location,&empty,SWC_DESKTOP,&window,SWFO_NEEDDISPATCH,&desktop));if(!desktop)throw std::runtime_error("Windows Explorer desktop is unavailable");
+        ComPtr<IServiceProvider> services;check(desktop.As(&services));ComPtr<IShellBrowser> browser;check(services->QueryService(SID_STopLevelBrowser,IID_PPV_ARGS(&browser)));
+        ComPtr<IShellView> view;check(browser->QueryActiveShellView(&view));ComPtr<IDispatch> background;check(view->GetItemObject(SVGIO_BACKGROUND,IID_PPV_ARGS(&background)));
+        ComPtr<IShellFolderViewDual> folder;check(background.As(&folder));ComPtr<IDispatch> application;check(folder->get_Application(&application));ComPtr<IShellDispatch2> shell;check(application.As(&shell));
+        using Text=std::unique_ptr<OLECHAR,decltype(&SysFreeString)>;
+        Text file(SysAllocString(executable.c_str()),SysFreeString),args(SysAllocString(arguments.c_str()),SysFreeString),directory(SysAllocString(executable.parent_path().c_str()),SysFreeString),operation(SysAllocString(L"open"),SysFreeString);
+        if(!file||!args||!directory||!operation)throw std::bad_alloc();
+        VARIANT a{},d{},o{},show{};a.vt=d.vt=o.vt=VT_BSTR;a.bstrVal=args.get();d.bstrVal=directory.get();o.bstrVal=operation.get();show.vt=VT_I4;show.lVal=SW_SHOWNOACTIVATE;
+        check(shell->ShellExecute(file.get(),a,d,o,show));
+        return;
+    }catch(const std::exception&){
+        DirectLaunch(executable,arguments);
+    }
 }
 inline void Start(const fs::path& root,const std::string& platform,bool hidden,uint32_t gamePid=0){
     if(ActivateExisting(root,!hidden))return;

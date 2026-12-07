@@ -1,5 +1,6 @@
 #include "GamePassCarry.h"
 #include "BypassRestore.h"
+#include "ProgressRetention.h"
 #include "NativeLoadHook.h"
 #include "NativeSaveJson.h"
 #include "PortableExport.h"
@@ -212,12 +213,22 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                 }
                 if (!owned && primaryOwned) {
                     std::string draft;
-                    // After Save Bypass entered this character, bring back its unaffected progress first, so
-                    // the journal and the Xbox slot both get the restored document.
+                    // After Save Bypass entered this character, bring back its unaffected progress first, then
+                    // monotonically retain unlocked progress and annotate held items from RSSaves's authoritative copy.
                     auto applied = ApplyPendingBypassRestore(modDatabase, character.guid, input,
                         [](const std::string& msg) { Log(msg); });
                     std::string restored = std::move(applied.document);
                     bypassRestored = std::move(applied.bypassGuidToClear);
+                    {
+                        const std::string_view retainInput = restored.empty() ? input : std::string_view(restored);
+                        std::string retained;
+                        {
+                            std::lock_guard lock(journalMutex);
+                            retained = ApplyProgressRetentionForSave(journal, modDatabase, character.guid, retainInput,
+                                [](const std::string& msg) { Log(msg); }, "Game Pass");
+                        }
+                        if (!retained.empty()) restored = std::move(retained);
+                    }
                     const std::string_view source = restored.empty() ? input : std::string_view(restored);
                     {
                         std::lock_guard lock(journalMutex);

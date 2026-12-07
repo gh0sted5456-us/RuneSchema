@@ -45,6 +45,7 @@ namespace DragonWilds {
 		void PreInitialize(bool sisterContentEnabled);
 
 		void Initialize();
+        void EnsureNativeLoadHooksAfterPlugins() { m_dataRegistrar.ReattachNativeLoadingCompleteHook(); }
         void SetModsReadyHandler(std::function<void()> handler){m_modsReady=std::move(handler);}
         std::vector<std::filesystem::path> EnabledModRoots() const {
             std::vector<std::filesystem::path> result;

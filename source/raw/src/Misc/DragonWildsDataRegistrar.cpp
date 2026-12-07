@@ -85,6 +85,7 @@
 #include "Core/CharacterLoadAudit.h"
 #include "Misc/DragonWildsDataRegistrar.h"
 #include "Loader/BinkVideoResolver.h"
+#include "Loader/MovieSubloader.h"
 #include "Core/SkillDefinitions.h"
 #include "Loader/EquipmentWearableBridge.h"
 #include "Unreal/UAssetRegistryHelpers.hpp"
@@ -304,7 +305,8 @@ namespace DragonWilds {
             static const std::unordered_set<std::string> classes{
                 "ItemData", "RecipeData", "QuestData",
                 "JournalEntryWorldData", "DominionSpellData",
-                "UtilitySpellData", "HeldEquipmentEffectData"
+                "UtilitySpellData", "HeldEquipmentEffectData",
+                "MountData", "SkillData"
             };
             return classes.contains(assetClass);
         }
@@ -490,11 +492,16 @@ namespace DragonWilds {
     static bool IsCharacterJsonLoadFunction(UFunction* function)
     {
         if (!function) return false;
-        static const FName playerState(TEXT("ProcessPlayerStateLoad"),FNAME_Add),persistentResult(TEXT("OnPersistentStoreLoadPlayerResult"),FNAME_Add),jsonState(TEXT("LoadStateFromJson"),FNAME_Add),diskResult(TEXT("Server_ReceiveLoadFromDisk"),FNAME_Add);
+        static const FName playerState(TEXT("ProcessPlayerStateLoad"),FNAME_Add),persistentResult(TEXT("OnPersistentStoreLoadPlayerResult"),FNAME_Add),loadingComplete(TEXT("OnLoadingComplete"),FNAME_Add),jsonState(TEXT("LoadStateFromJson"),FNAME_Add),diskResult(TEXT("Server_ReceiveLoadFromDisk"),FNAME_Add);
         const auto name = function->GetFName();
         if(name==diskResult) {
             static auto* native=UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
                 nullptr,nullptr,TEXT("/Script/Dominion.DominionPlayerControllerBase:Server_ReceiveLoadFromDisk"));
+            return native&&function==native;
+        }
+        if(name==loadingComplete) {
+            static auto* native=UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+                nullptr,nullptr,TEXT("/Script/Dominion.PersistentStoreLocalPlayer:OnLoadingComplete"));
             return native&&function==native;
         }
         return name==playerState||name==persistentResult||name==jsonState;
@@ -565,6 +572,77 @@ namespace DragonWilds {
         return result;
     }
 
+    void DragonWildsDataRegistrar::AttachNativeLoadBoundary(const TCHAR* fullPath, const TCHAR* label,
+        UFunction*& outFn, int32_t& outPreId, int32_t& outPostId)
+    {
+        auto* fn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, fullPath);
+        if (!fn) return;
+        const auto preId = PS::RegisterNativePreHook(fn,
+            [this, fn](UnrealScriptFunctionCallableContext& context, void*) {
+                auto* parameters = context.TheStack.Locals();
+                if (!parameters || m_preflightingCharacterJson
+                    || (m_nativePolicyContext == context.Context && m_nativePolicyFunction == fn && m_nativePolicyParameters == parameters))
+                    return;
+                m_preflightingCharacterJson = true;
+                try { ScrubCharacterJsonBeforeLoad(context.Context, fn, parameters); }
+                catch (const std::exception& error) {
+                    PS::Log<LogLevel::Error>(STR(
+                        "[PERSISTENCE-PRUNER][PREFLIGHT][UNCHANGED] Character JSON was not modified: {}.\n"),
+                        PS::ToWideSafe(error.what()));
+                }
+                catch (...) {}
+                m_preflightingCharacterJson = false;
+            });
+        const auto postId = preId ? PS::RegisterNativePostHook(fn,
+            [this, fn](UnrealScriptFunctionCallableContext& context, void*) {
+                auto* parameters = context.TheStack.Locals();
+                if (!m_nativePolicyContext || context.Context != m_nativePolicyContext
+                    || fn != m_nativePolicyFunction || parameters != m_nativePolicyParameters
+                    || GetCurrentThreadId() != m_registrationThread)
+                    return;
+                m_nativePolicyContext = nullptr; m_nativePolicyFunction = nullptr; m_nativePolicyParameters = nullptr;
+                PS::NativePersistenceRecovery::EnsureSessionPolicy(context.Context);
+                if (const auto receipt = PS::CharacterLoadAudit::End(m_nativePolicyAttempt)) {
+                    const auto report = [&]<auto Level>() {
+                        PS::Log<Level>(STR("[CHARACTER-LOAD][HANDLER-RETURNED] load={} registry_pruned={} validation_bypasses={} player_state_bypasses={} attribution_ambiguous={}; world entry and persisted save are not yet verified.\n"),
+                            receipt->Token, receipt->RegistryPruned, receipt->ValidationBypasses, receipt->PlayerStateBypasses, receipt->Ambiguous);
+                    };
+                    if (receipt->RegistryPruned || receipt->ValidationBypasses || receipt->PlayerStateBypasses || receipt->Ambiguous)
+                        report.template operator()<LogLevel::Normal>();
+                    else report.template operator()<LogLevel::Verbose>();
+                }
+            }) : 0;
+        if (preId && postId) {
+            outFn = fn;
+            outPreId = preId;
+            outPostId = postId;
+            PS::Log<LogLevel::Normal>(STR(
+                "[PERSISTENCE-PRUNER][NATIVE-BOUNDARY-READY] Native character load preflight attached to {}.\n"), label);
+        } else if (preId) {
+            fn->UnregisterHook(preId);
+        }
+    }
+
+    void DragonWildsDataRegistrar::ReattachNativeLoadingCompleteHook()
+    {
+        if (!m_initialized) return;
+        // UE4SS executes native UFunction pre-callbacks in ascending CallbackId (FIFO) order.
+        // Re-attaching OnLoadingComplete after PluginHost::OnUnrealInit guarantees RSSaves supplies
+        // its authoritative primary character JSON before PersistencePruner restores kept records and
+        // prunes any genuinely missing-mod entries.
+        if (m_nativeLoadingCompleteFunction) {
+            if (m_nativeLoadingCompletePreHookId) m_nativeLoadingCompleteFunction->UnregisterHook(m_nativeLoadingCompletePreHookId);
+            if (m_nativeLoadingCompletePostHookId) m_nativeLoadingCompleteFunction->UnregisterHook(m_nativeLoadingCompletePostHookId);
+            m_nativeLoadingCompleteFunction = nullptr;
+            m_nativeLoadingCompletePreHookId = 0;
+            m_nativeLoadingCompletePostHookId = 0;
+        }
+        AttachNativeLoadBoundary(
+            TEXT("/Script/Dominion.PersistentStoreLocalPlayer:OnLoadingComplete"),
+            TEXT("PersistentStoreLocalPlayer:OnLoadingComplete (post-plugin)"),
+            m_nativeLoadingCompleteFunction, m_nativeLoadingCompletePreHookId, m_nativeLoadingCompletePostHookId);
+    }
+
     void DragonWildsDataRegistrar::Initialize()
     {
         // Registry mutation is process-startup work, not world lifecycle work.
@@ -593,11 +671,18 @@ namespace DragonWilds {
         const auto registered=std::chrono::steady_clock::now();
         PS::StartupTrace::Mark("data registrar registration complete");
         // Capture twice during this single startup boundary so only an
-        // identical, settled registry can authorize pruning. Nothing refreshes
+        // identical, settled registry can authorize pruning. If pass 1 mutated
+        // registries so pass 2 saw a new settled candidate (passes == 1), run
+        // one bounded 3rd confirmation pass to certify it. Nothing refreshes
         // or mutates the registries on later menu/world transitions.
         RegisterAll();
+        if (!PS::SaveCleanup::ReadRegistry() && m_registryCandidatePasses == 1) {
+            RegisterAll();
+        }
         const auto confirmed=std::chrono::steady_clock::now();
         PS::StartupTrace::Mark("data registrar confirmation complete");
+        PS::MovieSubloader::InstallHooks();
+        PS::MovieSubloader::RewriteLoadedPlayers();
         EquipmentWearableBridge::ReportDiagnostics();
         PS::NetworkIdentityState::FinishStartupBatch();
         PS::Log<LogLevel::Normal>(STR(
@@ -1074,6 +1159,38 @@ namespace DragonWilds {
         std::unordered_set<std::string> candidatePaths;
         std::unordered_map<std::string, std::size_t> mountedClassCounts;
         std::unordered_map<std::string, std::size_t> registryRootCounts;
+        std::unordered_map<std::string, bool> persistenceClassCache;
+        const auto isPersistenceClass = [&](FAssetData& asset, const std::string& assetClass) -> bool {
+            if (assetClass.empty() || assetClass == "<missing>") return false;
+            if (IsPersistenceAssetClass(assetClass)) return true;
+            if (const auto cached = persistenceClassCache.find(assetClass); cached != persistenceClassCache.end())
+                return cached->second;
+            bool match = false;
+            try {
+                UClass* cls = nullptr;
+                const auto pkgName = RC::to_string(asset.AssetClassPath().GetPackageName().ToString());
+                if (!pkgName.empty() && pkgName != "None" && pkgName.front() == '/') {
+                    const auto fullPath = PS::ToWideSafe(pkgName + "." + assetClass);
+                    cls = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, fullPath.c_str(), false);
+                }
+                if (!cls) {
+                    const auto domPath = PS::ToWideSafe("/Script/Dominion." + assetClass);
+                    cls = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, domPath.c_str(), false);
+                }
+                if (cls) {
+                    for (const auto& binding : m_bindings) {
+                        if (!binding.DataClass) continue;
+                        if (cls->IsChildOf(binding.DataClass)
+                            && (!binding.ExcludedClass || !cls->IsChildOf(binding.ExcludedClass))) {
+                            match = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (...) { match = false; }
+            persistenceClassCache.emplace(assetClass, match);
+            return match;
+        };
         struct Directory {std::string Root;bool Mounted=false;};
         std::unordered_map<FName,Directory> directories;
         std::size_t mountedRecords = 0;
@@ -1118,7 +1235,7 @@ namespace DragonWilds {
                 auto assetClass = AssetClassName(asset);
                 if (assetClass.empty()) assetClass = "<missing>";
                 ++mountedClassCounts[assetClass];
-                if (!IsPersistenceAssetClass(assetClass)) continue;
+                if (!isPersistenceClass(asset, assetClass)) continue;
                 const auto name = RC::to_string(asset.AssetName().ToString());
                 if (name.empty() || !candidatePaths.emplace(package + "." + name).second)
                     continue;
@@ -1247,6 +1364,11 @@ namespace DragonWilds {
             if(m_nativePlayerLoadPostHookId)m_nativePlayerLoadFunction->UnregisterHook(m_nativePlayerLoadPostHookId);
             m_nativePlayerLoadFunction=nullptr;m_nativePlayerLoadPreHookId=0;m_nativePlayerLoadPostHookId=0;
         }
+        if(m_nativeLoadingCompleteFunction){
+            if(m_nativeLoadingCompletePreHookId)m_nativeLoadingCompleteFunction->UnregisterHook(m_nativeLoadingCompletePreHookId);
+            if(m_nativeLoadingCompletePostHookId)m_nativeLoadingCompleteFunction->UnregisterHook(m_nativeLoadingCompletePostHookId);
+            m_nativeLoadingCompleteFunction=nullptr;m_nativeLoadingCompletePreHookId=0;m_nativeLoadingCompletePostHookId=0;
+        }
         if(m_characterJsonPostHook!=Hook::ERROR_ID)Hook::UnregisterCallback(m_characterJsonPostHook);
         m_characterJsonPostHook=Hook::ERROR_ID;
         m_prepareCharacterRegistries={};
@@ -1329,57 +1451,19 @@ namespace DragonWilds {
             PS::Log<LogLevel::Warning>(STR(
                 "[PERSISTENCE-PRUNER][REFLECTED-BOUNDARY-UNAVAILABLE] Character save preflight could not be installed.\n"));
 
-        // On WinGDK / native C++ invocations, OnPersistentStoreLoadPlayerResult can enter its
-        // UFunction thunk directly without traversing UObject::ProcessEvent. Attach native pre/post
-        // UFunction hooks on that exact boundary so character cleanup runs reliably on every storefront.
-        if (auto* loadResult = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
-                nullptr, nullptr, TEXT("/Script/Dominion.PersistenceSubsystem:OnPersistentStoreLoadPlayerResult")))
-        {
-            const auto preId = PS::RegisterNativePreHook(loadResult,
-                [this, loadResult](UnrealScriptFunctionCallableContext& context, void*) {
-                    auto* parameters = context.TheStack.Locals();
-                    if (!parameters || m_preflightingCharacterJson
-                        || (m_nativePolicyContext == context.Context && m_nativePolicyFunction == loadResult && m_nativePolicyParameters == parameters))
-                        return;
-                    m_preflightingCharacterJson = true;
-                    try { ScrubCharacterJsonBeforeLoad(context.Context, loadResult, parameters); }
-                    catch (const std::exception& error) {
-                        PS::Log<LogLevel::Error>(STR(
-                            "[PERSISTENCE-PRUNER][PREFLIGHT][UNCHANGED] Character JSON was not modified: {}.\n"),
-                            PS::ToWideSafe(error.what()));
-                    }
-                    catch (...) {}
-                    m_preflightingCharacterJson = false;
-                });
-            const auto postId = preId ? PS::RegisterNativePostHook(loadResult,
-                [this, loadResult](UnrealScriptFunctionCallableContext& context, void*) {
-                    auto* parameters = context.TheStack.Locals();
-                    if (!m_nativePolicyContext || context.Context != m_nativePolicyContext
-                        || loadResult != m_nativePolicyFunction || parameters != m_nativePolicyParameters
-                        || GetCurrentThreadId() != m_registrationThread)
-                        return;
-                    m_nativePolicyContext = nullptr; m_nativePolicyFunction = nullptr; m_nativePolicyParameters = nullptr;
-                    PS::NativePersistenceRecovery::EnsureSessionPolicy(context.Context);
-                    if (const auto receipt = PS::CharacterLoadAudit::End(m_nativePolicyAttempt)) {
-                        const auto report = [&]<auto Level>() {
-                            PS::Log<Level>(STR("[CHARACTER-LOAD][HANDLER-RETURNED] load={} registry_pruned={} validation_bypasses={} player_state_bypasses={} attribution_ambiguous={}; world entry and persisted save are not yet verified.\n"),
-                                receipt->Token, receipt->RegistryPruned, receipt->ValidationBypasses, receipt->PlayerStateBypasses, receipt->Ambiguous);
-                        };
-                        if (receipt->RegistryPruned || receipt->ValidationBypasses || receipt->PlayerStateBypasses || receipt->Ambiguous)
-                            report.template operator()<LogLevel::Normal>();
-                        else report.template operator()<LogLevel::Verbose>();
-                    }
-                }) : 0;
-            if (preId && postId) {
-                m_nativePlayerLoadFunction = loadResult;
-                m_nativePlayerLoadPreHookId = preId;
-                m_nativePlayerLoadPostHookId = postId;
-                PS::Log<LogLevel::Normal>(STR(
-                    "[PERSISTENCE-PRUNER][NATIVE-BOUNDARY-READY] Native character load preflight attached to OnPersistentStoreLoadPlayerResult.\n"));
-            } else if (preId) {
-                loadResult->UnregisterHook(preId);
-            }
-        }
+        // On WinGDK / native C++ invocations, OnPersistentStoreLoadPlayerResult and
+        // PersistentStoreLocalPlayer:OnLoadingComplete can enter their UFunction thunks directly
+        // without traversing UObject::ProcessEvent. Attach native pre/post UFunction hooks on both
+        // boundaries so character cleanup, kept-record restore, and load attribution run reliably
+        // on every storefront (including Game Pass WinGDK).
+        AttachNativeLoadBoundary(
+            TEXT("/Script/Dominion.PersistenceSubsystem:OnPersistentStoreLoadPlayerResult"),
+            TEXT("OnPersistentStoreLoadPlayerResult"),
+            m_nativePlayerLoadFunction, m_nativePlayerLoadPreHookId, m_nativePlayerLoadPostHookId);
+        AttachNativeLoadBoundary(
+            TEXT("/Script/Dominion.PersistentStoreLocalPlayer:OnLoadingComplete"),
+            TEXT("PersistentStoreLocalPlayer:OnLoadingComplete"),
+            m_nativeLoadingCompleteFunction, m_nativeLoadingCompletePreHookId, m_nativeLoadingCompletePostHookId);
 
         // The verified melee attack collection is component state, not a
         // persistence registry. Apply its already-resolved ordered classes
@@ -1432,6 +1516,7 @@ namespace DragonWilds {
         UObject* context, UFunction* function, void* parameters)
     {
         if(GetCurrentThreadId()==m_registrationThread)PS::NativePersistenceRecovery::EnsureSessionPolicy(context);
+        if(GetCurrentThreadId()==m_registrationThread)PS::NativePersistenceRecovery::EnsureSkipIntroPolicy(context);
         // Preview hydration can carry full gameplay JSON; payload shape alone is not an entry permission.
         if(GetCurrentThreadId()!=m_registrationThread||!IsGameplayCharacterLoadContext(context)) {
             if(GetCurrentThreadId()==m_registrationThread&&PS::PSConfig::Get()->GetSettings().advancedLogging) {

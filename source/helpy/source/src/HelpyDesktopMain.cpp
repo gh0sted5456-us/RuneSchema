@@ -260,7 +260,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         if(!std::filesystem::equivalent(executable,installed)){
             PS::HelpyDesktopLaunch::Start(root,platform,startHidden,gamePid);return 0;
         }
-        if(PS::HelpyDesktopLaunch::InGameContext())throw std::runtime_error("Helpy still belongs to a game session; exit it and open it from Windows Explorer");
+        if(PS::HelpyDesktopLaunch::InGameContext())
+            Log(RS_LOG_WARNING,"RuneSchema.Helpy","[RS-UI-002] Helpy started inside a game session context (alternate desktop shell active); continuing automatically.");
         try{const auto directory=PS::RuneSchemaData::Directory()/"core/HELPY/vulkan";
             if(std::filesystem::is_regular_file(directory/"targets.json"))PS::HelpyVulkanSetup::Refresh(directory,PS::HelpyVulkanSetup::GameExecutable(root),PS::RuntimePaths::Plugin(root,"RuneSchema.HUD")/"dll/RuneSchema.HUD.dll",PS::RuntimePaths::HelpyBinary(root,"RuneSchema.Helpy.Vulkan.dll"));
         }catch(const std::exception& error){Log(RS_LOG_WARNING,"RuneSchema.Helpy",(std::string("[RS-OVL-002] Vulkan startup path refresh failed: ")+error.what()).c_str());}

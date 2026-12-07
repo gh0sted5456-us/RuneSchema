@@ -294,8 +294,12 @@ inline void ReloadDiskRegions(){
     struct ModCandidate{fs::path Dir;std::string Owner;std::string RelPrefix;};
     std::vector<ModCandidate> candidates;
     std::set<std::string> seenOwners;
+    std::set<std::string> installedOwners;
+    std::set<std::string> extraDisabledOwners;
+    bool scannedAnyModRoot=false;
 
     if(fs::is_directory(rsMods,ec)&&!ec){
+        scannedAnyModRoot=true;
         std::vector<fs::path> dirs;
         for(const auto& entry:fs::directory_iterator(rsMods,ec)){
             if(ec)break;
@@ -305,7 +309,10 @@ inline void ReloadDiskRegions(){
         for(const auto& d:dirs){
             const auto owner=d.filename().string();
             const auto low=LowerAsciiMap(owner);
-            if(owner.empty()||owner.front()=='.'||low.ends_with(".disabled")||disabledRsMods.contains(low))continue;
+            if(owner.empty()||owner.front()=='.')continue;
+            if(low.ends_with(".disabled")){extraDisabledOwners.insert(low.substr(0,low.size()-9));continue;}
+            installedOwners.insert(low);
+            if(disabledRsMods.contains(low))continue;
             if(!MapAreas::Owner(owner))continue;
             seenOwners.insert(low);
             candidates.push_back({d,owner,"RuneSchema/mods/"+owner});
@@ -313,6 +320,7 @@ inline void ReloadDiskRegions(){
     }
     ec.clear();
     if(fs::is_directory(ueMods,ec)&&!ec){
+        scannedAnyModRoot=true;
         std::vector<fs::path> dirs;
         for(const auto& entry:fs::directory_iterator(ueMods,ec)){
             if(ec)break;
@@ -323,7 +331,10 @@ inline void ReloadDiskRegions(){
             const auto owner=d.filename().string();
             const auto low=LowerAsciiMap(owner);
             if(owner.empty()||owner.front()=='.'||IsStockUe4ssFolder(owner)||seenOwners.contains(low))continue;
-            if(!MapAreas::Owner(owner)||!isTopLevelUeModEnabled(d))continue;
+            if(low.ends_with(".disabled")){extraDisabledOwners.insert(low.substr(0,low.size()-9));continue;}
+            installedOwners.insert(low);
+            if(!isTopLevelUeModEnabled(d)){extraDisabledOwners.insert(low);continue;}
+            if(!MapAreas::Owner(owner))continue;
             seenOwners.insert(low);
             candidates.push_back({d,owner,owner});
         }
@@ -510,17 +521,22 @@ inline void ReloadDiskRegions(){
         for(auto& marker:modMarkers)if(DiskMarkers.size()<MapAreas::MaxMarkers)DiskMarkers.push_back(std::move(marker));
     }
 
-    // 5. Persist on-disk mod maps & merge retained Mod Map Cache entries (cooked/pak-only & runtime-registered maps)
+    // 5. Prune uninstalled mods, persist on-disk mod maps, & merge retained Mod Map Cache entries for enabled mods only
     {
         const auto cacheDir=HostServices::CacheDirectory();
+        if(scannedAnyModRoot){
+            ModMapCacheStore::PruneUninstalledMods(cacheDir,installedOwners);
+        }
         if(!DiskAreas.empty()||!DiskMarkers.empty()){
             ModMapCacheStore::Upsert(cacheDir,DiskAreas,DiskMarkers);
         }
         std::set<std::string> disabledOwners=disabledRsMods;
         for(const auto& [k,en]:ueModsTxtState)if(!en)disabledOwners.insert(k);
+        for(const auto& k:extraDisabledOwners)disabledOwners.insert(k);
         const auto retained=ModMapCacheStore::LoadRetained(cacheDir,disabledOwners);
 
         for(const auto& ra:retained.Areas){
+            if(scannedAnyModRoot&&!seenOwners.contains(LowerAsciiMap(ra.Owner)))continue;
             auto existing=std::find_if(DiskAreas.begin(),DiskAreas.end(),[&](const MapAreas::Area& ex){
                 return LowerAsciiMap(ex.Key())==LowerAsciiMap(ra.Key());
             });
@@ -532,6 +548,7 @@ inline void ReloadDiskRegions(){
             }
         }
         for(const auto& rm:retained.Markers){
+            if(scannedAnyModRoot&&!seenOwners.contains(LowerAsciiMap(rm.Owner)))continue;
             const bool dup=std::any_of(DiskMarkers.begin(),DiskMarkers.end(),[&](const MapAreas::Marker& ex){
                 return LowerAsciiMap(ex.Key())==LowerAsciiMap(rm.Key());
             });
@@ -599,15 +616,6 @@ inline void SyncRegistered(bool forceDiskReload=false){
                 MapAtlas::Registered.push_back(std::move(area));
             }
         }catch(const std::exception&){}
-        // Also surface retained/on-disk overlays & custom realms not yet registered in the current live session
-        for(const auto& da:DiskAreas){
-            if(MapAtlas::Registered.size()>=MapAreas::MaxAreas)break;
-            if(!MapAreas::SameWorld(da.World,world)&&MapAreas::SameWorld(da.World,MapAreas::DefaultWorld))continue;
-            if(liveKeys.contains(LowerAsciiMap(da.Key())))continue;
-            const bool ownerAlreadyHasSameImage=!da.Image.empty()&&std::any_of(MapAtlas::Registered.begin(),MapAtlas::Registered.end(),
-                [&](const auto& ex){return LowerAsciiMap(ex.Owner)==LowerAsciiMap(da.Owner)&&ex.Image==da.Image&&MapAreas::SameWorld(ex.World,da.World);});
-            if(!ownerAlreadyHasSameImage)MapAtlas::Registered.push_back(da);
-        }
         std::set<std::string> liveMarkerKeys;
         for(const auto& row:registered->value("Markers",Json::array()))try{
             auto marker=MapAreas::MarkerFrom(row);
@@ -617,16 +625,9 @@ inline void SyncRegistered(bool forceDiskReload=false){
                 RegisteredMarkers.push_back(std::move(marker));
             }
         }catch(const std::exception&){}
-        for(const auto& dm:DiskMarkers){
-            if(RegisteredMarkers.size()<MapAreas::MaxMarkers
-                &&(MapAreas::SameWorld(dm.World,world)||!MapAreas::SameWorld(dm.World,MapAreas::DefaultWorld))
-                &&!liveMarkerKeys.contains(LowerAsciiMap(dm.Owner+"/"+dm.Id))){
-                RegisteredMarkers.push_back(dm);
-            }
-        }
 #if !defined(HELPY_PREVIEW)
-        if(liveRevisionChanged&&(!allLiveAreas.empty()||!allLiveMarkers.empty())){
-            ModMapCacheStore::Upsert(cacheDir,allLiveAreas,allLiveMarkers);
+        if(liveRevisionChanged){
+            ModMapCacheStore::ReconcileLive(cacheDir,allLiveAreas,allLiveMarkers);
         }
 #endif
     }else{
@@ -1368,6 +1369,7 @@ inline void PlacePopup(){
         ++matches;const auto key=ItemPresentation::Text(row,"Key");ImGui::PushID(key.c_str());
         if(ImGui::Selectable(ItemPresentation::Text(row,"Name").c_str(),ItemPresentation::Text(Data.Definition,"Key")==key))Data.Definition=row;ImGui::PopID();
     }
+    if(!Data.SearchWanted&&window.Query==query&&window.HasMore&&!window.Pending&&window.LastError.empty()&&matches<24)LazyCatalog::FillTo(Data.Kind,static_cast<int>(window.Rows.size())+24);
     if(!matches)ImGui::TextWrapped("%s",window.Pending||Data.SearchWanted?"Searching native actors...":"No matching actors in this slice. Try fewer words, or OR between names.");
     if(window.HasMore&&!window.Pending&&!Data.SearchWanted&&ImGui::SmallButton("Load more results"))LazyCatalog::More(Data.Kind);
     PS::HelpyImGuiTheme::EndPanel();

@@ -144,6 +144,24 @@ RetryStage lastStage = RetryStage::None;
 std::map<std::string, RetryStage> retriedThisSession;
 }
 
+std::string LoadoutSlotLabel(const std::string& key) {
+    static constexpr const char* kSlotNames[12] = {
+        "Head", "Body", "Legs", "Cape", "Trinket", "Trinket2",
+        "Ammo", "MagicAmmo1", "HeldRight", "HeldLeft", "CrossbowBolts", "FishingBait"
+    };
+    try {
+        const auto idx = std::stoll(key);
+        if (idx >= 0 && idx < 12) return std::string(kSlotNames[idx]) + " (#" + key + ")";
+    } catch (...) {}
+    return "Slot #" + key;
+}
+std::string InventoryItemDataAt(const Json* inventory, std::int64_t idx) {
+    if (!inventory || !inventory->is_object() || idx < 0) return {};
+    const auto* rec = Child(*inventory, std::to_string(idx).c_str());
+    if (!rec || !rec->is_object()) return {};
+    const auto* itemData = Child(*rec, "ItemData");
+    return itemData && itemData->is_string() ? itemData->get<std::string>() : std::string{};
+}
 LoadoutPass UnequipInventoryLoadout(std::string_view document) {
     LoadoutPass pass{std::string(document), {}};
     if (document.find("\"Loadout\"") == document.npos) return pass;
@@ -153,14 +171,31 @@ LoadoutPass UnequipInventoryLoadout(std::string_view document) {
     Bind(check.get(), 2, loadoutPath);
     if (sqlite3_step(check.get()) != SQLITE_ROW || sqlite3_column_int(check.get(), 0) != 1) return pass;
     auto each = Prepare(db.get(), R"SQL(
-        SELECT slot.key FROM json_each(?1, ?2) AS slot
+        SELECT slot.key, json_extract(slot.value, '$.PlayerInventoryItemIndex') FROM json_each(?1, ?2) AS slot
         WHERE slot.type = 'object' AND json_type(slot.value, '$.PlayerInventoryItemIndex') = 'integer'
           AND (SELECT count(*) FROM json_each(slot.value) AS field) = 1
         ORDER BY CAST(slot.key AS INTEGER))SQL");
     Bind(each.get(), 1, document);
     Bind(each.get(), 2, loadoutPath);
-    while (sqlite3_step(each.get()) == SQLITE_ROW) pass.slots.push_back(Column(each.get(), 0));
+    std::vector<std::pair<std::string, std::int64_t>> slotRefs;
+    while (sqlite3_step(each.get()) == SQLITE_ROW) {
+        const auto slotKey = Column(each.get(), 0);
+        const auto invIdx = sqlite3_column_int64(each.get(), 1);
+        pass.slots.push_back(slotKey);
+        slotRefs.emplace_back(slotKey, invIdx);
+    }
     if (pass.slots.empty()) return pass;
+    const auto parsedForDiag = Json::parse(document.begin(), document.end(), nullptr, false);
+    const Json* invForDiag = nullptr;
+    if (!parsedForDiag.is_discarded() && parsedForDiag.is_object()) {
+        if (const auto* gp = Child(parsedForDiag, "GameProgress"); gp && gp->is_object())
+            invForDiag = Child(*gp, "Inventory");
+    }
+    for (const auto& [slotKey, invIdx] : slotRefs) {
+        const auto itemId = InventoryItemDataAt(invForDiag, invIdx);
+        pass.itemDetails.push_back(LoadoutSlotLabel(slotKey) + " -> Inventory #" + std::to_string(invIdx) +
+                                   (itemId.empty() ? std::string{} : (" (" + itemId + ")")));
+    }
     std::string current(document);
     for (const auto& slot : pass.slots) {
         auto remove = Prepare(db.get(), "SELECT json_remove(?1, ?2)");
@@ -201,28 +236,50 @@ LoadoutPass UnequipAllLoadout(std::string_view document) {
     std::vector<std::string> toErase;
     for (const auto& [number, key] : slots) {
         const auto& value = (*loadout)[key];
-        if (!value.is_object()) continue;
-        const auto* refIndex = Child(value, "PlayerInventoryItemIndex");
-        if (value.size() == 1 && refIndex && refIndex->is_number_integer()) {
+        if (!value.is_object()) {
             toErase.push_back(key);
             pass.slots.push_back(key);
+            ++pass.malformedCleared;
+            pass.itemDetails.push_back(LoadoutSlotLabel(key) + " [malformed non-object loadout entry cleared]");
+            continue;
+        }
+        const auto* refIndex = Child(value, "PlayerInventoryItemIndex");
+        if (value.size() == 1 && refIndex && refIndex->is_number_integer()) {
+            const auto invIdx = refIndex->get<std::int64_t>();
+            const auto itemId = InventoryItemDataAt(inventory, invIdx);
+            toErase.push_back(key);
+            pass.slots.push_back(key);
+            pass.itemDetails.push_back(LoadoutSlotLabel(key) + " -> Inventory #" + std::to_string(invIdx) +
+                                       (itemId.empty() ? std::string{} : (" (" + itemId + ")")));
             continue;
         }
         const auto* itemData = Child(value, "ItemData");
-        if (!itemData || !itemData->is_string() || itemData->get<std::string>().empty()) continue;
+        if (!itemData || !itemData->is_string() || itemData->get<std::string>().empty()) {
+            toErase.push_back(key);
+            pass.slots.push_back(key);
+            ++pass.malformedCleared;
+            pass.itemDetails.push_back(LoadoutSlotLabel(key) + " [malformed loadout entry missing ItemData cleared]");
+            continue;
+        }
+        const std::string itemId = itemData->get<std::string>();
         const auto* guid = Child(value, "GUID");
         const std::string itemGuid = guid && guid->is_string() ? guid->get<std::string>() : std::string{};
+        std::string dest = "already in inventory/storage";
         if (itemGuid.empty() || !present.count(itemGuid)) {
             if (inventory && PlaceIntoFreeSlot(*inventory, value)) {
                 if (!itemGuid.empty()) present.insert(itemGuid);
                 ++pass.movedToInventory;
+                dest = "moved to Inventory";
             } else if (personal && PlaceIntoFreeSlot(*personal, value)) {
                 if (!itemGuid.empty()) present.insert(itemGuid);
                 ++pass.movedToPersonal;
+                dest = "moved to Personal Storage";
             } else {
                 pass.unplaced.push_back({key, value.dump()});
+                dest = "backed up to Recovery Vault / unplaced-loadout";
             }
         }
+        pass.itemDetails.push_back(LoadoutSlotLabel(key) + " (" + itemId + ") -> " + dest);
         toErase.push_back(key);
         pass.slots.push_back(key);
     }

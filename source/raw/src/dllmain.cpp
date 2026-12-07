@@ -21,6 +21,7 @@
 #include "LuaMadeSimple/LuaMadeSimple.hpp"
 #include "Runtime/MapRegistryLua.h"
 #include "Core/PlayerStateRetry.h"
+#include "Loader/MovieSubloader.h"
 #include "Runtime/HostServices.h"
 #include "Generator/JsonSchemaGenerator.h"
 #include "Generator/InspectionTools.h"
@@ -411,6 +412,7 @@ public:
         PS::ModHealthService::Shutdown();
         PS::QuickLoad::Shutdown();
         PS::AdditionalLogging::Shutdown();
+        PS::MovieSubloader::Stop();
         m_networkRoleMonitor.Stop();
         PS::RuntimeJobs::Shutdown();
     }
@@ -951,7 +953,9 @@ public:
                 m_pluginHost.Shutdown();
             });
             MainLoader.SetModsReadyHandler([this]{
-                m_pluginHost.LoadOwned(PS::HostServices::ModDirectory(),MainLoader.EnabledModRoots());
+                const auto enabledRoots = MainLoader.EnabledModRoots();
+                PS::MovieSubloader::IndexModRoots(enabledRoots);
+                m_pluginHost.LoadOwned(PS::HostServices::ModDirectory(), enabledRoots);
             });
             MainLoader.Initialize();
             PS::PlayerStateRetry::OnUnrealInit();
@@ -961,6 +965,7 @@ public:
             PS::AdditionalLogging::Initialize();
             PrepareAuthoringBridge();
             m_pluginHost.OnUnrealInit();
+            MainLoader.EnsureNativeLoadHooksAfterPlugins();
             PS::AutoMapping::Start();
             m_consoleCommands.Start(m_pluginHost);
             if (!PS::Storefront::IsDedicatedServer()) {

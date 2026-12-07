@@ -108,9 +108,15 @@ inline Json Read(const fs::path& cache,const fs::path& root,const HelpySourceCac
                             cached["PersistenceID"]=row.PersistenceID;cached["PersistenceIDKnown"]=true;
                         }
                         cached=ItemName::Merge(row.Data,cached);
-                    }else if(row.Kind=="items"&&ItemName::Resolved(row.Data)&&!ItemName::Resolved(cached)){
-                        const auto merged=ItemName::Merge(cached,row.Data);
-                        for(const auto* field:{"Name","DisplayName"})if(merged.contains(field))cached[field]=merged.at(field);
+                    }else if(row.Kind=="items"){
+                        const auto incomingIcon=row.Data.value("Icon",std::string{});
+                        if(!incomingIcon.empty()&&(row.Owner.starts_with("mods/")||cached.value("Icon",std::string{}).empty())){
+                            cached["Icon"]=incomingIcon;
+                        }
+                        if(ItemName::Resolved(row.Data)&&!ItemName::Resolved(cached)){
+                            const auto merged=ItemName::Merge(cached,row.Data);
+                            for(const auto* field:{"Name","DisplayName"})if(merged.contains(field))cached[field]=merged.at(field);
+                        }
                     }
                     continue;
                 }

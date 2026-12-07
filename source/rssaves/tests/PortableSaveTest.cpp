@@ -32,9 +32,12 @@ int wmain(int argc, wchar_t** argv) try {
     auto invalidProgress = roster;
     invalidProgress.insert(invalidProgress.size() - 1, R"(,"GameProgress":null)");
     Require(rejected(invalidProgress, true), "explicitly invalid progress was accepted as absent");
+    auto futureRoster = roster;
+    futureRoster.replace(futureRoster.find("86"), 2, "87");
+    Require(Inspect(futureRoster, true).version == 87, "future game roster version was rejected");
     auto wrongVersion = roster;
-    wrongVersion.replace(wrongVersion.find("86"), 2, "87");
-    Require(rejected(wrongVersion, true), "unsupported roster version was accepted");
+    wrongVersion.replace(wrongVersion.find("86"), 2, "0");
+    Require(rejected(wrongVersion, true), "invalid roster version 0 was accepted");
     if (argc == 4) {
         const fs::path root = argv[2], target = argv[3];
         const auto path = target / (initial.guid + ".json");

@@ -1767,8 +1767,11 @@ namespace DragonWilds {
             const auto notice=PS::LoadProtectionNotice::Peek(character);if(!notice)return;
             if(notice->Removed){
                 const auto mod=notice->Owners.size()==1&&notice->Owners.begin()->second==notice->Removed?notice->Owners.begin()->first:std::string{};
-                if(!PublishCleanupNotice||!PublishCleanupNotice(controller,notice->Removed,mod,notice->Summary))
-                    m_events.Notify(controller,PS::LoadProtectionNotice::Message(*notice),Events::Scope::Participant);
+                if(!PublishCleanupNotice||!PublishCleanupNotice(controller,notice->Removed,mod,notice->Summary)){
+                    std::string text=PS::LoadProtectionNotice::Message(*notice);
+                    if(!notice->Summary.empty())text+=" ("+notice->Summary+")";
+                    m_events.Notify(controller,text,Events::Scope::Participant);
+                }
             } else if(notice->Bypassed||notice->Skipped){
                 m_events.Notify(controller,PS::LoadProtectionNotice::Message(*notice),Events::Scope::Participant);
             }
@@ -1800,8 +1803,11 @@ namespace DragonWilds {
             PS::Log<LogLevel::Normal>(STR("[PERSISTENCE-BACKUP][QUEST-PRUNE][VERIFIED] character='{}' whole_save_copies={}; provider files were read only.\n"),PS::ToWideSafe(character),backups);
         });
         if(!cleaned.Ready){std::erase_if(m_questPruneAttempts,[&](const auto& player){return player.Get()==controller;});return;}
-        if(cleaned.Removed){PS::LoadProtectionNotice::Record(character,cleaned.Removed,0,false);
-            try{notifyCleanup(character);}catch(const std::exception& error){ErrorOnce("save-cleanup-notification",PS::ToWideSafe(error.what()));}}
+        if(cleaned.Removed){
+            const std::string questSummary="Post-load quest cleanup removed "+std::to_string(cleaned.Removed)+" orphaned mod quest(s) not in the active live quest registry (see [PERSISTENCE-PRUNER][QUESTS] in RuneSchema.log).";
+            PS::LoadProtectionNotice::Record(character,cleaned.Removed,0,false,{},false,questSummary);
+            try{notifyCleanup(character);}catch(const std::exception& error){ErrorOnce("save-cleanup-notification",PS::ToWideSafe(error.what()));}
+        }
         if(cleaned.Removed)PS::Log<LogLevel::Normal>(STR("[PERSISTENCE-PRUNER][QUESTS][HYDRATED-PRUNED] owned_orphan_quests={} native quest rows, tracking and owning-client refresh updated. Active/unfinished state does not veto certified orphan removal; persisted save waits for the game's next save.\n"),cleaned.Removed);
     }
 
