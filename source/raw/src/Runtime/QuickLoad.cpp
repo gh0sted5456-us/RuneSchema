@@ -42,7 +42,7 @@ bool StandaloneEnabledOrLoaded(){
     const auto mods=HostServices::WorkingDirectory()/"Mods";std::error_code error;
     if(std::filesystem::exists(mods/"QuickLoad"/"enabled.txt",error)||error)return true;
     const auto list=mods/"mods.txt";
-    if(std::filesystem::exists(list)&&QuickLoadSettings::StandaloneEntryEnabled(ConfigFiles::Read(list,1024*1024)))return true;
+    if(std::filesystem::exists(list)&&QuickLoadSettings::StandaloneEntryEnabled(ConfigFiles::ReadLineList(list,1024*1024)))return true;
     const auto snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,GetCurrentProcessId());
     if(snapshot==INVALID_HANDLE_VALUE)return true;
     MODULEENTRY32W module{};module.dwSize=sizeof(module);bool conflict=false;

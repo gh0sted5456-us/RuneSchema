@@ -48,7 +48,7 @@ inline Json Read(const fs::path& root){
     const auto mods=root.parent_path();ModManager::Safe(mods);if(!fs::is_directory(mods))throw std::runtime_error("This runtime's UE4SS Mods directory is unavailable");
     Json rows=Json::array();std::map<std::string,bool> configured;
     const auto order=mods/"mods.txt";
-    if(fs::is_regular_file(order)){ModManager::Safe(order);std::istringstream input(ConfigFiles::Read(order,1024*1024));std::string line;
+    if(fs::is_regular_file(order)){ModManager::Safe(order);std::istringstream input(ConfigFiles::ReadLineList(order,1024*1024));std::string line;
         while(std::getline(input,line)){line=line.substr(0,line.find(';'));line=line.substr(0,line.find('#'));const auto split=line.find(':');if(split==line.npos)continue;
             const auto name=ModIdentity::Trim(line.substr(0,split)),value=ModIdentity::Trim(line.substr(split+1));if(UE4SSPackages::NameSafe(name)&&(value=="0"||value=="1"))configured[ModFolderLayout::FoldAscii(name)]=value=="1";}
     }

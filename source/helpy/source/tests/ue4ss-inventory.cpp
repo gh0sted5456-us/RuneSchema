@@ -43,6 +43,13 @@ int main(int argc,char** argv){
         assert(find(name).at("J4SPakLoader")==false && find(name).at("MaxxModMenu")==false);
     }
     for(const auto& [path,hash]:before)assert(PS::CacheBundleIO::Hash(PS::ConfigFiles::Read(path,1024*1024))==hash);
+    {   // An external writer bloated mods.txt with millions of blank CR CR LF lines; real entries must still read.
+        std::string bloated="MenuMod : 0\r\n";bloated.reserve(1600000);for(int i=0;i<500000;++i)bloated+="\r\r\n";bloated+=" NoVersion : 1 ; configured through UE4SS\r\n";
+        Write(mods/"mods.txt",bloated);assert(fs::file_size(mods/"mods.txt")>1024*1024);
+        const auto compact=PS::ConfigFiles::ReadLineList(mods/"mods.txt",1024*1024);assert(compact=="MenuMod : 0\n NoVersion : 1 ; configured through UE4SS\n");
+        const auto healed=PS::UE4SSInventory::Read(root);const auto& again=healed.at("Rows");assert(again.size()==7);
+        for(const auto& row:again)if(row.at("Name")=="NoVersion")assert(row.at("ConfiguredEnabled")==true);
+    }
     bool rejected=false;try{(void)PS::UE4SSInventory::Read(fixture);}catch(...){rejected=true;}assert(rejected);
     assert(fs::equivalent(fixture.parent_path(),fs::temp_directory_path())&&fixture.filename().string().starts_with("runeschema-ue4ss-inventory-"));fs::remove_all(fixture);
 }

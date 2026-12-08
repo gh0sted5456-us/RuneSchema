@@ -25,8 +25,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <functional>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace PS::PlayerControlRecovery {
@@ -274,6 +277,138 @@ inline bool ProbeGroundBelowPawn(UWorld* world, UObject* pawn, double& outGround
     }
 }
 
+inline std::int64_t ReadMovementMode(UObject* charMove) noexcept {
+    if (!Usable(charMove)) return -1;
+    try {
+        if (auto* mp = DragonWilds::PropertyHelper::GetPropertyByName(charMove->GetClassPrivate(), TEXT("MovementMode"))) {
+            void* ptr = mp->ContainerPtrToValuePtr<void>(charMove);
+            if (auto* ep = CastField<FEnumProperty>(mp); ep && ep->GetUnderlyingProperty()) {
+                return ep->GetUnderlyingProperty()->GetSignedIntPropertyValue(ptr);
+            }
+            if (auto* np = CastField<FNumericProperty>(mp)) return np->GetSignedIntPropertyValue(ptr);
+        }
+    } catch (...) {}
+    return -1;
+}
+
+// Releases every FreezeCharacter lock the native game may hold on this pawn. Works on the
+// local client and on the authority (dedicated/listen server) alike.
+inline void ReleaseFreezeLocks(UWorld* world, UObject* controller, UObject* pawn, UObject* charMove,
+    std::vector<std::string>& cleared) noexcept {
+    if (!Usable(charMove) || !Usable(pawn)) return;
+    try {
+        auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"));
+        auto* unfreezeFn = charMove->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
+        const auto checkFrozen = [&]() noexcept -> bool {
+            if (!isFrozenFn) return false;
+            try {
+                AH::FunctionCall call(charMove, isFrozenFn);
+                call.Invoke();
+                return call.Result<bool>();
+            } catch (...) { return false; }
+        };
+        if (!isFrozenFn || !unfreezeFn || !checkFrozen()) return;
+        std::vector<UObject*> candidates;
+        const auto pushUnique = [&](UObject* obj) {
+            if (Usable(obj) && std::find(candidates.begin(), candidates.end(), obj) == candidates.end()) {
+                candidates.push_back(obj);
+            }
+        };
+        pushUnique(AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent")));
+        pushUnique(pawn);
+        pushUnique(controller);
+        pushUnique(charMove);
+        pushUnique(world);
+        if (auto* compClass = static_cast<UClass*>(FindObj(TEXT("/Script/Engine.ActorComponent")))) {
+            if (pawn->IsA<AActor>()) {
+                for (auto* c : static_cast<AActor*>(pawn)->GetComponentsByClass(compClass)) pushUnique(c);
+            }
+            if (Usable(controller) && controller->IsA<AActor>()) {
+                for (auto* c : static_cast<AActor*>(controller)->GetComponentsByClass(compClass)) pushUnique(c);
+            }
+        }
+        for (const TCHAR* subClassPath : {
+            TEXT("/Script/Dominion.TeleportSubsystem"),
+            TEXT("/Script/Dominion.FadeSubsystem"),
+            TEXT("/Script/Dominion.PersistenceSubsystem")
+        }) {
+            if (auto* cls = static_cast<UClass*>(FindObj(subClassPath))) {
+                TArray<UObject*> subs;
+                UECustom::UObjectGlobals::GetObjectsOfClass(cls, subs, true);
+                for (auto* s : subs) pushUnique(s);
+            }
+        }
+        for (auto* locker : candidates) {
+            try {
+                AH::FunctionCall unfreeze(charMove, unfreezeFn);
+                unfreeze.Arg(TEXT("LockerObject"), locker).Invoke();
+            } catch (...) {}
+            if (!checkFrozen()) {
+                cleared.push_back("freeze_lock:" + RC::to_string(locker->GetClassPrivate()->GetName()));
+                break;
+            }
+        }
+        if (checkFrozen()) cleared.push_back("freeze_lock_still_active");
+    } catch (...) {}
+}
+
+// Client -> server movement unlock. The transport is the owning-player RuneSchema bridge
+// (RegistryBridge::RequestAuthority); it is bound by the main loader at startup.
+using ServerUnlockTransport = std::function<bool(const std::string&, const std::string&)>;
+inline std::mutex g_unlockMutex;
+inline ServerUnlockTransport g_serverUnlockTransport;
+inline WeakObjectHandle g_serverUnlockPawn;
+inline uint64_t g_lastServerUnlockMs = 0;
+inline int g_serverUnlockRequests = 0;
+inline constexpr uint64_t ServerUnlockIntervalMs = 5000;
+inline constexpr int ServerUnlockMaxRequestsPerPawn = 12;
+
+inline void RequestServerUnlock(UObject* pawn, const std::vector<std::string>& cleared) noexcept {
+    if (Storefront::IsDedicatedServer() || !Usable(pawn) || !pawn->IsA<AActor>()) return;
+    try {
+        AH::FunctionCall authority(pawn, TEXT("/Script/Engine.Actor:HasAuthority"));
+        authority.Invoke();
+        if (authority.Result<bool>()) return; // Standalone/listen host already owns these gates.
+    } catch (...) { return; }
+    ServerUnlockTransport transport;
+    int attempt = 0;
+    {
+        std::lock_guard lock(g_unlockMutex);
+        if (g_serverUnlockPawn.Get() != pawn) {
+            g_serverUnlockPawn = WeakObjectHandle(pawn);
+            g_serverUnlockRequests = 0;
+            g_lastServerUnlockMs = 0;
+        }
+        const uint64_t now = GetTickCount64();
+        if (g_serverUnlockRequests >= ServerUnlockMaxRequestsPerPawn) return;
+        if (g_lastServerUnlockMs && now - g_lastServerUnlockMs < ServerUnlockIntervalMs) return;
+        g_lastServerUnlockMs = now;
+        attempt = ++g_serverUnlockRequests;
+        transport = g_serverUnlockTransport;
+    }
+    if (!transport) return;
+    std::string summary;
+    for (const auto& item : cleared) {
+        if (summary.size() > 200) break;
+        bool safe = true;
+        for (const unsigned char c : item) if (!(std::isalnum(c) || c == '_' || c == ':')) { safe = false; break; }
+        if (safe) summary += (summary.empty() ? "" : ",") + item;
+    }
+    bool sent = false;
+    try { sent = transport("UnlockMovement", R"({"Action":"UnlockMovement","Cleared":")" + summary + R"("})"); } catch (...) {}
+    const auto who = PS::CharacterLoadAudit::Current.Character.empty()
+        ? std::string("(local)") : PS::CharacterLoadAudit::Current.Character;
+    if (sent) {
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][SERVER-UNLOCK][REQUESTED] character='{}' attempt={}/{} local=[{}]\n"),
+            PS::ToWideSafe(who), attempt, ServerUnlockMaxRequestsPerPawn, PS::ToWideSafe(summary));
+    } else if (attempt == 1 || attempt == ServerUnlockMaxRequestsPerPawn) {
+        PS::ConsolidatedLog<LogLevel::Warning>(
+            STR("[RuneSchema] [PLAYER-CONTROL][SERVER-UNLOCK][WAITING] character='{}' attempt={}/{}: the owning-player bridge is not ready, so the server could not be asked to release movement yet.\n"),
+            PS::ToWideSafe(who), attempt, ServerUnlockMaxRequestsPerPawn);
+    }
+}
+
 inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore = false, bool* outDeferredForGround = nullptr) noexcept {
     if (!IsLocalGameplayController(controller) || !Usable(pawn)) return;
     auto* world = controller->GetWorld();
@@ -515,66 +650,19 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
     }
     if (allowLateMovementRestore && inGameplayMode && Usable(charMove)) {
-        try {
-            auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"));
-            auto* unfreezeFn = charMove->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
-            const auto checkFrozen = [&]() noexcept -> bool {
-                if (!isFrozenFn) return false;
-                try {
-                    AH::FunctionCall call(charMove, isFrozenFn);
-                    call.Invoke();
-                    return call.Result<bool>();
-                } catch (...) { return false; }
-            };
-            if (isFrozenFn && unfreezeFn && checkFrozen()) {
-                std::vector<UObject*> candidates;
-                const auto pushUnique = [&](UObject* obj) {
-                    if (Usable(obj) && std::find(candidates.begin(), candidates.end(), obj) == candidates.end()) {
-                        candidates.push_back(obj);
-                    }
-                };
-                pushUnique(AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent")));
-                pushUnique(pawn);
-                pushUnique(controller);
-                pushUnique(charMove);
-                pushUnique(world);
-                if (auto* compClass = static_cast<UClass*>(FindObj(TEXT("/Script/Engine.ActorComponent")))) {
-                    if (pawn->IsA<AActor>()) {
-                        for (auto* c : static_cast<AActor*>(pawn)->GetComponentsByClass(compClass)) pushUnique(c);
-                    }
-                    if (controller->IsA<AActor>()) {
-                        for (auto* c : static_cast<AActor*>(controller)->GetComponentsByClass(compClass)) pushUnique(c);
-                    }
-                }
-                for (const TCHAR* subClassPath : {
-                    TEXT("/Script/Dominion.TeleportSubsystem"),
-                    TEXT("/Script/Dominion.FadeSubsystem"),
-                    TEXT("/Script/Dominion.PersistenceSubsystem")
-                }) {
-                    if (auto* cls = static_cast<UClass*>(FindObj(subClassPath))) {
-                        TArray<UObject*> subs;
-                        UECustom::UObjectGlobals::GetObjectsOfClass(cls, subs, true);
-                        for (auto* s : subs) pushUnique(s);
-                    }
-                }
-                for (auto* locker : candidates) {
-                    try {
-                        AH::FunctionCall unfreeze(charMove, unfreezeFn);
-                        unfreeze.Arg(TEXT("LockerObject"), locker).Invoke();
-                    } catch (...) {}
-                    if (!checkFrozen()) {
-                        cleared.push_back("freeze_lock:" + RC::to_string(locker->GetClassPrivate()->GetName()));
-                        break;
-                    }
-                }
-                if (checkFrozen()) {
-                    cleared.push_back("freeze_lock_still_active");
-                }
-            }
-        } catch (...) {}
+        ReleaseFreezeLocks(world, controller, pawn, charMove, cleared);
     }
     if (allowLateMovementRestore && inGameplayMode) {
         DismissStuckLoadingOverlays(&cleared);
+    }
+    // A network client cannot clear server-owned gates: the server keeps the pawn in
+    // MOVE_None / frozen until it believes every cell loaded, and corrects the client
+    // back every few seconds. Ask the server to release this player's own pawn.
+    if (std::any_of(cleared.begin(), cleared.end(), [](const std::string& item) {
+            return item == "movement_none" || item == "cells_loaded_gate" || item == "teleport_complete_gate"
+                || item.starts_with("freeze_lock");
+        })) {
+        RequestServerUnlock(pawn, cleared);
     }
     if (stuckFade && Usable(camera)) {
         try {
@@ -809,6 +897,85 @@ inline void Start() noexcept {
                 }
             } catch (...) {}
         });
+}
+
+inline void SetServerUnlockTransport(Detail::ServerUnlockTransport transport) noexcept {
+    std::lock_guard lock(Detail::g_unlockMutex);
+    Detail::g_serverUnlockTransport = std::move(transport);
+}
+
+// Authority side of the client request: releases only the requesting player's own pawn.
+// Throws with a player-facing reason when the server cannot safely release it yet.
+inline std::string ServerUnlockOwnedPawn(RC::Unreal::UObject* controller, RC::Unreal::UObject* pawn) {
+    using namespace RC::Unreal;
+    namespace AH = DragonWilds::ActorHelper;
+    if (!Detail::Usable(controller) || !Detail::Usable(pawn) || !pawn->IsA<AActor>())
+        throw std::runtime_error("Movement unlock requires a live owned character.");
+    auto* world = pawn->GetWorld();
+    if (!world || controller->GetWorld() != world || AH::GetObjectRef(controller, TEXT("Pawn")) != pawn)
+        throw std::runtime_error("Movement unlock is limited to the requester's current character.");
+    {
+        AH::FunctionCall authority(pawn, TEXT("/Script/Engine.Actor:HasAuthority"));
+        authority.Invoke();
+        if (!authority.Result<bool>()) throw std::runtime_error("Movement unlock must run on the server.");
+    }
+    auto* charMove = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
+    const bool movementNone = Detail::ReadMovementMode(charMove) == 0;
+    bool frozen = false;
+    if (Detail::Usable(charMove)) {
+        try {
+            if (auto* fn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
+                AH::FunctionCall call(charMove, fn);
+                call.Invoke();
+                frozen = call.Result<bool>();
+            }
+        } catch (...) {}
+    }
+    const bool worldFlagMissing = !Detail::ReadBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
+    if (!movementNone && !frozen && !worldFlagMissing) return "Server already allows movement for this character.";
+
+    double groundZ = 0.0, halfHeight = 96.0;
+    if (!Detail::ProbeGroundBelowPawn(world, pawn, groundZ, halfHeight))
+        throw std::runtime_error("Server terrain collision is not loaded under this character yet; movement stays locked so the character does not fall.");
+
+    std::vector<std::string> cleared;
+    try {
+        auto* actor = static_cast<AActor*>(pawn);
+        const auto loc = AH::GetActorLocation(actor);
+        if (std::isfinite(loc.Z()) && (loc.Z() - halfHeight) < (groundZ - 12.0)) {
+            AH::FunctionCall move(actor, TEXT("/Script/Engine.Actor:K2_SetActorLocation"));
+            move.Arg(TEXT("NewLocation"), FVector(loc.X(), loc.Y(), groundZ + halfHeight + 10.0))
+                .Arg(TEXT("bSweep"), false).Arg(TEXT("bTeleport"), true).Invoke();
+            cleared.push_back("ground_lifted");
+        }
+    } catch (...) {}
+    if (worldFlagMissing) {
+        Detail::WriteBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
+        cleared.push_back("world_loaded_flag");
+    }
+    if (frozen) Detail::ReleaseFreezeLocks(world, controller, pawn, charMove, cleared);
+    if (Detail::ReadMovementMode(charMove) == 0 && Detail::Usable(charMove)) {
+        try {
+            AH::FunctionCall setMode(charMove, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"));
+            setMode.Arg(TEXT("NewMovementMode"), std::uint8_t{1}).Arg(TEXT("NewCustomMode"), std::uint8_t{0}).Invoke();
+            cleared.push_back("movement_none");
+        } catch (...) {}
+    }
+    // Owning-client notifications (Client RPCs) so the client's own gates match the server.
+    for (const TCHAR* name : {TEXT("Client_OnEveryCellsLoadedForTheFirstTime"), TEXT("Client_NotifyTeleportWithDelayComplete")}) {
+        try {
+            if (auto* fn = pawn->GetFunctionByNameInChain(name)) {
+                AH::FunctionCall notify(pawn, fn);
+                if (std::wstring_view(name).ends_with(L"Complete")) notify.Arg(TEXT("bDisplayLoadingScreen"), false);
+                notify.Invoke();
+            }
+        } catch (...) {}
+    }
+    std::string summary;
+    for (const auto& item : cleared) summary += (summary.empty() ? "" : ", ") + item;
+    PS::ConsolidatedLog<RC::LogLevel::Normal>(
+        STR("[RuneSchema] [PLAYER-CONTROL][SERVER-UNLOCK][RELEASED] cleared=[{}]\n"), PS::ToWideSafe(summary.empty() ? "none" : summary));
+    return summary.empty() ? "Server checked movement; nothing needed releasing." : "Server released movement: " + summary + ".";
 }
 
 inline void Shutdown() noexcept {

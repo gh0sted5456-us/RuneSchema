@@ -5,6 +5,7 @@
 #include "Core/DiagnosticLegacyIntake.h"
 #include "Core/StructuredDiagnosticRegistry.h"
 #include "Core/GamePassLogging.h"
+#include "Core/HelpyGameProcess.h"
 #include "Generator/HelpyImGuiTheme.h"
 #include "Generator/RuneSchemaSettingsPanel.h"
 #include "Runtime/HostServices.h"
@@ -124,7 +125,7 @@ inline void Poll(size_t index,bool background=false,int intervalMs=0){
         NextRead=now+std::chrono::milliseconds(intervalMs?std::clamp(intervalMs,250,10000):background?1000:250);const auto path=Path(index),override=state.Override,mod=HostServices::ModDirectory();const auto cursor=Cursor;const auto previous=state.File;
         wchar_t local[32768]{};const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);const std::filesystem::path localRoot=length&&length<32768?local:L"";
         Worker=std::async(std::launch::async,[path,override,mod,localRoot,cursor,previous,index]{
-            const auto file=!override.empty()?override:index>=2?LiveLog::ResolveGameLog(mod,localRoot):path;
+            const auto file=!override.empty()?override:(index>=2&&HelpyEnvironment::Current==HelpyEnvironment::Kind::GamePass&&!LiveLog::GamePassLog(mod,localRoot).empty()?LiveLog::GamePassLog(mod,localRoot):index>=2?LiveLog::ResolveGameLog(mod,localRoot):path);
             auto batch=LiveLog::Read(file,previous.empty()||previous==file?cursor:LiveLog::Cursor{},
                                      true,index==0?4ULL*1024*1024:1024ULL*1024);
             if(!previous.empty()&&previous!=file)batch.Reset=true;
@@ -319,8 +320,22 @@ inline void RenderCrashDumpOptions(){
 inline void RenderGamePassLogging(){
     if(HelpyEnvironment::Current!=HelpyEnvironment::Kind::GamePass)return;
     ImGui::SeparatorText("Game Pass game log");static std::string status;
-    ImGui::TextUnformatted("Optional logging shortcut");ImGui::SameLine();ImGui::TextDisabled("(?)");
-    if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Save a shortcut, close Dragonwilds normally, then launch Game Pass through it. It passes -log and -ABSLOG before Unreal starts. The game log uses the saved log-folder choice and appears in the Game stream. Some shipping builds disable native logging; a shortcut cannot guarantee a log. Normal Xbox launches are unchanged. Recreate an existing shortcut after changing the log folder.");
+    const bool centralized=RuneSchemaSettingsPanel::Loaded?RuneSchemaSettingsPanel::Snapshot.at("Document").value("logsInUE4SS",false):DiagnosticLogPaths::UseUE4SS;
+    const bool stopped=HelpyGameProcess::GameStopped();
+    ImGui::TextUnformatted("Native Game Pass logging (isolated from Steam)");ImGui::SameLine();ImGui::TextDisabled("(?)");
+    if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Launches Game Pass with -log -FORCELOGFLUSH -ABSLOG pointing to its own WinGDK log path so it never mixes with Steam's Saved\\Logs\\RSDragonwilds.log. Helpy's Game and EOS tabs always follow this Game Pass log path.");
+    ImGui::BeginDisabled(!stopped);
+    if(HelpyImGuiTheme::SoftButton("Launch Game Pass with game log"))try{
+        const auto setup=GamePassLogging::For(HostServices::ModDirectory(),RuneSchemaData::LocalDirectory(),centralized);
+        GamePassLogging::Launch(setup);
+        Streams[2].Override.clear();Streams[2].NextRead={};
+        Streams[3].Override.clear();Streams[3].NextRead={};
+        status="Launched Game Pass with native logging -> "+setup.Log.string();
+    }catch(const std::exception& error){status=error.what();}
+    ImGui::EndDisabled();
+    if(!stopped&&ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        HelpyImGuiTheme::Tooltip("Close Dragonwilds first, then click to launch Game Pass with native logging.");
+    ImGui::SameLine();
     if(HelpyImGuiTheme::SoftButton("Save logging shortcut..."))try{
         const auto setup=GamePassLogging::For(HostServices::ModDirectory(),RuneSchemaData::LocalDirectory(),RuneSchemaSettingsPanel::Loaded?RuneSchemaSettingsPanel::Snapshot.at("Document").value("logsInUE4SS",false):DiagnosticLogPaths::UseUE4SS);GamePassLogging::Prepare(setup);
         wchar_t path[32768]{};const auto suggested=setup.Log.parent_path()/"Launch Game Pass with game logging.lnk";wcsncpy_s(path,suggested.c_str(),_TRUNCATE);
@@ -372,7 +387,7 @@ inline void Render(){
     }
     if(optionError){ImGui::TextColored(HelpyImGuiTheme::Current.warning,"Logging options need attention. Hover for details.");hint(optionStatus);}
     if(ImGui::BeginTabBar("Live log streams",ImGuiTabBarFlags_Reorderable)){
-        if(ImGui::BeginTabItem("Game",nullptr,PreviewStream==2?ImGuiTabItemFlags_SetSelected:0)){ImGui::PushID("Game stream");RenderStream(2);ImGui::PopID();ImGui::EndTabItem();}
+        if(ImGui::BeginTabItem("Game",nullptr,PreviewStream==2?ImGuiTabItemFlags_SetSelected:0)){ImGui::PushID("Game stream");if(HelpyEnvironment::Current==HelpyEnvironment::Kind::GamePass)RenderGamePassLogging();RenderStream(2);ImGui::PopID();ImGui::EndTabItem();}
         if(ImGui::BeginTabItem("UE4SS",nullptr,Preview&&PreviewUE4SS?ImGuiTabItemFlags_SetSelected:0)){ImGui::PushID("UE4SS stream");RenderStream(1);ImGui::PopID();ImGui::EndTabItem();}
         if(ImGui::BeginTabItem("RuneSchema",nullptr,(SelectRuneSchemaTab||Preview&&!PreviewUE4SS&&PreviewStream<0)?ImGuiTabItemFlags_SetSelected:0)){ImGui::PushID("RuneSchema stream");RenderStream(0);ImGui::PopID();ImGui::EndTabItem();SelectRuneSchemaTab=false;}
         if(ImGui::BeginTabItem("EOS",nullptr,PreviewStream==3?ImGuiTabItemFlags_SetSelected:0)){ImGui::PushID("EOS stream");RenderStream(3);ImGui::PopID();ImGui::EndTabItem();}

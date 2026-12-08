@@ -13,8 +13,9 @@ class InventoryMarkRelay {
     Clock::time_point Next{},Resync{},Warning{},PublishAt{},ProfileNext{};
     Json ProfilePending=Json::object();uint64_t ProfileSerial=0;size_t ProfileCursor=0;InventoryMarkRelayRetry ProfileRetry;
     static std::string Key(std::string value){std::string out;for(unsigned char c:value){if(c=='-'||c=='{'||c=='}')continue;if(!std::isxdigit(c))return {};out+=static_cast<char>(std::tolower(c));}return out.size()==32&&out!=std::string(32,'0')?out:std::string{};}
+    static constexpr unsigned WarnAfterDeferred=2;
     void Defer(InventoryMarkRelayRetry& retry,Clock::time_point now,const char* kind){
-        if(!retry.Deferred)Log<RC::LogLevel::Warning>(STR("[HELPY][MARKS][SYNC][WAITING] Owned player {} bridge is unavailable. Local marks remain saved; retrying with backoff. If this persists, check matching RuneSchema networking components on host and client.\n"),RC::to_generic_string(kind));
+        if(retry.Deferred==WarnAfterDeferred)Log<RC::LogLevel::Warning>(STR("[HELPY][MARKS][SYNC][WAITING] Owned player {} bridge is unavailable. Local marks remain saved; retrying with backoff. If this persists, check matching RuneSchema networking components on host and client.\n"),RC::to_generic_string(kind));
         Next=now+retry.Next(false);
     }
     void Profiles(Object* world,Clock::time_point now,const std::function<bool(const std::string&,const std::string&)>& forward){
@@ -33,7 +34,7 @@ class InventoryMarkRelay {
         }
         if(ProfileRetry.Exhausted()){ProfilePending=Json::object();ProfileNext=now+std::chrono::seconds(30);PublishAt=now+std::chrono::seconds(30);return;}
         if(!forward("InventoryMarks",ProfilePending.dump())){Defer(ProfileRetry,now,"profile");ProfileNext=Next;return;}
-        if(ProfileRetry.Deferred)Log<RC::LogLevel::Normal>(STR("[HELPY][MARKS][SYNC] Owned profile bridge is ready; synchronization resumed.\n"));ProfileNext=now+ProfileRetry.Next(true);
+        if(ProfileRetry.Deferred>WarnAfterDeferred)Log<RC::LogLevel::Normal>(STR("[HELPY][MARKS][SYNC] Owned profile bridge is ready; synchronization resumed.\n"));ProfileNext=now+ProfileRetry.Next(true);
     }
 public:
     void Reset(){if(World.Get()||!Character.empty()||Generation)try{InventoryMarkService::Call({{"Action","ClearPublicProfiles"}});}catch(...){}World.Reset();Controller.Reset();Character.clear();ProfilePending=Json::object();ProfileRetry={};ProfileCursor=0;PublishAt={};ProfileNext={};Pending=Json::object();Offset=0;Version=0;LocalRevision=UINT64_MAX;MarkRetry={};Next={};Resync={};Generation=0;}
@@ -66,6 +67,10 @@ public:
                 if(owner)throw std::runtime_error("Mark sync local player is ambiguous");owner=candidate;
             }
             const auto character=owner?Key(identify(owner)):std::string{};if(character.empty()){Reset();Next=now+std::chrono::seconds(2);return;}
+            auto* playerType=E::AH::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+            auto* pawn=E::AH::GetObjectRef(owner,TEXT("AcknowledgedPawn"));
+            if(!pawn)pawn=E::AH::GetObjectRef(owner,TEXT("Pawn"));
+            if(!pawn||!playerType||!pawn->IsA(playerType)||pawn->GetWorld()!=world||pawn->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed))){Next=now+std::chrono::seconds(2);return;}
             if(Generation!=generation||World.Get()!=world||Controller.Get()!=owner||Character!=character){Reset();World=WeakObjectHandle(world);Controller=WeakObjectHandle(owner);Character=character;Generation=generation;}
             if(Pending.empty()){
                 const auto caps=InventoryMarkService::Call({{"Action","Capabilities"}});if(!caps.value("GameFavorites",false))return;
@@ -75,7 +80,7 @@ public:
             }
             if(MarkRetry.Exhausted()){Pending=Json::object();Offset=0;LocalRevision=UINT64_MAX;Next=now+std::chrono::seconds(30);throw std::runtime_error("Server did not acknowledge character marks; local marks remain saved");}
             if(!forward("InventoryMarks",Json{{"Action","InventoryMarks"},{"Batch",Pending}}.dump())){Defer(MarkRetry,now,"mark");return;}
-            if(MarkRetry.Deferred)Log<RC::LogLevel::Normal>(STR("[HELPY][MARKS][SYNC] Owned player mark bridge is ready; synchronization resumed.\n"));
+            if(MarkRetry.Deferred>WarnAfterDeferred)Log<RC::LogLevel::Normal>(STR("[HELPY][MARKS][SYNC] Owned player mark bridge is ready; synchronization resumed.\n"));
             Next=now+MarkRetry.Next(true);
         }catch(const std::exception& error){if(now>=Warning){Warning=now+std::chrono::seconds(30);Log<RC::LogLevel::Warning>(STR("[HELPY][MARKS][SYNC] {}\n"),RC::to_generic_string(error.what()));}}
     }

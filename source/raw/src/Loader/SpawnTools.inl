@@ -273,7 +273,7 @@ void DragonWildsSpawnLoader::HandleNetworkHelpyMarks(UObject* player,const std::
 std::string DragonWildsSpawnLoader::HandleNetworkHelpyAuthority(UObject* player,const std::string& action,const std::string& payload) {
     if(!player || !player->GetWorld() || !GetGameMode(player->GetWorld()))
         throw std::runtime_error("Helpy authority request did not arrive in an authoritative world");
-    if(action!="GiveItems" && action!="MapTeleport" && action!="HelpyRemoteAccess" && action!="Spawn" && action!="Players" && action!="InventoryMarks" && action!="NativeServerAdmin" && action!="DestroyItem" && action!="SetSkillLevel")
+    if(action!="GiveItems" && action!="MapTeleport" && action!="HelpyRemoteAccess" && action!="Spawn" && action!="Players" && action!="InventoryMarks" && action!="NativeServerAdmin" && action!="DestroyItem" && action!="SetSkillLevel" && action!="UnlockMovement")
         throw std::runtime_error("Helpy authority action is not permitted");
     if(payload.empty() || payload.size()>256*1024)
         throw std::runtime_error("Helpy authority payload exceeds the safe bound");
@@ -293,6 +293,19 @@ std::string DragonWildsSpawnLoader::HandleNetworkHelpyAuthority(UObject* player,
     const PS::WeakObjectHandle controllerIdentity(controller);
     const auto identity=[](const auto& value){return std::to_string(value.ObjectIndex)+":"+std::to_string(value.ObjectSerialNumber);};
     const auto peerKey=identity(controllerIdentity)+"|"+playerGuid,worldKey=identity(worldIdentity);
+    if(action=="UnlockMovement"){
+        // Any player may ask the server to release its OWN pawn (validated above: player is
+        // the controller's current pawn). No Helpy authorization is required, and the
+        // server still refuses when terrain collision under the character is not loaded.
+        if(payload.size()>512)throw std::runtime_error("Movement unlock request exceeds its size limit");
+        static std::map<std::string,std::chrono::steady_clock::time_point> lastUnlock;
+        const auto now=std::chrono::steady_clock::now();
+        if(lastUnlock.size()>512)lastUnlock.clear();
+        if(const auto at=lastUnlock.find(peerKey);at!=lastUnlock.end()&&now-at->second<std::chrono::seconds(2))
+            throw std::runtime_error("Movement unlock was requested too quickly; retrying shortly.");
+        lastUnlock[peerKey]=now;
+        return PS::PlayerControlRecovery::ServerUnlockOwnedPawn(controller,player);
+    }
     if(action=="NativeServerAdmin"){
         if(payload.size()>2048||!PublishHelpyResult)throw std::runtime_error("Native server administration transport is unavailable.");
         const auto revision=request.value("_BridgeRevision",int64_t{});if(revision<=0)throw std::runtime_error("Administration requires a correlated owning-player request.");

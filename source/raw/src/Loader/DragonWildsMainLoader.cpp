@@ -18,6 +18,7 @@
 #include "Core/ConfigFiles.h"
 #include "Runtime/NetworkIdentityBootstrap.h"
 #include "Runtime/ServerFilterStartup.h"
+#include "Runtime/PlayerControlRecovery.h"
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -2038,6 +2039,11 @@ namespace DragonWilds {
         m_spawnLoader->ForwardHelpyAuthority=[this](const std::string& action,const std::string& payload){
             return m_registryBridge.RequestAuthority(action,payload);
         };
+        // Network clients ask the server to release their own pawn when the server keeps
+        // it in MOVE_None / frozen (e.g. a streaming cell never reports loaded).
+        PS::PlayerControlRecovery::SetServerUnlockTransport([this](const std::string& action,const std::string& payload){
+            return m_registryBridge.RequestAuthority(action,payload);
+        });
         m_spawnLoader->PublishHelpyResult=[this](RC::Unreal::UObject* player,int64_t revision,const nlohmann::json& result){m_registryBridge.PublishHelpyResult(player,revision,result);};
         m_spawnLoader->IsQuestCompleted=[npcService](RC::Unreal::UWorld* world,const std::string& quest){
             return npcService->IsQuestCompleted(world,quest);

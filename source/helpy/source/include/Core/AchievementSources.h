@@ -38,11 +38,16 @@ inline std::map<std::string, bool> ModsList(const fs::path& mods) {
     std::map<std::string, bool> result;
     const auto file = mods / "mods.txt";
     std::error_code error;
-    if (!Plain(file, false) || fs::file_size(file, error) > 256 * 1024) return result;
+    // Blank lines do not count toward the bound: an external writer can bloat
+    // mods.txt with millions of empty lines while its real entries stay small.
+    if (!Plain(file, false) || fs::file_size(file, error) > 256ull * 1024 * 1024 || error) return result;
     std::ifstream input(file, std::ios::binary);
+    size_t retained = 0;
     for (std::string line; std::getline(input, line);) {
         line = Trim(line);
-        if (line.empty() || line[0] == ';' || line.starts_with("//")) continue;
+        if (line.empty()) continue;
+        if ((retained += line.size()) > 256 * 1024) return {};
+        if (line[0] == ';' || line.starts_with("//")) continue;
         const auto split = line.find(':');
         if (split == std::string::npos) continue;
         const auto name = Lower(Trim(line.substr(0, split)));

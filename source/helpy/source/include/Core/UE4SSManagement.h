@@ -14,9 +14,12 @@ inline Json Snapshot(const fs::path& root){
     }return result;
 }
 inline std::string SetFlag(std::string text,const std::string& name,bool enabled){
-    std::string result;bool found=false;size_t at=0;if(text.starts_with("\xef\xbb\xbf")){result="\xef\xbb\xbf";at=3;}
+    std::string result;bool found=false,previousBlank=false;size_t at=0;if(text.starts_with("\xef\xbb\xbf")){result="\xef\xbb\xbf";at=3;}
     while(at<text.size()){
         const auto next=text.find('\n',at);auto line=text.substr(at,next==text.npos?text.size()-at:next-at);const auto comment=line.find_first_of(";#"),colon=line.find(':');
+        // Collapse runs of blank lines so saving heals a mods.txt bloated by another tool.
+        const bool blank=line.find_first_not_of(" \t\r\v\f")==line.npos;
+        if(blank&&previousBlank&&next!=text.npos){at=next+1;continue;}previousBlank=blank;
         if(colon!=line.npos&&(comment==line.npos||colon<comment)&&Order::Fold(ModIdentity::Trim(line.substr(0,colon)))==Order::Fold(name)){
             const auto end=comment==line.npos?line.size():comment;const auto start=line.find_first_not_of(" \t",colon+1);const auto last=line.find_last_not_of(" \t\r",end-1);
             if(start==line.npos||start>=end||last<start)line.insert(colon+1,enabled?" 1":" 0");else line.replace(start,last-start+1,enabled?"1":"0");found=true;

@@ -16,6 +16,7 @@
 #include "SDK/Helper/PlayerGearActions.h"
 #include "SDK/Helper/NativeInventoryMarks.h"
 #include "SDK/Helper/InventoryMarkRelay.h"
+#include "Runtime/PlayerControlRecovery.h"
 #include "SDK/Helper/PlayerLoadoutPresentation.h"
 #include "SDK/Helper/ResourceObservation.h"
 #include "SDK/Helper/ReflectedContract.h"

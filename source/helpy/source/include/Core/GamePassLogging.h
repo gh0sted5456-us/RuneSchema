@@ -2,6 +2,7 @@
 #include "Core/LiveLog.h"
 #include "Core/ConfigFiles.h"
 #include "Core/RuneSchemaDataRoot.h"
+#include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 
@@ -17,7 +18,7 @@ inline Setup For(const fs::path& root,const fs::path& local,bool centralized=Dia
 }
 inline std::wstring Arguments(const Setup& setup){
     const auto path=setup.Log.wstring();if(path.empty()||path.size()>30000||path.find_first_of(L"\"\r\n")!=path.npos||path.find(L'\0')!=path.npos)throw std::runtime_error("Invalid game log destination");
-    return L"-log -ABSLOG=\""+path+L"\"";
+    return L"-log -FORCELOGFLUSH -ABSLOG=\""+path+L"\"";
 }
 inline std::string Quote(const std::wstring& text){
     if(text.find_first_of(L"\r\n")!=text.npos||text.find(L'\0')!=text.npos)throw std::runtime_error("Invalid launch command path");
@@ -29,6 +30,20 @@ inline std::string Command(const Setup& setup){return "Start-Process -FilePath "
 inline void Prepare(const Setup& setup){
     if(!fs::is_regular_file(setup.Executable))throw std::runtime_error("Game Pass RSDragonwilds.exe was not found in this installation");
     RuneSchemaData::Safe(setup.Log.parent_path());fs::create_directories(setup.Log.parent_path());
+}
+inline fs::path LauncherExecutable(const Setup& setup){
+    std::error_code ec;
+    const auto helper=setup.Executable.parent_path()/L"gamelaunchhelper.exe";
+    if(fs::is_regular_file(helper,ec)&&!ec)return helper;
+    return setup.Executable;
+}
+inline void Launch(const Setup& setup){
+    Prepare(setup);
+    const auto exe=LauncherExecutable(setup);
+    const auto args=Arguments(setup);
+    const auto workDir=exe.parent_path();
+    const auto res=reinterpret_cast<intptr_t>(ShellExecuteW(nullptr,L"open",exe.c_str(),args.c_str(),workDir.c_str(),SW_SHOWNORMAL));
+    if(res<=32)throw std::runtime_error("Could not launch Game Pass with native logging (ShellExecute error "+std::to_string(res)+")");
 }
 inline void SaveShortcut(const Setup& setup,const fs::path& destination){
     if(!destination.is_absolute()||LiveLog::Lower(destination.extension().string())!=".lnk")throw std::runtime_error("Choose a Windows .lnk shortcut filename");Prepare(setup);

@@ -127,6 +127,7 @@ bool StandaloneBypassEnabledOrLoaded() {
     if(std::filesystem::exists(mods/"CorruptCharacterBypass"/"enabled.txt",error)||error)return true;
     std::ifstream list(mods/"mods.txt");std::string line;std::size_t bytes=0;
     while(std::getline(list,line)) {
+        if(line.find_first_not_of(" \t\r\v\f")==line.npos)continue;
         if((bytes+=line.size())>1024*1024)return true;
         if(const auto comment=line.find(';');comment!=line.npos)line.resize(comment);
         std::erase_if(line,[](unsigned char c){return std::isspace(c);});

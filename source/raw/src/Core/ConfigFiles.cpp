@@ -1,6 +1,7 @@
 #include "Core/ConfigFiles.h"
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -35,6 +36,24 @@ namespace PS::ConfigFiles {
         if(file.bad())throw std::runtime_error("Cannot finish reading diagnostic input");
         if(static_cast<size_t>(file.gcount())>maximumBytes)throw std::runtime_error("Diagnostic input exceeds byte limit");
         contents.resize(static_cast<size_t>(file.gcount()));
+        return contents;
+    }
+    std::string ReadLineList(const std::filesystem::path& path, size_t maximumBytes) {
+        if(maximumBytes>8*1024*1024)throw std::runtime_error("Unsupported bounded-read limit");
+        constexpr std::uintmax_t RawLimit=256ull*1024*1024;
+        std::error_code error;const auto size=std::filesystem::file_size(path,error);
+        if(error)throw std::runtime_error("Cannot open list input");
+        if(size>RawLimit)throw std::runtime_error("List input exceeds raw byte limit");
+        std::ifstream file(path,std::ios::binary);
+        if(!file)throw std::runtime_error("Cannot open list input");
+        std::string contents,line;
+        while(std::getline(file,line)){
+            if(line.find_first_not_of(" \t\r\v\f")==line.npos)continue;
+            while(!line.empty()&&line.back()=='\r')line.pop_back();
+            if(contents.size()+line.size()+1>maximumBytes)throw std::runtime_error("List input exceeds byte limit");
+            contents+=line;contents+='\n';
+        }
+        if(file.bad())throw std::runtime_error("Cannot finish reading list input");
         return contents;
     }
     std::filesystem::path Backup(const std::filesystem::path& path) {

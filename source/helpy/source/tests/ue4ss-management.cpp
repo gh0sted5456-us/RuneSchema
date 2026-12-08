@@ -29,5 +29,7 @@ int main(){
         write(metadata/"ue4ss/status.txt","0");Check(PS::UE4SSPackages::HudRoots(metadata,"MetadataOnly").empty());
         Check(M::SetFlag("Example: 1\nExample : 1 # duplicate\n","Example",false)=="Example: 0\nExample : 0 # duplicate\n");
         Check(M::SetFlag("\xef\xbb\xbf" "Example: 1\r\n","Example",false)=="\xef\xbb\xbf" "Example: 0\r\n");
+        // Runs of blank lines (including CR CR LF bloat) collapse to one; a single separator stays.
+        Check(M::SetFlag("A : 1\r\n\r\r\n\r\r\n\r\r\nExample : 1\r\n\r\nB : 0\r\n","Example",false)=="A : 1\r\n\r\r\nExample : 0\r\n\r\nB : 0\r\n");
     }catch(...){fs::remove_all(fixture);throw;}fs::remove_all(fixture);
 }
