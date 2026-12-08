@@ -304,8 +304,9 @@ namespace DragonWilds {
         {
             static const std::unordered_set<std::string> classes{
                 "ItemData", "RecipeData", "QuestData",
-                "JournalEntryWorldData", "DominionSpellData",
+                "JournalEntryWorldData", "DominionSpellData", "ModularAbilityData",
                 "UtilitySpellData", "HeldEquipmentEffectData",
+                "PrayerDataAsset", "GodDataAsset",
                 "MountData", "SkillData"
             };
             return classes.contains(assetClass);
@@ -471,16 +472,21 @@ namespace DragonWilds {
         const TCHAR* ExcludedClassPath;
         bool CleanupAuthority;
         const TCHAR* StatusTag;
+        const TCHAR* LegacyDataClassPath = nullptr;
+        const TCHAR* LegacySubsystemClassPath = nullptr;
     } RegistryBindings[] = {
         { TEXT("/Script/Dominion.ItemData"), TEXT("/Script/Dominion.ItemSubsystem"), nullptr, true, TEXT("ITEM") },
         { TEXT("/Script/Dominion.RecipeData"), TEXT("/Script/Dominion.RecipeSubsystem"), nullptr, true, TEXT("RECIPE") },
         { TEXT("/Script/Dominion.QuestData"), TEXT("/Script/Dominion.QuestDataSubsystem"), nullptr, true, TEXT("QUEST") },
-        // Combat spells derive directly from DominionSpellData. Utility spells
-        // form a derived branch and must never receive combat net IDs as well.
-        { TEXT("/Script/Dominion.DominionSpellData"),
-            TEXT("/Script/Dominion.CombatSpellDataSubsystem"),
+        // Combat spells / modular abilities derive directly from ModularAbilityData (Luminance)
+        // or DominionSpellData (pre-Luminance). Utility spells form a derived branch and must
+        // never receive combat net IDs as well.
+        { TEXT("/Script/Dominion.ModularAbilityData"),
+            TEXT("/Script/Dominion.ModularAbilityDataSubsystem"),
             TEXT("/Script/Dominion.UtilitySpellData"), false,
-            TEXT("COMBAT-SPELL") },
+            TEXT("COMBAT-SPELL"),
+            TEXT("/Script/Dominion.DominionSpellData"),
+            TEXT("/Script/Dominion.CombatSpellDataSubsystem") },
         { TEXT("/Script/Dominion.UtilitySpellData"),
             TEXT("/Script/Dominion.UtilitySpellDataSubsystem"), nullptr, false,
             TEXT("UTILITY-SPELL") },
@@ -838,8 +844,22 @@ namespace DragonWilds {
     {
         for (const auto& binding : RegistryBindings)
         {
-            auto* dataClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, binding.DataClassPath);
-            auto* subsystemClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, binding.SubsystemClassPath);
+            const TCHAR* usedDataPath = binding.DataClassPath;
+            const TCHAR* usedSubsystemPath = binding.SubsystemClassPath;
+            auto* dataClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, usedDataPath);
+            auto* subsystemClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, usedSubsystemPath);
+            if ((!dataClass || !subsystemClass) && binding.LegacyDataClassPath && binding.LegacySubsystemClassPath)
+            {
+                auto* legacyData = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, binding.LegacyDataClassPath);
+                auto* legacySubsystem = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, binding.LegacySubsystemClassPath);
+                if (legacyData && legacySubsystem)
+                {
+                    dataClass = legacyData;
+                    subsystemClass = legacySubsystem;
+                    usedDataPath = binding.LegacyDataClassPath;
+                    usedSubsystemPath = binding.LegacySubsystemClassPath;
+                }
+            }
             auto* excludedClass = binding.ExcludedClassPath
                 ? UECustom::UObjectGlobals::StaticFindObject<UClass*>(
                     nullptr, nullptr, binding.ExcludedClassPath)
@@ -848,19 +868,19 @@ namespace DragonWilds {
             {
                 PS::LogStructuredFallback<LogLevel::Warning>(
                     PS::StructuredDiagnosticB3C::Report("RS-RGST-008","Warning","Skipped","RegistryLoader",
-                    "Native registry binding unavailable","A configured DataClass / Subsystem pair could not be resolved.",{}, {},RC::to_string(binding.DataClassPath),"Resolution"),
+                    "Native registry binding unavailable","A configured DataClass / Subsystem pair could not be resolved.",{}, {},RC::to_string(usedDataPath),"Resolution"),
                     STR("Registry pair {} -> {} was not found and won't be handled.\n"),
-                    binding.DataClassPath, binding.SubsystemClassPath);
+                    usedDataPath, usedSubsystemPath);
                 continue;
             }
             if (binding.ExcludedClassPath && !excludedClass)
             {
                 PS::LogStructuredFallback<LogLevel::Warning>(
                     PS::StructuredDiagnosticB3C::Report("RS-RGST-009","Warning","Blocked","RegistryLoader",
-                    "Native registry exclusion unavailable","Registration is disabled to avoid cross-registry identities.",{}, {},RC::to_string(binding.DataClassPath),"Validation"),
+                    "Native registry exclusion unavailable","Registration is disabled to avoid cross-registry identities.",{}, {},RC::to_string(usedDataPath),"Validation"),
                     STR(
                     "Registry exclusion {} was not found; {} registration is disabled to prevent cross-registry IDs.\n"),
-                    binding.ExcludedClassPath, binding.DataClassPath);
+                    binding.ExcludedClassPath, usedDataPath);
                 continue;
             }
 
@@ -1819,7 +1839,46 @@ namespace DragonWilds {
         try{
             constexpr auto OrderPath=STR("/Game/UI/InGameMenus/TopNavScreens/Data/DA_SkillOrderData.DA_SkillOrderData");
             auto* asset=ActorHelper::ResolveObject(OrderPath);
-            if(!asset)throw std::runtime_error("DA_SkillOrderData did not load");
+            if(!asset){
+                // Luminance (CL-267676+) retired SkillOrderData / DA_SkillOrderData in favor of USkillsUIAPI::SkillsData.
+                if(!UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.SkillOrderData"),false)){
+                    if(auto* uiApiClass=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.SkillsUIAPI"),false)){
+                        auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.DataClass));
+                        auto* skillsProp=CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(uiApiClass,TEXT("SkillsData")));
+                        auto* innerObj=skillsProp?CastField<FObjectPropertyBase>(skillsProp->GetInner()):nullptr;
+                        if(skillClass&&skillsProp&&innerObj&&innerObj->GetElementSize()==sizeof(UObject*)){
+                            TArray<UObject*> apis;
+                            UECustom::UObjectGlobals::GetObjectsOfClass(uiApiClass,apis,true);
+                            for(auto* api:apis){
+                                if(!api||api->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)))continue;
+                                auto* arr=skillsProp->ContainerPtrToValuePtr<FScriptArray>(api);
+                                if(!arr||arr->Num()<=0)continue;
+                                std::vector<UObject*> listObjs;
+                                auto* raw=static_cast<UObject**>(arr->GetData());
+                                for(int32 i=0;raw&&i<arr->Num();++i)if(raw[i])listObjs.push_back(raw[i]);
+                                std::size_t moved=0;
+                                for(const auto& skill:placed){
+                                    auto* object=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,PS::ToWideSafe(skill.Declared.Path).c_str(),false);
+                                    if(!object||!m_createdSkills.contains(object)||m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(skill.Declared.Path)))continue;
+                                    std::erase(listObjs,object);
+                                    auto* target=ActorHelper::ResolveObject(PS::ToWideSafe(skill.MenuAfter));
+                                    auto at=listObjs.end();
+                                    if(target&&target->IsA(skillClass))if(const auto found=std::ranges::find(listObjs,target);found!=listObjs.end())at=std::next(found);
+                                    listObjs.insert(at,object);++moved;
+                                }
+                                if(moved){
+                                    const auto count=static_cast<int32>(listObjs.size());
+                                    arr->Empty(count,sizeof(UObject*),alignof(UObject*));
+                                    arr->Add(count,sizeof(UObject*),alignof(UObject*));
+                                    std::memcpy(arr->GetData(),listObjs.data(),static_cast<std::size_t>(count)*sizeof(UObject*));
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                throw std::runtime_error("DA_SkillOrderData did not load");
+            }
             auto* list=CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(asset->GetClassPrivate(),TEXT("SkillOrder")));
             auto* inner=list?CastField<FEnumProperty>(list->GetInner()):nullptr;
             if(!inner||inner->GetElementSize()!=1||!inner->GetEnum())throw std::runtime_error("SkillOrderData.SkillOrder is no longer a list of ESkill");

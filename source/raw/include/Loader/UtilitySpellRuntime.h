@@ -51,6 +51,11 @@ inline RC::Unreal::UClass* FindClass(const RC::Unreal::TCHAR* path) {
     return UECustom::UObjectGlobals::StaticFindObject<RC::Unreal::UClass*>(nullptr, nullptr, path, false);
 }
 
+inline RC::Unreal::UClass* FindFirstClass(const RC::Unreal::TCHAR* primary, const RC::Unreal::TCHAR* legacy = nullptr) {
+    if (auto* found = FindClass(primary)) return found;
+    return legacy ? FindClass(legacy) : nullptr;
+}
+
 inline RC::Unreal::FProperty* FindStructField(RC::Unreal::UStruct* owner, const RC::Unreal::TCHAR* name) {
     using namespace RC::Unreal;
     if (!owner) return nullptr;
@@ -58,17 +63,20 @@ inline RC::Unreal::FProperty* FindStructField(RC::Unreal::UStruct* owner, const 
     return owner->FindProperty(FName(name, FNAME_Find));
 }
 
-inline RC::Unreal::FProperty* CheckedField(RC::Unreal::UStruct* owner, const RC::StringType& name) {
+inline RC::Unreal::FProperty* CheckedField(RC::Unreal::UStruct* owner, const RC::StringType& name,
+                                           const RC::Unreal::TCHAR* legacyName = nullptr) {
     using namespace RC::Unreal;
     auto* property = FindStructField(owner, name.c_str());
+    if (!property && legacyName) property = FindStructField(owner, legacyName);
     if (!property || property->GetArrayDim() != 1 || !ReflectedContract::Fits(property, owner->GetPropertiesSize()))
         throw std::runtime_error(RC::to_string(owner->GetName()) + "." + RC::to_string(name) + " changed");
     return property;
 }
 
-inline void WriteEnum(void* container, RC::Unreal::UStruct* owner, const RC::StringType& name, std::int64_t value) {
+inline void WriteEnum(void* container, RC::Unreal::UStruct* owner, const RC::StringType& name, std::int64_t value,
+                      const RC::Unreal::TCHAR* legacyName = nullptr) {
     using namespace RC::Unreal;
-    auto* prop = CheckedField(owner, name);
+    auto* prop = CheckedField(owner, name, legacyName);
     void* ptr = prop->ContainerPtrToValuePtr<void>(container);
     if (auto* enumProp = CastField<FEnumProperty>(prop)) {
         const auto size = enumProp->GetElementSize();
@@ -86,9 +94,10 @@ inline void WriteEnum(void* container, RC::Unreal::UStruct* owner, const RC::Str
 }
 
 inline void WriteObjectPointer(void* container, RC::Unreal::UStruct* owner, const RC::StringType& name,
-                               RC::Unreal::UObject* target, RC::Unreal::UClass* expectedClass = nullptr) {
+                               RC::Unreal::UObject* target, RC::Unreal::UClass* expectedClass = nullptr,
+                               const RC::Unreal::TCHAR* legacyName = nullptr) {
     using namespace RC::Unreal;
-    auto* prop = CastField<FObjectProperty>(CheckedField(owner, name));
+    auto* prop = CastField<FObjectProperty>(CheckedField(owner, name, legacyName));
     if (!prop || prop->GetElementSize() != sizeof(UObject*))
         throw std::runtime_error(RC::to_string(owner->GetName()) + "." + RC::to_string(name) + " is not a plain object pointer");
     if (target && expectedClass && !target->IsA(expectedClass))
@@ -134,9 +143,10 @@ inline RC::Unreal::UObject* ResolveLoadedTexture(const std::string& path) {
 }
 
 inline RC::Unreal::UObject* ConstructModule(RC::Unreal::UObject* outer, const RC::Unreal::TCHAR* classPath,
+                                            const RC::Unreal::TCHAR* legacyClassPath = nullptr,
                                             RC::Unreal::UObject* templateObj = nullptr) {
     using namespace RC::Unreal;
-    auto* moduleClass = FindClass(classPath);
+    auto* moduleClass = FindFirstClass(classPath, legacyClassPath);
     if (!moduleClass) throw std::runtime_error("spell module class " + RC::to_string(classPath) + " not found");
     FStaticConstructObjectParameters params(moduleClass, outer);
     params.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Transactional);
@@ -170,7 +180,7 @@ inline void PopulateCastXPEventModule(RC::Unreal::UObject* modObj, const PS::Spe
     using namespace RC::Unreal;
     auto* table = ActorHelper::ResolveObject(PS::ToWideSafe(xp.DataTable));
     if (!table) throw std::runtime_error("CastXPEvent DataTable '" + xp.DataTable + "' could not be loaded");
-    PropertyHelper::CopyJsonValueToContainer(modObj, CheckedField(modObj->GetClassPrivate(), STR("CastXpEvent")),
+    PropertyHelper::CopyJsonValueToContainer(modObj, CheckedField(modObj->GetClassPrivate(), STR("ActivationXpEvent"), TEXT("CastXpEvent")),
         nlohmann::json{{"DataTable", RC::to_string(table->GetPathName())}, {"RowName", xp.RowName}});
 }
 
@@ -241,10 +251,10 @@ inline void PatchSpellModules(RC::Unreal::UObject* spellObject,
             if (auto* copy = UObjectGlobals::StaticConstructObject<UObject*>(dupParams)) mod = copy;
         }
     }
-    auto* costItemsClass = FindClass(TEXT("/Script/Dominion.SpellModule_CostItems"));
-    auto* costStaminaClass = FindClass(TEXT("/Script/Dominion.SpellModule_CostStamina"));
-    auto* durationClass = FindClass(TEXT("/Script/Dominion.SpellModule_ExpireAfterDuration"));
-    auto* castClass = FindClass(TEXT("/Script/Dominion.SpellModule_Cast"));
+    auto* costItemsClass = FindFirstClass(TEXT("/Script/Dominion.AbilityModule_CostItems"), TEXT("/Script/Dominion.SpellModule_CostItems"));
+    auto* costStaminaClass = FindFirstClass(TEXT("/Script/Dominion.AbilityModule_CostStamina"), TEXT("/Script/Dominion.SpellModule_CostStamina"));
+    auto* durationClass = FindFirstClass(TEXT("/Script/Dominion.AbilityModule_ExpireAfterDuration"), TEXT("/Script/Dominion.SpellModule_ExpireAfterDuration"));
+    auto* castClass = FindFirstClass(TEXT("/Script/Dominion.AbilityModule_Activate"), TEXT("/Script/Dominion.SpellModule_Cast"));
 
     if (runeCost.has_value()) {
         if (runeCost->empty()) {
@@ -253,7 +263,7 @@ inline void PatchSpellModules(RC::Unreal::UObject* spellObject,
             UObject* target = nullptr;
             for (auto* m : modules) if (costItemsClass && m && m->IsA(costItemsClass)) { target = m; break; }
             if (!target) {
-                target = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_CostItems"));
+                target = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_CostItems"), TEXT("/Script/Dominion.SpellModule_CostItems"));
                 modules.push_back(target);
             }
             PopulateCostItemsModule(target, *runeCost);
@@ -266,7 +276,7 @@ inline void PatchSpellModules(RC::Unreal::UObject* spellObject,
             UObject* target = nullptr;
             for (auto* m : modules) if (costStaminaClass && m && m->IsA(costStaminaClass)) { target = m; break; }
             if (!target) {
-                target = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_CostStamina"));
+                target = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_CostStamina"), TEXT("/Script/Dominion.SpellModule_CostStamina"));
                 modules.push_back(target);
             }
             PopulateCostStaminaModule(target, *staminaCost);
@@ -276,7 +286,7 @@ inline void PatchSpellModules(RC::Unreal::UObject* spellObject,
         UObject* target = nullptr;
         for (auto* m : modules) if (durationClass && m && m->IsA(durationClass)) { target = m; break; }
         if (!target) {
-            target = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_ExpireAfterDuration"));
+            target = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_ExpireAfterDuration"), TEXT("/Script/Dominion.SpellModule_ExpireAfterDuration"));
             modules.push_back(target);
         }
         PopulateDurationModule(target, *duration);
@@ -285,7 +295,7 @@ inline void PatchSpellModules(RC::Unreal::UObject* spellObject,
         UObject* target = nullptr;
         for (auto* m : modules) if (castClass && m && m->IsA(castClass)) { target = m; break; }
         if (!target) {
-            target = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_Cast"));
+            target = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_Activate"), TEXT("/Script/Dominion.SpellModule_Cast"));
             modules.push_back(target);
         }
         PopulateCastXPEventModule(target, *castXpEvent);
@@ -298,22 +308,22 @@ inline void RebuildSpellModules(RC::Unreal::UObject* spellObject, const PS::Spel
     std::vector<UObject*> modules;
 
     if (spell.RuneCost && !spell.RuneCost->empty()) {
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_CostItems"));
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_CostItems"), TEXT("/Script/Dominion.SpellModule_CostItems"));
         PopulateCostItemsModule(mod, *spell.RuneCost);
         modules.push_back(mod);
     }
     if (spell.StaminaCost && *spell.StaminaCost > 0.0) {
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_CostStamina"));
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_CostStamina"), TEXT("/Script/Dominion.SpellModule_CostStamina"));
         PopulateCostStaminaModule(mod, *spell.StaminaCost);
         modules.push_back(mod);
     }
     if (spell.CastXPEvent) {
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_Cast"));
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_Activate"), TEXT("/Script/Dominion.SpellModule_Cast"));
         PopulateCastXPEventModule(mod, *spell.CastXPEvent);
         modules.push_back(mod);
     }
     if (spell.Duration) {
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_ExpireAfterDuration"));
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_ExpireAfterDuration"), TEXT("/Script/Dominion.SpellModule_ExpireAfterDuration"));
         PopulateDurationModule(mod, *spell.Duration);
         modules.push_back(mod);
     }
@@ -322,10 +332,10 @@ inline void RebuildSpellModules(RC::Unreal::UObject* spellObject, const PS::Spel
         auto* effClass = ActorHelper::ResolveClass(PS::ToWideSafe(eff.Effect));
         if (!effClass || (geBase && !effClass->IsChildOf(geBase)))
             throw std::runtime_error("Effect '" + eff.Effect + "' is not a loaded DominionGameplayEffectData class");
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_GameplayEffect"));
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_GameplayEffect"), TEXT("/Script/Dominion.SpellModule_GameplayEffect"));
         WriteObjectPointer(mod, mod->GetClassPrivate(), STR("GameplayEffect"), effClass);
-        WriteEnum(mod, mod->GetClassPrivate(), STR("GameplayEffectSpellTarget"), eff.Target);
-        PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bIgnoreSpellOwner")), eff.IgnoreOwner);
+        WriteEnum(mod, mod->GetClassPrivate(), STR("GameplayEffectAbilityTarget"), eff.Target, TEXT("GameplayEffectSpellTarget"));
+        PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bIgnoreAbilityOwner"), TEXT("bIgnoreSpellOwner")), eff.IgnoreOwner);
         PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bRemoveEffectsOnShutDown")), eff.RemoveOnShutdown);
         PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bRemoveEffectsWithSameDataBeforeApplying")), eff.RemoveSameBeforeApply);
         // Set Triggers.bHasStateTrigger = true and Triggers.StateTrigger = eff.StateTrigger
@@ -342,17 +352,17 @@ inline void RebuildSpellModules(RC::Unreal::UObject* spellObject, const PS::Spel
         auto* utilityCls = ActorHelper::ResolveClass(PS::ToWideSafe(spell.UtilitySpellClass));
         if (!utilityCls || (utilityBase && !utilityCls->IsChildOf(utilityBase)))
             throw std::runtime_error("UtilitySpellClass '" + spell.UtilitySpellClass + "' is not a loaded UtilitySpell class");
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_UtilityMagic"));
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_UtilityMagic"), TEXT("/Script/Dominion.SpellModule_UtilityMagic"));
         PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("UtilitySpellClass")),
             RC::to_string(utilityCls->GetPathName()));
         modules.push_back(mod);
     }
     if (!spell.BlueprintGraphClass.empty()) {
-        auto* graphBase = FindClass(TEXT("/Script/Dominion.SpellModuleBlueprintGraph"));
+        auto* graphBase = FindFirstClass(TEXT("/Script/Dominion.AbilityModuleBlueprintGraph"), TEXT("/Script/Dominion.SpellModuleBlueprintGraph"));
         auto* graphCls = ActorHelper::ResolveClass(PS::ToWideSafe(spell.BlueprintGraphClass));
         if (!graphCls || (graphBase && !graphCls->IsChildOf(graphBase)))
-            throw std::runtime_error("BlueprintGraphClass '" + spell.BlueprintGraphClass + "' is not a loaded SpellModuleBlueprintGraph class");
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_Blueprint"));
+            throw std::runtime_error("BlueprintGraphClass '" + spell.BlueprintGraphClass + "' is not a loaded AbilityModuleBlueprintGraph class");
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_Blueprint"), TEXT("/Script/Dominion.SpellModule_Blueprint"));
         WriteObjectPointer(mod, mod->GetClassPrivate(), STR("BlueprintGraphClass"), graphCls);
         modules.push_back(mod);
     }
@@ -362,16 +372,16 @@ inline void RebuildSpellModules(RC::Unreal::UObject* spellObject, const PS::Spel
         if (!actorCls || (actorBase && !actorCls->IsChildOf(actorBase)))
             throw std::runtime_error("SpawnActor.ActorClass '" + spell.SpawnActor->ActorClass + "' is not a loaded Actor class");
         if (spell.SpawnActor->Lifespan > 0.0) {
-            auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_SpawnActorAsync"));
+            auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_SpawnActorAsync"), TEXT("/Script/Dominion.SpellModule_SpawnActorAsync"));
             WriteObjectPointer(mod, mod->GetClassPrivate(), STR("ActorClass"), actorCls);
             PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("SpawnActorLifespan")),
                 static_cast<float>(spell.SpawnActor->Lifespan));
             modules.push_back(mod);
         } else {
-            auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_SpawnActor"));
+            auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_SpawnActor"), TEXT("/Script/Dominion.SpellModule_SpawnActor"));
             WriteObjectPointer(mod, mod->GetClassPrivate(), STR("ActorClass"), actorCls);
             PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bShouldAttach")), spell.SpawnActor->Attach);
-            PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bUseSpellTargetTransform")), spell.SpawnActor->UseTargetTransform);
+            PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bUseAbilityTargetTransform"), TEXT("bUseSpellTargetTransform")), spell.SpawnActor->UseTargetTransform);
             modules.push_back(mod);
         }
     }
@@ -380,8 +390,8 @@ inline void RebuildSpellModules(RC::Unreal::UObject* spellObject, const PS::Spel
         auto* vfxCls = ActorHelper::ResolveClass(PS::ToWideSafe(spell.SpawnVFX->ActorClass));
         if (!vfxCls || (actorBase && !vfxCls->IsChildOf(actorBase)))
             throw std::runtime_error("SpawnVFX.ActorClass '" + spell.SpawnVFX->ActorClass + "' is not a loaded Actor class");
-        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.SpellModule_SpawnVFX"));
-        WriteObjectPointer(mod, mod->GetClassPrivate(), STR("SpellVFXActorClass"), vfxCls);
+        auto* mod = ConstructModule(spellObject, TEXT("/Script/Dominion.AbilityModule_SpawnVFX"), TEXT("/Script/Dominion.SpellModule_SpawnVFX"));
+        WriteObjectPointer(mod, mod->GetClassPrivate(), STR("ModularAbilityVFXActorClass"), vfxCls, nullptr, TEXT("SpellVFXActorClass"));
         PropertyHelper::CopyJsonValueToContainer(mod, CheckedField(mod->GetClassPrivate(), STR("bShouldBlockExpiration")), spell.SpawnVFX->BlockExpiration);
         modules.push_back(mod);
     }
@@ -491,8 +501,9 @@ inline RC::Unreal::UObject* BuildNewSpell(const PS::SpellDefinitions::NewSpell& 
     createdObjects.insert(object);
     try {
         auto* type = object->GetClassPrivate();
-        const auto set = [&](const RC::StringType& name, const nlohmann::json& value) {
-            PropertyHelper::CopyJsonValueToContainer(object, Detail::CheckedField(type, name), value);
+        const auto set = [&](const RC::StringType& name, const nlohmann::json& value,
+                             const RC::Unreal::TCHAR* legacyName = nullptr) {
+            PropertyHelper::CopyJsonValueToContainer(object, Detail::CheckedField(type, name, legacyName), value);
         };
         const auto writeText = [&](const RC::StringType& name, const std::string& value) {
             auto* prop = CastField<FTextProperty>(Detail::CheckedField(type, name));
@@ -511,6 +522,7 @@ inline RC::Unreal::UObject* BuildNewSpell(const PS::SpellDefinitions::NewSpell& 
         clearIfPresent(STR("SkillPerkRequiredForUpgradedMontage"));
         clearIfPresent(STR("RequiredPerkForMaxPlacementDistanceOverride"));
         if (spell.RebuildsModules()) {
+            clearIfPresent(STR("ActivationRequirementsStrategy"));
             clearIfPresent(STR("SpecialRequirementsStrategy"));
             clearIfPresent(STR("SpecialRequirementsText"));
         }
@@ -532,9 +544,9 @@ inline RC::Unreal::UObject* BuildNewSpell(const PS::SpellDefinitions::NewSpell& 
         if (spell.Cooldown) set(STR("CooldownDuration"), static_cast<float>(*spell.Cooldown));
         if (spell.CastType) Detail::WriteEnum(object, type, STR("CastType"), *spell.CastType);
         if (spell.NeedsUnlocking) set(STR("bNeedsUnlocking"), *spell.NeedsUnlocking);
-        if (spell.AllowWhileFalling) set(STR("bAllowCastingWhileFalling"), *spell.AllowWhileFalling);
-        if (spell.BlockInventoryDuringCast) set(STR("bBlockInventoryDuringCast"), *spell.BlockInventoryDuringCast);
-        if (spell.ContinuouslyCast) set(STR("bContinuouslyCast"), *spell.ContinuouslyCast);
+        if (spell.AllowWhileFalling) set(STR("bAllowActivationWhileFalling"), *spell.AllowWhileFalling, TEXT("bAllowCastingWhileFalling"));
+        if (spell.BlockInventoryDuringCast) set(STR("bBlockInventoryDuringExecution"), *spell.BlockInventoryDuringCast, TEXT("bBlockInventoryDuringCast"));
+        if (spell.ContinuouslyCast) set(STR("bRepeats"), *spell.ContinuouslyCast, TEXT("bContinuouslyCast"));
         if (spell.CenterOnCaster) set(STR("bCenterOnCaster"), *spell.CenterOnCaster);
         if (spell.AlwaysPlaceOnSurface) set(STR("bAlwaysTryToPlaceOnSurface"), *spell.AlwaysPlaceOnSurface);
         if (spell.RotateVisualizationWithAim) set(STR("bRotateSpellPlacementVisualisationWithAim"), *spell.RotateVisualizationWithAim);
@@ -666,8 +678,9 @@ inline void ApplyUtilitySpellPatch(const PS::SpellDefinitions::UtilitySpellPatch
     if (!object || !object->IsA(spellClass))
         throw std::runtime_error("UtilitySpellData '" + patch.Path + "' could not be loaded");
     auto* type = object->GetClassPrivate();
-    const auto set = [&](const RC::StringType& name, const nlohmann::json& value) {
-        PropertyHelper::CopyJsonValueToContainer(object, Detail::CheckedField(type, name), value);
+    const auto set = [&](const RC::StringType& name, const nlohmann::json& value,
+                         const RC::Unreal::TCHAR* legacyName = nullptr) {
+        PropertyHelper::CopyJsonValueToContainer(object, Detail::CheckedField(type, name, legacyName), value);
     };
     const auto writeText = [&](const RC::StringType& name, const std::string& value) {
         auto* prop = CastField<FTextProperty>(Detail::CheckedField(type, name));
@@ -680,8 +693,8 @@ inline void ApplyUtilitySpellPatch(const PS::SpellDefinitions::UtilitySpellPatch
     if (patch.TagIcon && Detail::ResolveLoadedTexture(*patch.TagIcon)) set(STR("SpellTagIcon"), *patch.TagIcon);
     if (patch.Cooldown) set(STR("CooldownDuration"), static_cast<float>(*patch.Cooldown));
     if (patch.NeedsUnlocking) set(STR("bNeedsUnlocking"), *patch.NeedsUnlocking);
-    if (patch.AllowWhileFalling) set(STR("bAllowCastingWhileFalling"), *patch.AllowWhileFalling);
-    if (patch.BlockInventoryDuringCast) set(STR("bBlockInventoryDuringCast"), *patch.BlockInventoryDuringCast);
+    if (patch.AllowWhileFalling) set(STR("bAllowActivationWhileFalling"), *patch.AllowWhileFalling, TEXT("bAllowCastingWhileFalling"));
+    if (patch.BlockInventoryDuringCast) set(STR("bBlockInventoryDuringExecution"), *patch.BlockInventoryDuringCast, TEXT("bBlockInventoryDuringCast"));
     if (patch.OwningPerk) {
         auto* perkClass = Detail::FindClass(TEXT("/Script/Dominion.SkillPerkData"));
         auto* perk = ActorHelper::ResolveObject(PS::ToWideSafe(*patch.OwningPerk));

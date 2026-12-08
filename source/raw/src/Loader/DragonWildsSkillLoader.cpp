@@ -109,20 +109,40 @@ UObject* ResolveController(UObject* subject) {
 }
 
 // Each spell cast passes through here on the host before its damage awards XP.
-constexpr const char* SpellCastEvent = "/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting";
+constexpr const char* SpellCastEvent = "/Script/Dominion.PlayerModularAbilityComponent:Multicast_SendPayloadForAbility";
+constexpr const char* LegacySpellCastEvent = "/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting";
+
+std::string NormalizeHookFunctionPath(const std::string& path) {
+    if (path == LegacySpellCastEvent) {
+        if (!UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, PS::ToWideSafe(LegacySpellCastEvent).c_str(), false)
+            && UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, PS::ToWideSafe(SpellCastEvent).c_str(), false))
+            return SpellCastEvent;
+    } else if (path == SpellCastEvent) {
+        if (!UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, PS::ToWideSafe(SpellCastEvent).c_str(), false)
+            && UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, PS::ToWideSafe(LegacySpellCastEvent).c_str(), false))
+            return LegacySpellCastEvent;
+    }
+    return path;
+}
+
+std::string HookShortName(const std::string& fullPath) {
+    const auto sep = fullPath.rfind(':');
+    return sep == std::string::npos ? fullPath : fullPath.substr(sep + 1);
+}
 // A skill's XP changed (SkillData, CurrentXP, PreviousXP): the Blueprint skill component's event and its native declaration.
 constexpr const char* SkillXPChangedEvent = "/Game/Gameplay/Character/Components/BP_Components_Skill.BP_Components_Skill_C:BP_OnSkillXPChanged";
 constexpr const char* NativeSkillXPChangedEvent = "/Script/Dominion.SkillComponent:BP_OnSkillXPChanged";
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-// PlayerMagicComponent.SpellDamageXpEvent {DataTable, RowName}, located on one component.
+// PlayerModularAbilityComponent.AbilityDamageXpEvent (Luminance) / PlayerMagicComponent.SpellDamageXpEvent {DataTable, RowName}.
 struct SpellXPEvent { FObjectPropertyBase* Table = nullptr; FNameProperty* Row = nullptr; void* Value = nullptr; };
 SpellXPEvent FindSpellXPEvent(UObject* magic) {
-    auto* handle = CastField<FStructProperty>(magic->GetClassPrivate()->GetPropertyByNameInChain(STR("SpellDamageXpEvent")));
+    auto* handle = CastField<FStructProperty>(magic->GetClassPrivate()->GetPropertyByNameInChain(STR("AbilityDamageXpEvent")));
+    if (!handle) handle = CastField<FStructProperty>(magic->GetClassPrivate()->GetPropertyByNameInChain(STR("SpellDamageXpEvent")));
     auto* tableField = handle && handle->GetStruct() ? CastField<FObjectPropertyBase>(handle->GetStruct()->FindProperty(FName(STR("DataTable"), FNAME_Find))) : nullptr;
     auto* rowField = handle && handle->GetStruct() ? CastField<FNameProperty>(handle->GetStruct()->FindProperty(FName(STR("RowName"), FNAME_Find))) : nullptr;
-    if (!tableField || !rowField) throw std::runtime_error("PlayerMagicComponent.SpellDamageXpEvent changed");
+    if (!tableField || !rowField) throw std::runtime_error("PlayerModularAbilityComponent.AbilityDamageXpEvent changed");
     return {tableField, rowField, handle->ContainerPtrToValuePtr<void>(magic)};
 }
 void WriteSpellXPEvent(const SpellXPEvent& event, UObject* table, FName row) {
@@ -295,9 +315,15 @@ void DragonWildsSkillLoader::InstallXPSources() {
     m_perkBindings.clear();
     m_spellRules = PS::SkillDefinitions::SpellXPRegistry::Get().Snapshot();
     if (!m_spellRules.empty()) {
-        m_spellRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre, std::vector<FName>{FName(STR("Multicast_SendPayloadForSpellCasting"), FNAME_Add)},
+        m_spellRoute = PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Pre,
+            std::vector<FName>{
+                FName(STR("Multicast_SendPayloadForAbility"), FNAME_Add),
+                FName(STR("Multicast_SendPayloadForSpellCasting"), FNAME_Add)
+            },
             "RuneSchemaSpellXP", [this](Hook::TCallbackIterationData<void>&, UObject* source, UFunction* function, void*) {
-                if (!function || to_string(function->GetPathName()) != SpellCastEvent) return;
+                if (!function) return;
+                const auto fnPath = to_string(function->GetPathName());
+                if (fnPath != SpellCastEvent && fnPath != LegacySpellCastEvent) return;
                 ApplySpellXP(source);
             });
         if (SkillDetail()) PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][SPELL-XP] {} rule(s) switch spell-damage XP by equipped item at each spell cast.\n"), m_spellRules.size());
@@ -328,18 +354,22 @@ void DragonWildsSkillLoader::InstallXPSources() {
     for (auto& skill : PS::SkillDefinitions::GameSkillRegistry::Get().Snapshot()) declared.push_back(std::move(skill));
     for (const auto& skill : declared)
         for (const auto& source : skill.XPSources) {
-            m_bindings[source.Function].push_back({skill, source});
-            if (unique.insert(source.FunctionName()).second) names.emplace_back(PS::ToWideSafe(source.FunctionName()).c_str(), FNAME_Add);
+            const auto fnPath = NormalizeHookFunctionPath(source.Function);
+            const auto fnShort = HookShortName(fnPath);
+            m_bindings[fnPath].push_back({skill, source});
+            if (unique.insert(fnShort).second) names.emplace_back(PS::ToWideSafe(fnShort).c_str(), FNAME_Add);
         }
     std::size_t triggers = 0;
     for (const auto& perk : PS::SkillDefinitions::PerkRegistry::Get().Snapshot())
         for (const auto& trigger : perk.Triggers) {
-            m_perkBindings[trigger.Hook.Function].push_back({perk, trigger});
+            const auto fnPath = NormalizeHookFunctionPath(trigger.Hook.Function);
+            const auto fnShort = HookShortName(fnPath);
+            m_perkBindings[fnPath].push_back({perk, trigger});
             ++triggers;
             if (trigger.Action.Type == "ApplyEffect" && trigger.Action.EndOn.empty())
                 Report(perk.Owner + ":" + perk.Path + ":" + trigger.Hook.Id, false, "no-endon",
                     "ApplyEffect " + trigger.Action.Asset + " has no EndOn; the effect stays until the game removes it (RuneSchema removes it only through RemoveEffect or at shutdown)");
-            if (unique.insert(trigger.Hook.FunctionName()).second) names.emplace_back(PS::ToWideSafe(trigger.Hook.FunctionName()).c_str(), FNAME_Add);
+            if (unique.insert(fnShort).second) names.emplace_back(PS::ToWideSafe(fnShort).c_str(), FNAME_Add);
         }
     // NewSkills XPFromSkills: watch the game's skill XP change event.
     std::size_t shares = 0;

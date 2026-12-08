@@ -177,7 +177,8 @@ int main(int argc,char** argv){
         && registrar.find("does not round-trip to one live data asset")!=registrar.npos
         && registrar.find("duplicate PersistenceID resolves to multiple live assets")!=registrar.npos,
         "cleanup readiness ignores a loaded asset that failed identity round-trip, uniqueness, primary, or network registration");
-    need(registrar.find("CombatSpellDataSubsystem")!=registrar.npos
+    need(registrar.find("ModularAbilityDataSubsystem")!=registrar.npos
+        && registrar.find("CombatSpellDataSubsystem")!=registrar.npos
         && registrar.find("UtilitySpellDataSubsystem")!=registrar.npos
         && registrar.find("HeldEquipmentEffectDataSubsystem")!=registrar.npos
         && registrar.find("false,")!=registrar.npos,

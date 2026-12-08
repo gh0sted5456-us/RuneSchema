@@ -70,7 +70,7 @@ public:
   auto wrapper=reinterpret_cast<uintptr_t>(function->GetFuncPtr());auto calls=Calls(wrapper);if(calls.empty())throw std::runtime_error("Native item-drop method is absent");
   auto entry=calls.back();
   auto* data=Find<UScriptStruct>(L"/Script/Dominion.ItemDropData");
-  if(data->GetPropertiesSize()!=216)throw std::runtime_error("Native item-drop data size differs");
+  if(data->GetPropertiesSize()!=216&&data->GetPropertiesSize()!=256)throw std::runtime_error("Native item-drop data size differs");
   const int minimum=Field(data,L"MinToDrop")->GetOffset_Internal(),maximum=Field(data,L"MaxToDrop")->GetOffset_Internal();
   std::deque<std::pair<uintptr_t,int>> pending{{entry,0}};std::unordered_set<uintptr_t> visited;std::vector<uintptr_t> matches;
   while(!pending.empty()&&visited.size()<256){

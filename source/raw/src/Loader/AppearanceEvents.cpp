@@ -18,6 +18,7 @@ std::once_flag resolutionOnce;
 std::array<uintptr_t,std::size(Sites)> resolved{};
 std::array<std::array<uint8_t,16>,std::size(Sites)> originalBytes{};
 std::atomic<bool> unavailable{false};
+std::atomic<bool> wearableUsesRsi{false};
 std::string resolutionError;
 void Resolve() {
     std::call_once(resolutionOnce,[] {
@@ -46,10 +47,17 @@ void Resolve() {
             const bool gamePass=PS::Storefront::AllowsGamePassNativeSignatures();
             for(size_t i=0;i<resolved.size();++i) {
                 if(gamePass && i>0) { resolved[i]=0; continue; }
-                const auto& definition=gamePass
-                    ? PS::AppearanceWinGDKSignatures::WearableMeshRoutineReturn
-                    : PS::AppearanceSignatures::Definitions[i];
-                resolved[i]=PS::AppearanceResolver::Resolve(image,sections,definition);
+                if(gamePass) {
+                    resolved[i]=PS::AppearanceResolver::Resolve(image,sections,PS::AppearanceWinGDKSignatures::WearableMeshRoutineReturn);
+                } else {
+                    try {
+                        resolved[i]=PS::AppearanceResolver::Resolve(image,sections,PS::AppearanceSignatures::LuminanceDefinitions[i]);
+                        if(i==0)wearableUsesRsi.store(true,std::memory_order_release);
+                    } catch(...) {
+                        resolved[i]=PS::AppearanceResolver::Resolve(image,sections,PS::AppearanceSignatures::Definitions[i]);
+                        if(i==0)wearableUsesRsi.store(false,std::memory_order_release);
+                    }
+                }
                 std::memcpy(originalBytes[i].data(),image.data()+resolved[i],originalBytes[i].size());
             }
         } catch(const std::exception& error) {
@@ -61,7 +69,7 @@ void Resolve() {
 void Notify(unsigned site, uintptr_t token, uint32_t parameter=0) {
     for(auto& slot:observers) if(auto observer=slot.load(std::memory_order_acquire)) observer(site,token,parameter);
 }
-void Wearable(safetyhook::Context& c) { Notify(0,c.rdi); }
+void Wearable(safetyhook::Context& c) { Notify(0,wearableUsesRsi.load(std::memory_order_acquire)?c.rsi:c.rdi); }
 void Left(safetyhook::Context& c) { Notify(1,c.rbx); }
 void Right(safetyhook::Context& c) { Notify(2,c.rbx); }
 void Customization(safetyhook::Context& c) { Notify(3,c.rbx); }

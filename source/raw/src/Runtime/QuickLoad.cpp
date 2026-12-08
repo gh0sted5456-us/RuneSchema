@@ -9,6 +9,7 @@
 #include "Runtime/NativeExecutableDiscovery.h"
 #include "Runtime/NativePersistenceRecovery.h"
 #include "Runtime/PlayerControlRecovery.h"
+#include "Runtime/RegionRevealGuard.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/ReflectedContract.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
@@ -213,6 +214,7 @@ void Initialize(){
             if(requested)Fade(controller,1.f);
         }}catch(const std::exception& e){Finish(std::string("Native load stopped: ")+e.what(),controller);}
     },options);
+    RegionRevealGuard::Start();
     if(Storefront::IsDedicatedServer()){
         if(mapHook==Hook::ERROR_ID)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][SESSION-POLICY][HOOK-UNAVAILABLE] Server world startup is unchanged; tolerant policy will be retried at character loading.\n"));
         return;
@@ -237,6 +239,7 @@ void WakeProbe()noexcept{
     try{EnsureStatusTick();}catch(...){}
 }
 void Shutdown()noexcept{
+    RegionRevealGuard::Shutdown();
     PlayerControlRecovery::Shutdown();
     NativePersistenceRecovery::ReleaseSessionPolicy(currentController.Get());loadingHook.reset();
     Hook::GlobalCallbackId activeTick=Hook::ERROR_ID;

@@ -169,7 +169,12 @@ inline void Install() {
         const auto started=std::chrono::steady_clock::now();
         builder=PS::NativeExecutableDiscovery::Resolve(gamePass?PS::NativeHookPatterns::GamePassWearableBuilder:PS::NativeHookPatterns::SteamWearableBuilder);
         const auto builderDone=std::chrono::steady_clock::now();
-        evaluator=PS::NativeExecutableDiscovery::Resolve(gamePass?PS::NativeHookPatterns::GamePassWearableEvaluator:PS::NativeHookPatterns::SteamWearableEvaluator);
+        if(gamePass) {
+            evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::GamePassWearableEvaluator);
+        } else {
+            evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::SteamWearableEvaluatorLuminance);
+            if(!evaluator)evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::SteamWearableEvaluator);
+        }
         const auto finished=std::chrono::steady_clock::now();
         PS::Log<RC::LogLevel::Normal>(TEXT("[PERF][WEARABLE-BRIDGE][SIGNATURES] builder_us={} evaluator_us={} builder_rva={:x} evaluator_rva={:x}.\n"),
             std::chrono::duration_cast<std::chrono::microseconds>(builderDone-started).count(),

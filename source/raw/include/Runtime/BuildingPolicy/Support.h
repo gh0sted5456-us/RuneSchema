@@ -59,7 +59,8 @@ class SupportTick {
   reinterpret_cast<void(*)(UObject*)>(trampoline)(component);
  }
  static void Install(UObject* component){
-  if(component->GetClassPrivate()->GetPropertiesSize()!=1296)throw std::runtime_error("Native stability component layout differs");
+  const auto compSize=component->GetClassPrivate()->GetPropertiesSize();
+  if(compSize!=1296&&compSize!=1456)throw std::runtime_error("Native stability component layout differs");
   const auto targets=[](uintptr_t start){return DirectBindingTargets(start,512,[](uintptr_t address,unsigned available){
    MEMORY_BASIC_INFORMATION page{};
    if(!VirtualQuery(reinterpret_cast<void*>(address),&page,sizeof(page))||page.State!=MEM_COMMIT||page.Protect&(PAGE_GUARD|PAGE_NOACCESS)||!(page.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY)))throw std::runtime_error("Native stability entry is not executable");
@@ -73,11 +74,13 @@ class SupportTick {
   });};
   const auto workers=targets(reinterpret_cast<uintptr_t>((*reinterpret_cast<void***>(component))[128]));
   if(workers.empty())throw std::runtime_error("Native stability calculation path differs");
-  uintptr_t consume=0;const unsigned char signature[]={0x40,0x57,0x48,0x83,0xec,0x30,0x83,0xb9,0xd8,0x02,0x00,0x00,0x00};
+  uintptr_t consume=0;
+  const unsigned char signature[]={0x40,0x57,0x48,0x83,0xec,0x30,0x83,0xb9,0xd8,0x02,0x00,0x00,0x00};
+  const unsigned char luminanceSignature[]={0x40,0x57,0x48,0x83,0xec,0x30,0x83,0xb9,0x78,0x03,0x00,0x00,0x00};
   for(auto worker:workers)for(auto target:targets(worker)){
    MEMORY_BASIC_INFORMATION page{};
    if(!VirtualQuery(reinterpret_cast<void*>(target),&page,sizeof(page))||page.State!=MEM_COMMIT||page.Protect&(PAGE_GUARD|PAGE_NOACCESS)||!(page.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY))||page.RegionSize-(target-reinterpret_cast<uintptr_t>(page.BaseAddress))<sizeof(signature))continue;
-   if(!std::memcmp(reinterpret_cast<void*>(target),signature,sizeof(signature))){if(consume&&consume!=target)throw std::runtime_error("Native stability output path is ambiguous");consume=target;}
+   if(!std::memcmp(reinterpret_cast<void*>(target),signature,sizeof(signature))||!std::memcmp(reinterpret_cast<void*>(target),luminanceSignature,sizeof(luminanceSignature))){if(consume&&consume!=target)throw std::runtime_error("Native stability output path is ambiguous");consume=target;}
   }
   if(!consume)throw std::runtime_error("Native stability output method differs");
   ptrdiff_t candidateOffset=0;
@@ -85,7 +88,7 @@ class SupportTick {
    if(ins.info.mnemonic==ZYDIS_MNEMONIC_MOV&&ins.operands[0].type==ZYDIS_OPERAND_TYPE_REGISTER&&ins.operands[0].reg.value==ZYDIS_REGISTER_RBX&&ins.operands[1].type==ZYDIS_OPERAND_TYPE_MEMORY&&ins.operands[1].mem.base==ZYDIS_REGISTER_RDI){if(candidateOffset)throw std::runtime_error("Native stability output array is ambiguous");candidateOffset=ins.operands[1].mem.disp.value;}
    at+=ins.info.length;
   }
-  if(candidateOffset<192||candidateOffset+sizeof(FScriptArray)>1296)throw std::runtime_error("Native stability output array is outside component");
+  if(candidateOffset<192||candidateOffset+sizeof(FScriptArray)>static_cast<size_t>(compSize))throw std::runtime_error("Native stability output array is outside component");
   outputOffset=candidateOffset;
   detour=std::make_unique<PLH::x64Detour>(consume,reinterpret_cast<uint64_t>(&Apply),&trampoline);
   if(!detour->hook()){detour.reset();outputOffset=0;trampoline=0;throw std::runtime_error("Could not bind native stability output");}

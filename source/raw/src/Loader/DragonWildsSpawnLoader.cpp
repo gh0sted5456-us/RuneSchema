@@ -2192,9 +2192,13 @@ namespace DragonWilds {
             m_playerNativeActivityPaths.insert(eventPath);
             return true;
         };
-        registerActivityHook(
-            TEXT("/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting"),
-            [this](UObject* source) { return ClassifyPlayerSpellActivity(source); });
+        if (!registerActivityHook(
+                TEXT("/Script/Dominion.PlayerModularAbilityComponent:Multicast_SendPayloadForAbility"),
+                [this](UObject* source) { return ClassifyPlayerSpellActivity(source); })) {
+            registerActivityHook(
+                TEXT("/Script/Dominion.PlayerMagicComponent:Multicast_SendPayloadForSpellCasting"),
+                [this](UObject* source) { return ClassifyPlayerSpellActivity(source); });
+        }
         // Native events use direct post-hooks. Explicit Blueprint events stay
         // on the filtered ProcessEvent observer above.
         std::unordered_set<std::string> customEvents;

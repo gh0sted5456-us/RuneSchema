@@ -328,6 +328,7 @@ inline void ReleaseFreezeLocks(UWorld* world, UObject* controller, UObject* pawn
             }
         }
         for (const TCHAR* subClassPath : {
+            TEXT("/Script/Dominion.TeleportationSubsystem"),
             TEXT("/Script/Dominion.TeleportSubsystem"),
             TEXT("/Script/Dominion.FadeSubsystem"),
             TEXT("/Script/Dominion.PersistenceSubsystem")

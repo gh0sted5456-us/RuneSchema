@@ -21,7 +21,7 @@
 
 using namespace RC;
 namespace {
-std::atomic_bool Reported=false,PlayerStateReported=false,PlayerStateKept=false,RetryWarned=false;
+std::atomic_bool Reported=false,PlayerStateReported=false,PlayerStateKept=false,RetryWarned=false,PlayerStateEnumReturn=false;
 bool MayBypass()noexcept{try{
     const auto& settings=PS::PSConfig::Get()->GetSettings();
     return PS::NativePersistencePolicy::BypassRequested(PS::Storefront::IsDedicatedServer(),
@@ -174,12 +174,19 @@ void* FindNativeReturnGate(void* native) {
     const auto gate=PS::CharacterEntryBypassPlan::DecodeReturn({static_cast<const std::uint8_t*>(native),length});
     return gate?static_cast<std::uint8_t*>(native)+*gate:nullptr;
 }
-void* FindPlayerStateLoad() {
+void* FindPlayerStateLoad(bool& enumReturnOut) {
     void* result=nullptr;
-    for(const auto pattern:PS::CharacterEntryBypassPlan::PlayerStatePatterns) {
+    bool enumReturn=false;
+    for(std::size_t i=0;i<PS::CharacterEntryBypassPlan::PlayerStatePatterns.size();++i) {
+        const auto pattern=PS::CharacterEntryBypassPlan::PlayerStatePatterns[i];
         auto* candidate=PS::NativeExecutableDiscovery::Resolve(pattern);
-        if(candidate){if(result&&candidate!=result)return nullptr;result=candidate;}
+        if(candidate){
+            if(result&&candidate!=result)return nullptr;
+            result=candidate;
+            enumReturn=(i==PS::CharacterEntryBypassPlan::LuminanceEnumPlayerStatePatternIndex);
+        }
     }
+    enumReturnOut=enumReturn;
     return result;
 }
 }
@@ -193,7 +200,8 @@ void CharacterEntryRecovery::Initialize() {
     auto* validation=SignatureManager::GetSignature("CharacterSave::Validate");
     if(!validation){State="Unavailable: native validator binding was not found";PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][UNAVAILABLE][VALIDATOR] The native validator binding was not found. No acceptance hook was installed.\n"));return;}
     auto* gate=FindNativeReturnGate(validation);
-    auto* player=FindPlayerStateLoad();
+    bool enumReturn=false;
+    auto* player=FindPlayerStateLoad(enumReturn);
     auto* playerGate=player?FindNativeReturnGate(player):nullptr;
     if(!gate||!playerGate||gate==playerGate){
         const char* detail=!gate?"CharacterSave::Validate return gate":(!player?"ProcessPlayerStateLoad signature":(!playerGate?"ProcessPlayerStateLoad return gate":"duplicate return gate address"));
@@ -205,6 +213,7 @@ void CharacterEntryRecovery::Initialize() {
     auto created=safetyhook::MidHook::create(gate,&AcceptCharacter,safetyhook::MidHook::StartDisabled);
     auto playerCreated=safetyhook::MidHook::create(playerGate,&AcceptPlayerState,safetyhook::MidHook::StartDisabled);
     if(!created||!playerCreated){State="Unavailable: paired hook preparation failed";PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][UNAVAILABLE] The paired native return hooks could not be prepared. Native acceptance remains unchanged.\n"));return;}
+    PlayerStateEnumReturn.store(enumReturn,std::memory_order_release);
     AcceptanceHook=std::move(*created);
     PlayerStateHook=std::move(*playerCreated);
     if(!AcceptanceHook.enable()||!PlayerStateHook.enable()){
@@ -216,7 +225,7 @@ void CharacterEntryRecovery::Initialize() {
     State=forced?"Ready: Save Bypass by default":"Armed: automatic fallback after native rejection";
     PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][READY] {}. Native work runs first; bypass changes only a rejected return, without replaying a load or repairing data.\n"),forced?STR("Save Bypass by default"):STR("Automatic fallback after native rejection"));
 }
-void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;PlayerStateReported=false;PlayerStateKept=false;RetryWarned=false;State="Disabled for this session";}
+void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;PlayerStateReported=false;PlayerStateKept=false;RetryWarned=false;PlayerStateEnumReturn=false;State="Disabled for this session";}
 bool CharacterEntryRecovery::IsActive() const noexcept{return static_cast<bool>(AcceptanceHook)&&static_cast<bool>(PlayerStateHook);}
 void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
     if(context.rax&0xffu)return;
@@ -234,11 +243,12 @@ void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
     else PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][BYPASSED][UNATTRIBUTED] Native character validation rejected; the configured policy accepted its return. No reflected gameplay preflight receipt was observed. Pruning, world entry and progress retention are not verified; keep your backup.\n"));
 }
 void CharacterEntryRecovery::AcceptPlayerState(SafetyHookContext& context) {
-    if(context.rax&0xffu)return;
+    const bool enumReturn=PlayerStateEnumReturn.load(std::memory_order_acquire);
+    if(!PS::CharacterEntryBypassPlan::IsPlayerStateRejected(context.rax,enumReturn))return;
     if(ReportRefusalToRSSaves())return;
     if(!MayBypass())return;
     if(!MayBypassPlayerState()&&!ProtectedByRSSaves()){ReportPlayerStateKept();return;}
-    context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
+    context.rax=PS::CharacterEntryBypassPlan::AcceptRejectedPlayerState(context.rax,enumReturn);
     const bool rssavesProtected=ReportBypassToRSSaves();
     const auto token=PS::CharacterLoadAudit::Token();
     const auto who=CurrentCharacterLabel();

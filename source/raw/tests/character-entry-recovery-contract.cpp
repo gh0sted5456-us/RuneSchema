@@ -33,8 +33,10 @@ int main(int argc, char** argv)
             &&recovery.find("PlayerStateHook={};AcceptanceHook={}")!=recovery.npos,
         "both return hooks must be prepared together with rollback on failure");
     Need(recovery.find("context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax)")!=recovery.npos
-        &&recovery.find("if(context.rax&0xffu)return;")!=recovery.npos,
-        "only rejected Boolean acceptance may be changed");
+        &&recovery.find("if(context.rax&0xffu)return;")!=recovery.npos
+        &&recovery.find("PS::CharacterEntryBypassPlan::IsPlayerStateRejected(context.rax,enumReturn)")!=recovery.npos
+        &&recovery.find("context.rax=PS::CharacterEntryBypassPlan::AcceptRejectedPlayerState(context.rax,enumReturn)")!=recovery.npos,
+        "only rejected Boolean or Luminance enum refusal returns may be changed");
     Need(decoder.find("ZydisDecoderDecodeFull")!=decoder.npos&&decoder.find("FindReturn")!=decoder.npos
         &&recovery.find("RtlLookupFunctionEntry")!=recovery.npos
         &&recovery.find("function->BeginAddress!=target-address")!=recovery.npos

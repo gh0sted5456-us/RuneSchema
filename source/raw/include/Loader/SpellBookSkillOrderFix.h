@@ -246,7 +246,54 @@ inline Result Sync(RC::Unreal::UObject* screenObject = nullptr) {
                 }
             }
         }
-        if (orderAssets.empty()) return result;
+        if (orderAssets.empty()) {
+            // Luminance (CL-267676+) retired DA_SkillOrderData / SkillOrderData in favor of USkillsUIAPI::SkillsData.
+            if (!orderClass) {
+                if (auto* uiApiClass = Detail::FindClass(STR("/Script/Dominion.SkillsUIAPI"))) {
+                    auto* skillsProp = CastField<FArrayProperty>(uiApiClass->GetPropertyByNameInChain(STR("SkillsData")));
+                    auto* innerObj = skillsProp ? CastField<FObjectPropertyBase>(skillsProp->GetInner()) : nullptr;
+                    if (skillsProp && innerObj && innerObj->GetElementSize() == sizeof(UObject*)) {
+                        TArray<UObject*> apis;
+                        UECustom::UObjectGlobals::GetObjectsOfClass(uiApiClass, apis, true);
+                        for (auto* api : apis) {
+                            if (!api || api->HasAnyFlags(static_cast<EObjectFlags>(
+                                RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                                continue;
+                            auto* arr = skillsProp->ContainerPtrToValuePtr<FScriptArray>(api);
+                            if (!arr || arr->Num() <= 0) continue;
+                            std::vector<UObject*> spellBearers;
+                            std::vector<UObject*> nonSpellBearers;
+                            std::set<UObject*> seenObjs;
+                            auto* raw = static_cast<UObject**>(arr->GetData());
+                            for (int32 i = 0; raw && i < arr->Num(); ++i) {
+                                UObject* s = raw[i];
+                                if (!s || !s->IsA(skillClass) || !seenObjs.insert(s).second) continue;
+                                std::int64_t se = 0;
+                                const bool has = Detail::ReadEnumInt(skillTypeProp, skillTypeProp->ContainerPtrToValuePtr<void>(s), se)
+                                    && se > 0 && spellSkillsSet.contains(se);
+                                if (has) spellBearers.push_back(s);
+                                else nonSpellBearers.push_back(s);
+                            }
+                            std::vector<UObject*> desired;
+                            desired.reserve(spellBearers.size() + nonSpellBearers.size());
+                            desired.insert(desired.end(), spellBearers.begin(), spellBearers.end());
+                            desired.insert(desired.end(), nonSpellBearers.begin(), nonSpellBearers.end());
+                            if (desired.size() == static_cast<std::size_t>(arr->Num())
+                                && !std::memcmp(arr->GetData(), desired.data(), desired.size() * sizeof(UObject*)))
+                                continue;
+                            const auto count = static_cast<int32>(desired.size());
+                            arr->Empty(count, sizeof(UObject*), alignof(UObject*));
+                            if (count > 0) {
+                                arr->Add(count, sizeof(UObject*), alignof(UObject*));
+                                std::memcpy(arr->GetData(), desired.data(), static_cast<std::size_t>(count) * sizeof(UObject*));
+                            }
+                        }
+                    }
+                }
+                result.Applied = true;
+            }
+            return result;
+        }
 
         for (std::size_t assetIdx = 0; assetIdx < orderAssets.size(); ++assetIdx) {
             UObject* orderAsset = orderAssets[assetIdx];

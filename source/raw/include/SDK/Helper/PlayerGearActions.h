@@ -15,10 +15,17 @@ inline Json Restore(UObject* controller,const Json& request){
     auto* item=Exact(loadout,slot,id,path);E::Call maximum(item,TEXT("/Script/Dominion.Item:GetMaxDurability"),1),current(item,TEXT("/Script/Dominion.Item:GetDurability"),1);maximum.Invoke();current.Invoke();const int limit=maximum.Integer(),before=current.Integer();
     if(limit<1||limit>1000000000||before<0||before>limit)throw std::runtime_error("Native durability range unavailable");if(before==limit)return {{"Confirmed",true},{"Changed",false},{"Status","Item already has full durability."}};
     auto* function=UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr,nullptr,TEXT("/Script/Dominion.Item:SetDurability"),false);
+    const TCHAR* setterPath=TEXT("/Script/Dominion.Item:SetDurability");
+    int setterValue=limit;
+    if(!function){
+        function=UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr,nullptr,TEXT("/Script/Dominion.Item:ModifyDurability"),false);
+        setterPath=TEXT("/Script/Dominion.Item:ModifyDurability");
+        setterValue=limit-before;
+    }
     if(!function||E::C::Count(function)!=1||function->GetReturnProperty())throw std::runtime_error("Native durability setter is unavailable; no durability was written");
     FProperty* input=nullptr;for(auto* p:TFieldRange<FProperty>(function,EFieldIterationFlags::Default))if(p->HasAnyPropertyFlags(CPF_Parm))input=p;
     if(!CastField<FIntProperty>(input)||!E::C::Input(input,function))throw std::runtime_error("Native durability setter layout changed");
-    E::Call set(item,TEXT("/Script/Dominion.Item:SetDurability"),1);set.Integer(input->GetName().c_str(),limit);
+    E::Call set(item,setterPath,1);set.Integer(input->GetName().c_str(),setterValue);
     if(owner.Get()!=controller||worldHandle.Get()!=world||pawnHandle.Get()!=pawn||controller->GetWorld()!=world||E::AH::GetObjectRef(controller,TEXT("Pawn"))!=pawn||E::AH::GetObjectRef(controller,TEXT("LoadoutComponent"))!=loadout||Exact(loadout,slot,id,path)!=item)throw std::runtime_error("Equipment changed before restore");set.Invoke();
     if(owner.Get()!=controller||worldHandle.Get()!=world||pawnHandle.Get()!=pawn||controller->GetWorld()!=world||E::AH::GetObjectRef(controller,TEXT("Pawn"))!=pawn||E::AH::GetObjectRef(controller,TEXT("LoadoutComponent"))!=loadout)throw std::runtime_error("Character changed during restore; inspect equipment without retrying");
     current.Invoke();const bool confirmed=Exact(loadout,slot,id,path)==item&&current.Integer()==limit;

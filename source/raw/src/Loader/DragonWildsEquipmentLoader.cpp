@@ -40,6 +40,13 @@ bool UsesGamePassSurgeContract() noexcept {
         && SelectedProfile->imageSize == SurgeNative::GamePassImageSize;
 }
 
+bool UsesRbxStaminaCostContract() noexcept {
+    return UsesGamePassSurgeContract()
+        || (SelectedProfile
+            && SelectedProfile->timestamp == SurgeNative::LuminanceSteamTimestamp
+            && SelectedProfile->imageSize == SurgeNative::LuminanceSteamImageSize);
+}
+
 UObject* ObjectRef(UObject* owner, const TCHAR* name) {
     if (!owner || !owner->GetClassPrivate()) return nullptr;
     auto* field = CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(owner->GetClassPrivate(), name));
@@ -75,7 +82,7 @@ void Select(safetyhook::Context& c) { if (WearsSurgeLegs(c.rbx, 0)) c.rcx = (c.r
 void ValidateRequest(safetyhook::Context& c) { if (WearsSurgeLegs(c.rcx - 0xc0, 1)) c.rip = ImageBase + SelectedProfile->sites[1].resume; }
 void StaminaGate(safetyhook::Context& c) { if (WearsSurgeLegs(c.rbx, 2)) c.rip = ImageBase + SelectedProfile->sites[2].resume; }
 void StaminaQuery(safetyhook::Context& c) { if (WearsSurgeLegs(c.rbx, 3)) c.rip = ImageBase + SelectedProfile->sites[3].resume; }
-void StaminaCost(safetyhook::Context& c) { if (WearsSurgeLegs(UsesGamePassSurgeContract() ? c.rbx : c.rdi, 4)) c.rip = ImageBase + SelectedProfile->sites[4].resume; }
+void StaminaCost(safetyhook::Context& c) { if (WearsSurgeLegs(UsesRbxStaminaCostContract() ? c.rbx : c.rdi, 4)) c.rip = ImageBase + SelectedProfile->sites[4].resume; }
 void Animation(safetyhook::Context& c) { if (WearsSurgeLegs(UsesGamePassSurgeContract() ? c.rsi : c.rbx, 5)) c.rip = ImageBase + SelectedProfile->sites[5].resume; }
 void ServerCharges(safetyhook::Context& c) { if (WearsSurgeLegs((UsesGamePassSurgeContract() ? c.rbp : c.rdi) - 0xc0, 6)) c.rip = ImageBase + SelectedProfile->sites[6].resume; }
 void ClientCharges(safetyhook::Context& c) { if (WearsSurgeLegs(c.rbx - 0xc0, 7)) c.rip = ImageBase + SelectedProfile->sites[7].resume; }

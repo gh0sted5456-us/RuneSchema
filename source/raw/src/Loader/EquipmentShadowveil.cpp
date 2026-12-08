@@ -23,6 +23,7 @@ ShadowveilRules::ActionMask EnabledActions{};
 static_assert(std::size(ShadowveilNative::Sites) == std::size(ShadowveilRules::ActionNames));
 static_assert(std::size(ShadowveilNative::ServerSites) == std::size(ShadowveilNative::Sites));
 static_assert(std::size(ShadowveilNative::LatestSteamSites) == std::size(ShadowveilNative::Sites));
+static_assert(std::size(ShadowveilNative::LuminanceSteamSites) == std::size(ShadowveilNative::Sites));
 static_assert(std::size(ShadowveilNative::LatestGamePassSites) == std::size(ShadowveilNative::Sites));
 std::atomic<bool> Active{false};
 std::atomic<unsigned> Observed{0};

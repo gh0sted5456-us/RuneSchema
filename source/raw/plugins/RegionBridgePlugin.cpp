@@ -45,16 +45,25 @@ constexpr const char* CoordinatorClassPath =
 // the underlying FBitWriter and ActionNetSerialize GamePayload buffer already hold 256 bits (32 bytes).
 // Raising 0xA7 -> 0xED sets GetMaxBitSize(true) = 19 + 237 = 256 bits (exact wire-buffer cap,
 // supporting coordinates up to +/-4.39e12 cm with zero wire-format change).
-constexpr uint8_t kOriginalSpellBitDelta = 0xA7;
-constexpr uint8_t kExtendedSpellBitDelta = 0xED; // 19 + 237 = 256 bits (32 bytes)
-constexpr uint32_t kOriginalMaxBits = 19 + kOriginalSpellBitDelta;
-constexpr uint32_t kExtendedMaxBits = 19 + kExtendedSpellBitDelta;
+// Pre-Luminance GetMinBitSize(true) = 19 (0x13), so 19 + 0xA7 (167) = 186 bits -> extended 0xED (19 + 237 = 256 bits).
+// Luminance (CL-267676+) GetMinBitSize(true) = 28 (0x1C), so 28 + 0xC7 (199) = 227 bits -> extended 0xE4 (28 + 228 = 256 bits).
+struct SpellBitProfile {
+    uint8_t OriginalDelta;
+    uint8_t ExtendedDelta;
+    uint32_t MinBits;
+};
+constexpr std::array<SpellBitProfile, 2> kSpellBitProfiles{{
+    {0xC7, 0xE4, 28},
+    {0xA7, 0xED, 19},
+}};
 
 struct RegionBridgeInstance {
     const RuneSchemaHostApi* Host = nullptr;
     std::unique_ptr<RuneSchema::RegionBridge::RegionBridgeRuntime> Runtime;
     uint8_t* SpellBitDeltaPatchAddr = nullptr;
     uintptr_t SpellBitDeltaRva = 0;
+    uint8_t OriginalSpellBitDelta = 0xC7;
+    uint32_t EffectiveSpellBitLimit = 227;
     bool SpellPatchApplied = false;
     bool SpellPatchAlreadyPresent = false;
     const char* SpellPatchStatus = "not_attempted";
@@ -85,11 +94,11 @@ bool FindMainExecutableCodeSection(const uint8_t*& baseOut, const uint8_t*& code
 
 void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
     // Exact 33-byte position-independent signature of FSpellCastingMoverPayload::GetMaxBitSize.
-    // Byte index 18 is the imm8 of `add eax, 0x000000A7` (05 A7 00 00 00).
+    // Byte index 18 is the imm8 of `add eax, 0x000000XX` (05 XX 00 00 00).
     static constexpr std::array<uint8_t, 33> kExactSig{
         0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
         0x01, 0x0F, 0xB6, 0xDA, 0xFF, 0x50, 0x08, 0x8B,
-        0xC8, 0x05, kOriginalSpellBitDelta, 0x00, 0x00, 0x00,
+        0xC8, 0x05, 0x00, 0x00, 0x00, 0x00,
         0x84, 0xDB, 0x0F, 0x44, 0xC1, 0x48, 0x83, 0xC4,
         0x20, 0x5B, 0xC3
     };
@@ -109,14 +118,22 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
         }
     };
 
-    // Tier 1: Exact 33-byte match (accepts either original 0xA7 or already-patched 0xED).
+    const auto matchProfile = [](uint8_t imm0) -> const SpellBitProfile* {
+        for (const auto& p : kSpellBitProfiles) {
+            if (imm0 == p.OriginalDelta || imm0 == p.ExtendedDelta) return &p;
+        }
+        return nullptr;
+    };
+
+    // Tier 1: Exact 33-byte match (accepts Luminance 0xC7/0xE4 or pre-Luminance 0xA7/0xED).
     const uint8_t* matchedPatchByte = nullptr;
+    const SpellBitProfile* matchedProfile = nullptr;
     size_t matchCount = 0;
     const size_t scanLimit = codeSize - kExactSig.size();
     for (size_t i = 0; i <= scanLimit; ++i) {
         if (codeStart[i] != kExactSig[0] || codeStart[i + 17] != 0x05) continue;
-        const uint8_t imm0 = codeStart[i + kDeltaOffsetInExactSig];
-        if (imm0 != kOriginalSpellBitDelta && imm0 != kExtendedSpellBitDelta) continue;
+        const auto* prof = matchProfile(codeStart[i + kDeltaOffsetInExactSig]);
+        if (!prof) continue;
         if (std::memcmp(codeStart + i, kExactSig.data(), kDeltaOffsetInExactSig) != 0) continue;
         if (std::memcmp(codeStart + i + kDeltaOffsetInExactSig + 1,
                         kExactSig.data() + kDeltaOffsetInExactSig + 1,
@@ -124,17 +141,18 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
             continue;
         }
         matchedPatchByte = codeStart + i + kDeltaOffsetInExactSig;
+        matchedProfile = prof;
         ++matchCount;
         if (matchCount > 1) break;
     }
 
     // Tier 2 fallback (only if Tier 1 found nothing): `call [rax+8]` (FF 50 08) within 8 bytes
-    // before `add eax, 0x000000A7` (05 A7 00 00 00), followed within 16 bytes by `ret` (C3).
+    // before `add eax, 0x000000XX` (05 XX 00 00 00), followed within 16 bytes by `ret` (C3).
     if (matchCount == 0 && codeSize > 32) {
-        static constexpr std::array<uint8_t, 5> kAddImm{0x05, kOriginalSpellBitDelta, 0x00, 0x00, 0x00};
         for (size_t i = 16; i + 20 < codeSize; ++i) {
-            if (codeStart[i] != 0x05 || codeStart[i + 1] != kOriginalSpellBitDelta) continue;
-            if (std::memcmp(codeStart + i, kAddImm.data(), kAddImm.size()) != 0) continue;
+            if (codeStart[i] != 0x05 || codeStart[i + 2] != 0x00 || codeStart[i + 3] != 0x00 || codeStart[i + 4] != 0x00) continue;
+            const auto* prof = matchProfile(codeStart[i + 1]);
+            if (!prof || codeStart[i + 1] != prof->OriginalDelta) continue;
             bool hasVcall = false;
             for (size_t back = 3; back <= 8; ++back) {
                 if (codeStart[i - back] == 0xFF && codeStart[i - back + 1] == 0x50
@@ -153,12 +171,13 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
             }
             if (!hasRet) continue;
             matchedPatchByte = codeStart + i + 1;
+            matchedProfile = prof;
             ++matchCount;
             if (matchCount > 1) break;
         }
     }
 
-    if (matchCount != 1 || !matchedPatchByte) {
+    if (matchCount != 1 || !matchedPatchByte || !matchedProfile) {
         state.SpellPatchStatus = (matchCount == 0) ? "signature_not_found" : "signature_ambiguous";
         char buf[192];
         std::snprintf(buf, sizeof(buf),
@@ -168,16 +187,21 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
         return;
     }
 
+    const uint32_t originalMaxBits = matchedProfile->MinBits + matchedProfile->OriginalDelta;
+    const uint32_t extendedMaxBits = matchedProfile->MinBits + matchedProfile->ExtendedDelta;
+    state.EffectiveSpellBitLimit = originalMaxBits;
     const uintptr_t rva = static_cast<uintptr_t>(matchedPatchByte - imageBase);
-    if (*matchedPatchByte == kExtendedSpellBitDelta) {
+    if (*matchedPatchByte == matchedProfile->ExtendedDelta) {
         state.SpellBitDeltaRva = rva;
+        state.OriginalSpellBitDelta = matchedProfile->OriginalDelta;
+        state.EffectiveSpellBitLimit = extendedMaxBits;
         state.SpellPatchApplied = true;
         state.SpellPatchAlreadyPresent = true;
         state.SpellPatchStatus = "already_patched";
         char buf[192];
         std::snprintf(buf, sizeof(buf),
             "Far-region spell payload bit limit already extended (%u bits) at +0x%llX.",
-            kExtendedMaxBits, static_cast<unsigned long long>(rva));
+            extendedMaxBits, static_cast<unsigned long long>(rva));
         logMsg(RS_LOG_INFO, buf);
         return;
     }
@@ -189,20 +213,22 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
         logMsg(RS_LOG_WARNING, "Far-region spell payload patch failed: VirtualProtect rejected write access.");
         return;
     }
-    *patchAddr = kExtendedSpellBitDelta;
+    *patchAddr = matchedProfile->ExtendedDelta;
     FlushInstructionCache(GetCurrentProcess(), patchAddr, 1);
     DWORD unusedProtect = 0;
     VirtualProtect(patchAddr, 1, oldProtect, &unusedProtect);
 
     state.SpellBitDeltaPatchAddr = patchAddr;
     state.SpellBitDeltaRva = rva;
+    state.OriginalSpellBitDelta = matchedProfile->OriginalDelta;
+    state.EffectiveSpellBitLimit = extendedMaxBits;
     state.SpellPatchApplied = true;
     state.SpellPatchStatus = "applied";
 
     char buf[224];
     std::snprintf(buf, sizeof(buf),
         "Far-region spell payload bit limit extended (%u -> %u bits) at +0x%llX; magic enabled beyond +/-1,048,576 cm.",
-        kOriginalMaxBits, kExtendedMaxBits, static_cast<unsigned long long>(rva));
+        originalMaxBits, extendedMaxBits, static_cast<unsigned long long>(rva));
     logMsg(RS_LOG_INFO, buf);
 }
 
@@ -210,7 +236,7 @@ void RestoreFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
     if (!state.SpellBitDeltaPatchAddr || state.SpellPatchAlreadyPresent) return;
     DWORD oldProtect = 0;
     if (VirtualProtect(state.SpellBitDeltaPatchAddr, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        *state.SpellBitDeltaPatchAddr = kOriginalSpellBitDelta;
+        *state.SpellBitDeltaPatchAddr = state.OriginalSpellBitDelta;
         FlushInstructionCache(GetCurrentProcess(), state.SpellBitDeltaPatchAddr, 1);
         DWORD unusedProtect = 0;
         VirtualProtect(state.SpellBitDeltaPatchAddr, 1, oldProtect, &unusedProtect);
@@ -260,7 +286,7 @@ int32_t RS_PLUGIN_CALL RegionBridgeService(void* context, const char* requestJso
             {"CoordinatorClass", CoordinatorClassPath},
             {"FarSpellPatchApplied", state ? state->SpellPatchApplied : false},
             {"FarSpellPatchStatus", state ? state->SpellPatchStatus : "unavailable"},
-            {"FarSpellBitLimit", (state && state->SpellPatchApplied) ? kExtendedMaxBits : kOriginalMaxBits}
+            {"FarSpellBitLimit", state ? state->EffectiveSpellBitLimit : 227u}
         }, response, capacity, size);
     } catch (const std::exception& error) {
         return Reply({{"Ok", false}, {"Status", error.what()}}, response, capacity, size);

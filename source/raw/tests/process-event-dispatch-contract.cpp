@@ -61,6 +61,10 @@ int main(int argc, char** argv) try {
     const auto registrar = Read(root / "src/Misc/DragonWildsDataRegistrar.cpp");
     Routed(registrar, "registrar", "CombatComponentWorldReady", "TEXT(\"OnPersonalInventoryLoadedFromSave\")");
 
+    const auto revealGuard = Read(root / "include/Runtime/RegionRevealGuard.h");
+    Routed(revealGuard, "region-reveal-guard", "RegionRevealGuard", "{TEXT(\"Client_OnRegionRevealed\")}");
+    Check(revealGuard.find("PS::ProcessEventDispatch::Remove(route)") != std::string::npos, "region-reveal-guard: route is not removed");
+
     Check(Read(root / "src/dllmain.cpp").find("PS::ProcessEventDispatch::Shutdown()") != std::string::npos, "Shared callbacks are not unregistered at shutdown");
     std::cout << "Name-only ProcessEvent hooks are routed through the shared dispatcher.\n";
     return 0;

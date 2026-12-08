@@ -1,5 +1,7 @@
 #pragma once
 #include "Core/NativeServerFilterContract.h"
+#include <algorithm>
+#include <vector>
 #include "Runtime/Storefront.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
@@ -50,7 +52,21 @@ inline void Start() {
         const auto* image=reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
         const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
         const auto* pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
-        const auto address=NativeServerFilterContract::ResolveApplyAddress(pe->FileHeader.TimeDateStamp,pe->OptionalHeader.SizeOfImage);
+        std::uint32_t address=0;
+        try {
+            address=NativeServerFilterContract::ResolveApplyAddress(pe->FileHeader.TimeDateStamp,pe->OptionalHeader.SizeOfImage);
+        } catch(const std::exception&) {
+            std::vector<NativeServerFilterContract::ExecutableSection> sections;
+            const auto* section=IMAGE_FIRST_SECTION(pe);
+            for(WORD i=0;i<pe->FileHeader.NumberOfSections;++i,++section) {
+                if(!(section->Characteristics&(IMAGE_SCN_MEM_EXECUTE|IMAGE_SCN_CNT_CODE)))continue;
+                const auto spanSize=section->Misc.VirtualSize?section->Misc.VirtualSize:section->SizeOfRawData;
+                if(!spanSize || section->VirtualAddress>=pe->OptionalHeader.SizeOfImage)continue;
+                const auto clamped=(std::min<std::size_t>)(spanSize,pe->OptionalHeader.SizeOfImage-section->VirtualAddress);
+                sections.push_back({section->VirtualAddress,{image+section->VirtualAddress,clamped}});
+            }
+            address=NativeServerFilterContract::ResolveApplyAddressFromSections(sections,pe->OptionalHeader.SizeOfImage);
+        }
         NativeServerFilterContract::Verify({image+address,NativeServerFilterContract::ApplyCode.size()});
         Detail::ApplyNative=reinterpret_cast<Detail::ApplySettings>(const_cast<unsigned char*>(image)+address);
         Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("NativeServerFilterStartup");
