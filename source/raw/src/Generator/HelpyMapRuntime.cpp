@@ -17,10 +17,12 @@
 #include <Unreal/Property/FArrayProperty.hpp>
 #include <Unreal/Property/FStructProperty.hpp>
 #include <Unreal/Property/FObjectProperty.hpp>
+#include <Unreal/Property/NumericPropertyTypes.hpp>
 #include <Unreal/UnrealCoreStructs.hpp>
 #include <Unreal/World.hpp>
 #include <algorithm>
 #include <filesystem>
+#include <unordered_map>
 namespace PS::HelpyMapRuntime {
 namespace {
 using namespace RC;using namespace RC::Unreal;namespace AH=DragonWilds::ActorHelper;namespace PH=DragonWilds::PropertyHelper;
@@ -120,6 +122,134 @@ MapProjection::Projection Projection(UWorld* world) {
     if (original.Valid()) return original;
     throw std::runtime_error("The native Ashenfall map is not loaded in this world");
 }
+nlohmann::json LiveMapLayers(UWorld* world) {
+    auto out = nlohmann::json::array();
+    if (!world) return out;
+    static std::unordered_map<std::string, nlohmann::json> renderedCache;
+    auto* type = AH::ResolveClass(TEXT("/Script/MinimapPlugin.MapBackground"));
+    if (!type) return out;
+    TArray<UObject*> backgrounds;
+    UECustom::UObjectGlobals::GetObjectsOfClass(type, backgrounds, true);
+    if (backgrounds.Num() <= 0 || backgrounds.Num() > 128) return out;
+    for (auto* background : backgrounds) {
+        if (out.size() >= 32) break;
+        if (!background || !InWorld(background, world) || background->HasAnyFlags(
+                static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+        try {
+            auto* list = CastField<FArrayProperty>(PH::GetPropertyByName(background->GetClassPrivate(), TEXT("BackgroundLevels")));
+            auto* entry = list ? CastField<FStructProperty>(list->GetInner()) : nullptr;
+            auto* texture = entry && entry->GetStruct()
+                ? CastField<FObjectProperty>(PH::GetPropertyByName(entry->GetStruct().Get(), TEXT("BackgroundTexture")))
+                : nullptr;
+            auto* rows = texture ? list->ContainerPtrToValuePtr<FScriptArray>(background) : nullptr;
+            if (!rows || rows->Num() < 1 || rows->Num() > 16 || !rows->GetData()) continue;
+            std::string texPath;
+            bool isStock = false;
+            for (int i = 0; i < rows->Num(); ++i) {
+                auto* row = static_cast<uint8*>(rows->GetData()) + i * entry->GetElementSize();
+                const auto* image = texture->GetObjectPropertyValue(texture->ContainerPtrToValuePtr<void>(row));
+                if (!image) continue;
+                const auto path = RC::to_string(image->GetPathName());
+                if (path == WorldTexture) { isStock = true; break; }
+                if (texPath.empty() && !path.empty()) texPath = path;
+            }
+            if (isStock || texPath.empty()) continue;
+            auto* area = AH::GetObjectRef(background, TEXT("AreaBounds"));
+            if (!area) continue;
+            const auto vector = [](UObject* object, const TCHAR* fn) {
+                AH::FunctionCall call(object, fn);
+                call.Invoke();
+                return call.Result<FVector>();
+            };
+            const auto c = vector(area, TEXT("/Script/Engine.SceneComponent:K2_GetComponentLocation"));
+            const auto e = vector(area, TEXT("/Script/Engine.BoxComponent:GetScaledBoxExtent"));
+            const auto x = vector(area, TEXT("/Script/Engine.SceneComponent:GetForwardVector"));
+            const auto y = vector(area, TEXT("/Script/Engine.SceneComponent:GetRightVector"));
+            const double halfX = std::abs(x.X()) * e.X() + std::abs(y.X()) * e.Y();
+            const double halfY = std::abs(x.Y()) * e.X() + std::abs(y.Y()) * e.Y();
+            if (!std::isfinite(c.X()) || !std::isfinite(c.Y()) || !std::isfinite(halfX) || !std::isfinite(halfY) || halfX < 100.0 || halfY < 100.0) continue;
+            int32_t zOrder = 0, priority = 0;
+            if (auto* z = CastField<FIntProperty>(PH::GetPropertyByName(background->GetClassPrivate(), TEXT("BackgroundZOrder"))))
+                zOrder = z->GetPropertyValue(z->ContainerPtrToValuePtr<void>(background));
+            if (auto* p = CastField<FIntProperty>(PH::GetPropertyByName(background->GetClassPrivate(), TEXT("BackgroundPriority"))))
+                priority = p->GetPropertyValue(p->ContainerPtrToValuePtr<void>(background));
+            auto& rendered = renderedCache[texPath];
+            const std::string existingFile = rendered.is_object() ? rendered.value("File", std::string{}) : std::string{};
+            if (!rendered.is_object() || rendered.value("Status", std::string{}) != "Ready"
+                || existingFile.empty() || !std::filesystem::is_regular_file(existingFile)) {
+                rendered = HelpyMapTexture::Render(world, texPath);
+            }
+            if (!rendered.is_object() || rendered.value("Status", std::string{}) != "Ready") continue;
+            out.push_back({
+                {"Texture", texPath},
+                {"File", rendered.value("File", std::string{})},
+                {"Min", {c.X() - halfX, c.Y() - halfY}},
+                {"Max", {c.X() + halfX, c.Y() + halfY}},
+                {"ZOrder", zOrder},
+                {"Priority", priority}
+            });
+        } catch (...) {}
+    }
+    return out;
+}
+
+nlohmann::json LiveRegions(UWorld* world) {
+    auto out = nlohmann::json::array();
+    if (!world) return out;
+    auto* type = AH::ResolveClass(TEXT("/Script/Dominion.MapRegion"));
+    if (!type) return out;
+    TArray<UObject*> regions;
+    UECustom::UObjectGlobals::GetObjectsOfClass(type, regions, true);
+    if (regions.Num() <= 0 || regions.Num() > 256) return out;
+    auto* idProp = CastField<FByteProperty>(PH::GetPropertyByName(type, TEXT("RegionID")));
+    auto* powerProp = CastField<FIntProperty>(PH::GetPropertyByName(type, TEXT("PowerLevel")));
+    auto* nameProp = CastField<FTextProperty>(PH::GetPropertyByName(type, TEXT("RegionName")));
+    for (auto* region : regions) {
+        if (out.size() >= 64) break;
+        if (!region || !InWorld(region, world) || region->HasAnyFlags(
+                static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+        try {
+            auto* spline = AH::GetObjectRef(region, TEXT("BoundarySpline"));
+            if (!spline) continue;
+            AH::FunctionCall countCall(spline, TEXT("/Script/Engine.SplineComponent:GetNumberOfSplinePoints"));
+            countCall.Invoke();
+            const int32_t count = countCall.Result<int32_t>();
+            if (count < 3 || count > 2048) continue;
+            const int32_t step = std::max<int32_t>(1, (count + 95) / 96);
+            auto poly = nlohmann::json::array();
+            double minX = 1e30, minY = 1e30, maxX = -1e30, maxY = -1e30;
+            for (int32_t i = 0; i < count; i += step) {
+                AH::FunctionCall ptCall(spline, TEXT("/Script/Engine.SplineComponent:GetLocationAtSplinePoint"));
+                ptCall.Arg<int32_t>(TEXT("PointIndex"), i);
+                ptCall.Arg<uint8_t>(TEXT("CoordinateSpace"), 1); // ESplineCoordinateSpace::World
+                ptCall.Invoke();
+                const auto pt = ptCall.Result<FVector>();
+                if (!std::isfinite(pt.X()) || !std::isfinite(pt.Y())) continue;
+                minX = std::min(minX, pt.X()); minY = std::min(minY, pt.Y());
+                maxX = std::max(maxX, pt.X()); maxY = std::max(maxY, pt.Y());
+                poly.push_back({pt.X(), pt.Y()});
+            }
+            if (poly.size() < 3 || maxX <= minX || maxY <= minY) continue;
+            std::string name;
+            if (nameProp) {
+                name = RC::to_string(PH::GetTextAsString(*nameProp->ContainerPtrToValuePtr<FText>(region)));
+            }
+            if (name.empty()) name = RC::to_string(region->GetName());
+            const int regionId = idProp ? static_cast<int>(idProp->GetPropertyValue(idProp->ContainerPtrToValuePtr<void>(region))) : 0;
+            const int powerLevel = powerProp ? powerProp->GetPropertyValue(powerProp->ContainerPtrToValuePtr<void>(region)) : 0;
+            out.push_back({
+                {"Name", std::move(name)},
+                {"RegionID", regionId},
+                {"PowerLevel", powerLevel},
+                {"Min", {minX, minY}},
+                {"Max", {maxX, maxY}},
+                {"Polygon", std::move(poly)}
+            });
+        } catch (...) {}
+    }
+    return out;
+}
+
 nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
     static uint64_t mapRevision=UINT64_MAX;static nlohmann::json cachedMap,readyImage;
     if(mapRevision!=MapPresentationCache::Revision.load()){
@@ -142,7 +272,7 @@ nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
     // pawn locations without pretending those pawn paths are authority handles.
     auto locations=players.empty()?PlayerLocations(world):players;
     const auto worldPath=RC::to_string(world->GetPathName());
-    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)}};
+    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world)},{"LiveRegions",LiveRegions(world)}};
 }
 nlohmann::json Buildings(const std::string& query,std::size_t offset){
     if(query.size()>256||offset>4096)throw std::runtime_error("Building search exceeds its bounds");

@@ -8,6 +8,7 @@
 #include "Runtime/ProcessEventDispatch.h"
 #include "Runtime/Storefront.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
+#include "SDK/Classes/KismetSystemLibrary.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
 #include "SDK/WeakObjectHandle.h"
@@ -37,9 +38,14 @@ namespace AH = DragonWilds::ActorHelper;
 inline std::mutex g_mutex;
 inline ProcessEventDispatch::Route g_route;
 inline Hook::GlobalCallbackId g_tick = Hook::ERROR_ID;
+inline Hook::GlobalCallbackId g_freezeGuardTick = Hook::ERROR_ID;
 inline WeakObjectHandle g_pendingController;
 inline WeakObjectHandle g_pendingPawn;
+inline WeakObjectHandle g_watchedController;
+inline WeakObjectHandle g_watchedPawn;
 inline uint64_t g_armedAtMs = 0;
+inline uint64_t g_lastFreezeCheckMs = 0;
+inline uint64_t g_frozenSinceMs = 0;
 inline int g_checksDone = 0;
 
 inline bool Usable(UObject* obj) noexcept {
@@ -231,7 +237,44 @@ inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) no
     } catch (...) {}
 }
 
-inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore = false) noexcept {
+inline bool ProbeGroundBelowPawn(UWorld* world, UObject* pawn, double& outGroundZ, double& outHalfHeight) noexcept {
+    outGroundZ = 0.0;
+    outHalfHeight = 96.0;
+    if (!Usable(world) || !Usable(pawn) || !pawn->IsA<AActor>()) return true; // Do not deadlock if non-actor
+    try {
+        if (auto* capsule = AH::GetObjectRef(pawn, TEXT("CapsuleComponent")); Usable(capsule)) {
+            AH::FunctionCall hh(capsule, TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleHalfHeight"));
+            hh.Invoke();
+            const float h = hh.Result<float>();
+            if (std::isfinite(h) && h >= 10.0f && h <= 500.0f) outHalfHeight = static_cast<double>(h);
+        }
+    } catch (...) {}
+    try {
+        auto* actor = static_cast<AActor*>(pawn);
+        const auto loc = AH::GetActorLocation(actor);
+        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return true;
+        const FVector start(loc.X(), loc.Y(), loc.Z() + 200.0);
+        const FVector end(loc.X(), loc.Y(), loc.Z() - 4000.0);
+        FVector hit{};
+        std::string err;
+        if (UECustom::UKismetSystemLibrary::LineTraceGround(world, start, end, {actor}, hit, err, nullptr, false)
+            && std::isfinite(hit.Z())) {
+            outGroundZ = hit.Z();
+            return true;
+        }
+        err.clear();
+        if (UECustom::UKismetSystemLibrary::LineTraceGround(world, start, end, {actor}, hit, err, nullptr, true)
+            && std::isfinite(hit.Z())) {
+            outGroundZ = hit.Z();
+            return true;
+        }
+        return false;
+    } catch (...) {
+        return true; // If trace contract is unavailable, do not block recovery indefinitely.
+    }
+}
+
+inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore = false, bool* outDeferredForGround = nullptr) noexcept {
     if (!IsLocalGameplayController(controller) || !Usable(pawn)) return;
     auto* world = controller->GetWorld();
     if (!world || pawn->GetWorld() != world) return;
@@ -335,7 +378,31 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         return;
     }
 
+    double groundZ = 0.0, capsuleHalfHeight = 96.0;
+    bool hasGround = true;
+    if (actionableMovementNone || actionableFrozen) {
+        hasGround = ProbeGroundBelowPawn(world, pawn, groundZ, capsuleHalfHeight);
+        if (!hasGround && outDeferredForGround) {
+            *outDeferredForGround = true;
+            return;
+        }
+    }
+
     std::vector<std::string> cleared;
+    if (hasGround && (actionableMovementNone || actionableFrozen) && pawn->IsA<AActor>()) {
+        try {
+            auto* actor = static_cast<AActor*>(pawn);
+            const auto loc = AH::GetActorLocation(actor);
+            if (std::isfinite(loc.Z()) && (loc.Z() - capsuleHalfHeight) < (groundZ - 12.0)) {
+                AH::FunctionCall move(actor, TEXT("/Script/Engine.Actor:K2_SetActorLocation"));
+                move.Arg(TEXT("NewLocation"), FVector(loc.X(), loc.Y(), groundZ + capsuleHalfHeight + 10.0))
+                    .Arg(TEXT("bSweep"), false)
+                    .Arg(TEXT("bTeleport"), true)
+                    .Invoke();
+                cleared.push_back("ground_lifted");
+            }
+        } catch (...) {}
+    }
     if (hasIntroWidget) {
         for (auto* w : introWidgets) {
             try {
@@ -541,8 +608,95 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         PS::ToWideSafe(who), PS::ToWideSafe(summary), PS::ToWideSafe(inputMode.empty() ? "None" : inputMode));
 }
 
+inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noexcept {
+    if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller) || !Usable(pawn)) return;
+    std::lock_guard lock(g_mutex);
+    g_watchedController = WeakObject(controller);
+    g_watchedPawn = WeakObject(pawn);
+    g_frozenSinceMs = 0;
+    if (g_freezeGuardTick != Hook::ERROR_ID) return;
+    Hook::FCallbackOptions options{};
+    options.OwnerModName = TEXT("RuneSchema");
+    options.HookName = TEXT("PlayerControlFreezeGuard");
+    g_freezeGuardTick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+        const uint64_t now = GetTickCount64();
+        UObject* ctrl = nullptr;
+        UObject* pwn = nullptr;
+        {
+            std::lock_guard lk(g_mutex);
+            if (now - g_lastFreezeCheckMs < 1000) return;
+            g_lastFreezeCheckMs = now;
+            // Skip while the initial entry settle check is actively managing this pawn.
+            if (g_tick != Hook::ERROR_ID) return;
+            ctrl = g_watchedController.Get();
+            pwn = g_watchedPawn.Get();
+            if (!Usable(ctrl) || !Usable(pwn)) {
+                g_watchedController = {};
+                g_watchedPawn = {};
+                g_frozenSinceMs = 0;
+                g_freezeGuardTick = Hook::ERROR_ID;
+                iteration.RemoveSelf();
+                return;
+            }
+        }
+        if (!IsLocalGameplayController(ctrl)) return;
+        if (AH::GetObjectRef(ctrl, TEXT("Pawn")) != pwn) return;
+        const auto modeLower = ToLower(ReadInputModeTag(ctrl));
+        if (modeLower.find("gameplay") == std::string::npos || IsLegitimateUiInputMode(modeLower)) {
+            std::lock_guard lk(g_mutex);
+            g_frozenSinceMs = 0;
+            return;
+        }
+        auto* charMove = AH::GetObjectRef(pwn, TEXT("CharacterMovement"));
+        if (!Usable(charMove)) return;
+        bool isFrozen = false;
+        try {
+            if (auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
+                AH::FunctionCall call(charMove, isFrozenFn);
+                call.Invoke();
+                isFrozen = call.Result<bool>();
+            }
+        } catch (...) {}
+        bool isMoveNone = false;
+        if (!isFrozen) {
+            try {
+                if (auto* mp = DragonWilds::PropertyHelper::GetPropertyByName(charMove->GetClassPrivate(), TEXT("MovementMode"))) {
+                    std::int64_t modeVal = -1;
+                    void* ptr = mp->ContainerPtrToValuePtr<void>(charMove);
+                    if (auto* ep = CastField<FEnumProperty>(mp); ep && ep->GetUnderlyingProperty()) {
+                        modeVal = ep->GetUnderlyingProperty()->GetSignedIntPropertyValue(ptr);
+                    } else if (auto* np = CastField<FNumericProperty>(mp)) {
+                        modeVal = np->GetSignedIntPropertyValue(ptr);
+                    }
+                    isMoveNone = (modeVal == 0); // MOVE_None
+                }
+            } catch (...) {}
+        }
+        if (!isFrozen && !isMoveNone) {
+            std::lock_guard lk(g_mutex);
+            g_frozenSinceMs = 0;
+            return;
+        }
+        uint64_t frozenDuration = 0;
+        {
+            std::lock_guard lk(g_mutex);
+            if (g_frozenSinceMs == 0) g_frozenSinceMs = now;
+            frozenDuration = now - g_frozenSinceMs;
+        }
+        // Wait 2.5s so normal quick streaming transitions finish naturally, then rescue if ground exists.
+        if (frozenDuration < 2500) return;
+        bool deferredForGround = false;
+        InspectAndRestore(ctrl, pwn, true, &deferredForGround);
+        if (!deferredForGround) {
+            std::lock_guard lk(g_mutex);
+            g_frozenSinceMs = now; // Brief cooldown before checking again if WP tries to re-freeze
+        }
+    }, options);
+}
+
 inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchdogOnly = false) noexcept {
     if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller) || !Usable(pawn)) return;
+    EnsureMidSessionFreezeGuard(controller, pawn);
     std::lock_guard lock(g_mutex);
     if (freezeWatchdogOnly && g_tick != Hook::ERROR_ID) return; // Do not reset an active world-entry settle check.
     g_pendingController = WeakObject(controller);
@@ -569,6 +723,7 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchd
                 return;
             }
             const uint64_t elapsed = GetTickCount64() - g_armedAtMs;
+            bool finalTimeout = false;
             if (g_checksDone == 0 && elapsed >= 1500) {
                 g_checksDone = 1;
                 due = true;
@@ -580,15 +735,41 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchd
                 g_checksDone = 2;
                 due = true;
                 done = true;
+            } else if (g_checksDone >= 20) {
+                const uint64_t waitIndex = static_cast<uint64_t>(g_checksDone - 20);
+                const uint64_t nextAt = 6000 + (waitIndex + 1) * 1000;
+                if (elapsed >= 20000) {
+                    g_checksDone = 2;
+                    due = true;
+                    done = true;
+                    finalTimeout = true;
+                } else if (elapsed >= nextAt) {
+                    ++g_checksDone;
+                    due = true;
+                    done = true;
+                }
             }
             if (done) {
+                // Keep tick alive only if InspectAndRestore defers for unloaded ground (handled below).
+            }
+            (void)finalTimeout;
+        }
+        bool deferredForGround = false;
+        if (due) {
+            const bool allowDefer = done && (GetTickCount64() - g_armedAtMs) < 20000;
+            InspectAndRestore(ctrl, pwn, done, allowDefer ? &deferredForGround : nullptr);
+        }
+        if (done) {
+            std::lock_guard lk(g_mutex);
+            if (deferredForGround && g_checksDone < 35) {
+                if (g_checksDone < 20) g_checksDone = 20;
+            } else {
                 g_pendingController = {};
                 g_pendingPawn = {};
                 g_tick = Hook::ERROR_ID;
                 iteration.RemoveSelf();
             }
         }
-        if (due) InspectAndRestore(ctrl, pwn, done);
     }, options);
 }
 } // namespace Detail
@@ -633,12 +814,18 @@ inline void Start() noexcept {
 inline void Shutdown() noexcept {
     ProcessEventDispatch::Remove(Detail::g_route);
     RC::Unreal::Hook::GlobalCallbackId activeTick = RC::Unreal::Hook::ERROR_ID;
+    RC::Unreal::Hook::GlobalCallbackId activeGuard = RC::Unreal::Hook::ERROR_ID;
     {
         std::lock_guard lock(Detail::g_mutex);
         activeTick = std::exchange(Detail::g_tick, RC::Unreal::Hook::ERROR_ID);
+        activeGuard = std::exchange(Detail::g_freezeGuardTick, RC::Unreal::Hook::ERROR_ID);
         Detail::g_pendingController = {};
         Detail::g_pendingPawn = {};
+        Detail::g_watchedController = {};
+        Detail::g_watchedPawn = {};
+        Detail::g_frozenSinceMs = 0;
     }
     if (activeTick != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(activeTick);
+    if (activeGuard != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(activeGuard);
 }
 } // namespace PS::PlayerControlRecovery

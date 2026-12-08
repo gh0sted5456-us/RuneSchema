@@ -1693,24 +1693,27 @@ inline void SelectVaultDetails(const RVF::VaultEntry& entry) {
     Details.SelectedIsStaged = StagedWithdrawIds.contains(entry.VaultId);
 }
 
-inline int ActiveSection = 0; // 0=Vault, 1=Save Management (Characters / Worlds & Backups / Save Converter), 2=Live Players, 3=Vault Sync
-inline int SaveManagementTab = 0; // 0=Characters, 1=Worlds & Backups, 2=Save Converter
+inline int ActiveSection = 0; // Legacy 4-category index (0=Vault, 1=Save Management, 2=Live Players, 3=Vault Sync)
+inline int VaultHubSection = 0; // Consolidated Item Vault hub: 0=Item Vault & Recovery, 1=Live Players, 2=Vault Sync
+inline int SaveManagementTab = 0; // Consolidated Saves & Cleanup hub: 0=Cleanup Log, 1=Characters, 2=Worlds & Backups, 3=Save Converter
+inline std::function<void()> RenderCleanupLog;
 inline std::function<void()> RenderWorldsBackups;
 inline std::function<void()> RenderCharacterSaves;
 inline std::function<void()> RenderLivePlayers;
 inline void OpenSaveManagement(int subTab = 0) {
     ActiveSection = 1;
-    SaveManagementTab = std::clamp(subTab, 0, 2);
+    SaveManagementTab = std::clamp(subTab, 0, 3);
 }
-// Preserves legacy 0..5 section indices while routing to the consolidated 4-category layout.
+// Preserves legacy 0..6 section indices while routing to the consolidated Item Vault and Saves & Cleanup hubs.
 inline void OpenSection(int section) {
     switch (section) {
-    case 0: ActiveSection = 0; break;
-    case 1: ActiveSection = 1; SaveManagementTab = 1; break; // Worlds & Backups
-    case 2: ActiveSection = 1; SaveManagementTab = 0; break; // Characters
-    case 3: ActiveSection = 2; break; // Live Players
-    case 4: ActiveSection = 3; break; // Vault Sync
-    case 5: ActiveSection = 1; SaveManagementTab = 2; break; // Save Converter
+    case 0: ActiveSection = 0; VaultHubSection = 0; break; // Item Vault & Recovery
+    case 1: ActiveSection = 1; SaveManagementTab = 2; break; // Worlds & Backups
+    case 2: ActiveSection = 1; SaveManagementTab = 1; break; // Characters
+    case 3: ActiveSection = 2; VaultHubSection = 1; break; // Live Players
+    case 4: ActiveSection = 3; VaultHubSection = 2; break; // Vault Sync
+    case 5: ActiveSection = 1; SaveManagementTab = 3; break; // Save Converter
+    case 6: ActiveSection = 1; SaveManagementTab = 0; break; // Cleanup Log
     default: ActiveSection = std::clamp(section, 0, 3); break;
     }
 }
@@ -4696,69 +4699,91 @@ inline void RenderSaveConverter() {
     }
 }
 
-inline void Render() {
+inline void RenderVaultHub() {
     const auto& theme = HelpyImGuiTheme::Current;
-    static constexpr std::array<const char*, 4> labels{
-        "Vault",
-        "Save Management",
+    static constexpr std::array<const char*, 3> labels{
+        "Item Vault & Recovery",
         "Live Players",
         "Vault Sync"
     };
-    static constexpr std::array<const char*, 4> titles{
-        "Vault & Recovery",
-        "Save Management",
+    static constexpr std::array<const char*, 3> titles{
+        "Item Vault & Recovery",
         "Live Players & Gear",
         "Vault Sync — Local LAN & Phone Pocket Relay"
     };
-    HelpyMenu::Categories("vault-sections", labels, ActiveSection);
+    HelpyMenu::Categories("item-vault-sections", labels, VaultHubSection);
     auto surface = theme.panel;
     surface.w = std::max(0.94f, surface.w);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, surface);
-    ImGui::PushID(ActiveSection);
-    const int sec = std::clamp(ActiveSection, 0, 3);
-    const bool noOuterScroll = (sec == 0 || sec == 3 || (sec == 1 && SaveManagementTab != 0));
+    const int sec = std::clamp(VaultHubSection, 0, 2);
+    ImGui::PushID(sec);
+    const bool noOuterScroll = (sec == 0 || sec == 2);
     const ImGuiWindowFlags panelFlags = noOuterScroll
         ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)
         : 0;
-    if (HelpyImGuiTheme::BeginPanel("##vault-section-details", {0, 0}, true, panelFlags, true)) {
-        if (sec == 1) {
-            static constexpr std::array<const char*, 3> saveTabs{
-                "Characters",
-                "Worlds & Backups",
-                "Save Converter"
-            };
-            HelpyMenu::Tabs("save-management-tabs", saveTabs, SaveManagementTab, false);
-            ImGui::Spacing();
-            switch (std::clamp(SaveManagementTab, 0, 2)) {
-            case 0:
-                if (RenderCharacterSaves) RenderCharacterSaves();
-                else ImGui::TextDisabled("Character editor is not available in this context.");
-                break;
-            case 1:
-                if (RenderWorldsBackups) RenderWorldsBackups();
-                else ImGui::TextDisabled("Worlds & Backups is not available in this context.");
-                break;
-            case 2:
-                RenderSaveConverter();
-                break;
-            }
-        } else {
-            ImGui::SeparatorText(titles[static_cast<std::size_t>(sec)]);
-            switch (sec) {
-            case 0: RenderVaultAndRecovery(); break;
-            case 2:
-                if (RenderLivePlayers) RenderLivePlayers();
-                else ImGui::TextDisabled("Live Players is not available in this context.");
-                break;
-            case 3:
-                RenderVaultSync();
-                break;
-            }
+    if (HelpyImGuiTheme::BeginPanel("##item-vault-details", {0, 0}, true, panelFlags, true)) {
+        ImGui::SeparatorText(titles[static_cast<std::size_t>(sec)]);
+        switch (sec) {
+        case 0: RenderVaultAndRecovery(); break;
+        case 1:
+            if (RenderLivePlayers) RenderLivePlayers();
+            else ImGui::TextDisabled("Live Players is not available in this context.");
+            break;
+        case 2:
+            RenderVaultSync();
+            break;
         }
     }
     PS::HelpyImGuiTheme::EndPanel();
     ImGui::PopID();
     ImGui::PopStyleColor();
+}
+
+inline void RenderSavesHub() {
+    const auto& theme = HelpyImGuiTheme::Current;
+    static constexpr std::array<const char*, 4> saveTabs{
+        "Cleanup Log",
+        "Characters",
+        "Worlds & Backups",
+        "Save Converter"
+    };
+    HelpyMenu::Tabs("saves-cleanup-tabs", saveTabs, SaveManagementTab, false);
+    auto surface = theme.panel;
+    surface.w = std::max(0.94f, surface.w);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, surface);
+    const int tab = std::clamp(SaveManagementTab, 0, 3);
+    ImGui::PushID(100 + tab);
+    const bool noOuterScroll = (tab != 1);
+    const ImGuiWindowFlags panelFlags = noOuterScroll
+        ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)
+        : 0;
+    if (HelpyImGuiTheme::BeginPanel("##saves-cleanup-details", {0, 0}, true, panelFlags, true)) {
+        switch (tab) {
+        case 0:
+            if (RenderCleanupLog) RenderCleanupLog();
+            else ImGui::TextDisabled("Cleanup Log is not available in this context.");
+            break;
+        case 1:
+            if (RenderCharacterSaves) RenderCharacterSaves();
+            else ImGui::TextDisabled("Character editor is not available in this context.");
+            break;
+        case 2:
+            if (RenderWorldsBackups) RenderWorldsBackups();
+            else ImGui::TextDisabled("Worlds & Backups is not available in this context.");
+            break;
+        case 3:
+            RenderSaveConverter();
+            break;
+        }
+    }
+    PS::HelpyImGuiTheme::EndPanel();
+    ImGui::PopID();
+    ImGui::PopStyleColor();
+}
+
+inline void Render() {
+    if (ActiveSection == 1) RenderSavesHub();
+    else RenderVaultHub();
 }
 
 inline void TrimMemory(bool hidden) noexcept {

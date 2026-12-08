@@ -1687,6 +1687,34 @@ void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::Map
                 stockMaterialUMG = GetObjectProp(candidate, TEXT("BackgroundMaterial_UMG"));
                 stockMaterialCanvas = GetObjectProp(candidate, TEXT("BackgroundMaterial_Canvas"));
                 stockBg = candidate;
+                try {
+                    FnCall rCall(m_host, capture, TEXT("/Script/Engine.SceneComponent:GetRightVector"));
+                    rCall.Invoke();
+                    const FVector rv = rCall.RetVector();
+                    FnCall uCall(m_host, capture, TEXT("/Script/Engine.SceneComponent:GetUpVector"));
+                    uCall.Invoke();
+                    const FVector uv = uCall.RetVector();
+                    FnCall xCall(m_host, box, TEXT("/Script/Engine.SceneComponent:GetForwardVector"));
+                    xCall.Invoke();
+                    const FVector xv = xCall.RetVector();
+                    FnCall yCall(m_host, box, TEXT("/Script/Engine.SceneComponent:GetRightVector"));
+                    yCall.Invoke();
+                    const FVector yv = yCall.RetVector();
+                    if (std::abs(rv.Z()) <= 0.01 && std::abs(uv.Z()) <= 0.01) {
+                        const auto proj = [&](const FVector& a) {
+                            return std::abs(a.X() * xv.X() + a.Y() * xv.Y()) * stockScaledExtent.X()
+                                 + std::abs(a.X() * yv.X() + a.Y() * yv.Y()) * stockScaledExtent.Y();
+                        };
+                        const PS::MapProjection::Projection liveAtlas{
+                            {stockCenter.X(), stockCenter.Y()}, {rv.X(), rv.Y()}, {uv.X(), uv.Y()},
+                            proj(rv), proj(uv), stockCenter.Z() - stockScaledExtent.Z(), stockCenter.Z() + stockScaledExtent.Z()};
+                        if (liveAtlas.Valid()) {
+                            const std::lock_guard lock(m_atlasMutex);
+                            m_originalAtlasWorld = worldPath;
+                            m_originalAtlas = liveAtlas;
+                        }
+                    }
+                } catch (...) {}
             } catch (...) {
                 stockBg = nullptr;
             }

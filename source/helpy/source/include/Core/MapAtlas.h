@@ -21,7 +21,8 @@ struct Bounds {
             (Max.X - Min.X) / 2, (Max.Y - Min.Y) / 2, minZ, maxZ};
     }
 };
-inline constexpr Bounds Mainland{{-12000, -118550}, {408000, 301450}};
+inline constexpr Bounds DefaultMainland{{-12000, -118550}, {408000, 301450}};
+inline Bounds Mainland = DefaultMainland;
 inline constexpr Bounds Scorned{{-850000, 608000}, {-660000, 798000}};
 inline constexpr Point MainlandPortal{95654.399393, 59613.574157};
 inline constexpr Point ScornedPortal=ScornedTravel::Entrance;
@@ -44,8 +45,14 @@ inline std::vector<MapAreas::Area> Registered;
 inline constexpr size_t FirstModTab = TabCount;
 inline bool IsModTab(size_t tab) { return tab >= FirstModTab && tab - FirstModTab < Registered.size(); }
 inline const MapAreas::Area& ModArea(size_t tab) { return Registered.at(tab - FirstModTab); }
+inline bool Contains(std::span<const Point> shape, Point point);
 inline size_t ModTabAt(Point point) {
-    for (size_t i = 0; i < Registered.size(); ++i) if (Registered[i].Contains(point)) return FirstModTab + i;
+    for (size_t i = 0; i < Registered.size(); ++i) {
+        const auto& area = Registered[i];
+        if (!area.Contains(point)) continue;
+        if (area.Polygon.size() >= 3 && !Contains(area.Polygon, point)) continue;
+        return FirstModTab + i;
+    }
     return OverviewTab;
 }
 inline Bounds AreaBounds(const MapAreas::Area& area) { return {area.Min, area.Max}; }
@@ -158,11 +165,20 @@ inline std::string_view RegionNameAt(Point point) {
 }
 
 inline bool MatchesMainland(const Projection& p) {
-    const auto expected = Mainland.Project(p.MinZ, p.MaxZ);
-    return p.Valid() && std::abs(p.Center.X - expected.Center.X) < 1 && std::abs(p.Center.Y - expected.Center.Y) < 1 &&
-        std::abs(p.HalfWidth - expected.HalfWidth) < 1 && std::abs(p.HalfHeight - expected.HalfHeight) < 1 &&
-        std::abs(p.Right.X - 1) < .0001 && std::abs(p.Right.Y) < .0001 &&
-        std::abs(p.Up.X) < .0001 && std::abs(p.Up.Y + 1) < .0001;
+    if (!p.Valid()) return false;
+    if (std::abs(p.Right.X - 1) >= .0001 || std::abs(p.Right.Y) >= .0001
+        || std::abs(p.Up.X) >= .0001 || std::abs(p.Up.Y + 1) >= .0001) return false;
+    // Accept both stock Ashenfall bounds and updated/expanded game map bounds that overlap Ashenfall.
+    const double minX = p.Center.X - p.HalfWidth, maxX = p.Center.X + p.HalfWidth;
+    const double minY = p.Center.Y - p.HalfHeight, maxY = p.Center.Y + p.HalfHeight;
+    if (p.HalfWidth < 50000 || p.HalfHeight < 50000) return false;
+    return maxX > DefaultMainland.Min.X && minX < DefaultMainland.Max.X
+        && maxY > DefaultMainland.Min.Y && minY < DefaultMainland.Max.Y;
+}
+inline void SyncMainland(const Projection& p) {
+    if (!MatchesMainland(p)) { Mainland = DefaultMainland; return; }
+    Mainland = {{p.Center.X - p.HalfWidth, p.Center.Y - p.HalfHeight},
+                {p.Center.X + p.HalfWidth, p.Center.Y + p.HalfHeight}};
 }
 
 struct RasterClip { Point ScreenMin, ScreenMax, RasterMin, RasterMax; };

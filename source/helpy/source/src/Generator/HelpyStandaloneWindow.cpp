@@ -2075,7 +2075,7 @@ void RenderIconCacheSettings(bool advanced,bool expanded=false) {
             routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
             routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
             routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
-            routes.Vault=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab==1)||(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
+            routes.Vault=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab>=1)||(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
             routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
             routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
             routes.Diagnostics=CurrentPage==Page::LiveLog;
@@ -2572,7 +2572,8 @@ void RenderServerAccessPrompt(){
 int SettingsCategory=0;
 void OpenVaultWorkspace(int section){
     RecoveryVaultPanel::OpenSection(section);
-    ItemsWorkspaceSubTab=1;
+    const bool isSavesSection=(section==1||section==2||section==5||section==6);
+    ItemsWorkspaceSubTab=isSavesSection?2:1;
     CurrentPluginRoute.clear();
     CurrentPage=Page::Items;
 }
@@ -2605,9 +2606,10 @@ void RenderHelpyTopics(){
         break;
     case 4:
         if(HelpyImGuiTheme::SoftButton("Save and backup settings"))RuneSchemaSettingsPanel::QuickSection=4;
-        if(HelpyImGuiTheme::SoftButton("Open Vault — Worlds & Backups"))OpenVaultWorkspace(1);
-        if(HelpyImGuiTheme::SoftButton("Open Vault — Character & Saves"))OpenVaultWorkspace(2);
-        if(HelpyImGuiTheme::SoftButton("Open Vault — Vault Sync (LAN & Phone)"))OpenVaultWorkspace(4);
+        if(HelpyImGuiTheme::SoftButton("Open Saves & Cleanup — Cleanup Log"))OpenVaultWorkspace(6);
+        if(HelpyImGuiTheme::SoftButton("Open Saves & Cleanup — Worlds & Backups"))OpenVaultWorkspace(1);
+        if(HelpyImGuiTheme::SoftButton("Open Saves & Cleanup — Characters"))OpenVaultWorkspace(2);
+        if(HelpyImGuiTheme::SoftButton("Open Item Vault — Vault Sync (LAN & Phone)"))OpenVaultWorkspace(4);
         break;
     }
     if(changed)HelpyImGuiTheme::SaveCurrent();
@@ -3044,7 +3046,7 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     const float minimumBayHeight=t.Y(t.gridCardHeight+2*t.contentPaddingY+48)+ImGui::GetFrameHeightWithSpacing()*8;
     const float bayHeight=ItemBayLayout::PaneHeight(t.Y(t.dockedBayHeight),std::max(1.0f,ImGui::GetContentRegionAvail().y-t.Y(150)),minimumBayHeight);
     const float editorHeight=dockBay?(ItemGridPicker::Bay.Expanded?1.f:std::max(t.Y(110),ImGui::GetContentRegionAvail().y-bayHeight-ImGui::GetFrameHeightWithSpacing())):0;
-    const bool pinned=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab==1)||CurrentPage==Page::Settings||CurrentPage==Page::Mods||CurrentPage==Page::ModMenu2||CurrentPage==Page::Tools||CurrentPage==Page::Spawns||CurrentPage==Page::LiveLog||CurrentPage==Page::Journal||CurrentPage==Page::Authoring||CurrentPage==Page::Notifications;
+    const bool pinned=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab>=1)||CurrentPage==Page::Settings||CurrentPage==Page::Mods||CurrentPage==Page::ModMenu2||CurrentPage==Page::Tools||CurrentPage==Page::Spawns||CurrentPage==Page::LiveLog||CurrentPage==Page::Journal||CurrentPage==Page::Authoring||CurrentPage==Page::Notifications;
     HelpyMenu::FocusContent();
     // Confirm enters a contained pane; D-pad movement does not leave the current section.
     const bool scrollVisible=pinned?HelpyImGuiTheme::BeginPanel(scrollId.c_str(),{0,editorHeight},false,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse,!pinned):HelpyImGuiTheme::BeginScroll(scrollId.c_str(),ImVec2(0,editorHeight),false,true);
@@ -3064,9 +3066,9 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                     if(hasVault)OpenVaultWorkspace(2);else CurrentPage=Page::SaveEditor;
                 }break;
                 case Page::Items:{
-                    constexpr std::array itemsTabs{"Item Browser","Vault"};
+                    constexpr std::array itemsTabs{"Item Delivery","Item Vault","Saves & Cleanup"};
                     HelpyMenu::Tabs("items-vault-tabs",itemsTabs,ItemsWorkspaceSubTab,false);
-                    if(ItemsWorkspaceSubTab==1){
+                    if(ItemsWorkspaceSubTab==1||ItemsWorkspaceSubTab==2){
                         if(!SaveEditorPanel::OpenDeliveriesSettings)SaveEditorPanel::OpenDeliveriesSettings=[]{CurrentPluginRoute.clear();CurrentPage=Page::Settings;SettingsCategory=8;};
 #if !defined(HELPY_PREVIEW)
                         if(!AuthoringClient::OfflineFallback){
@@ -3079,10 +3081,13 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
                             };
                         }
 #endif
+                        if(!SaveRecoveryPanel::OnCleanupPurged)SaveRecoveryPanel::OnCleanupPurged=[]{RecoveryVaultPanel::RefreshAll();};
+                        if(!RecoveryVaultPanel::RenderCleanupLog)RecoveryVaultPanel::RenderCleanupLog=[]{SaveRecoveryPanel::RenderCleanupLogStandalone();};
                         if(!RecoveryVaultPanel::RenderWorldsBackups)RecoveryVaultPanel::RenderWorldsBackups=[]{SaveRecoveryPanel::Render(true);};
                         if(!RecoveryVaultPanel::RenderCharacterSaves)RecoveryVaultPanel::RenderCharacterSaves=[]{SpawnToolsPanel::RefreshSnapshot(0);SaveEditorPanel::Render(SpawnToolsPanel::UiSnapshot,SpawnToolsPanel::UiRevision);};
                         if(!RecoveryVaultPanel::RenderLivePlayers)RecoveryVaultPanel::RenderLivePlayers=RenderVaultLivePlayers;
-                        RecoveryVaultPanel::Render();
+                        if(ItemsWorkspaceSubTab==1)RecoveryVaultPanel::RenderVaultHub();
+                        else RecoveryVaultPanel::RenderSavesHub();
                     }else{
                         SpawnToolsPanel::Render(SpawnToolsPanel::View::Items);
                     }
@@ -3776,7 +3781,7 @@ void HelpyStandaloneWindow::RenderFrame() {
         routes.Items=ItemGridPicker::DetachedBay||CurrentPage==Page::Items||CurrentPage==Page::Creation||CurrentPage==Page::SaveEditor;
         routes.Map=WorkspaceDetached(0)||CurrentPage==Page::Map;
         routes.Minimap=HelpyFeatureSettings::Hud.Minimap;
-        routes.Vault=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab==1)||(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
+        routes.Vault=(CurrentPage==Page::Items&&ItemsWorkspaceSubTab>=1)||(CurrentPluginRoute=="RuneSchema.RecoveryVault.vault");
         routes.Recipes=WorkspaceDetached(1)||CurrentPage==Page::Recipes;
         routes.Authoring=CurrentPage==Page::Authoring||CurrentPage==Page::Tools;
         routes.Diagnostics=CurrentPage==Page::LiveLog;

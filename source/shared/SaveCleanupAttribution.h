@@ -815,4 +815,85 @@ inline std::vector<CleanupReceiptEvent> LoadCleanupHistory(
     return out;
 }
 
+inline bool SaveCleanupHistory(const std::vector<CleanupReceiptEvent>& events,
+                               const fs::path& historyPath = DefaultHistoryPath(true)) noexcept {
+    if (historyPath.empty()) return false;
+    try {
+        std::lock_guard lock(FileMutex());
+        Json doc = Json{{"Format", "RuneSchemaCleanupHistory"}, {"Version", 1}, {"Events", Json::array()}};
+        auto& arr = doc["Events"];
+        for (const auto& ev : events) {
+            if (arr.size() >= MaxHistoryEvents) break;
+            if (ev.TotalRemoved == 0 && ev.Items.empty()) continue;
+            arr.push_back(EventToJson(ev));
+        }
+        return WriteTextFileAtomic(historyPath, doc.dump(2));
+    } catch (...) {
+        return false;
+    }
+}
+
+inline bool RemoveCleanupHistoryEvent(std::size_t eventIndex,
+                                      const fs::path& historyPath = DefaultHistoryPath(true)) noexcept {
+    auto events = LoadCleanupHistory(historyPath);
+    if (eventIndex >= events.size()) return false;
+    events.erase(events.begin() + static_cast<std::ptrdiff_t>(eventIndex));
+    return SaveCleanupHistory(events, historyPath);
+}
+
+inline bool RemoveCleanupHistoryItem(std::size_t eventIndex, std::string_view itemId, std::string_view kind = {},
+                                     const fs::path& historyPath = DefaultHistoryPath(true)) noexcept {
+    auto events = LoadCleanupHistory(historyPath);
+    if (eventIndex >= events.size()) return false;
+    auto& ev = events[eventIndex];
+    bool removedAny = false;
+    std::vector<AffectedItem> kept;
+    kept.reserve(ev.Items.size());
+    for (auto& it : ev.Items) {
+        const bool matchId = (it.Id == itemId);
+        const bool matchKind = kind.empty() || it.Kind == kind;
+        if (matchId && matchKind) { removedAny = true; continue; }
+        kept.push_back(std::move(it));
+    }
+    if (!removedAny) return false;
+    ev.Items = std::move(kept);
+    ev.TotalRemoved = ev.Items.size();
+    ev.ModCounts.clear();
+    for (const auto& it : ev.Items) ev.ModCounts[it.Mod.empty() ? std::string(UnknownModLabel) : it.Mod] += 1;
+    if (ev.Items.empty()) events.erase(events.begin() + static_cast<std::ptrdiff_t>(eventIndex));
+    return SaveCleanupHistory(events, historyPath);
+}
+
+inline std::size_t RemoveCleanupHistoryItemEverywhere(std::string_view targetId, std::string_view itemId,
+                                                      const fs::path& historyPath = DefaultHistoryPath(true)) noexcept {
+    if (itemId.empty()) return 0;
+    auto events = LoadCleanupHistory(historyPath);
+    const std::string targetLow = LowerAscii(targetId);
+    std::size_t removedCount = 0;
+    std::vector<CleanupReceiptEvent> remainingEvents;
+    remainingEvents.reserve(events.size());
+    for (auto& ev : events) {
+        if (!targetLow.empty() && LowerAscii(ev.TargetId) != targetLow) {
+            remainingEvents.push_back(std::move(ev));
+            continue;
+        }
+        std::vector<AffectedItem> kept;
+        kept.reserve(ev.Items.size());
+        bool evChanged = false;
+        for (auto& it : ev.Items) {
+            if (it.Id == itemId) { ++removedCount; evChanged = true; continue; }
+            kept.push_back(std::move(it));
+        }
+        if (evChanged) {
+            ev.Items = std::move(kept);
+            ev.TotalRemoved = ev.Items.size();
+            ev.ModCounts.clear();
+            for (const auto& it : ev.Items) ev.ModCounts[it.Mod.empty() ? std::string(UnknownModLabel) : it.Mod] += 1;
+        }
+        if (!ev.Items.empty()) remainingEvents.push_back(std::move(ev));
+    }
+    if (removedCount > 0) SaveCleanupHistory(remainingEvents, historyPath);
+    return removedCount;
+}
+
 } // namespace PS::SaveCleanupAttribution

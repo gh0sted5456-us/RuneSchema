@@ -7,6 +7,7 @@
 #include <winsqlite/winsqlite3.h>
 #include <nlohmann/json.hpp>
 #include "RSSavesWorldStore.h"
+#include "CrossPlatformSaveConverter.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -488,10 +489,213 @@ inline void RetireVaultItems(const fs::path& j4sRoot, const std::string& rawGuid
 }
 
 namespace Detail {
+inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
+    const std::map<std::string, std::set<std::string>>& progMap,
+    const std::set<std::string>& skillSet,
+    const std::set<std::string>& anyIds = {}) {
+    if (!targetDoc.is_object() || !targetDoc.contains("GameProgress") || !targetDoc["GameProgress"].is_object()) return false;
+    bool mod = false;
+    auto& gp = targetDoc["GameProgress"];
+    auto scrubArray = [&](nlohmann::ordered_json& arr, const std::set<std::string>& ids) {
+        if (!arr.is_array() || ids.empty()) return;
+        nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
+        for (const auto& el : arr) {
+            const std::string val = el.is_string() ? el.get<std::string>() : el.dump();
+            bool match = ids.contains(val);
+            if (!match && el.is_object()) {
+                for (const char* k : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData", "SkillData", "SkillID", "Skill", "RecipeData", "MountData"}) {
+                    if (el.contains(k) && el[k].is_string() && ids.contains(el[k].get<std::string>())) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (match) { mod = true; continue; }
+            filtered.push_back(el);
+        }
+        if (filtered.size() != arr.size()) arr = std::move(filtered);
+    };
+    auto scrubObjValues = [&](nlohmann::ordered_json& obj, const std::set<std::string>& ids) {
+        if (!obj.is_object() || ids.empty()) return;
+        std::vector<std::string> dropKeys;
+        for (const auto& [k, v] : obj.items()) {
+            if (ids.contains(k)) { dropKeys.push_back(k); continue; }
+            if (v.is_string() && ids.contains(v.get<std::string>())) { dropKeys.push_back(k); continue; }
+            if (v.is_object()) {
+                for (const char* fk : {"ItemData", "SpellData", "SpellID", "PersistenceID", "SkillData", "SkillID"}) {
+                    if (v.contains(fk) && v[fk].is_string() && ids.contains(v[fk].get<std::string>())) {
+                        dropKeys.push_back(k);
+                        break;
+                    }
+                }
+            }
+        }
+        for (const auto& k : dropKeys) { obj.erase(k); mod = true; }
+    };
+
+    for (const auto& [sec, ids] : progMap) {
+        if (ids.empty()) continue;
+        if (gp.contains("Progress") && gp["Progress"].is_object()) {
+            if (gp["Progress"].contains(sec)) {
+                if (gp["Progress"][sec].is_array()) scrubArray(gp["Progress"][sec], ids);
+                else if (gp["Progress"][sec].is_object()) scrubObjValues(gp["Progress"][sec], ids);
+            }
+            if ((sec == "SpellsUnlocked" || sec == "SelectedSpells") && gp["Progress"].contains("SelectedSpells")) {
+                auto& sel = gp["Progress"]["SelectedSpells"];
+                if (sel.is_array()) scrubArray(sel, ids);
+                else if (sel.is_object()) scrubObjValues(sel, ids);
+            }
+        }
+        if ((sec == "Journals" || sec == "UnlockedEntries") && gp.contains("Journal") && gp["Journal"].is_object()
+            && gp["Journal"].contains("UnlockedEntries")) {
+            scrubArray(gp["Journal"]["UnlockedEntries"], ids);
+        }
+        if ((sec == "MountsUnlockedList" || sec == "MountEquipped")
+            && gp.contains("Character") && gp["Character"].is_object()
+            && gp["Character"].contains("Mount") && gp["Character"]["Mount"].is_object()) {
+            auto& mount = gp["Character"]["Mount"];
+            if (sec == "MountsUnlockedList" && mount.contains("MountsUnlockedList")) scrubArray(mount["MountsUnlockedList"], ids);
+            if (sec == "MountEquipped" && mount.contains("MountEquipped") && mount["MountEquipped"].is_string()
+                && ids.contains(mount["MountEquipped"].get<std::string>())) {
+                mount.erase("MountEquipped");
+                mod = true;
+            }
+        }
+    }
+
+    if (!skillSet.empty()) {
+        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
+            if (!gp.contains(skillContainer)) continue;
+            auto& sc = gp[skillContainer];
+            if (sc.is_object()) scrubObjValues(sc, skillSet);
+            else if (sc.is_array()) scrubArray(sc, skillSet);
+        }
+    }
+
+    if (!anyIds.empty()) {
+        if (gp.contains("Progress") && gp["Progress"].is_object()) {
+            for (auto& [k, v] : gp["Progress"].items()) {
+                if (v.is_array()) scrubArray(v, anyIds);
+                else if (v.is_object()) scrubObjValues(v, anyIds);
+            }
+        }
+        if (gp.contains("Journal") && gp["Journal"].is_object() && gp["Journal"].contains("UnlockedEntries")) {
+            scrubArray(gp["Journal"]["UnlockedEntries"], anyIds);
+        }
+        if (gp.contains("Character") && gp["Character"].is_object()
+            && gp["Character"].contains("Mount") && gp["Character"]["Mount"].is_object()) {
+            auto& mount = gp["Character"]["Mount"];
+            if (mount.contains("MountsUnlockedList")) scrubArray(mount["MountsUnlockedList"], anyIds);
+            if (mount.contains("MountEquipped") && mount["MountEquipped"].is_string()
+                && anyIds.contains(mount["MountEquipped"].get<std::string>())) {
+                mount.erase("MountEquipped");
+                mod = true;
+            }
+        }
+        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
+            if (!gp.contains(skillContainer)) continue;
+            auto& sc = gp[skillContainer];
+            if (sc.is_object()) scrubObjValues(sc, anyIds);
+            else if (sc.is_array()) scrubArray(sc, anyIds);
+        }
+        for (const char* invSec : {"Inventory", "PersonalInventory", "Loadout"}) {
+            if (gp.contains(invSec) && gp[invSec].is_object()) scrubObjValues(gp[invSec], anyIds);
+        }
+    }
+
+    // Also scrub embedded hex-encoded RSSaves/J4SSaves sections (rssaves.kept-progress, j4ssaves.kept-skills, rssaves.kept-items)
+    // stored directly inside the character JSON so RSSaves never resurrects deleted IDs on next load.
+    auto decodeHex = [](std::string_view hex) -> std::string {
+        if (hex.size() % 2 != 0) return {};
+        std::string out;
+        out.reserve(hex.size() / 2);
+        auto nib = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        for (std::size_t i = 0; i < hex.size(); i += 2) {
+            const int hi = nib(hex[i]), lo = nib(hex[i + 1]);
+            if (hi < 0 || lo < 0) return {};
+            out.push_back(static_cast<char>((hi << 4) | lo));
+        }
+        return out;
+    };
+    auto encodeHex = [](std::string_view bytes) -> std::string {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        std::string out;
+        out.reserve(bytes.size() * 2);
+        for (unsigned char b : bytes) {
+            out.push_back(kHex[(b >> 4) & 0xF]);
+            out.push_back(kHex[b & 0xF]);
+        }
+        return out;
+    };
+    std::set<std::string> allRemovedIds = anyIds;
+    for (const auto& [_, ids] : progMap) allRemovedIds.insert(ids.begin(), ids.end());
+    allRemovedIds.insert(skillSet.begin(), skillSet.end());
+    if (!allRemovedIds.empty()) {
+        for (auto& [topKey, topVal] : targetDoc.items()) {
+            if (!topVal.is_object() || !topVal.contains("sections") || !topVal["sections"].is_object()) continue;
+            auto& sections = topVal["sections"];
+            std::vector<std::string> dropOwners;
+            for (const char* ownerKey : {"rssaves.kept-progress", "j4ssaves.kept-skills", "rssaves.kept-items"}) {
+                if (!sections.contains(ownerKey) || !sections[ownerKey].is_array() || sections[ownerKey].size() != 3) continue;
+                auto& tuple = sections[ownerKey];
+                if (!tuple[2].is_string()) continue;
+                const std::string decoded = decodeHex(tuple[2].get<std::string>());
+                if (decoded.empty()) continue;
+                auto inner = nlohmann::ordered_json::parse(decoded, nullptr, false);
+                if (!inner.is_object()) continue;
+                bool innerChanged = false;
+                bool innerEmpty = false;
+                if (std::string_view(ownerKey) == "rssaves.kept-progress" && inner.contains("progress") && inner["progress"].is_object()) {
+                    auto& prog = inner["progress"];
+                    std::vector<std::string> emptySecs;
+                    for (auto& [sk, sv] : prog.items()) {
+                        if (!sv.is_array()) continue;
+                        const std::size_t before = sv.size();
+                        scrubArray(sv, allRemovedIds);
+                        if (sv.size() != before) innerChanged = true;
+                        if (sv.empty()) emptySecs.push_back(sk);
+                    }
+                    for (const auto& sk : emptySecs) prog.erase(sk);
+                    innerEmpty = prog.empty();
+                } else if (std::string_view(ownerKey) == "j4ssaves.kept-skills" && inner.contains("skills") && inner["skills"].is_object()) {
+                    auto& skills = inner["skills"];
+                    const std::size_t before = skills.size();
+                    scrubObjValues(skills, allRemovedIds);
+                    if (skills.size() != before) innerChanged = true;
+                    innerEmpty = skills.empty();
+                } else if (std::string_view(ownerKey) == "rssaves.kept-items" && inner.contains("items") && inner["items"].is_array()) {
+                    auto& items = inner["items"];
+                    const std::size_t before = items.size();
+                    scrubArray(items, allRemovedIds);
+                    if (items.size() != before) innerChanged = true;
+                    innerEmpty = items.empty();
+                }
+                if (innerChanged) {
+                    mod = true;
+                    if (innerEmpty) {
+                        dropOwners.emplace_back(ownerKey);
+                    } else {
+                        if (tuple[1].is_number_integer()) tuple[1] = tuple[1].get<std::int64_t>() + 1;
+                        tuple[2] = encodeHex(inner.dump());
+                    }
+                }
+            }
+            for (const auto& dk : dropOwners) sections.erase(dk);
+        }
+    }
+    return mod;
+}
+
 inline void ScrubNativeCharacterRecord(sqlite3* rawDb, const std::string& guid,
     const std::map<std::string, std::set<std::string>>& removedProgress,
-    const std::set<std::string>& removedSkills) {
-    if (!rawDb || (removedProgress.empty() && removedSkills.empty())) return;
+    const std::set<std::string>& removedSkills,
+    const std::set<std::string>& removedAnyIds = {}) {
+    if (!rawDb || (removedProgress.empty() && removedSkills.empty() && removedAnyIds.empty())) return;
     sqlite3_stmt* tblRaw = nullptr;
     if (sqlite3_prepare_v2(rawDb,
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_characters'", -1, &tblRaw, nullptr) != SQLITE_OK || !tblRaw)
@@ -512,94 +716,7 @@ inline void ScrubNativeCharacterRecord(sqlite3* rawDb, const std::string& guid,
 
     auto doc = nlohmann::ordered_json::parse(pPtr, pPtr + pLen, nullptr, false);
     readStmt.reset();
-    if (!doc.is_object() || !doc.contains("GameProgress") || !doc["GameProgress"].is_object()) return;
-
-    bool changed = false;
-    auto& gp = doc["GameProgress"];
-    auto scrubStringArray = [&](nlohmann::ordered_json& parent, const char* key, const std::set<std::string>& ids) {
-        if (!parent.is_object() || !parent.contains(key) || !parent[key].is_array() || ids.empty()) return;
-        nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
-        for (const auto& el : parent[key]) {
-            const std::string val = el.is_string() ? el.get<std::string>() : el.dump();
-            if (ids.contains(val)) { changed = true; continue; }
-            filtered.push_back(el);
-        }
-        if (filtered.size() != parent[key].size()) parent[key] = std::move(filtered);
-    };
-
-    for (const auto& [sec, ids] : removedProgress) {
-        if (ids.empty()) continue;
-        if (gp.contains("Progress") && gp["Progress"].is_object()) {
-            scrubStringArray(gp["Progress"], sec.c_str(), ids);
-            // Also clear SelectedSpells object/array references if SpellsUnlocked or SelectedSpells was deleted
-            if ((sec == "SpellsUnlocked" || sec == "SelectedSpells") && gp["Progress"].contains("SelectedSpells")) {
-                auto& sel = gp["Progress"]["SelectedSpells"];
-                if (sel.is_array()) {
-                    nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
-                    for (const auto& el : sel) {
-                        std::string sid = el.is_string() ? el.get<std::string>() : std::string{};
-                        if (el.is_object()) {
-                            for (const char* k : {"SpellData", "SpellID", "PersistenceID"}) {
-                                if (el.contains(k) && el[k].is_string()) { sid = el[k].get<std::string>(); break; }
-                            }
-                        }
-                        if (!sid.empty() && ids.contains(sid)) { changed = true; continue; }
-                        if (ids.contains(el.dump())) { changed = true; continue; }
-                        filtered.push_back(el);
-                    }
-                    if (filtered.size() != sel.size()) sel = std::move(filtered);
-                } else if (sel.is_object()) {
-                    std::vector<std::string> dropKeys;
-                    for (const auto& [k, v] : sel.items()) {
-                        if (v.is_string() && ids.contains(v.get<std::string>())) dropKeys.push_back(k);
-                    }
-                    for (const auto& k : dropKeys) { sel.erase(k); changed = true; }
-                }
-            }
-        }
-        if ((sec == "Journals" || sec == "UnlockedEntries") && gp.contains("Journal") && gp["Journal"].is_object()) {
-            scrubStringArray(gp["Journal"], "UnlockedEntries", ids);
-        }
-        if ((sec == "MountsUnlockedList" || sec == "MountEquipped")
-            && gp.contains("Character") && gp["Character"].is_object()
-            && gp["Character"].contains("Mount") && gp["Character"]["Mount"].is_object()) {
-            auto& mount = gp["Character"]["Mount"];
-            if (sec == "MountsUnlockedList") scrubStringArray(mount, "MountsUnlockedList", ids);
-            if (sec == "MountEquipped" && mount.contains("MountEquipped") && mount["MountEquipped"].is_string()
-                && ids.contains(mount["MountEquipped"].get<std::string>())) {
-                mount.erase("MountEquipped");
-                changed = true;
-            }
-        }
-    }
-
-    if (!removedSkills.empty()) {
-        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
-            if (!gp.contains(skillContainer)) continue;
-            auto& sc = gp[skillContainer];
-            if (sc.is_object()) {
-                for (const auto& sid : removedSkills) {
-                    if (sc.contains(sid)) { sc.erase(sid); changed = true; }
-                }
-            } else if (sc.is_array()) {
-                nlohmann::ordered_json filtered = nlohmann::ordered_json::array();
-                for (const auto& el : sc) {
-                    std::string sid;
-                    if (el.is_string()) sid = el.get<std::string>();
-                    else if (el.is_object()) {
-                        for (const char* k : {"SkillData", "SkillID", "Skill", "PersistenceID"}) {
-                            if (el.contains(k) && el[k].is_string()) { sid = el[k].get<std::string>(); break; }
-                        }
-                    }
-                    if (!sid.empty() && removedSkills.contains(sid)) { changed = true; continue; }
-                    filtered.push_back(el);
-                }
-                if (filtered.size() != sc.size()) sc = std::move(filtered);
-            }
-        }
-    }
-
-    if (!changed) return;
+    if (!ScrubCharacterDocument(doc, removedProgress, removedSkills, removedAnyIds)) return;
     const std::string updated = doc.dump();
     sqlite3_stmt* updRaw = nullptr;
     if (sqlite3_prepare_v2(rawDb,
@@ -694,11 +811,103 @@ inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& ra
         throw;
     }
 }
+inline void ScrubNativeDatabases(const fs::path& j4sRoot, const std::string& rawGuid,
+    const std::map<std::string, std::set<std::string>>& removedProgress,
+    const std::set<std::string>& removedSkills,
+    const std::set<std::string>& removedAnyIds = {}) {
+    const auto guid = NormalizeGuid(rawGuid);
+    if (guid.empty()) return;
+    if (removedProgress.empty() && removedSkills.empty() && removedAnyIds.empty()) return;
+    std::vector<fs::path> dbPaths;
+    const auto mainDb = PS::RSSavesRoot::DatabaseFile(j4sRoot);
+    if (!mainDb.empty()) dbPaths.push_back(mainDb);
+    const auto winGdkDb = j4sRoot / L"WinGdkNative.sqlite3";
+    std::error_code ec;
+    if (fs::is_regular_file(winGdkDb, ec)) dbPaths.push_back(winGdkDb);
+    for (const auto& dbPath : dbPaths) {
+        if (!fs::is_regular_file(dbPath, ec)) continue;
+        const auto utf8Path = RSSavesWorldStore::WideToUtf8(dbPath.wstring());
+        sqlite3* rawDb = nullptr;
+        if (sqlite3_open_v2(utf8Path.c_str(), &rawDb, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK || !rawDb) {
+            if (rawDb) sqlite3_close(rawDb);
+            continue;
+        }
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(rawDb, sqlite3_close);
+        sqlite3_busy_timeout(rawDb, 250);
+        if (sqlite3_exec(rawDb, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) continue;
+        try {
+            ScrubNativeCharacterRecord(rawDb, guid, removedProgress, removedSkills, removedAnyIds);
+            sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr);
+        } catch (...) {
+            sqlite3_exec(rawDb, "ROLLBACK", nullptr, nullptr, nullptr);
+        }
+    }
+}
 } // namespace Detail
+
+struct DiskScrubOutcome {
+    std::size_t KeptDbRemoved = 0;
+    std::size_t SteamFilesUpdated = 0;
+    std::size_t GamePassQueued = 0;
+    std::string Summary;
+};
+
+// Scrubs deleted progress/skill/item IDs from on-disk Steam/Epic character .json files (atomic write + backup)
+// and queues a full-character replace for Game Pass WGS characters so pruned IDs never reappear on restart.
+inline DiskScrubOutcome ScrubCharacterSaveOnDisk(const fs::path& j4sRoot, const std::string& rawGuid,
+    const std::map<std::string, std::set<std::string>>& removedProgress,
+    const std::set<std::string>& removedSkills,
+    const std::set<std::string>& removedAnyIds = {}) {
+    DiskScrubOutcome out;
+    const auto guid = NormalizeGuid(rawGuid);
+    if (guid.empty()) return out;
+    if (removedProgress.empty() && removedSkills.empty() && removedAnyIds.empty()) return out;
+
+    // Always scrub native_characters in BOTH RSSaves.sqlite3 and WinGdkNative.sqlite3 (Game Pass authoritative DB).
+    Detail::ScrubNativeDatabases(j4sRoot, guid, removedProgress, removedSkills, removedAnyIds);
+
+    const auto chars = PS::CrossPlatformSaveConverter::DiscoverCharacters(j4sRoot);
+    for (const auto& entry : chars) {
+        if (NormalizeGuid(entry.CharacterGuid) != guid) continue;
+        try {
+            const bool isGp = (entry.SourcePlatform == PS::CrossPlatformSaveConverter::Platform::GamePass);
+            const std::string raw = isGp
+                ? (entry.QueuedPending
+                    ? PS::RSSavesWorldStore::ReadBinary(entry.SourceFile, 16 * 1024 * 1024)
+                    : PS::GamePassXavCodec::ReadWgsBlobShared(entry.SourceFile, 16 * 1024 * 1024))
+                : PS::RSSavesWorldStore::ReadBinary(entry.SourceFile, 16 * 1024 * 1024);
+            auto doc = nlohmann::ordered_json::parse(raw.begin(), raw.end(), nullptr, false);
+            if (!Detail::ScrubCharacterDocument(doc, removedProgress, removedSkills, removedAnyIds)) continue;
+
+            PS::CrossPlatformSaveConverter::detail::BackupJson(j4sRoot, "cleanup-scrub-" + guid, raw);
+            if (isGp) {
+                doc["__rs_full_character_replace"] = true;
+                const auto qPath = PS::RSSavesVaultSettings::GamePassQueuePath(guid, j4sRoot);
+                if (!qPath.empty()) {
+                    PS::RSSavesWorldStore::WriteAtomicVerified(qPath, doc.dump());
+                    ++out.GamePassQueued;
+                }
+            } else {
+                PS::RSSavesWorldStore::WriteAtomicVerified(entry.SourceFile, doc.dump(1, '\t'));
+                ++out.SteamFilesUpdated;
+            }
+        } catch (...) {}
+    }
+
+    if (out.SteamFilesUpdated > 0 && out.GamePassQueued > 0) {
+        out.Summary = "Updated " + std::to_string(out.SteamFilesUpdated) + " Steam/Epic save(s) and queued "
+            + std::to_string(out.GamePassQueued) + " Game Pass save(s) for next load.";
+    } else if (out.SteamFilesUpdated > 0) {
+        out.Summary = "Updated " + std::to_string(out.SteamFilesUpdated) + " Steam/Epic character save file(s) on disk.";
+    } else if (out.GamePassQueued > 0) {
+        out.Summary = "Queued " + std::to_string(out.GamePassQueued) + " Game Pass character save(s) to apply cleanly on next load.";
+    }
+    return out;
+}
 
 // Permanently delete a single kept-progress entry (entryKey = exact string or entry.dump()),
 // an entire section (entryKey empty), or all kept progress for the character (sectionKey empty).
-// Also scrubs the deleted IDs from RSSaves's native_characters copy so ProgressRetention never re-injects them.
+// Also scrubs the deleted IDs from RSSaves's native_characters copy AND on-disk Steam/Epic / Game Pass saves.
 inline std::size_t DeleteKeptProgressEntry(const fs::path& j4sRoot, const std::string& rawGuid,
     const std::string& sectionKey, const std::string& entryKey = {}) {
     std::size_t removed = 0;
@@ -754,11 +963,12 @@ inline std::size_t DeleteKeptProgressEntry(const fs::path& j4sRoot, const std::s
     }, [&](sqlite3* rawDb, const std::string& guid) {
         if (!removedBySection.empty()) Detail::ScrubNativeCharacterRecord(rawDb, guid, removedBySection, {});
     });
+    if (!removedBySection.empty()) ScrubCharacterSaveOnDisk(j4sRoot, rawGuid, removedBySection, {});
     return removed;
 }
 
 // Permanently delete a single kept skill (or all kept skills when skillId is empty).
-// Also scrubs the deleted skill IDs from RSSaves's native_characters copy so they never come back.
+// Also scrubs the deleted skill IDs from RSSaves's native_characters copy AND on-disk Steam/Epic / Game Pass saves.
 inline std::size_t DeleteKeptSkill(const fs::path& j4sRoot, const std::string& rawGuid, const std::string& skillId = {}) {
     std::size_t removed = 0;
     std::set<std::string> removedSkills;
@@ -782,7 +992,101 @@ inline std::size_t DeleteKeptSkill(const fs::path& j4sRoot, const std::string& r
     }, [&](sqlite3* rawDb, const std::string& guid) {
         if (!removedSkills.empty()) Detail::ScrubNativeCharacterRecord(rawDb, guid, {}, removedSkills);
     });
+    if (!removedSkills.empty()) ScrubCharacterSaveOnDisk(j4sRoot, rawGuid, {}, removedSkills);
     return removed;
+}
+
+// Purges an orphaned Persistence ID (item, skill, spell, recipe, quest, journal, mount) everywhere:
+// RSSaves kept-progress, kept-skills, kept-items, native_characters, Steam/Epic .json, and Game Pass WGS queue.
+inline DiskScrubOutcome PurgeOrphanedRecordEverywhere(const fs::path& j4sRoot, const std::string& rawGuid,
+    const std::string& recordId) {
+    DiskScrubOutcome out;
+    const auto guid = NormalizeGuid(rawGuid);
+    if (guid.empty() || recordId.empty()) return out;
+    const std::set<std::string> anyIds{recordId};
+
+    // 1. Scrub kept-progress
+    try {
+        Detail::UpdateOrDeleteSection(j4sRoot, guid, KeptProgressOwner, [&](Json& doc, bool& isEmpty) -> bool {
+            if (!doc.contains("progress") || !doc["progress"].is_object()) return false;
+            auto& prog = doc["progress"];
+            std::size_t localRemoved = 0;
+            std::vector<std::string> emptyKeys;
+            for (auto& [k, v] : prog.items()) {
+                if (!v.is_array()) continue;
+                Json rem = Json::array();
+                for (const auto& el : v) {
+                    const std::string val = el.is_string() ? el.get<std::string>() : el.dump();
+                    bool match = (val == recordId);
+                    if (!match && el.is_object()) {
+                        for (const char* fk : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"}) {
+                            if (el.contains(fk) && el[fk].is_string() && el[fk].get<std::string>() == recordId) {
+                                match = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (match) { ++localRemoved; continue; }
+                    rem.push_back(el);
+                }
+                if (rem.empty()) emptyKeys.push_back(k);
+                else v = std::move(rem);
+            }
+            for (const auto& k : emptyKeys) prog.erase(k);
+            out.KeptDbRemoved += localRemoved;
+            isEmpty = prog.empty();
+            return localRemoved > 0;
+        }, [&](sqlite3* rawDb, const std::string& g) {
+            Detail::ScrubNativeCharacterRecord(rawDb, g, {}, {}, anyIds);
+        });
+    } catch (...) {}
+
+    // 2. Scrub kept-skills
+    try {
+        Detail::UpdateOrDeleteSection(j4sRoot, guid, KeptSkillsOwner, [&](Json& doc, bool& isEmpty) -> bool {
+            if (!doc.contains("skills") || !doc["skills"].is_object()) return false;
+            auto& skills = doc["skills"];
+            if (!skills.contains(recordId)) return false;
+            skills.erase(recordId);
+            ++out.KeptDbRemoved;
+            isEmpty = skills.empty();
+            return true;
+        });
+    } catch (...) {}
+
+    // 3. Scrub kept-items
+    try {
+        Detail::UpdateOrDeleteSection(j4sRoot, guid, KeptItemsOwner, [&](Json& doc, bool& isEmpty) -> bool {
+            if (!doc.contains("items") || !doc["items"].is_array()) return false;
+            Json rem = Json::array();
+            std::size_t localRemoved = 0;
+            for (const auto& el : doc["items"]) {
+                if (el.is_object() && el.value("ItemData", std::string{}) == recordId) {
+                    ++localRemoved;
+                    continue;
+                }
+                rem.push_back(el);
+            }
+            if (localRemoved == 0) return false;
+            out.KeptDbRemoved += localRemoved;
+            doc["items"] = std::move(rem);
+            isEmpty = doc["items"].empty();
+            return true;
+        });
+    } catch (...) {}
+
+    // 4. Scrub on-disk Steam/Epic .json and Game Pass WGS queue
+    const auto disk = ScrubCharacterSaveOnDisk(j4sRoot, guid, {}, {}, anyIds);
+    out.SteamFilesUpdated = disk.SteamFilesUpdated;
+    out.GamePassQueued = disk.GamePassQueued;
+    if (!disk.Summary.empty()) {
+        out.Summary = "Purged '" + recordId + "' (" + std::to_string(out.KeptDbRemoved) + " RSSaves record(s)). " + disk.Summary;
+    } else if (out.KeptDbRemoved > 0) {
+        out.Summary = "Purged '" + recordId + "' from RSSaves (" + std::to_string(out.KeptDbRemoved) + " record(s)).";
+    } else {
+        out.Summary = "Removed '" + recordId + "' from Cleanup Log (no remaining copies found in RSSaves or character save).";
+    }
+    return out;
 }
 
 // Permanently delete kept world buildings for a world slot (backing up first).

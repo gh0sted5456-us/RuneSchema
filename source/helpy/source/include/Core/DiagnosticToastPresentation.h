@@ -100,7 +100,7 @@ inline Display Format(const DiagnosticToastFeed::Notice& card,const ServerModVer
     if(Body(card.Text).starts_with("[RS-SAVE-006] ")){
         const auto packet=nlohmann::json::parse(Body(card.Text).substr(sizeof("[RS-SAVE-006] ")-1),nullptr,false);
         const auto message=CleanupNotice::Message(packet);
-        if(!message.empty()){result.Success=true;result.Level="Cleanup";result.Title=message;if(packet.contains("Summary")&&packet["Summary"].is_string()&&!packet["Summary"].get_ref<const std::string&>().empty()){result.Detail=packet["Summary"].get<std::string>();result.Truncated=LimitDetail(result.Detail,320);}result.Subtitle="Full item & mod breakdown in HELPY > Saves > Cleanup Log";return result;}
+        if(!message.empty()){result.Success=true;result.Level="Cleanup";result.Title=message;if(packet.contains("Summary")&&packet["Summary"].is_string()&&!packet["Summary"].get_ref<const std::string&>().empty()){result.Detail=packet["Summary"].get<std::string>();result.Truncated=LimitDetail(result.Detail,320);}result.Subtitle="Full item & mod breakdown in HELPY > Items > Saves & Cleanup";return result;}
     }
     if(Body(card.Text).starts_with("[RS-NET-004] Server supplied ")){
         result.WorldMods=true;result.Level="Connected";result.Title="Entering a RuneSchema world";
