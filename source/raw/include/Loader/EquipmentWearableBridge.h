@@ -170,7 +170,8 @@ inline void Install() {
         builder=PS::NativeExecutableDiscovery::Resolve(gamePass?PS::NativeHookPatterns::GamePassWearableBuilder:PS::NativeHookPatterns::SteamWearableBuilder);
         const auto builderDone=std::chrono::steady_clock::now();
         if(gamePass) {
-            evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::GamePassWearableEvaluator);
+            evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::GamePassWearableEvaluatorLuminance);
+            if(!evaluator)evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::GamePassWearableEvaluator);
         } else {
             evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::SteamWearableEvaluatorLuminance);
             if(!evaluator)evaluator=PS::NativeExecutableDiscovery::Resolve(PS::NativeHookPatterns::SteamWearableEvaluator);

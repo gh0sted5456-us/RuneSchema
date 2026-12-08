@@ -7,6 +7,9 @@
 #include <span>
 #include <string_view>
 #include <vector>
+#include <set>
+#include <string>
+#include <algorithm>
 
 namespace PS::MapAtlas {
 using MapProjection::Point;
@@ -31,18 +34,20 @@ struct Area {
     std::string_view Name;
     std::span<const Point> Shape;
     size_t Group;
+    std::string_view Key{};
 };
 #include "Core/MapAtlasData.inl"
 #include "Core/MapAtlasInset.inl"
+inline std::vector<Area> SurfaceAreas(SurveyedSurfaceAreas.begin(), SurveyedSurfaceAreas.end());
 
 inline constexpr size_t OverviewTab = 0, ScornedTab = 1, FirstRegionTab = 2;
-inline constexpr size_t TabCount = FirstRegionTab + SurfaceAreas.size();
-inline constexpr std::array Groups{"Brynmoor", "Ghornfell", "Fellhollow", "Dowdun Reach", "Umbral Sands"};
+inline size_t TabCount = FirstRegionTab + SurfaceAreas.size();
+inline constexpr std::array Groups{"Brynmoor", "Ghornfell", "Fellhollow", "Dowdun Reach", "Umbral Sands", "Other game regions"};
 
 // Areas registered by mods (RuneSchemaMap / MapRegistry), in snapshot order. Their tabs
 // follow the built-in region tabs: tab TabCount + i shows Registered[i].
 inline std::vector<MapAreas::Area> Registered;
-inline constexpr size_t FirstModTab = TabCount;
+inline size_t FirstModTab = TabCount;
 inline bool IsModTab(size_t tab) { return tab >= FirstModTab && tab - FirstModTab < Registered.size(); }
 inline const MapAreas::Area& ModArea(size_t tab) { return Registered.at(tab - FirstModTab); }
 inline bool Contains(std::span<const Point> shape, Point point);
@@ -81,6 +86,11 @@ inline Bounds Frame(size_t tab) {
     if (tab == OverviewTab) {
         // The overview widens to every Ashenfall area that asks to be on it, so you can scroll there.
         auto bounds = Mainland;
+        for (const auto& area : SurfaceAreas) {
+            const auto ext = Extent(area.Shape);
+            bounds.Min = {std::min(bounds.Min.X, ext.Min.X), std::min(bounds.Min.Y, ext.Min.Y)};
+            bounds.Max = {std::max(bounds.Max.X, ext.Max.X), std::max(bounds.Max.Y, ext.Max.Y)};
+        }
         for (const auto& area : Registered) if (area.Overview && MapAreas::SameWorld(area.World, MapAreas::DefaultWorld)) {
             const auto ext = CombinedBounds(area);
             bounds.Min = {std::min(bounds.Min.X, ext.Min.X), std::min(bounds.Min.Y, ext.Min.Y)};
@@ -92,8 +102,7 @@ inline Bounds Frame(size_t tab) {
     if (tab >= FirstModTab) return IsModTab(tab) ? CombinedBounds(ModArea(tab)) : Mainland;
     auto bounds = Extent(SurfaceAreas[tab - FirstRegionTab].Shape);
     const double pad = std::max(4000.0, std::max(bounds.Max.X - bounds.Min.X, bounds.Max.Y - bounds.Min.Y) * .07);
-    return {{std::max(Mainland.Min.X, bounds.Min.X - pad), std::max(Mainland.Min.Y, bounds.Min.Y - pad)},
-        {std::min(Mainland.Max.X, bounds.Max.X + pad), std::min(Mainland.Max.Y, bounds.Max.Y + pad)}};
+    return {{bounds.Min.X - pad, bounds.Min.Y - pad}, {bounds.Max.X + pad, bounds.Max.Y + pad}};
 }
 
 inline std::string_view Title(size_t tab) {
@@ -119,17 +128,11 @@ inline bool Contains(std::span<const Point> shape, Point point) {
 inline size_t RegionAt(Point point) {
     if (Scorned.Contains(point) && (Contains(ScornedHub, point) || Contains(ScornedRaid, point))) return ScornedTab;
     if (const auto mod = ModTabAt(point); mod != OverviewTab) return mod;
-    if (!Mainland.Contains(point)) return OverviewTab;
-    // When adjacent sampled splines overlap, prefer the smaller, more specific named area.
-    static const auto extents = [] {
-        std::array<Bounds, SurfaceAreas.size()> result;
-        for (size_t i = 0; i < result.size(); ++i) result[i] = Extent(SurfaceAreas[i].Shape);
-        return result;
-    }();
+    // Prefer the smaller, more specific named area when live splines overlap.
     double smallest = std::numeric_limits<double>::infinity();
     size_t tab = OverviewTab;
     for (size_t i = 0; i < SurfaceAreas.size(); ++i) {
-        const auto& b = extents[i];
+        const auto b = Extent(SurfaceAreas[i].Shape);
         const double area = (b.Max.X - b.Min.X) * (b.Max.Y - b.Min.Y);
         if (area < smallest && b.Contains(point) && Contains(SurfaceAreas[i].Shape, point)) {
             tab = FirstRegionTab + i;
@@ -155,7 +158,7 @@ inline size_t CoordinateTab(Point point) {
 }
 
 inline bool ContainsSurface(Point point) {
-    return Mainland.Contains(point) || Scorned.Contains(point) || ModTabAt(point) != OverviewTab;
+    return Mainland.Contains(point) || Scorned.Contains(point) || RegionAt(point) != OverviewTab;
 }
 
 inline std::string_view RegionNameAt(Point point) {
@@ -212,4 +215,65 @@ struct TabState {
         Active = Requested = visible;
     }
 };
+
+struct LiveArea {
+    std::string Name, Key;
+    std::vector<Point> Shape;
+    size_t Group = Groups.size() - 1;
+};
+inline std::vector<LiveArea> LiveAreas;
+inline nlohmann::json LastLiveRegions = nullptr;
+inline bool SyncLiveRegions(const nlohmann::json& rows, TabState& tabs) {
+    if (!rows.is_array() || rows.size() > 256 || rows == LastLiveRegions) return false;
+    std::vector<LiveArea> next;
+    std::set<std::string> keys;
+    for (const auto& row : rows) {
+        if (!row.is_object() || !row.contains("Name") || !row["Name"].is_string()
+            || !row.contains("Polygon") || !row["Polygon"].is_array()
+            || row["Polygon"].size() < 3 || row["Polygon"].size() > 128) continue;
+        LiveArea area;
+        area.Name = row["Name"].get<std::string>();
+        if (area.Name.empty() || area.Name.size() > 256) continue;
+        if (row.contains("Path") && !row["Path"].is_string()) continue;
+        area.Key = row.value("Path", area.Name);
+        if (area.Key.empty() || area.Key.size() > 1024) continue;
+        bool valid = true;
+        for (const auto& point : row["Polygon"]) {
+            if (!point.is_array() || point.size() < 2 || !point[0].is_number() || !point[1].is_number()) { valid = false; break; }
+            const Point p{point[0].get<double>(), point[1].get<double>()};
+            if (!std::isfinite(p.X) || !std::isfinite(p.Y) || std::abs(p.X) > 1e8 || std::abs(p.Y) > 1e8) { valid = false; break; }
+            area.Shape.push_back(p);
+        }
+        if (!valid) continue;
+        const auto bounds = Extent(area.Shape);
+        if (bounds.Min.X >= bounds.Max.X || bounds.Min.Y >= bounds.Max.Y) continue;
+        if (Scorned.Contains({(bounds.Min.X + bounds.Max.X) / 2, (bounds.Min.Y + bounds.Max.Y) / 2})) continue;
+        for (const auto& known : SurveyedSurfaceAreas) if (known.Name == area.Name) { area.Group = known.Group; break; }
+        if (keys.insert(area.Key).second) next.push_back(std::move(area));
+    }
+    if (!rows.empty() && next.empty()) return false;
+    const auto key = [](size_t tab) -> std::string {
+        if (IsModTab(tab)) return "mod:" + ModArea(tab).Key();
+        if (tab >= FirstRegionTab && tab < TabCount) {
+            const auto& area = SurfaceAreas[tab - FirstRegionTab];
+            return "region:" + std::string(area.Key.empty() ? area.Name : area.Key);
+        }
+        return std::to_string(tab);
+    };
+    const auto active = key(tabs.Active), requested = key(tabs.Requested);
+    std::sort(next.begin(), next.end(), [](const auto& a, const auto& b) { return a.Key < b.Key; });
+    SurfaceAreas.clear();
+    LiveAreas = std::move(next);
+    for (const auto& area : LiveAreas) SurfaceAreas.push_back({area.Name, area.Shape, area.Group, area.Key});
+    if (LiveAreas.empty()) SurfaceAreas.assign(SurveyedSurfaceAreas.begin(), SurveyedSurfaceAreas.end());
+    FirstModTab = TabCount = FirstRegionTab + SurfaceAreas.size();
+    const auto restore = [&](const std::string& old) {
+        for (size_t tab = 0; tab < TabCount + Registered.size(); ++tab) if (key(tab) == old) return tab;
+        return OverviewTab;
+    };
+    tabs.Active = restore(active); tabs.Requested = restore(requested);
+    LastLiveRegions = rows;
+    return true;
+}
+
 }

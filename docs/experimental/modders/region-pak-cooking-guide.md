@@ -1,4 +1,12 @@
+---
+channel: experimental
+promote_to: modders/region-pak-cooking-guide.md
+---
+
 # External Region Pak Recooking Guide (UE5.6 + RuneSchema RegionBridge v5)
+
+!!! info "Experimental"
+    This guide describes the experimental branch. See [stable downloads](../../CURRENT-RELEASE.md) for the public package.
 
 > **Purpose:** Give region mod authors and build pipelines the exact UE5.6 cooking and packaging rules so external/mainland-adjacent regions stream cleanly into `L_World` with **zero zone-crossing freezes**, **zero black-screen lockouts**, and **< 50 ms mount overhead**.
 

@@ -9,6 +9,23 @@ promote_to: MAP-REGISTRY.md
 
 # World map additions
 
+## Game regions and map updates
+
+When an Ashenfall world is loaded, Helpy reads region names and boundary splines
+from the game's live `MapRegion` actors. Those regions drive the zone picker,
+hover labels and outlines; new names do not require editing the built-in atlas.
+The measured atlas remains the fallback when no live region data is available.
+Changing the native region list preserves a selected mod map by its owner and ID.
+
+Map image caches are keyed by the installed game's product version and loaded
+executable identity as well as the texture path. The executable identity also
+works when Game Pass protects the executable's on-disk version resources. A previously imported map cannot suppress capture of the
+loaded game's artwork. Native map layers retain their capture orientation, and
+pending layer captures are serviced in sequence. **Refresh** requests current
+regions, map layers, markers and player positions; it does not edit the world.
+
+Live confirmation on the current Steam and Game Pass builds is still required.
+
 A mod that adds land, such as an island beyond the edge of the vanilla map, can register it with
 RuneSchema. Helpy's world map then:
 

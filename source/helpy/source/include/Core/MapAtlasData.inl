@@ -589,7 +589,7 @@ inline constexpr std::array<Point, 64> ScornedRaid{{
     {-732917.72, 656924.39}, {-738986.13, 651384.31}, {-745028.36, 645813.80}, {-751070.54, 640243.34},
 }};
 
-inline constexpr std::array<Area, 29> SurfaceAreas{{
+inline constexpr std::array<Area, 29> SurveyedSurfaceAreas{{
     {"Bramblemead Valley", BramblemeadValley, 0},
     {"Temple Woods", TempleWoods, 0},
     {"Stormtouched Highlands", StormtouchedHighlands, 1},

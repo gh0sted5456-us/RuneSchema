@@ -122,10 +122,11 @@ MapProjection::Projection Projection(UWorld* world) {
     if (original.Valid()) return original;
     throw std::runtime_error("The native Ashenfall map is not loaded in this world");
 }
-nlohmann::json LiveMapLayers(UWorld* world) {
+nlohmann::json LiveMapLayers(UWorld* world, bool renderImages) {
     auto out = nlohmann::json::array();
     if (!world) return out;
     static std::unordered_map<std::string, nlohmann::json> renderedCache;
+    bool pendingImage = !renderImages;
     auto* type = AH::ResolveClass(TEXT("/Script/MinimapPlugin.MapBackground"));
     if (!type) return out;
     TArray<UObject*> backgrounds;
@@ -168,6 +169,18 @@ nlohmann::json LiveMapLayers(UWorld* world) {
             const double halfX = std::abs(x.X()) * e.X() + std::abs(y.X()) * e.Y();
             const double halfY = std::abs(x.Y()) * e.X() + std::abs(y.Y()) * e.Y();
             if (!std::isfinite(c.X()) || !std::isfinite(c.Y()) || !std::isfinite(halfX) || !std::isfinite(halfY) || halfX < 100.0 || halfY < 100.0) continue;
+            auto* capture = AH::GetObjectRef(background, TEXT("CaptureComponent2D"));
+            if (!capture) continue;
+            const auto right = vector(capture, TEXT("/Script/Engine.SceneComponent:GetRightVector"));
+            const auto up = vector(capture, TEXT("/Script/Engine.SceneComponent:GetUpVector"));
+            if (std::abs(right.Z()) > .01 || std::abs(up.Z()) > .01) continue;
+            const auto extent = [&](const FVector& axis) {
+                return std::abs(axis.X()*x.X()+axis.Y()*x.Y())*e.X()
+                    + std::abs(axis.X()*y.X()+axis.Y()*y.Y())*e.Y();
+            };
+            const MapProjection::Projection projection{{c.X(),c.Y()},{right.X(),right.Y()},
+                {up.X(),up.Y()},extent(right),extent(up),c.Z()-e.Z(),c.Z()+e.Z()};
+            if (!projection.Valid()) continue;
             int32_t zOrder = 0, priority = 0;
             if (auto* z = CastField<FIntProperty>(PH::GetPropertyByName(background->GetClassPrivate(), TEXT("BackgroundZOrder"))))
                 zOrder = z->GetPropertyValue(z->ContainerPtrToValuePtr<void>(background));
@@ -177,11 +190,14 @@ nlohmann::json LiveMapLayers(UWorld* world) {
             const std::string existingFile = rendered.is_object() ? rendered.value("File", std::string{}) : std::string{};
             if (!rendered.is_object() || rendered.value("Status", std::string{}) != "Ready"
                 || existingFile.empty() || !std::filesystem::is_regular_file(existingFile)) {
+                if (pendingImage) continue;
                 rendered = HelpyMapTexture::Render(world, texPath);
+                pendingImage = rendered.value("Status", std::string{}) != "Ready";
             }
             if (!rendered.is_object() || rendered.value("Status", std::string{}) != "Ready") continue;
             out.push_back({
                 {"Texture", texPath},
+                {"Projection", projection.ToJson()},
                 {"File", rendered.value("File", std::string{})},
                 {"Min", {c.X() - halfX, c.Y() - halfY}},
                 {"Max", {c.X() + halfX, c.Y() + halfY}},
@@ -200,12 +216,12 @@ nlohmann::json LiveRegions(UWorld* world) {
     if (!type) return out;
     TArray<UObject*> regions;
     UECustom::UObjectGlobals::GetObjectsOfClass(type, regions, true);
-    if (regions.Num() <= 0 || regions.Num() > 256) return out;
+    if (regions.Num() <= 0 || regions.Num() > 1024) return out;
     auto* idProp = CastField<FByteProperty>(PH::GetPropertyByName(type, TEXT("RegionID")));
     auto* powerProp = CastField<FIntProperty>(PH::GetPropertyByName(type, TEXT("PowerLevel")));
     auto* nameProp = CastField<FTextProperty>(PH::GetPropertyByName(type, TEXT("RegionName")));
     for (auto* region : regions) {
-        if (out.size() >= 64) break;
+        if (out.size() >= 256) break;
         if (!region || !InWorld(region, world) || region->HasAnyFlags(
                 static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
         try {
@@ -239,6 +255,7 @@ nlohmann::json LiveRegions(UWorld* world) {
             const int powerLevel = powerProp ? powerProp->GetPropertyValue(powerProp->ContainerPtrToValuePtr<void>(region)) : 0;
             out.push_back({
                 {"Name", std::move(name)},
+                {"Path", RC::to_string(region->GetPathName())},
                 {"RegionID", regionId},
                 {"PowerLevel", powerLevel},
                 {"Min", {minX, minY}},
@@ -247,6 +264,9 @@ nlohmann::json LiveRegions(UWorld* world) {
             });
         } catch (...) {}
     }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+        return a.at("Path").template get<std::string>() < b.at("Path").template get<std::string>();
+    });
     return out;
 }
 
@@ -266,13 +286,15 @@ nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
         alignment=MapProjection::Projection::From(cachedMap["Projection"]);cachedAlignment=true;
     }
     if(!cachedAlignment&&readyImage.value("CachedReference",false)&&!cachedMap.empty()&&cachedMap.value("Projection",nlohmann::json::object())!=alignment.ToJson())readyImage=nlohmann::json::object();
-    if(!readyImage.is_object()||readyImage.value("Status",std::string{})!="Ready"||!std::filesystem::is_regular_file(readyImage.value("File",std::string{})))readyImage=HelpyMapTexture::Render(world,WorldTexture);
+    // Imported/offline art must not suppress reading the installed build's texture.
+    if(!cachedAlignment&&(readyImage.value("CachedReference",false)||!readyImage.is_object()||readyImage.value("Status",std::string{})!="Ready"||!std::filesystem::is_regular_file(readyImage.value("File",std::string{}))))readyImage=HelpyMapTexture::Render(world,WorldTexture);
     auto image=readyImage;
+    const bool renderLayers=image.value("Status",std::string{})=="Ready";
     // Host actions address controller identities. Clients still see replicated
     // pawn locations without pretending those pawn paths are authority handles.
     auto locations=players.empty()?PlayerLocations(world):players;
     const auto worldPath=RC::to_string(world->GetPathName());
-    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world)},{"LiveRegions",LiveRegions(world)}};
+    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world,renderLayers)},{"LiveRegions",LiveRegions(world)}};
 }
 nlohmann::json Buildings(const std::string& query,std::size_t offset){
     if(query.size()>256||offset>4096)throw std::runtime_error("Building search exceeds its bounds");

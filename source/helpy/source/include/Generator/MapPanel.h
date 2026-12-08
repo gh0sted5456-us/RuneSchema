@@ -911,6 +911,8 @@ inline void Poll(){
     const auto generation=SpawnToolRequests::CurrentGeneration();const auto now=Clock::now();
     if(generation!=Data.Generation){Data.RiskSamples.clear();Data.GroundReadPending=0;Data.HoverActive=false;Data.HoverGround=Json::object();Data.NextGroundRead={};Data.View={};Data.FitRequested=false;Data.BuildingAction=Data.BuildingBrowserOpen=false;Data.PlacementResult=Json::object();Data.BuildingCategories=Json::array();Data.BuildingCategory=-1;}
     if(generation!=Data.Generation){Data.PartyMoving.clear();Data.PartyDestination.clear();Data.PartyPicking.clear();Data.PartyConfirmWanted=false;Data.PartySelection.clear();Data.PartyTarget.clear();Data.DirectCoordsPartyMember.clear();Data.Generation=generation;Data.Pending=Data.SpawnPending=Data.ProbePending=Data.BuildingsPending=0;Data.Snapshot=Json::object();Data.NativeProjection=Data.Projection={};Data.Definition=Data.Building=Data.Ground=Json::object();Data.Buildings=Json::array();Data.ProbeWanted=Data.BuildingsWanted=Data.HasPoint=false;Data.Next={};Data.Popup=false;Data.Error.clear();Data.Status.clear();Data.Center={0.5,0.5};Data.Zoom=1;Data.TravelAction=Data.CancelSent=false;}
+    if (MapAtlas::SyncLiveRegions(MapAreas::SameWorld(ItemPresentation::Text(Data.Snapshot,"World"), MapAreas::DefaultWorld)
+            ? Data.Snapshot.value("LiveRegions",Json::array()) : Json::array(), Data.AtlasTabs)) Data.FitRequested=true;
     static uint64_t mapRevision=UINT64_MAX;static Json cachedMap=Json::object();
     if(mapRevision!=MapPresentationCache::Revision.load()){
         mapRevision=MapPresentationCache::Revision.load();
@@ -1850,7 +1852,7 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
     const bool onCustomWorldModTab=MapAtlas::IsModTab(active)&&!MapAreas::SameWorld(MapAtlas::ModArea(active).World,MapAreas::DefaultWorld);
     if(mainlandReady&&!onCustomWorldModTab)tile(Data.Texture->GetTexRef(),MapAtlas::Mainland,IM_COL32_WHITE);
     // Draw live cooked MapLayer artwork reported by the game (native or modded MapBackground actors) at their live world bounds.
-    struct LiveLayerDraw{std::string File;MapAtlas::Bounds Bounds;int32_t ZOrder=0;int32_t Priority=0;};
+    struct LiveLayerDraw{std::string File;MapAtlas::Bounds Bounds;int32_t ZOrder=0;int32_t Priority=0;MapProjection::Projection Projection;};
     std::vector<LiveLayerDraw> liveLayers;
     if(!onCustomWorldModTab&&Data.Snapshot.contains("MapLayers")&&Data.Snapshot["MapLayers"].is_array()){
         for(const auto& row:Data.Snapshot["MapLayers"]){
@@ -1859,14 +1861,19 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
             const auto mn=row.find("Min"),mx=row.find("Max");
             if(file.empty()||mn==row.end()||mx==row.end()||!mn->is_array()||!mx->is_array()||mn->size()<2||mx->size()<2)continue;
             if(!(*mn)[0].is_number()||!(*mn)[1].is_number()||!(*mx)[0].is_number()||!(*mx)[1].is_number())continue;
-            liveLayers.push_back({file,{{(*mn)[0].get<double>(),(*mn)[1].get<double>()},{(*mx)[0].get<double>(),(*mx)[1].get<double>()}},row.value("ZOrder",0),row.value("Priority",0)});
+            liveLayers.push_back({file,{{(*mn)[0].get<double>(),(*mn)[1].get<double>()},{(*mx)[0].get<double>(),(*mx)[1].get<double>()}},row.value("ZOrder",0),row.value("Priority",0),MapProjection::Projection::From(row.value("Projection",Json::object()))});
         }
         std::stable_sort(liveLayers.begin(),liveLayers.end(),[](const LiveLayerDraw& a,const LiveLayerDraw& b){
             if(a.ZOrder!=b.ZOrder)return a.ZOrder<b.ZOrder;
             return a.Priority<b.Priority;
         });
         for(const auto& layer:liveLayers){
-            if(const auto img=LiveLayerImage(layer.File);img.GetTexID())tile(img,layer.Bounds,IM_COL32_WHITE);
+            if(const auto img=LiveLayerImage(layer.File);img.GetTexID()) {
+                if(layer.Projection.Valid())draw->AddImageQuad(img,screen(layer.Projection.ToWorld({0,0})),
+                    screen(layer.Projection.ToWorld({1,0})),screen(layer.Projection.ToWorld({1,1})),
+                    screen(layer.Projection.ToWorld({0,1})),{0,0},{1,0},{1,1},{0,1});
+                else tile(img,layer.Bounds,IM_COL32_WHITE);
+            }
         }
     }
     const auto hasOverlappingLiveLayer=[&](const MapAtlas::Bounds& b){
@@ -1948,8 +1955,8 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
         const auto& reg=MapAtlas::SurfaceAreas[static_cast<std::size_t>(active-MapAtlas::FirstRegionTab)];
         drawHighlight(reg.Shape,reg.Name.data(),IM_COL32(236,204,128,28),IM_COL32(246,216,144,225),t.X(2.0f),false);
     }
-    // Also render live game MapRegion polygons from WorldMapSubsystem (including newly added/modded cooked regions).
-    if(!onCustomWorldModTab&&!scorned&&Data.Snapshot.contains("LiveRegions")&&Data.Snapshot["LiveRegions"].is_array()){
+    // Live surface polygons already drive SurfaceAreas; do not draw a second outline over them.
+    if(MapAtlas::LiveAreas.empty()&&!onCustomWorldModTab&&!scorned&&Data.Snapshot.contains("LiveRegions")&&Data.Snapshot["LiveRegions"].is_array()){
         for(const auto& row:Data.Snapshot["LiveRegions"]){
             if(!row.is_object()||!row.contains("Polygon")||!row["Polygon"].is_array()||row["Polygon"].size()<3)continue;
             const auto name=ItemPresentation::Text(row,"Name");
@@ -2070,7 +2077,7 @@ inline void Render(){
     }
     inlineIfRoom(t.X(68));
     auto& mapCache=HelpyMapCache::Current();
-    const auto refreshDetails=std::string("Refresh loaded world markers and player positions.\nNative markers: ")+(Data.Snapshot.value("MarkersScanning",false)?"checking loaded areas":"current snapshot")+"\n"+mapCache.Status+"\nInstalled game: "+HelpyEnvironment::GameVersion+"\nOnline filter data changes only after a confirmed installed game build change. Cached locations remain visible. No world or save edits.";
+    const auto refreshDetails=std::string("Refresh game region names, boundaries, map layers, loaded markers and player positions.\nNative markers: ")+(Data.Snapshot.value("MarkersScanning",false)?"checking loaded areas":"current snapshot")+"\n"+mapCache.Status+"\nInstalled game: "+HelpyEnvironment::GameVersion+"\nOnline filter data changes only after a confirmed installed game build change. Cached locations remain visible. No world or save edits.";
     if(HelpyLoadingIndicator::RefreshButton("Refresh",Data.Pending||Data.Snapshot.value("MarkersScanning",false)||HelpyMapCache::Busy(),refreshDetails)){SyncRegistered(true);Data.Next={};Data.Error.clear();if(HelpyMapCache::RefreshEligible())HelpyMapCache::Refresh();}
     inlineIfRoom(t.X(160));ImGui::SetNextItemWidth(t.X(120));
     const float fit=static_cast<float>(Data.View.FitZoom());

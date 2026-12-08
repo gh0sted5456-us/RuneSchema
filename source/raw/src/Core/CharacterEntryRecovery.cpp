@@ -183,7 +183,8 @@ void* FindPlayerStateLoad(bool& enumReturnOut) {
         if(candidate){
             if(result&&candidate!=result)return nullptr;
             result=candidate;
-            enumReturn=(i==PS::CharacterEntryBypassPlan::LuminanceEnumPlayerStatePatternIndex);
+            enumReturn=(i==PS::CharacterEntryBypassPlan::LuminanceEnumPlayerStatePatternIndex
+                ||i==PS::CharacterEntryBypassPlan::LuminanceEnumGamePassPlayerStatePatternIndex);
         }
     }
     enumReturnOut=enumReturn;

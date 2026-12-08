@@ -248,6 +248,15 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             PreviewCapture=output/"atlas-overview.png";RenderFrame();PreviewCapture.clear();
             if(HelpyPreviewHooks::AtlasPartyRegions["preview-player"]!="Fractured Plains")
                 throw std::runtime_error("Mainland party label did not match Fractured Plains");
+            MapPanel::Data.Snapshot["LiveRegions"]=nlohmann::json::array({{
+                {"Path","/Preview/LiveRegion"},{"Name","Live game region"},
+                {"Polygon",{{80000,50000},{240000,50000},{240000,150000},{80000,150000}}}}});
+            frames();
+            if(MapAtlas::SurfaceAreas.size()!=1||MapAtlas::RegionNameAt({198000,91450})!="Live game region"
+                ||HelpyPreviewHooks::AtlasPartyRegions["preview-player"]!="Live game region")
+                throw std::runtime_error("Live game regions did not update the atlas and party label");
+            PreviewCapture=output/"atlas-live-regions.png";RenderFrame();PreviewCapture.clear();
+            MapPanel::Data.Snapshot.erase("LiveRegions");frames();
             click(HelpyPreviewHooks::AtlasTransportOutlines);
             if(MapPanel::Data.ShowTransportOutlines||HelpyPreviewHooks::AtlasOutlinesDrawn)
                 throw std::runtime_error("Transport filter did not hide the map outlines");

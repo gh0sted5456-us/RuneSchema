@@ -99,7 +99,42 @@ static void CheckAtlas() {
     assert(!tabs.Following && tabs.Active == OverviewTab && tabs.Requested == OverviewTab);
 }
 
+
+static void CheckLiveRegions() {
+    using namespace PS::MapAtlas;
+    using Json = nlohmann::json;
+    TabState tabs;
+    const auto region = [](const char* key, const char* name, double x) {
+        return Json{{"Path",key},{"Name",name},{"Polygon",{{x,100.0},{x+200.0,100.0},{x+200.0,300.0},{x,300.0}}}};
+    };
+    Registered = {PS::MapAreas::ParseArea(Json{{"Id","gate"},{"Title","Gate realm"},
+        {"Min",{1000,1000}},{"Max",{2000,2000}}},"AstralGate")};
+    tabs.Active = tabs.Requested = FirstModTab;
+    auto live = Json::array({region("/Game/World/B", "New game region", 500000.0),
+                            region("/Game/World/A", "Renamed game region", 100.0)});
+    assert(SyncLiveRegions(live,tabs));
+    assert(SurfaceAreas.size()==2 && FirstModTab==4);
+    assert(IsModTab(tabs.Active) && ModArea(tabs.Active).Owner=="AstralGate");
+    assert(Title(FirstRegionTab)=="Renamed game region");
+    assert(RegionNameAt({500100,200})=="New game region");
+    assert(Frame(OverviewTab).Contains({500100,200}));
+    assert(Frame(FirstRegionTab+1).Contains({500100,200}));
+    tabs.Active=tabs.Requested=FirstRegionTab+1;
+    live.push_back(region("/Game/World/0","Another new region",700000));
+    assert(SyncLiveRegions(live,tabs));
+    assert(Title(tabs.Active)=="New game region");
+    assert(!SyncLiveRegions(live,tabs));
+    auto bad=live;bad[0]["Polygon"][0][0]="bad";bad[1]["Path"]=42;bad[2]["Polygon"]=Json::array();
+    assert(!SyncLiveRegions(bad,tabs) && Title(tabs.Active)=="New game region");
+    bad=Json::array({region("duplicate","One",100),region("duplicate","Two",300)});
+    assert(SyncLiveRegions(bad,tabs) && SurfaceAreas.size()==1);
+    assert(SyncLiveRegions(Json::array(),tabs));
+    assert(LiveAreas.empty() && SurfaceAreas.size()==SurveyedSurfaceAreas.size());
+    Registered.clear();
+}
+
 int main(){
+    CheckLiveRegions();
     CheckAtlas();
     using Json=nlohmann::json;
     Json party={{"World","/World"},{"CanBuildAndTeleport",true},{"PartyTravelVersion",2},{"Players",Json::array({

@@ -47,6 +47,7 @@ namespace UECustom {
 
     void UDataTableRegistry::Add(const std::string& name, RC::Unreal::UDataTable* datatable)
     {
+        if(!datatable)return;
         // Allow recursive table loads on the same thread.
         std::lock_guard dispatch(m_dispatchMutex);
         {
@@ -62,6 +63,7 @@ namespace UECustom {
 
     void UDataTableRegistry::Add(RC::Unreal::UDataTable* datatable)
     {
+        if(!datatable)return;
         auto name = datatable->GetNamePrivate().ToString();
         Add(RC::to_string(name), datatable);
     }

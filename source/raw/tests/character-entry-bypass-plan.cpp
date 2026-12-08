@@ -22,7 +22,8 @@ int main(){
     code=valid;code[2].Size=16;assert(!FindReturn(code,21));
     code=valid;code[2].Size=0;assert(!FindReturn(code,21));
     assert(!FindReturn(valid,20)&&!FindReturn(valid,22)&&!FindReturn({},0));
-    assert(PlayerStatePatterns.size()==3);
+    assert(PlayerStatePatterns.size()==4);
+    assert(LuminanceEnumPlayerStatePatternIndex==2&&LuminanceEnumGamePassPlayerStatePatternIndex==3);
     assert(AcceptRejected(0)==1&&AcceptRejected(1)==1&&AcceptRejected(2)==2);
     assert(AcceptRejected(0x12345600)==0x12345601&&AcceptRejected(0x123456ff)==0x123456ff);
     assert(IsPlayerStateRejected(0,false)&&!IsPlayerStateRejected(1,false)&&!IsPlayerStateRejected(2,false));

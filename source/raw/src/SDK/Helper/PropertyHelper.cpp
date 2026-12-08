@@ -21,6 +21,7 @@
 #include "Loader/VirtualDefinitionId.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Core/JsonValueChecks.h"
+#include "Core/EquipmentCurveCompatibility.h"
 #include <cstdint>
 #include <memory>
 #include <set>
@@ -446,6 +447,7 @@ namespace DragonWilds {
 
     void PropertyHelper::CopyJsonValueToContainer(void* Container, FProperty* Property, const nlohmann::json& Value)
     {
+        if(!Container||!Property)throw std::runtime_error("Cannot write a property on an unresolved object or field");
         auto PropertyName = Property->GetName();
         auto Type = Property->GetCPPType();
         auto Class = Property->GetClass();
@@ -1039,7 +1041,8 @@ namespace DragonWilds {
             throw std::runtime_error(std::format("Failed to get Struct"));
         }
 
-        auto ParsedObject = Value;
+        auto ParsedObject = Struct->GetPathName()==TEXT("/Script/Engine.CurveTableRowHandle")
+            ? PS::EquipmentCurveCompatibility::CurveRowHandle(Value) : Value;
         if (Value.is_array())
         {
             auto* gameplayTagsProperty = GetPropertyByName(Struct.Get(), TEXT("GameplayTags"));
@@ -1298,7 +1301,7 @@ namespace DragonWilds {
         FProperty* Property = nullptr;
         // Find, not Add: an unknown or typo'd name must not grow the global name table.
         const FName PropertyFName(PropertyName, FNAME_Find);
-        if (PropertyFName == NAME_None) return nullptr;
+        if (PropertyFName != NAME_None)
         for (FProperty* It = Class->GetPropertyLink(); It != nullptr; It = It->GetPropertyLinkNext())
         {
             // Compare the reflected name value directly. UE4SS experimental
@@ -1308,6 +1311,10 @@ namespace DragonWilds {
             {
                 Property = It;
             }
+        }
+        if(!Property) {
+            const auto current=PS::EquipmentCurveCompatibility::CurrentProperty(PropertyName);
+            if(current!=PropertyName)return GetPropertyByName(Class,RC::StringType(current));
         }
         return Property;
     }

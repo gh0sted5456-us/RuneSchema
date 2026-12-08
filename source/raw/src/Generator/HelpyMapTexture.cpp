@@ -8,6 +8,8 @@
 #include "SDK/WeakObjectHandle.h"
 #include "Core/ConfigFiles.h"
 #include "Runtime/HostServices.h"
+#include "Runtime/ExecutableVersion.h"
+#include "Runtime/NativeExecutableDiscovery.h"
 #include "Utility/Logging.h"
 #include "Utility/AssetAliases.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
@@ -179,6 +181,21 @@ namespace {
         uint64_t hash=1469598103934665603ull;for(unsigned char byte:value){hash^=byte;hash*=1099511628211ull;}return hash;
     }
 
+    const std::string& MapBuildIdentity() {
+        static const std::string identity=[] {
+            const auto* base=reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+            if(!NativeExecutableDiscovery::Readable(base,sizeof(IMAGE_DOS_HEADER)))throw std::runtime_error("Cannot read map build identity");
+            const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+            if(dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<sizeof(*dos)||dos->e_lfanew>4096)throw std::runtime_error("Invalid map executable header");
+            const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
+            if(!NativeExecutableDiscovery::Readable(nt,sizeof(*nt))||nt->Signature!=IMAGE_NT_SIGNATURE
+                ||nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC)throw std::runtime_error("Invalid map executable identity");
+            // WinGDK can deny on-disk version resources; its loaded PE remains readable.
+            return std::format("{}|{:08x}|{:08x}",ExecutableVersion::Current(),nt->FileHeader.TimeDateStamp,nt->OptionalHeader.SizeOfImage);
+        }();
+        return identity;
+    }
+
     std::filesystem::path OutputFile(const std::string& iconPath) {
         const bool liveOnly=ConfiguredCacheLimitMB()==0;
         auto folder=HostServices::CacheDirectory()/(liveOnly?"map-images-live":"map-images");
@@ -187,7 +204,7 @@ namespace {
         if(liveOnly&&lastMode!=0){std::error_code ec;std::filesystem::remove_all(folder,ec);CacheBytesKnown=false;CacheBytes=0;}
         if(lastMode!=mode){CacheBytesKnown=false;CacheBytes=0;lastMode=mode;}
         std::filesystem::create_directories(folder);
-        return folder/(std::format("{:016x}.rsicon",HashPath(iconPath)));
+        return folder/(std::format("{:016x}.rsicon",HashPath(MapBuildIdentity()+"|"+iconPath)));
     }
     bool CachedThumbnail(const std::filesystem::path& file) {
         std::error_code ec;if(!std::filesystem::is_regular_file(file,ec)||ec)return false;

@@ -14,6 +14,12 @@ candidate builds against UE4SS v4.0.0+).
 
 ## 1.0 pre-release (in development · candidate `0.9.0.9`)
 
+- **Game Pass Luminance native compatibility:** wearable hide-cache evaluation and the enum-returning player-state loader use verified WinGDK variants. Older patterns and paired return-gate checks remain in place.
+- **Equipment curve tables:** all reflected JSON loaders accept the old held-equipment power/damage field names when the live schema exposes curve handles, and convert the two retired stock `DT_PlayerWeaponPowerLevels` / `DT_PlayerDamageNegation` references to their `CT_` replacements. Custom paths are retained; unresolved objects/fields are rejected before writes. Cooked assets require separately verified container repairs.
+- **Ground collision before movement recovery:** a missing ground hit, trace failure or expired settle timer no longer releases the movement lock. This shared reflected path applies to Steam and Game Pass.
+- **Helpy game map:** live game regions drive the zone picker, hover labels and outlines; artwork caches distinguish installed game builds, imported art no longer suppresses native capture, and native layer orientation is preserved. Region contracts and map GPU fixtures are verified; current-build live game confirmation is pending.
+- **Verification limits:** current-build live Steam/Game Pass map acceptance is pending. Full-size and minimum-size map scenarios passed before the broader UI fixture stopped at the separate Items clone-visibility assertion; the full UI suite is not reported as passing.
+
 - Optional [local automation channel](AUTOMATION-CHANNEL.md) for your own tools on the same PC, such as an MCP server for your dedicated server. It is off unless `settings/automation.json` turns it on, accepts only same-user local connections and carries the same tool requests as Helpy's desktop window, without plugin services.
 
 - **World mods in Helpy.** While you're in a world whose host sent its RuneSchema mod list, Helpy's top bar shows **World mods match** or how many mods are mismatched. Home shows a banner when the host's mods and yours differ, are missing or disabled, because that can give you and the host different item and content IDs (wrong items, disconnects). The Mods page's **Server comparison** tab shows the count.

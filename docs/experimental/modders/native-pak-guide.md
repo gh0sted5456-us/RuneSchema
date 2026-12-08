@@ -1,4 +1,12 @@
+---
+channel: experimental
+promote_to: modders/native-pak-guide.md
+---
+
 # Native UE5.6 Content Plugin & Pak Guide
+
+!!! info "Experimental"
+    This guide describes the experimental branch. See [stable downloads](../../CURRENT-RELEASE.md) for the public package.
 
 > **Canonical Standard for RuneSchema Mods** — Applies uniformly to Items, Recipes, Skills, Perks, Spells, Journals, Buildings, Mounts, Regions, and RuneSchema's own cooked content packs.
 

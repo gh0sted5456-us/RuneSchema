@@ -243,7 +243,7 @@ inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) no
 inline bool ProbeGroundBelowPawn(UWorld* world, UObject* pawn, double& outGroundZ, double& outHalfHeight) noexcept {
     outGroundZ = 0.0;
     outHalfHeight = 96.0;
-    if (!Usable(world) || !Usable(pawn) || !pawn->IsA<AActor>()) return true; // Do not deadlock if non-actor
+    if (!Usable(world) || !Usable(pawn) || !pawn->IsA<AActor>()) return false;
     try {
         if (auto* capsule = AH::GetObjectRef(pawn, TEXT("CapsuleComponent")); Usable(capsule)) {
             AH::FunctionCall hh(capsule, TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleHalfHeight"));
@@ -255,7 +255,7 @@ inline bool ProbeGroundBelowPawn(UWorld* world, UObject* pawn, double& outGround
     try {
         auto* actor = static_cast<AActor*>(pawn);
         const auto loc = AH::GetActorLocation(actor);
-        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return true;
+        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return false;
         const FVector start(loc.X(), loc.Y(), loc.Z() + 200.0);
         const FVector end(loc.X(), loc.Y(), loc.Z() - 4000.0);
         FVector hit{};
@@ -273,7 +273,7 @@ inline bool ProbeGroundBelowPawn(UWorld* world, UObject* pawn, double& outGround
         }
         return false;
     } catch (...) {
-        return true; // If trace contract is unavailable, do not block recovery indefinitely.
+        return false; // An unavailable trace cannot establish safe terrain collision.
     }
 }
 
@@ -518,8 +518,8 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     bool hasGround = true;
     if (actionableMovementNone || actionableFrozen) {
         hasGround = ProbeGroundBelowPawn(world, pawn, groundZ, capsuleHalfHeight);
-        if (!hasGround && outDeferredForGround) {
-            *outDeferredForGround = true;
+        if (!hasGround) {
+            if(outDeferredForGround)*outDeferredForGround = true;
             return;
         }
     }
