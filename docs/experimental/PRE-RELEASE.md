@@ -7,12 +7,14 @@ promote_to: RELEASE-1.0.md
 
 The `0.9` line is on `main` (see [0.9 release notes](../RELEASE-0.9.0.7.md) and
 [Downloads & release channels](../CURRENT-RELEASE.md)). This page tracks the
-upcoming **1.0 pre-release** on `experimental` (currently staged as `0.9.0.9`
+upcoming **1.0 pre-release** on `experimental` (currently staged as `1.0.0.J00001`
 candidate builds against UE4SS v4.0.0+).
 
 <span id="pending-changelog"></span>
 
-## 1.0 pre-release (in development · candidate `0.9.0.9`)
+## 1.0 pre-release (in development · candidate `1.0.0.J00001`)
+
+- **Nexus installer candidate `1.0.0.J00001`:** current framework, Helpy and plugin versions are aligned for one Vortex archive covering Steam/Epic, Game Pass, dedicated servers and the Proton setup route. Game Pass includes the verified `StaticConstructObject.lua` signature. The package excludes personal mods, runtime state, activation keys and UE4SS hosts/proxies; install a compatible UE4SS 4.0 host separately. This is private upload staging, not a public release or a claim of live acceptance on every platform.
 
 - **Common UE4SS loader trial withdrawn:** the user reported that the WinMM trial did not work. Previous Steam/Game Pass `dwmapi.dll` and dedicated `version.dll` loader/host pairs were restored with matching hashes; the failed preview was archived and removed from the private deployment manifest. Static export/forwarding checks did not establish runtime startup compatibility.
 - **Dedicated UE4SS host/loader rollout:** rebuilt upstream 4.0 host paired with a `version.dll` proxy for the inspected server's actual `VERSION.dll` import. Proxy forwarding, all ten installed native mod import contracts and deployment hashes passed; server boot/join acceptance remains pending. The private server-only unit stays outside default client layouts.
