@@ -316,6 +316,35 @@ Server settings, signatures, mods and saves were retained; no client payload
 was changed. The server was not started as part of this rollout, so boot/join
 and save/restart acceptance remain pending.
 
+### One common loader candidate
+
+The sampled executable import tables have this overlap:
+
+| Direct proxy imports | Steam | Game Pass | Dedicated server |
+| --- | --- | --- | --- |
+| `dwmapi.dll` | Yes | Yes | No |
+| `version.dll` | Yes | No | Yes |
+| `winmm.dll` | Yes | Yes | Yes |
+
+A single **`winmm.dll` proxy plus the normal `ue4ss/UE4SS.dll` host** is therefore
+an option for testing across these three builds. It replaces the existing proxy
+choice; do not add it alongside another UE4SS loader. The common candidate has
+not been installed. All 181 WinMM export entries, name/ordinal resolution and
+isolated timer forwarding passed. Every WinMM function directly imported by the
+three captured executables is present. Game Pass evidence uses the prior read-only
+loaded-image capture, not a new on-disk read of its protected executable.
+
+The pinned upstream generator's direct DLL reader adds 1 to named-export indices;
+the inspected Windows `winmm.dll` has ordinal base 2. Generate from an accurately
+verified `.exports` manifest through upstream's supported input route to preserve
+that base and the ordinal-only export. The UE4SS host remains unmodified. Verify
+against each supported Windows build before distributing an export snapshot.
+
+This establishes a candidate, not universal runtime support: test startup and
+UE4SS initialization on Steam, packaged WinGDK and the dedicated server, plus the
+relevant hook, multiplayer and save/restart paths. An imported DLL name alone
+does not prove Windows/package loader policy or Wine/Proton behavior.
+
 ## Enable Game Pass native Dragonwilds logs
 
 UE4SS console output and `RuneSchema.log` are not the game's native log.
@@ -341,6 +370,24 @@ launch. Normal Xbox/Steam shortcuts do not automatically inherit these flags,
 and an already-running process cannot gain startup logging retroactively.
 The helper/fallback and shortcut quoting can be tested without launching a game;
 a fresh Game Pass launch is still needed to verify the packaged game's output.
+
+### Silence routine async streaming output
+
+For the corresponding platform's `Saved/Config/Windows/Engine.ini` (Steam),
+`Saved/Config/WinGDK/Engine.ini` (Game Pass), or the actual dedicated configuration
+root, merge this category setting into the existing section while stopped:
+
+```ini
+[Core.Log]
+LogStreaming=Warning
+```
+
+This suppresses `LogStreaming: Display: FlushAsyncLoading(...)` and other routine
+streaming display/log lines while retaining that category's warnings/errors,
+including missing-package diagnostics. Preserve other categories and settings;
+restart to verify the effective native log level. This changes verbosity only:
+it does not disable async loading or remove repeated synchronous flush work.
+Do not use `LogStreaming=Off` to hide unresolved package failures.
 
 ## Acceptance checklist for mod authors
 
