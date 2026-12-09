@@ -73,14 +73,14 @@ otherwise, so UE4SS never starts. You can fix that with the setup script or a
 Steam launch option.
 
 1. Install UE4SS 4.0 (with `dwmapi.dll`) into `RSDragonwilds/Binaries/Win64` as usual.
-2. Install RuneSchema. In the Vortex FOMOD installer, choose **Linux (Steam /
-   Proton / Steam Deck)**. It installs the same framework into Steam's
-   `Binaries/Win64` directory and adds `RuneSchema/tools/proton`
-   (`proton-setup.sh`, `use-ue4ss-dwmapi.sh`, `check-ue4ss-abi.py`, `README.txt`).
-   The next step asks how Proton should load UE4SS 4.0's `dwmapi.dll` for the
-   game and Windows Dedicated Server, and saves your choice in
-   `tools/proton/NEXT-STEP.txt`. To install by hand, copy `RuneSchema-Proton`'s
-   contents into the `RuneSchema` folder and follow `tools/proton/README.txt`.
+2. Install RuneSchema. In Vortex, choose **Player → Steam → Linux / Proton**,
+   or **Server → Linux** for a Windows dedicated server already configured
+   under Proton/Wine. For manual installation, copy the complete `RuneSchema`
+   folder into `RSDragonwilds/Binaries/Win64/ue4ss/Mods`.
+   UE4SS and its Proton configuration are separate prerequisites. The optional
+   scripts described below are available in the repository's `source/proton`
+   directory; copy them separately into `RuneSchema/tools/proton` if using
+   those helpers. They are not bundled in the framework installer.
 3. Start Dragonwilds (or the Dedicated Server) once with Proton and close it, so
    its Proton prefix exists.
 4. Do one of these:

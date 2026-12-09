@@ -25,77 +25,48 @@ try{
         [xml]$config=ReadEntry 'fomod/ModuleConfig.xml';[xml]$info=ReadEntry 'fomod/info.xml'
         Need ($info.fomod.Version -eq '0.0.0.1') 'FOMOD info must carry the package version'
 
-        # Three-step FOMOD: Operating System -> Windows Edition (Windows only) / Linux / Proton Setup (Linux only)
         $steps=@($config.config.installSteps.installStep)
-        Need ($steps.Count -eq 3 -and $steps[0].name -eq 'Operating System' -and $steps[1].name -eq 'Windows Edition' -and $steps[2].name -eq 'Linux / Proton Setup') 'FOMOD asks Operating System, then Windows Edition or Linux / Proton Setup'
-        Need ($null -eq $steps[0].visible) 'Operating System step is always visible'
-        Need ($steps[1].visible.flagDependency.flag -eq 'os' -and $steps[1].visible.flagDependency.value -eq 'Windows') 'Windows Edition step must be visible only for Windows'
-        Need ($steps[2].visible.flagDependency.flag -eq 'os' -and $steps[2].visible.flagDependency.value -eq 'Linux') 'Linux / Proton Setup step must be visible only for Linux'
-
-        # Step 1: Operating System
-        $osGroup=$steps[0].optionalFileGroups.group
-        Need ($osGroup.type -eq 'SelectExactlyOne') 'Exactly one OS choice is required'
-        $osFlags=@{}
-        foreach($plugin in @($osGroup.plugins.plugin)){Need ($null -eq $plugin.files) 'OS choices only set flags';Need ($plugin.conditionFlags.flag.name -eq 'os') 'OS choices set the os flag';$osFlags[$plugin.name]=$plugin.conditionFlags.flag.'#text'}
-        Need ($osFlags.Count -eq 2 -and $osFlags['Windows'] -eq 'Windows' -and $osFlags['Linux (Steam / Proton / Steam Deck)'] -eq 'Linux') 'OS choices differ'
-
-        # Step 2: Windows Edition (Steam Universal + Server vs Xbox Game Pass WinGDK + mandatory signatures)
-        $winGroup=$steps[1].optionalFileGroups.group
-        Need ($winGroup.type -eq 'SelectExactlyOne') 'Exactly one Windows edition choice is required'
-        $winFlags=@{};$winDesc=@{}
-        foreach($plugin in @($winGroup.plugins.plugin)){
-            Need ($null -eq $plugin.files) 'Windows choices only set flags'
-            Need ($plugin.conditionFlags.flag.name -eq 'windowsEdition') 'Windows choices set the windowsEdition flag'
-            $winFlags[$plugin.name]=$plugin.conditionFlags.flag.'#text'
-            $winDesc[$plugin.conditionFlags.flag.'#text']=$plugin.description
-        }
-        Need ($winFlags.Count -eq 2 -and $winFlags['Steam / Epic / Dedicated Server (Universal)'] -eq 'Steam' -and $winFlags['Xbox Game Pass (WinGDK)'] -eq 'GamePass') 'Windows edition choices differ'
-        Need ($winDesc['Steam'].Contains('Dedicated Server') -and $winDesc['Steam'].Contains('Win64')) 'Steam choice explains universal client + server Win64 coverage'
-        Need ($winDesc['GamePass'].Contains('WinGDK') -and $winDesc['GamePass'].Contains('UE4SS_Signatures') -and $winDesc['GamePass'].Contains('StaticConstructObject.lua')) 'Game Pass choice explains WinGDK differences and mandatory UE4SS signatures'
-
-        # Step 3: Linux / Proton Setup (UE4SS 4.0 dwmapi.dll setup script vs Steam launch option)
-        $protonGroup=$steps[2].optionalFileGroups.group
-        Need ($protonGroup.type -eq 'SelectExactlyOne') 'Exactly one Proton setup choice is required'
-        $protonFlags=@{};$protonDesc=@{}
-        foreach($plugin in @($protonGroup.plugins.plugin)){
-            Need ($plugin.conditionFlags.flag.name -eq 'proton') 'Proton choices set the proton flag'
-            $protonFlags[$plugin.name]=$plugin.conditionFlags.flag.'#text'
-            $protonDesc[$plugin.conditionFlags.flag.'#text']=$plugin.description
-        }
-        Need ($protonFlags.Count -eq 2 -and $protonFlags['UE4SS 4.0 dwmapi.dll setup script (recommended)'] -eq 'Script' -and $protonFlags['Steam launch option'] -eq 'LaunchOption') 'Proton setup choices differ'
-        Need ($protonDesc['Script'].Contains('proton-setup.sh --fix') -and $protonDesc['Script'].Contains('use-ue4ss-dwmapi.sh --apply') -and $protonDesc['Script'].Contains('Dedicated Server')) 'Proton script choice explains game + server UE4SS 4.0 dwmapi.dll setup'
-        Need ($protonDesc['LaunchOption'].Contains('WINEDLLOVERRIDES') -and $protonDesc['LaunchOption'].Contains('--no-prefix')) 'Proton launch option choice explains WINEDLLOVERRIDES and --no-prefix'
-
-        # Conditional file installs
-        $installs=@{};$nextSteps=@{}
-        foreach($pattern in @($config.config.conditionalFileInstalls.patterns.pattern)){
-            $deps=@($pattern.dependencies.flagDependency)
-            $key=($deps | ForEach-Object {"$($_.flag)=$($_.value)"}) -join '&'
-            if($pattern.files.folder){
-                $installs[$key]=(@($pattern.files.folder)|ForEach-Object {"$($_.source)>$($_.destination)"}) -join ';'
-            }else{
-                $file=@($pattern.files.file);Need ($file.Count -eq 1) 'Next-step pattern installs one note'
-                $nextSteps[$key]="$($file[0].source)>$($file[0].destination)"
+        Need (($steps.name -join ',') -eq 'Player or Server,Steam or Game Pass,Steam Operating System,Server Operating System') 'Installer must ask target first, then only applicable storefront/OS questions'
+        Need ($null -eq $steps[0].visible) 'Target step must always be visible'
+        $expectedChoices=@('Player,Server','Steam,Game Pass','Windows,Linux / Proton','Windows,Linux')
+        $expectedFlags=@('target','storefront','playerOs','serverOs')
+        for($i=0;$i -lt $steps.Count;$i++){
+            $group=$steps[$i].optionalFileGroups.group
+            Need ($group.type -eq 'SelectExactlyOne') 'Exactly one choice is required per visible step'
+            Need ((@($group.plugins.plugin).name -join ',') -eq $expectedChoices[$i]) 'Unexpected installer choices'
+            foreach($plugin in @($group.plugins.plugin)){
+                Need ($null -eq $plugin.files) 'Choices only set flags'
+                Need ($plugin.conditionFlags.flag.name -eq $expectedFlags[$i]) 'Choice sets the wrong flag'
             }
         }
-        Need ($installs['os=Windows&windowsEdition=Steam'] -eq 'RuneSchema>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema') 'Wrong Windows Steam/Server install'
-        Need ($installs['os=Windows&windowsEdition=GamePass'] -eq 'RuneSchema>RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema;RuneSchema-GamePass>RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema') 'Wrong Windows Game Pass install'
-        Need ($installs['os=Linux'] -eq 'RuneSchema>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema;RuneSchema-Proton>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema') 'Wrong Linux/Proton install'
-        foreach($flag in @('Script','LaunchOption')){
-            Need ($nextSteps["os=Linux&proton=$flag"] -eq "RuneSchema-Proton-$flag/NEXT-STEP.txt>RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema\tools\proton\NEXT-STEP.txt") "Wrong next-step note for $flag"
+        function Matches-Flags($dependency,$flags){
+            foreach($condition in @($dependency.flagDependency)){if($flags[$condition.flag] -ne $condition.value){return $false}}
+            return $true
         }
-        Need ((ReadEntry 'RuneSchema-Proton-Script/NEXT-STEP.txt').Contains('use-ue4ss-dwmapi.sh --apply') -and (ReadEntry 'RuneSchema-Proton-LaunchOption/NEXT-STEP.txt').Contains('--no-prefix')) 'Next-step notes describe the chosen Proton method'
-
-        # Proton and Game Pass trees only add files; never overwrite framework files.
-        $proton=@($zip.Entries|Where-Object {$_.FullName -like 'RuneSchema-Proton/*'}|ForEach-Object {$_.FullName.Substring('RuneSchema-Proton/'.Length)})
-        Need ((($proton|Sort-Object) -join ',') -eq 'mods/.keep,tools/proton/check-ue4ss-abi.py,tools/proton/proton-setup.sh,tools/proton/README.txt,tools/proton/use-ue4ss-dwmapi.sh') "Proton tree differs: $($proton -join ',')"
-        $gp=@($zip.Entries|Where-Object {$_.FullName -like 'RuneSchema-GamePass/*'}|ForEach-Object {$_.FullName.Substring('RuneSchema-GamePass/'.Length)})
-        Need ((($gp|Sort-Object) -join ',') -eq 'mods/.keep,tools/gamepass/Check-GamePassUE4SS.ps1,tools/gamepass/GAMEPASS-SIGNATURES.txt') "Game Pass tree differs: $($gp -join ',')"
-        foreach($scriptName in @('RuneSchema-Proton/tools/proton/proton-setup.sh','RuneSchema-Proton/tools/proton/use-ue4ss-dwmapi.sh')){
-            $body=ReadEntry $scriptName
-            Need (!$body.Contains("`r")) "$scriptName must have Unix LF line endings"
-            Need ($body.StartsWith('#!/bin/sh')) "$scriptName must be a POSIX shell script"
+        $routes=@(
+            @{Flags=@{target='Player';storefront='Steam';playerOs='Windows'};Visible='Player or Server,Steam or Game Pass,Steam Operating System';Bin='Win64'},
+            @{Flags=@{target='Player';storefront='Steam';playerOs='Linux'};Visible='Player or Server,Steam or Game Pass,Steam Operating System';Bin='Win64'},
+            @{Flags=@{target='Player';storefront='GamePass'};Visible='Player or Server,Steam or Game Pass';Bin='WinGDK'},
+            @{Flags=@{target='Server';serverOs='Windows'};Visible='Player or Server,Server Operating System';Bin='Win64'},
+            @{Flags=@{target='Server';serverOs='Linux'};Visible='Player or Server,Server Operating System';Bin='Win64'},
+            # Hidden choices retained after Back must not select a second destination.
+            @{Flags=@{target='Server';serverOs='Linux';storefront='GamePass';playerOs='Windows'};Visible='Player or Server,Server Operating System';Bin='Win64'},
+            @{Flags=@{target='Player';storefront='GamePass';playerOs='Linux';serverOs='Windows'};Visible='Player or Server,Steam or Game Pass';Bin='WinGDK'}
+        )
+        Need (@($config.config.conditionalFileInstalls.patterns.pattern).Count -eq 5) 'Expected five complete install routes'
+        foreach($route in $routes){
+            $visible=@($steps|Where-Object {$null -eq $_.visible -or (Matches-Flags $_.visible $route.Flags)})
+            Need (($visible.name -join ',') -eq $route.Visible) 'Wrong step visibility for route'
+            $matching=@($config.config.conditionalFileInstalls.patterns.pattern|Where-Object {Matches-Flags $_.dependencies $route.Flags})
+            Need ($matching.Count -eq 1) 'Each completed route must select exactly one framework install'
+            $folders=@($matching[0].files.folder)
+            Need ($folders.Count -eq 1 -and $folders[0].source -eq 'RuneSchema' -and $folders[0].destination -eq "RSDragonwilds\Binaries\$($route.Bin)\ue4ss\Mods\RuneSchema") 'Route must copy only the full RuneSchema folder to the correct Mods directory'
         }
+        foreach($flags in @(@{target='Player'},@{target='Player';storefront='Steam'},@{target='Server'})){
+            Need (@($config.config.conditionalFileInstalls.patterns.pattern|Where-Object {Matches-Flags $_.dependencies $flags}).Count -eq 0) 'Incomplete choices must not choose an install destination'
+        }
+        Need ($steps[3].optionalFileGroups.group.plugins.plugin[1].description.Contains('Proton/Wine')) 'Linux server choice must explain its Windows server prerequisite'
+        Need (@($zip.Entries|Where-Object {$_.FullName -match 'UE4SS_Signatures|RuneSchema-GamePass|RuneSchema-Proton'}).Count -eq 0) 'UE4SS signatures and setup tools are separate prerequisites'
 
         $required=@($config.config.requiredInstallFiles.file)
         Need ($required.Count -eq 2) 'FOMOD requires only the PAK note and the override file'
@@ -107,20 +78,6 @@ try{
         Need (@($zip.Entries|Where-Object {$_.Name -like 'RegistryBridge_P.*'}).Count -eq 3) 'One complete canonical bridge triplet required'
         Need (@($zip.Entries|Where-Object {$_.Name -in @('UE4SS.dll','dinput8.dll','dwmapi.dll')}).Count -eq 0) 'Framework package must not replace the loader'
         Need (@($zip.Entries|Where-Object {$_.Name -eq 'Helpy.exe'}).Count -eq 1) 'The complete runtime includes the primary Helpy application'
-    }finally{$zip.Dispose();$stream.Dispose()}
-
-    # Optional GamePassSignaturesRoot bundling contract
-    $sigDir=Join-Path $fixture 'gp-sigs';New-Item -ItemType Directory -Path $sigDir -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $sigDir 'StaticConstructObject.lua'),'-- fixture')
-    $withSigs=Join-Path $fixture 'Vortex-WithSigs.zip'
-    & (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $withSigs -Version '0.0.0.1' -GamePassSignaturesRoot $sigDir | Out-Null
-    $stream=[IO.File]::OpenRead($withSigs);$zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Read,$false)
-    try{
-        Need ($null -ne $zip.GetEntry('RuneSchema-GamePass-Signatures/StaticConstructObject.lua')) 'Bundled Game Pass signature must be present when GamePassSignaturesRoot is supplied'
-        [xml]$sigConfig=(New-Object IO.StreamReader($zip.GetEntry('fomod/ModuleConfig.xml').Open())).ReadToEnd()
-        $gpPattern=@($sigConfig.config.conditionalFileInstalls.patterns.pattern | Where-Object {(@($_.dependencies.flagDependency)|ForEach-Object {"$($_.flag)=$($_.value)"}) -join '&' -eq 'os=Windows&windowsEdition=GamePass'})[0]
-        $gpFolders=(@($gpPattern.files.folder)|ForEach-Object {"$($_.source)>$($_.destination)"}) -join ';'
-        Need ($gpFolders.Contains('RuneSchema-GamePass-Signatures>RSDragonwilds\Binaries\WinGDK\ue4ss\UE4SS_Signatures')) 'Bundled Game Pass signatures must install into WinGDK UE4SS_Signatures'
     }finally{$zip.Dispose();$stream.Dispose()}
 
     # End-to-end test of Check-GamePassUE4SS.ps1 against a mock WinGDK install
@@ -200,7 +157,7 @@ try{
     Put 'RuneSchema.log' 'private runtime data';$rejected=$false
     try{& (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath (Join-Path $fixture 'bad.zip') | Out-Null}catch{$rejected=$true}
     Need $rejected 'Runtime logs must not leak into release archives'
-    Write-Output 'Vortex FOMOD (Windows Steam/GamePass + Linux Proton), dwmapi.dll scripts, Game Pass signature verifier, uncompressed-DLL, complete-container and privacy checks passed.'
+    Write-Output 'Vortex Player/Server routes, Steam/Game Pass choices, OS visibility, stale-choice isolation, separate UE4SS setup, helper contracts, uncompressed-DLL, complete-container and privacy checks passed.'
 }finally{
     if(!$fixture.StartsWith($temporaryBase.TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or !(Split-Path $fixture -Leaf).StartsWith('RuneSchemaVortexContract-')){throw 'Refusing cleanup outside private test root'}
     if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture -Recurse -Force}

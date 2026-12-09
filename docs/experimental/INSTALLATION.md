@@ -49,9 +49,9 @@ from the **same** package — never mix DLLs from different versions.
     <XboxGames>/RuneScape Dragonwilds/Content/RSDragonwilds/Binaries/WinGDK/ue4ss/Mods/RuneSchema/
     ```
 
-    Game Pass installs require the WinGDK UE4SS signature/offset files inside
-    your `WinGDK/ue4ss/` directory. Run the included `Check-GamePassUE4SS.ps1`
-    helper (bundled in the Game Pass FOMOD option) to verify your UE4SS layout.
+    Game Pass installs require a working WinGDK UE4SS setup, including its
+    signature/offset files. Those belong to the separate UE4SS installation;
+    the RuneSchema package contains the framework folder only.
 
 === "Linux / Steam Deck (Proton)"
 
