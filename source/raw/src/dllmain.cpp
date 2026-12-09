@@ -39,6 +39,7 @@
 #include "Runtime/PakLoader.h"
 #include "Runtime/PluginHost.h"
 #include "Runtime/QuickLoad.h"
+#include "Runtime/GamePassDirectConnect.h"
 #include "Runtime/AdditionalLogging.h"
 #include "Runtime/ModHealthService.h"
 #include "Loader/ModLoadOrder.h"
@@ -411,6 +412,7 @@ public:
         m_consoleCommands.Shutdown();
         PS::ModHealthService::Shutdown();
         PS::QuickLoad::Shutdown();
+        PS::GamePassDirectConnect::Shutdown();
         PS::AdditionalLogging::Shutdown();
         PS::MovieSubloader::Stop();
         m_networkRoleMonitor.Stop();
@@ -962,6 +964,7 @@ public:
             m_buildingPolicy.Start();
             PS::ModHealthService::Initialize();
             PS::QuickLoad::Initialize();
+            PS::GamePassDirectConnect::Initialize();
             PS::AdditionalLogging::Initialize();
             PrepareAuthoringBridge();
             m_pluginHost.OnUnrealInit();

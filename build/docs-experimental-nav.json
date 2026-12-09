@@ -6,6 +6,9 @@
     "Character sheet preview": "experimental/CHARACTER-SHEET.md"
   },
   {
+    "Game Pass Direct Connect": "experimental/GAMEPASS-DIRECT-CONNECT.md"
+  },
+  {
     "Development history": "experimental/CHANGELOG-0.8.1.0.md"
   }
 ]

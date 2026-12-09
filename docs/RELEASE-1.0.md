@@ -4,6 +4,17 @@ Build **1.0.0.J00003** is the promoted baseline for `main` and `experimental`.
 It requires UE4SS v4.0.0 or newer. The Vortex and manual distributions contain
 the matching RuneSchema/Helpy runtime; UE4SS is a separate prerequisite.
 
+## J00006 Game Pass PC Direct Connect (experimental)
+
+- Restore the native **Play → Online → Direct** tab on Windows Game Pass.
+- Adjust only the verified native Direct-tab rejection after the online checks;
+  keep native sign-in, privileges, content restrictions and server join handling.
+- Leave Steam/Epic and dedicated-server processes unchanged. If the native
+  function or branch context differs, leave the restoration inactive.
+- Retain all J00005 badge-preservation corrections below.
+
+See the [experimental Direct Connect guide](experimental/GAMEPASS-DIRECT-CONNECT.md).
+
 ## J00005 badge preservation (experimental)
 
 - Preserve `Progress.SpellsNew` during automatic and explicit orphan cleanup.
