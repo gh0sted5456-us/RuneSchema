@@ -4,6 +4,25 @@ Build **1.0.0.J00003** is the promoted baseline for `main` and `experimental`.
 It requires UE4SS v4.0.0 or newer. The Vortex and manual distributions contain
 the matching RuneSchema/Helpy runtime; UE4SS is a separate prerequisite.
 
+## J00005 badge preservation (experimental)
+
+- Preserve `Progress.SpellsNew` during automatic and explicit orphan cleanup.
+  Historical NEW badges can outlive the spell definitions that created them;
+  missing from the current spell registry is not evidence for deleting them.
+- Recover canonical badge IDs already kept by RSSaves even when spell registries
+  are incomplete or no longer recognize those IDs. Keep unrecognized malformed
+  records in RSSaves. Recovery does not unlock or equip spells, move radial
+  slots, or add duplicate badges on subsequent loads.
+- Keep complete-registry validation for `SpellsUnlocked` and `SelectedSpells`.
+  Both the early selected-file and later load-payload cleanup use this policy.
+- Regression checks cover 44 unindexed badge IDs, repeated cleanup, explicit
+  cleanup, recovery without a live registry, duplicate kept entries and
+  malformed kept entries. Native missing-piece and mount checks are retained.
+
+J00004 broadened the utility/combat registry but still removed historical badges
+that neither registry indexed. J00005 corrects that remaining cleanup rule.
+The additional native map region still needs live boundary/artwork verification.
+
 ## J00004 corrective candidate (experimental)
 
 - Certify both utility-spell and combat/ability registries before cleaning spell

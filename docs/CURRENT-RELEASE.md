@@ -1,14 +1,14 @@
 # Downloads & release channels
 
 RuneSchema **1.0.0.J00003** is the promoted 1.0 baseline on `main`.
-**1.0.0.J00004** is the corrective candidate on `experimental`.
+**1.0.0.J00005** is the corrective candidate on `experimental`.
 Both require **UE4SS v4.0.0 or newer**; install the stock UE4SS host and matching
 store setup separately. Keep RuneSchema, Helpy and bundled plugins from one package.
 
 | Channel | Version | Purpose |
 | --- | --- | --- |
 | [Main source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) | **1.0.0.J00003** | Promoted 1.0 runtime and normal guides. |
-| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.0.J00004** | Corrective candidate: spell/ability cleanup, no-mount sentinel and Vortex root routing. |
+| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.0.J00005** | Corrective candidate: preserve historical spell badges, recover kept badges, retain J00004 mount and Vortex fixes. |
 
 [1.0 notes](RELEASE-1.0.md) · [Install](INSTALLATION.md) ·
 [Vortex](VORTEX-INSTALLATION.md) · [Manual layout](RUNTIME-LAYOUT.md)

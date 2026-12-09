@@ -228,7 +228,7 @@ int main() try {
     Need(rssaves.progress["ItemsPickedUp"] == Json::array({"mod-item"}), "ItemsPickedUp not kept");
     Need(rssaves.progress["MilestoneMaterialsPickedUp"] == Json::array({"mod-item"}), "MilestoneMaterialsPickedUp not kept");
     Need(rssaves.progress["SpellsUnlocked"] == Json::array({"mod-spell"}), "SpellsUnlocked not kept");
-    Need(rssaves.progress["SpellsNew"] == Json::array({"mod-spell"}), "SpellsNew not kept");
+    Need(plan9.Save["GameProgress"]["Progress"]["SpellsNew"] == Json::array({"mod-spell"}) && !rssaves.progress.contains("SpellsNew"), "badge history was unnecessarily removed and stashed");
     Need(rssaves.progress["SelectedSpells"].size() == 1 && rssaves.progress["SelectedSpells"][0]["Slot"] == 1
          && rssaves.progress["SelectedSpells"][0]["Id"] == "mod-spell", "SelectedSpells slot not kept");
     Need(rssaves.progress["JournalUnlocked"] == Json::array({"mod-journal"}), "JournalUnlocked not kept");
@@ -307,6 +307,23 @@ int main() try {
         Need(restored.Save["GameProgress"]["Progress"]["SpellsNew"]==Json::array({"native-ability-marker"})&&restored.Remaining.empty(),"registered ability badge did not restore from kept progress");
         Need(restored.Save["GameProgress"]["Progress"]["SpellsUnlocked"].empty()&&restored.Save["GameProgress"]["Spellcasting"]==source["GameProgress"]["Spellcasting"],"restoring a badge unlocked a spell or changed radial slots");
         Need(SaveCleanup::RestoreKeptProgress(restored.Save,restored.Remaining,registry).Save==restored.Save,"kept badge restore was not idempotent");}
+    {FakeRSSaves old;const std::string badge="xBicTfzWYkeOCtOLKtSRFQ";
+        old.progress={{"SpellsNew",Json::array({badge,badge,"malformed-badge"})}};
+        const RSSavesKept::Call oldCall=[&](const std::string& service,const std::string& request){return old(service,request);};
+        SaveCleanup::RegistrySnapshot incomplete;
+        Json doc={{"GameProgress",{{"Progress",{{"SpellsNew",Json::array()},{"SpellsUnlocked",Json::array()}}},{"Spellcasting",{{"SelectedSpells",Json::array({"",""})}}}}}};
+        for(const auto& progress:Json::array({"future-layout",{{"SpellsNew",42},{"Keep","unchanged"}}})){
+            auto unfamiliar=doc;unfamiliar["GameProgress"]["Progress"]=progress;
+            const auto deferred=SaveCleanup::RestoreKeptProgress(unfamiliar,old.progress,incomplete);
+            Need(deferred.Save==unfamiliar&&deferred.Remaining["SpellsNew"]==old.progress["SpellsNew"],"badge recovery overwrote an unfamiliar save layout");
+        }
+        const auto before=doc;const auto session=RSSavesKept::Begin(oldCall,"badge-history",doc,incomplete);
+        Need(session.ChangedDocument()&&doc["GameProgress"]["Progress"]["SpellsNew"]==Json::array({badge}),"unindexed historical badge failed recovery or duplicated");
+        Need(doc["GameProgress"]["Progress"]["SpellsUnlocked"].empty()&&doc["GameProgress"]["Spellcasting"]==before["GameProgress"]["Spellcasting"],"badge recovery granted a spell or changed wheel slots");
+        Need(session.RemainingProgress["SpellsNew"]==Json::array({"malformed-badge"}),"unrecognized malformed badge was restored or discarded");
+        Need(RSSavesKept::Commit(oldCall,session,{}).empty(),"badge recovery commit failed");
+        const auto once=doc;const auto repeated=RSSavesKept::Begin(oldCall,"badge-history",doc,incomplete);
+        Need(!repeated.ChangedDocument()&&doc==once,"badge recovery repeated on next load");}
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "rssaves-kept-records: %s\n", error.what());

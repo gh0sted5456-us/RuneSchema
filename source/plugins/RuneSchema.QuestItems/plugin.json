@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RuneSchema.QuestItems",
   "Name": "RuneSchema Quest Items",
-  "Version": "1.0.0.J00004",
-  "BuiltForRuneSchema": "1.0.0.J00004",
+  "Version": "1.0.0.J00005",
+  "BuiltForRuneSchema": "1.0.0.J00005",
   "ConsoleMessage": "RuneSchema shared quest-scroll content is available.",
   "Capabilities": ["quests.scroll-content"],
   "CookedObjects": [

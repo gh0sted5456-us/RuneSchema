@@ -277,6 +277,16 @@ int Run() {
             markers["GameProgress"]["Spellcasting"]={{"SelectedSpells",Json::array({"",""})}};
             const auto clean=PlanAvailable(markers,complete);
             Require(clean.Save==markers&&clean.Removed.empty());
+            // Historical NEW badges need not occur in any current spell registry.
+            auto& badges=markers["GameProgress"]["Progress"]["SpellsNew"];badges=Json::array();
+            const std::string alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            for(int i=0;i<44;++i){const auto badge=std::string(20,'A')+alphabet[i+1]+"A";Require(DragonWilds::IsCanonicalPersistenceId(badge));badges.push_back(badge);}
+            const auto unchanged=PlanAvailable(markers,complete);
+            Require(unchanged.Save==markers&&unchanged.Removed.empty());
+            const Json badgeOnly={{"GameProgress",{{"Progress",{{"SpellsNew",badges}}}}}};
+            Require(Plan(badgeOnly,{},true,&complete).Save==badgeOnly);
+            Require(PlanAvailable(unchanged.Save,complete).Save==markers);
+
             for(const auto readiness:{std::pair{false,true},std::pair{true,false}}){
                 RegistrySnapshot partial;partial.SetSpellRegistries(utility,combat,readiness.first,readiness.second);
                 Require(!partial.CanClean(VerifiedKind::UtilitySpell));
@@ -287,7 +297,7 @@ int Run() {
             Require(!tiny.CanClean(VerifiedKind::UtilitySpell));
             tiny.SetSpellRegistries(utility,{},true,true);Require(!tiny.CanClean(VerifiedKind::UtilitySpell));
         }
-        // Certified UtilitySpell cleanup: prunes unknown IDs from SpellsUnlocked / SpellsNew
+        // Certified UtilitySpell cleanup: prunes unknown IDs from SpellsUnlocked and preserves SpellsNew
         // and clears orphaned positional SelectedSpells slots to "" without shifting indices.
         auto spellRegistry=registry;
         for(int i=0;i<12;++i)spellRegistry.Spells.insert("spell"+std::to_string(i));
@@ -304,22 +314,22 @@ int Run() {
         Require(wheelOnly.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
         Require(wheelOnly.Save["GameProgress"]["Progress"]["SpellsUnlocked"]==spellSave["GameProgress"]["Progress"]["SpellsUnlocked"]);
 
-        // With pruneRegistryProgress: SpellsUnlocked, SpellsNew, AND SelectedSpells are cleaned.
+        // Active spell unlocks and wheel slots require live IDs; badge history is preserved.
         const auto fullSpellClean=Plan(spellSave,{},false,&spellRegistry,false,true);
         Require(fullSpellClean.Save["GameProgress"]["Progress"]["SpellsUnlocked"]==Json::array({"spell0","spell1"}));
-        Require(fullSpellClean.Save["GameProgress"]["Progress"]["SpellsNew"]==Json::array({"spell2"}));
+        Require(fullSpellClean.Save["GameProgress"]["Progress"]["SpellsNew"]==spellSave["GameProgress"]["Progress"]["SpellsNew"]);
         Require(fullSpellClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
         Require(fullSpellClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"].size()==5);
         Require(Plan(fullSpellClean.Save,{},false,&spellRegistry,false,true).Save==fullSpellClean.Save);
 
         // PlanAvailable (automatic runtime cleanup) must also prune removed skills (including float Xp)
-        // AND removed utility spells from SpellsUnlocked, SpellsNew, and positional SelectedSpells.
+        // and active utility spells from SpellsUnlocked and positional SelectedSpells; badges stay intact.
         for(int i=0;i<12;++i)spellRegistry.Skills.insert("skill"+std::to_string(i));
         spellRegistry.SkillsComplete=true;
         spellSave["GameProgress"]["Skills"]={{"Skills",Json::array({{{"Id","skill0"},{"Xp",100}},{{"Id","removed-mod-skill"},{"Xp",250.5}}})}};
         const auto autoClean=PlanAvailable(spellSave,spellRegistry);
         Require(autoClean.Save["GameProgress"]["Progress"]["SpellsUnlocked"]==Json::array({"spell0","spell1"}));
-        Require(autoClean.Save["GameProgress"]["Progress"]["SpellsNew"]==Json::array({"spell2"}));
+        Require(autoClean.Save["GameProgress"]["Progress"]["SpellsNew"]==spellSave["GameProgress"]["Progress"]["SpellsNew"]);
         Require(autoClean.Save["GameProgress"]["Spellcasting"]["SelectedSpells"]==Json::array({"spell0","","","spell3",""}));
         Require(autoClean.Save["GameProgress"]["Skills"]["Skills"]==Json::array({{{"Id","skill0"},{"Xp",100}}}));
         bool sawRemovedSkill=false;

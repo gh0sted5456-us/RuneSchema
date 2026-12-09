@@ -139,7 +139,8 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
         if((eraseProgress || pruneRegistryProgress) && game.contains("Progress")) {
             auto& progress=game.at("Progress");
             if(!progress.is_object())throw std::runtime_error("Unsupported item/recipe progress layout");
-            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","SpellsNew"}) {
+            // NEW badges are historical notifications, not live spell/equipment identities.
+            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked"}) {
                 if(!progress.contains(field))continue;
                 auto& entries=progress.at(field);
                 if(!entries.is_array())throw std::runtime_error("Unsupported item/recipe unlock list");
@@ -637,7 +638,10 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
     restoreIdArray("ItemsPickedUp","Progress","ItemsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
     restoreIdArray("MilestoneMaterialsPickedUp","Progress","MilestoneMaterialsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
     restoreIdArray("SpellsUnlocked","Progress","SpellsUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell),liveSpell);
-    restoreIdArray("SpellsNew","Progress","SpellsNew",registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell),liveSpell);
+    // Recover historical badge IDs without replacing unfamiliar save layouts or granting spells.
+    const bool canRestoreBadges=!game.contains("Progress")||(game["Progress"].is_object()
+        &&(!game["Progress"].contains("SpellsNew")||game["Progress"]["SpellsNew"].is_array()));
+    restoreIdArray("SpellsNew","Progress","SpellsNew",canRestoreBadges,[&](const std::string& id){return DragonWilds::IsCanonicalPersistenceId(id)||liveSpell(id);});
     restoreIdArray("JournalUnlocked","Journal","UnlockedEntries",registry.CanClean(RegistryEnrollment::IdentityKind::Journal),liveJournal);
     restoreIdArray("JournalUnread","Journal","UnreadEntries",registry.CanClean(RegistryEnrollment::IdentityKind::Journal),liveJournal);
     restoreIdArray("BuildingsUnlocked","Progress","BuildingsUnlocked",registry.BuildingsComplete,liveBuilding);
