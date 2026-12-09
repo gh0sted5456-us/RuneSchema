@@ -59,9 +59,10 @@ inline void Initialize(){
         });
         if(!Gate)throw std::runtime_error("Native Direct-tab hook unavailable");
         Widgets=ProcessEventDispatch::Add(ProcessEventDispatch::Phase::Post,{TEXT("Construct"),TEXT("BP_OnActivated")},"GamePassDirectConnect",[](auto&,UObject* source,UFunction*,void*){
-            if(!IsInGameThread()||!Alive(source))return;
+            if(!Alive(source))return;
             auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.MainMenuWorldsScreen"),false);
             if(!type||!source->IsA(type))return;
+            if(!IsInGameThread())return;
             Pending.Assign(source);
             if(Tick!=Hook::ERROR_ID)return;
             Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("GamePassDirectConnectMenu");
