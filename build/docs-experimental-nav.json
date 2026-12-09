@@ -149,6 +149,9 @@
   {
     "Creator how-tos (1.0)": [
       {
+        "Luminance migration: Steam, Game Pass & servers": "experimental/modders/luminance-migration-steam-gamepass.md"
+      },
+      {
         "Custom mounts how-to": "experimental/modders/custom-mounts.md"
       },
       {

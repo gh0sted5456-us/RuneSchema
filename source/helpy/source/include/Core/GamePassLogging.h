@@ -26,16 +26,16 @@ inline std::string Quote(const std::wstring& text){
     if(!count&&!text.empty())throw std::runtime_error("Cannot encode launch command");std::string encoded(count,'\0');WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),encoded.data(),count,nullptr,nullptr);
     std::string quoted="'";for(char c:encoded){quoted+=c;if(c=='\'')quoted+=c;}return quoted+"'";
 }
-inline std::string Command(const Setup& setup){return "Start-Process -FilePath "+Quote(setup.Executable.wstring())+" -ArgumentList "+Quote(Arguments(setup))+" -WorkingDirectory "+Quote(setup.Executable.parent_path().wstring());}
-inline void Prepare(const Setup& setup){
-    if(!fs::is_regular_file(setup.Executable))throw std::runtime_error("Game Pass RSDragonwilds.exe was not found in this installation");
-    RuneSchemaData::Safe(setup.Log.parent_path());fs::create_directories(setup.Log.parent_path());
-}
 inline fs::path LauncherExecutable(const Setup& setup){
     std::error_code ec;
     const auto helper=setup.Executable.parent_path()/L"gamelaunchhelper.exe";
     if(fs::is_regular_file(helper,ec)&&!ec)return helper;
     return setup.Executable;
+}
+inline std::string Command(const Setup& setup){return "Start-Process -FilePath "+Quote(LauncherExecutable(setup).wstring())+" -ArgumentList "+Quote(Arguments(setup))+" -WorkingDirectory "+Quote(setup.Executable.parent_path().wstring());}
+inline void Prepare(const Setup& setup){
+    if(!fs::is_regular_file(setup.Executable))throw std::runtime_error("Game Pass RSDragonwilds.exe was not found in this installation");
+    RuneSchemaData::Safe(setup.Log.parent_path());fs::create_directories(setup.Log.parent_path());
 }
 inline void Launch(const Setup& setup){
     Prepare(setup);
@@ -51,7 +51,7 @@ inline void SaveShortcut(const Setup& setup,const fs::path& destination){
     if(FAILED(initialized)&&initialized!=RPC_E_CHANGED_MODE)throw std::runtime_error("Windows shortcut creation is unavailable");
     const auto check=[](HRESULT result){if(FAILED(result))throw std::runtime_error("Could not save the Game Pass logging shortcut");};
     Microsoft::WRL::ComPtr<IShellLinkW> link;check(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)));
-    check(link->SetPath(setup.Executable.c_str()));check(link->SetArguments(Arguments(setup).c_str()));check(link->SetWorkingDirectory(setup.Executable.parent_path().c_str()));check(link->SetDescription(L"Launch Game Pass Dragonwilds with native game logging"));
+    check(link->SetPath(LauncherExecutable(setup).c_str()));check(link->SetArguments(Arguments(setup).c_str()));check(link->SetWorkingDirectory(setup.Executable.parent_path().c_str()));check(link->SetDescription(L"Launch Game Pass Dragonwilds with native game logging"));
     Microsoft::WRL::ComPtr<IPersistFile> file;check(link.As(&file));GUID id{};check(CoCreateGuid(&id));wchar_t suffix[40]{};StringFromGUID2(id,suffix,40);
     const auto temporary=fs::path(destination.wstring()+suffix+L".tmp");struct Cleanup{fs::path File;~Cleanup(){std::error_code error;fs::remove(File,error);}} cleanup{temporary};
     if(fs::exists(temporary))throw std::runtime_error("Shortcut staging path is already in use");check(file->Save(temporary.c_str(),TRUE));

@@ -22,6 +22,8 @@ hide:
     `Helpy.exe`, and bundled plugins from the same package. See
     [UE4SS compatibility](INSTALLATION.md#ue4ss-build-identity-and-compatibility).
 
+Migrating a mod from before Luminance? Start with the [Steam, Game Pass and server migration guide](modders/luminance-migration-steam-gamepass.md), including runtime/content lanes, serialized layouts, ability changes and validation limits.
+
 ## Highlights in `1.0` Pre-release
 
 <div class="rs-bento">

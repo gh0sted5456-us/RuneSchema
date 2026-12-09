@@ -14,6 +14,8 @@ candidate builds against UE4SS v4.0.0+).
 
 ## 1.0 pre-release (in development · candidate `0.9.0.9`)
 
+- **Luminance mod-author migration guide:** [Steam, Game Pass and servers](modders/luminance-migration-steam-gamepass.md) records the sampled schema/API changes, corrected inherited equipment shifts, content/native lanes, cooked import repair, UE4SS host/proxy separation and remaining live checks.
+- **Game Pass native logging launcher parity:** saved shortcuts and copied commands now use the same package launch helper/fallback as the logging button and retain the isolated native-log arguments.
 - **Game Pass Luminance native compatibility:** wearable hide-cache evaluation and the enum-returning player-state loader use verified WinGDK variants. Older patterns and paired return-gate checks remain in place.
 - **Equipment curve tables:** all reflected JSON loaders accept the old held-equipment power/damage field names when the live schema exposes curve handles, and convert the two retired stock `DT_PlayerWeaponPowerLevels` / `DT_PlayerDamageNegation` references to their `CT_` replacements. Custom paths are retained; unresolved objects/fields are rejected before writes. Cooked assets require separately verified container repairs.
 - **Ground collision before movement recovery:** a missing ground hit, trace failure or expired settle timer no longer releases the movement lock. This shared reflected path applies to Steam and Game Pass.
