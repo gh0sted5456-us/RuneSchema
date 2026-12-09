@@ -11,7 +11,7 @@ calling a Cabinet stub. The portable codec and malformed/capacity fixtures pass 
 a real Wine client/server acceptance test remains required.
 
 
-!!! warning "Compatibility investigation â€” not yet verified on Linux"
+!!! warning "Compatibility investigation — not yet verified on Linux"
     The J00003 runtime is built and tested on Windows. It has not passed a real
     Wine/Proton client or hosted-server test. Do not interpret the presence of
     Windows DLLs or Helpy.exe as native Linux server support.
@@ -73,8 +73,8 @@ otherwise, so UE4SS never starts. You can fix that with the setup script or a
 Steam launch option.
 
 1. Install UE4SS 4.0 (with `dwmapi.dll`) into `RSDragonwilds/Binaries/Win64` as usual.
-2. Install RuneSchema. In Vortex, choose **Player â†’ Steam â†’ Linux / Proton**,
-   or **Server â†’ Linux** for a Windows dedicated server already configured
+2. Install RuneSchema. In Vortex, choose **Player → Steam → Linux / Proton**,
+   or **Server → Linux** for a Windows dedicated server already configured
    under Proton/Wine. For manual installation, copy the complete `RuneSchema`
    folder into `RSDragonwilds/Binaries/Win64/ue4ss/Mods`.
    UE4SS and its Proton configuration are separate prerequisites. The optional
@@ -267,7 +267,7 @@ fallback. These checks do not replace live Steam/Game Pass or Lua-restart tests.
 ## Game Pass PC Direct Connect
 
 **Available in 1.0.1.** This restores the game's existing
-**Play â†’ Online â†’ Direct** tab in the Windows Game Pass client. It does not
+**Play → Online → Direct** tab in the Windows Game Pass client. It does not
 apply to an Xbox console, Steam/Epic, or a dedicated-server process.
 
 The detected runtime source lane is checked **before** signature resolution or
