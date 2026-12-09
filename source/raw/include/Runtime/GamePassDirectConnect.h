@@ -49,6 +49,7 @@ inline void Shutdown(){
     Tick=Hook::ERROR_ID;Pending.Reset();Gate={};Reported=false;
 }
 inline void Initialize(){
+    // Gate the source lane before resolving signatures or registering either hook.
     if(Gate||!GamePassDirectConnectContract::Enabled(Storefront::Current()==Storefront::Kind::GamePass,Storefront::IsDedicatedServer()))return;
     try{
         auto* body=static_cast<std::uint8_t*>(NativeExecutableDiscovery::Resolve(GamePassDirectConnectContract::Signature));

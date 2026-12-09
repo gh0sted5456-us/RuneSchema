@@ -12,6 +12,12 @@ promote_to: COMPATIBILITY.md
 **Play → Online → Direct** tab in the Windows Game Pass client. It does not
 apply to an Xbox console, Steam/Epic, or a dedicated-server process.
 
+The detected runtime source lane is checked **before** signature resolution or
+hook registration. Only the Game Pass client lane can register the native gate
+and menu observer; Steam/Epic, dedicated-server and unknown lanes return without
+registering either. A matching byte signature alone cannot activate this fix in
+another lane, even when the same RuneSchema package is installed there.
+
 The current Game Pass build contains the Direct panel but collapses its tab
 and explicitly rejects that tab in the native switcher. RuneSchema restores
 the tab container after menu initialization and narrowly adjusts that rejection.
