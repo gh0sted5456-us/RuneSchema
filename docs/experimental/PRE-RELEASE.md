@@ -7,12 +7,14 @@ promote_to: RELEASE-1.0.md
 
 The `0.9` line is on `main` (see [0.9 release notes](../RELEASE-0.9.0.7.md) and
 [Downloads & release channels](../CURRENT-RELEASE.md)). This page tracks the
-upcoming **1.0 pre-release** on `experimental` (development candidate `1.0.0.J00002`
+upcoming **1.0 pre-release** on `experimental` (development candidate `1.0.0.J00003`
 candidate builds against UE4SS v4.0.0+).
 
 <span id="pending-changelog"></span>
 
-## 1.0 pre-release (in development · candidate `1.0.0.J00002`)
+## 1.0 pre-release (in development · candidate `1.0.0.J00003`)
+
+- **Plugin item-operation gating `1.0.0.J00003`:** general plugin requests can run while item-ID synchronization is pending. Only item grant/destroy services require the server-verified connection IDs; sender ownership, capabilities, delivery pauses and native contracts remain enforced. Regression checks cover pending, matched and lost parity, local requests and transport wiring. Live multiplayer acceptance remains pending.
 
 - **Dedicated building authority candidate `1.0.0.J00002`:** enable the existing pre-join server registry-order negotiation on verified executable layouts, add the uniquely matched Luminance Steam/Game Pass/server welcome sites, and read the authority snapshot when a connection is welcomed. Clients retain native IDs and append their extra definitions after the server's entries. Unresolved building acknowledgments now back off to ten-second retries instead of stopping after the initial window. Regression controls failed before the fix and pass afterward, including reordered shared buildings with a client-only extra. Current-build live server/client placement acceptance is still required; update both sides together.
 

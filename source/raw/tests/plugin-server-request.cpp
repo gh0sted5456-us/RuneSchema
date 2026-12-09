@@ -49,6 +49,17 @@ int main(){try{
         Check(Refused([&]{P::RequireSender("GrandExchange",&serving,"ABCDEFABCDEFABCDEFABCDEFABCDEF01",false);})&&Refused([&]{P::RequireSender("GrandExchange",&serving,"ABCDEFABCDEFABCDEFABCDEFABCDEF01",true);}),"never another character while serving");
         Check(Refused([&]{P::RequireSender("OtherPlugin",&serving,"5A3F0C21B6D84E7F9A1C2B3D4E5F6071",false);})&&Refused([&]{P::RequireSender("GrandExchange",nullptr,"5A3F0C21B6D84E7F9A1C2B3D4E5F6071",false);}),"a remote character needs that plugin's own request");
         Check(!P::RequireSender("GrandExchange",nullptr,"5A3F0C21B6D84E7F9A1C2B3D4E5F6071",true),"a local character outside a request is allowed, unbound");}
+    // Status/read-only callbacks run before item parity; only an attempted mutation needs it.
+    {P::Serving remote{"Fixture","5A3F0C21B6D84E7F9A1C2B3D4E5F6071",true,{true,true,""}};
+        const auto status=P::ServerCall("Fixture",P::Parse({{"Action","Status"},{"Request",request.Id}}),remote.Character,true);
+        Check(status["Action"]=="Status"&&!status["From"].contains("ItemIdsVerified"),"general request does not require or trust a client parity flag");
+        int mutations=0;
+        const auto mutate=[&]{P::RequireItemIds(&remote);++mutations;};
+        Check(Refused(mutate)&&mutations==0,"missing or mismatched item IDs refuse before mutation");
+        remote.ItemIdsVerified=true;mutate();Check(mutations==1,"later synchronization allows the same operation");
+        remote.ItemIdsVerified=false;Check(Refused(mutate)&&mutations==1,"lost parity closes only the mutation gate again");
+        remote.Remote=false;P::RequireItemIds(&remote);P::RequireItemIds(nullptr);
+        Check(P::RequireSender("Fixture",&remote,remote.Character,true),"local ownership rules remain in force");}
     std::cout<<"Plugin server request contract passed: envelope, real sender, delivery state, reasons, sender binding, results, pending answers.\n";
     return 0;
 }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}}

@@ -2055,8 +2055,8 @@ namespace DragonWilds {
             return npcService->EventService().Running(event,world);
         };
         // runeschema.server.request: plugin requests travel on the same owning-player bridge as Helpy's.
-        m_registryBridge.PluginRequest=[](RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload){
-            return PS::PluginHost::HandleRemotePluginRequest(pawn,plugin,action,payload);
+        m_registryBridge.PluginRequest=[](RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload,bool itemIdsVerified){
+            return PS::PluginHost::HandleRemotePluginRequest(pawn,plugin,action,payload,itemIdsVerified);
         };
         m_registryBridge.PluginResult=[](int64_t revision,const std::string& plugin,const std::string& payload){PS::PluginHost::DeliverPluginResult(revision,plugin,payload);};
         PS::PluginHost::SetServerTransport([this](const std::string& plugin,const std::string& action,const std::string& payload){

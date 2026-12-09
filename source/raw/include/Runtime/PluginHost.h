@@ -33,7 +33,7 @@ public:
     static void SetServerTransport(ServerTransport transport);
     // Server side: run the same plugin's "<Plugin>.server" for the player whose pawn sent it.
     // Returns the result object as JSON text for the plugin.result notification.
-    static std::string HandleRemotePluginRequest(RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload);
+    static std::string HandleRemotePluginRequest(RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload,bool itemIdsVerified);
     // Sending side: hand a plugin.result answer to "<Plugin>.server-result" if this game asked for it.
     static void DeliverPluginResult(int64_t revision,const std::string& plugin,const std::string& payload);
     std::vector<std::string> Diagnostics() const;

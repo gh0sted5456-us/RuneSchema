@@ -10,7 +10,7 @@ static std::string Read(const char* path) {
 }
 
 int main(int argc,char** argv) {
-    if(argc!=3) throw std::runtime_error("Expected RegistryBridge source and header");
+    if(argc!=4) throw std::runtime_error("Expected RegistryBridge source, header and PluginHost source");
     const auto source=Read(argv[1]),header=Read(argv[2]);
     const auto require=[](bool value,const char* message) {
         if(!value) throw std::runtime_error(std::string("Registry bridge lifecycle regression: ")+message);
@@ -33,6 +33,18 @@ int main(int argc,char** argv) {
         &&source.find("if(!resync)return;")!=std::string::npos
         &&source.find("m_buildingHandshake={};")!=std::string::npos,
         "owned building handshake retry, resync isolation or world cleanup is missing");
+    const auto pluginBegin=source.find("if(channel==\"plugin.request\")");
+    require(pluginBegin!=std::string::npos,"plugin transport is missing");
+    const auto pluginBlock=source.substr(pluginBegin,source.find("if(AuthorityChannel)",pluginBegin)-pluginBegin);
+    require(pluginBlock.find("reason=\"NotReady\"")==std::string::npos
+        &&pluginBlock.find("PluginRequest(caster,entity,action,payloadText,itemIdsVerified)")!=std::string::npos,
+        "general plugin requests must run without item parity and pass trusted parity to item services");
+    const auto host=Read(argv[3]);
+    require(host.find("if(itemGrant||std::string_view(name)==ItemDestroy::Service)")!=std::string::npos
+        &&host.find("PluginServerRequest::RequireItemIds(CurrentServing)")!=std::string::npos
+        &&host.find("const P::Serving serving{plugin,character,remote,sender,itemIdsVerified}")!=std::string::npos
+        &&host.find("ServePluginRequest(controller,true,plugin,request,sender,itemIdsVerified)")!=std::string::npos,
+        "both item mutation services must enforce server-derived connection parity");
     require(header.find("PS::WeakObjectHandle m_pendingMode")!=std::string::npos,
         "pending GameMode is not serial validated");
     require(source.find("m_pendingMode.Assign(mode)")!=std::string::npos

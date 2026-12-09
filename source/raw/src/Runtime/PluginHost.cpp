@@ -350,7 +350,7 @@ int32_t RS_PLUGIN_CALL RegisterService(const char* plugin,const char* name,RuneS
     std::scoped_lock lock(Gate);return Services.emplace(name,Service{plugin,callback,context}).second?RS_PLUGIN_OK:RS_PLUGIN_DUPLICATE;
 }
 // runeschema.server.request, server side: the sender is the controller RuneSchema found, never the payload.
-static nlohmann::json ServePluginRequest(RC::Unreal::UObject* controller,bool remote,const std::string& plugin,const PluginServerRequest::Request& request,const PluginServerRequest::Deliveries& sender={}){
+static nlohmann::json ServePluginRequest(RC::Unreal::UObject* controller,bool remote,const std::string& plugin,const PluginServerRequest::Request& request,const PluginServerRequest::Deliveries& sender={},bool itemIdsVerified=false){
     namespace P=PluginServerRequest;
     const auto character=ItemSnapshot::NormalizeGuid(PlayerStatusRuntime::CharacterGuid(DragonWilds::ActorHelper::GetObjectRef(controller,TEXT("PlayerState"))));
     if(character.empty())return P::Result(request.Action,request.Id,false,nlohmann::json("The sending character is not initialized yet."),P::NotReady);
@@ -361,7 +361,7 @@ static nlohmann::json ServePluginRequest(RC::Unreal::UObject* controller,bool re
     const auto call=P::ServerCall(plugin,request,character,remote).dump();
     std::string reply(P::MaxReplyBytes,'\0');uint32_t size=0;int32_t code=RS_PLUGIN_FAILED;
     // Core services the server half calls during this callback see which request it is serving.
-    const P::Serving serving{plugin,character,remote,sender};
+    const P::Serving serving{plugin,character,remote,sender,itemIdsVerified};
     struct ServingScope{const P::Serving* previous;explicit ServingScope(const P::Serving* now):previous(CurrentServing){CurrentServing=now;}~ServingScope(){CurrentServing=previous;}};
     try{ServingScope scope(&serving);code=service.Callback(service.Context,call.c_str(),reply.data(),static_cast<uint32_t>(reply.size()),&size);}catch(...){code=RS_PLUGIN_FAILED;}
     if(code==RS_PLUGIN_BUFFER_TOO_SMALL)return P::Result(request.Action,request.Id,false,nlohmann::json("The server's reply exceeded the transport limit."));
@@ -437,6 +437,12 @@ int32_t RS_PLUGIN_CALL CallService(const char* caller,const char* name,const cha
     if(std::string_view(name)==PluginEvents::Service)return PluginEvent(caller,request,size);
     // Core-owned and read-only; game thread, authoritative world. Not reachable over the desktop pipe.
     if(std::string_view(name)==ItemSnapshot::Service)return ItemSnapshotService::Call(request,response,capacity,size);
+    const bool itemGrant=std::string_view(name)==ItemGrant::Service;
+    if(itemGrant||std::string_view(name)==ItemDestroy::Service){
+        try{PluginServerRequest::RequireItemIds(CurrentServing);}
+        catch(const std::exception& error){return JsonResponse(itemGrant?ItemGrant::Refusal("Network",error.what())
+            :ItemDestroy::Refusal("Network",error.what()),response,capacity,size);}
+    }
     // Core-owned grant into one inventory; the caller must declare item.grant in its manifest.
     if(std::string_view(name)==ItemGrant::Service)return ItemGrantService::Call(caller,Declared(caller,ItemGrant::Capability),CurrentServing,request,response,capacity,size);
     if(std::string_view(name)==PluginServerRequest::Service){
@@ -774,7 +780,7 @@ std::string PluginHost::Call(const std::string& caller,const std::string& servic
     if(response[size-1]=='\0')--size;response.resize(size);return response;
 }
 void PluginHost::SetServerTransport(ServerTransport transport){std::scoped_lock lock(ServerRequestGate);ServerSend=std::move(transport);}
-std::string PluginHost::HandleRemotePluginRequest(RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload){
+std::string PluginHost::HandleRemotePluginRequest(RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload,bool itemIdsVerified){
     namespace P=PluginServerRequest;
     std::string id;
     try{
@@ -789,7 +795,7 @@ std::string PluginHost::HandleRemotePluginRequest(RC::Unreal::UObject* pawn,cons
         auto* controller=pawn?DragonWilds::ActorHelper::GetObjectRef(pawn,TEXT("Controller")):nullptr;
         if(!controller||controller->GetWorld()!=pawn->GetWorld()||DragonWilds::ActorHelper::GetObjectRef(controller,TEXT("Pawn"))!=pawn)
             throw std::runtime_error("Plugin requests need the sender's current owned character.");
-        return ServePluginRequest(controller,true,plugin,request,sender).dump();
+        return ServePluginRequest(controller,true,plugin,request,sender,itemIdsVerified).dump();
     }catch(const std::exception& error){
         return P::Result(P::Token(action,64)?action:std::string("invalid"),id,false,nlohmann::json(std::string(error.what())),P::Invalid).dump();
     }

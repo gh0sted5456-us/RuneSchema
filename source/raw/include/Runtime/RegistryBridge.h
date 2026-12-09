@@ -86,7 +86,7 @@ public:
     ClientNotificationHandler ClientNotification;
     ClientNotificationHandler PersistentState;
     // Server: run a plugin.request for the sending pawn and return the result JSON text.
-    std::function<std::string(RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload)> PluginRequest;
+    std::function<std::string(RC::Unreal::UObject* pawn,const std::string& plugin,const std::string& action,const std::string& payload,bool itemIdsVerified)> PluginRequest;
     // Sending game: a plugin.result answer for one of its requests.
     std::function<void(int64_t revision,const std::string& plugin,const std::string& payload)> PluginResult;
     std::function<void(const PS::ModDataRelay::Message&)> ModDataReceived;

@@ -84,7 +84,12 @@ inline Json ServerCall(std::string_view plugin,const Request& r,std::string_view
     return {{"Plugin",plugin},{"Action",r.Action},{"Request",r.Id},{"Body",r.Body},{"From",{{"Character",character},{"Remote",remote}}}};
 }
 // The request a server half is handling right now, on the game thread, for the core services it calls.
-struct Serving{std::string Plugin,Character;bool Remote=false;Deliveries Sender;};
+struct Serving{std::string Plugin,Character;bool Remote=false;Deliveries Sender;bool ItemIdsVerified=false;};
+// Server-derived connection state; item mutations enforce it even through a delegated service call.
+inline void RequireItemIds(const Serving* serving){
+    if(serving&&serving->Remote&&!serving->ItemIdsVerified)
+        throw std::runtime_error("Item network IDs are not verified for this connection yet. Wait for registry synchronization; no items were changed.");
+}
 // The rule every core service that acts on a player's character applies to a plugin caller
 // (item.grant, item.destroy). Returns whether the caller is bound to that character's own request.
 //   - Inside the caller's own "<Id>.server" callback, only the character that sent it.
@@ -97,7 +102,7 @@ inline bool RequireSender(std::string_view caller,const Serving* serving,std::st
 }
 // Why a request failed, for the plugin to act on without reading the message:
 //   NotInstalled  the server has no "<Plugin>.server" (the plugin isn't installed there). Nothing ran.
-//   NotReady      the sender's character or item-ID sync isn't ready yet. Nothing ran; retry later.
+//   NotReady      the sender's character isn't ready yet. Nothing ran; retry later.
 //   Invalid       RuneSchema refused the request itself (malformed, or not the sender's current
 //                 character). Nothing ran.
 //   Refused       the server half ran and failed, or its reply couldn't be delivered. It may have acted;

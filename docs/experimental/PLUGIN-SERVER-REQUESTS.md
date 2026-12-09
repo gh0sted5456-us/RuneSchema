@@ -93,7 +93,7 @@ A failed answer also has `Reason`:
 | Reason | Meaning | What to do |
 | --- | --- | --- |
 | `NotInstalled` | The server has no `<YourId>.server`. Nothing ran. | Tell the player this server can't do it. |
-| `NotReady` | The character or the item-ID sync isn't ready yet. Nothing ran. | Retry in a moment. |
+| `NotReady` | The sending character isn't ready yet. Nothing ran. | Retry in a moment. |
 | `Invalid` | RuneSchema refused the request itself. Nothing ran. | Fix the request. |
 | `Refused` | Your server half ran and failed, or its reply couldn't be delivered. It may have acted. | Ask your server half about the `Request` before trying again. |
 
@@ -124,8 +124,14 @@ allow deliveries to that character, with your plugin's own pause left out. A ser
 a remote player's flags, so `item.grant` uses this report for a grant while serving the
 request (see below). It isn't passed to your server half.
 
-A remote request also needs the player's connection to have finished item-registry
-synchronization, just like Helpy's own server deliveries.
+General remote plugin requests do not require matching item IDs. Status queries and other
+non-item work can run while item synchronization is pending. RuneSchema checks the
+server-derived connection state when the callback calls `runeschema.item.grant` or
+`runeschema.item.destroy`, including delegated calls and grants into world containers.
+Without verified item IDs, that operation returns `State: "Refused"`, `Phase: "Network"`
+before changing inventory. Retry the item operation after synchronization; do not blindly
+replay the whole plugin request, since its callback may already have performed other work.
+Read-only item snapshots keep their existing authority and ownership checks.
 
 ## Grant items: `runeschema.item.grant`
 

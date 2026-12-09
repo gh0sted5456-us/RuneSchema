@@ -541,7 +541,8 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(registry-bridge-lifecycle-contract ../tests/registry-bridge-lifecycle-contract.cpp)
     add_test(NAME registry-bridge-lifecycle-contract COMMAND registry-bridge-lifecycle-contract
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Runtime/RegistryBridge.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Runtime/RegistryBridge.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../include/Runtime/RegistryBridge.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/Runtime/PluginHost.cpp")
     add_executable(presentation-transport-contract ../tests/presentation-transport-contract.cpp)
     add_test(NAME presentation-transport-contract COMMAND presentation-transport-contract
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/Runtime/RegistryBridge.cpp"
