@@ -11,6 +11,15 @@ promote_to: COMPATIBILITY.md
 
 ## Linux hosting, Wine and Proton
 
+J00003 replaces Cabinet/XPRESS welcome encoding with bundled miniz/zlib (`runeschema-ids-v2:`)
+on both Windows and Wine. Server-order negotiation, payload limits, native-prefix checks,
+identity proofs and ownership checks remain enabled. Update server and clients together:
+older clients do not understand v2. Windows J00003 clients can still read legacy v1
+welcomes. Wine clients refuse legacy XPRESS welcomes with a server-update error before
+calling a Cabinet stub. The portable codec and malformed/capacity fixtures pass on Windows;
+a real Wine client/server acceptance test remains required.
+
+
 !!! warning "Compatibility investigation — not yet verified on Linux"
     The 0.8.1.0 candidate is built and tested on Windows. It has not passed a real
     Wine/Proton client or hosted-server test. Do not interpret the presence of

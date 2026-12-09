@@ -267,7 +267,7 @@ target_link_libraries(${TARGET} PRIVATE
     efsw
     Zydis
     version
-    cabinet
+    RuneSchemaWelcomeCompression
     advapi32
     bcrypt
 )

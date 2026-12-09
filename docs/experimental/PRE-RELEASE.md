@@ -14,6 +14,8 @@ candidate builds against UE4SS v4.0.0+).
 
 ## 1.0 pre-release (in development · candidate `1.0.0.J00003`)
 
+- **Wine-compatible registry welcome `1.0.0.J00003`:** replace Cabinet compression with pinned, bundled miniz and a versioned zlib welcome. Keep server-order sync enabled and all proof/bounds checks. Windows retains v1 decode support; Wine rejects legacy XPRESS safely. Update both client and server. Regression fixtures cover independent zlib/XPRESS encoders, corruption, truncation, trailing bytes and large registries; live Wine acceptance remains pending.
+
 - **Plugin item-operation gating `1.0.0.J00003`:** general plugin requests can run while item-ID synchronization is pending. Only item grant/destroy services require the server-verified connection IDs; sender ownership, capabilities, delivery pauses and native contracts remain enforced. Regression checks cover pending, matched and lost parity, local requests and transport wiring. Live multiplayer acceptance remains pending.
 
 - **Dedicated building authority candidate `1.0.0.J00002`:** enable the existing pre-join server registry-order negotiation on verified executable layouts, add the uniquely matched Luminance Steam/Game Pass/server welcome sites, and read the authority snapshot when a connection is welcomed. Clients retain native IDs and append their extra definitions after the server's entries. Unresolved building acknowledgments now back off to ten-second retries instead of stopping after the initial window. Regression controls failed before the fix and pass afterward, including reordered shared buildings with a client-only extra. Current-build live server/client placement acceptance is still required; update both sides together.

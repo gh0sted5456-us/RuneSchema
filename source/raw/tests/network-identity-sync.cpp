@@ -120,7 +120,16 @@ int Checks() {
     {std::string many="[";for(std::size_t i=0;i<MaxJsonEvents;++i)many+="0,";many+="0]";Refuses([&]{ParseJson(many);});}
 #ifdef _WIN32
     using namespace PS::NetworkIdentityWelcome;
-    const auto token = Encode(server); assert(token.size() < MaxWelcome && Decode(token, local) == server);
+    // Frozen Python zlib and Windows XPRESS streams exercise independent encoders.
+    assert(DecodeWire("runeschema-ids-v2:EQAAAHjaq1YqyC8qSUzKSVWyKikqTa0FADonBpA=")==R"({"portable":true})");
+    if(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"wine_get_version"))
+        Refuses([&]{DecodeWire("runeschema-ids-v1:EQAAAApR5cAYAKIEEQAAAAAAAAARAAAAAAAAABEAAAB7InBvcnRhYmxlIjp0cnVlfQ==");});
+    else assert(DecodeWire("runeschema-ids-v1:EQAAAApR5cAYAKIEEQAAAAAAAAARAAAAAAAAABEAAAB7InBvcnRhYmxlIjp0cnVlfQ==")==R"({"portable":true})");
+    {auto frame=Unbase64(std::string_view("runeschema-ids-v2:EQAAAHjaq1YqyC8qSUzKSVWyKikqTa0FADonBpA=").substr(WelcomePrefix.size()));
+        auto trailing=frame;trailing.push_back(0);Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(trailing));});
+        auto corrupt=frame;corrupt.back()^=1;Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(corrupt));});
+        frame.pop_back();Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(frame));});}
+    const auto token = Encode(server); assert(token.starts_with("runeschema-ids-v2:")); assert(token.size() < MaxWelcome && Decode(token, local) == server);
     {
         auto legacy=server;legacy["indexEncoding"]="identity-delta-v1";auto& lane=legacy["lanes"]["items"];
         lane["identityProof"]=PS::CacheBundleIO::Hash(CanonicalEntries(lane["entries"]).dump());

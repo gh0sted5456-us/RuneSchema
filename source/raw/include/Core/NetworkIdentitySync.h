@@ -14,7 +14,8 @@ namespace PS::NetworkIdentitySync {
     inline constexpr std::size_t MaxWelcome = 60 * 1024;
     inline constexpr std::size_t MaxSources = 1024;
     inline constexpr std::size_t MaxJsonEvents = 1024 * 1024;
-    inline constexpr std::string_view WelcomePrefix = "runeschema-ids-v1:";
+    inline constexpr std::string_view WelcomePrefix = "runeschema-ids-v2:";
+    inline constexpr std::string_view LegacyWelcomePrefix = "runeschema-ids-v1:";
     using Permutations = std::map<std::string, std::vector<std::size_t>>;
     struct Incompatible : std::runtime_error { using std::runtime_error::runtime_error; };
     inline void Compatible(bool value, const char* detail) { if (!value) throw Incompatible(detail); }

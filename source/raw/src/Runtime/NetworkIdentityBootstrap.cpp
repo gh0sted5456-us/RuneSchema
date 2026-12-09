@@ -121,7 +121,7 @@ void Start(Snapshot snapshot, Apply apply) {
                 && chars.GetData()[chars.Num() - 1] == 0, "Invalid native welcome string");
             const auto token = RC::to_string(RC::StringType(chars.GetData(), chars.Num() - 1));
             if (token.starts_with(FailurePrefix)) throw NetworkIdentitySync::Incompatible("Authority mapping is unavailable; native handling retained");
-            if (!token.starts_with(NetworkIdentitySync::WelcomePrefix)) return;
+            if (!token.starts_with(NetworkIdentitySync::WelcomePrefix) && !token.starts_with(NetworkIdentitySync::LegacyWelcomePrefix)) return;
             NetworkIdentitySync::Compatible(NetworkIdle(context), "Existing network world retained; live registry IDs were not changed");
             nlohmann::json local;
             try { local = Read(); } catch(const std::exception& problem) { throw NetworkIdentitySync::Incompatible(problem.what()); }

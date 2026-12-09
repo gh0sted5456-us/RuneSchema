@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <compressapi.h>
+#include <miniz.h>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -43,14 +44,40 @@ namespace PS::NetworkIdentityWelcome {
         }
         return result;
     }
-    struct Compressor {
-        COMPRESSOR_HANDLE Value = nullptr;
-        ~Compressor() { if (Value) CloseCompressor(Value); }
-    };
-    struct Decompressor {
+    struct LegacyDecompressor {
+        HMODULE Module = nullptr;
         DECOMPRESSOR_HANDLE Value = nullptr;
-        ~Decompressor() { if (Value) CloseDecompressor(Value); }
+        decltype(&CloseDecompressor) Close = nullptr;
+        ~LegacyDecompressor() { if (Value) Close(Value); if (Module) FreeLibrary(Module); }
     };
+    inline std::string DecodeWire(std::string_view token) {
+        const bool portable = token.starts_with(WelcomePrefix);
+        Require((portable || token.starts_with(LegacyWelcomePrefix)) && token.size() <= MaxWelcome, "Unsupported registry welcome");
+        const auto data = Unbase64(token.substr(portable ? WelcomePrefix.size() : LegacyWelcomePrefix.size()));
+        Require(data.size() > 4, "Truncated registry welcome"); std::uint32_t size = 0; std::memcpy(&size, data.data(), 4);
+        Require(size > 0 && size <= MaxDocument, "Expanded registry welcome exceeds its limit");
+        std::string output(size, '\0');
+        if (portable) {
+            mz_ulong written = size, consumed = static_cast<mz_ulong>(data.size() - 4);
+            Require(mz_uncompress2(reinterpret_cast<unsigned char*>(output.data()), &written, data.data() + 4, &consumed) == MZ_OK
+                && written == size && consumed == data.size() - 4, "Invalid compressed registry welcome");
+        } else {
+            // Wine exports Cabinet stubs too; resolving a symbol does not prove that it can be called.
+            Require(!GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"), "Legacy XPRESS registry welcome is unavailable under Wine; update the server to RuneSchema J00003 or later.");
+            LegacyDecompressor decoder;
+            decoder.Module = LoadLibraryExW(L"cabinet.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            Require(decoder.Module != nullptr, "Legacy welcome decompressor unavailable");
+            const auto create = reinterpret_cast<decltype(&CreateDecompressor)>(GetProcAddress(decoder.Module, "CreateDecompressor"));
+            const auto decompress = reinterpret_cast<decltype(&Decompress)>(GetProcAddress(decoder.Module, "Decompress"));
+            decoder.Close = reinterpret_cast<decltype(&CloseDecompressor)>(GetProcAddress(decoder.Module, "CloseDecompressor"));
+            Require(create && decompress && decoder.Close, "Legacy welcome decompressor unavailable");
+            Require(create(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &decoder.Value), "Legacy welcome decompressor unavailable");
+            SIZE_T written = 0;
+            Require(decompress(decoder.Value, data.data() + 4, data.size() - 4, output.data(), output.size(), &written)
+                && written == size, "Invalid compressed registry welcome");
+        }
+        return output;
+    }
     inline nlohmann::json CanonicalEntries(const nlohmann::json& rows) {
         auto result = rows;
         std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
@@ -66,13 +93,11 @@ namespace PS::NetworkIdentityWelcome {
     inline std::optional<std::string> EncodeWire(const nlohmann::json& wire) {
         const auto raw = wire.dump();
         if(raw.size()>MaxDocument)return std::nullopt;
-        Compressor compressor;
-        Require(CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &compressor.Value), "Welcome compressor unavailable");
-        SIZE_T needed = 0; Compress(compressor.Value, raw.data(), raw.size(), nullptr, 0, &needed);
+        mz_ulong needed = mz_compressBound(static_cast<mz_ulong>(raw.size()));
         Require(needed > 0 && needed <= MaxDocument + 65536, "Invalid compressed welcome size");
         std::vector<unsigned char> buffer(4 + needed);
         const auto size = static_cast<std::uint32_t>(raw.size()); std::memcpy(buffer.data(), &size, 4);
-        Require(Compress(compressor.Value, raw.data(), raw.size(), buffer.data() + 4, needed, &needed), "Registry welcome compression failed");
+        Require(mz_compress2(buffer.data() + 4, &needed, reinterpret_cast<const unsigned char*>(raw.data()), size, MZ_BEST_COMPRESSION) == MZ_OK, "Registry welcome compression failed");
         buffer.resize(4 + needed); auto token = std::string(WelcomePrefix) + Base64(buffer);
         if(token.size()>MaxWelcome)return std::nullopt;
         return token;
@@ -103,15 +128,7 @@ namespace PS::NetworkIdentityWelcome {
         return std::move(*token);
     }
     inline nlohmann::json Decode(std::string_view token, const nlohmann::json& local) {
-        Require(token.starts_with(WelcomePrefix) && token.size() <= MaxWelcome, "Unsupported registry welcome");
-        const auto data = Unbase64(token.substr(WelcomePrefix.size()));
-        Require(data.size() > 4, "Truncated registry welcome"); std::uint32_t size = 0; std::memcpy(&size, data.data(), 4);
-        Require(size > 0 && size <= MaxDocument, "Expanded registry welcome exceeds its limit");
-        Decompressor decompressor;
-        Require(CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &decompressor.Value), "Welcome decompressor unavailable");
-        std::string output(size, '\0'); SIZE_T written = 0;
-        Require(Decompress(decompressor.Value, data.data() + 4, data.size() - 4, output.data(), output.size(), &written)
-            && written == size, "Invalid compressed registry welcome");
+        const auto output = DecodeWire(token);
         Validate(local);
         auto document = ParseJson(output);
         Require(document.is_object() && document.contains("lanes") && document.at("lanes").is_object()
