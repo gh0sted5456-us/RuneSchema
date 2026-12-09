@@ -120,8 +120,8 @@ To stream a non-World-Partition cooked level from your mod's PAK into Ashenfall 
 ```
 
 - Keep the exact same cooked PAK on both host and all connecting clients.
-- `Level` and `Layer.Texture` must live under `/Game/Mods/<YourMod>/`.
-- `Layer` (or top-level `MapLayer`) registers a stackable, transparent landmass tile on the native map while keeping stock `T_WorldMap_Landmass` intact so multiple world mods coexist cleanly. Legacy full-atlas `Atlas` remains supported when needed.
+- `Level` must live under `/Game/Mods/<YourMod>/`.
+- Omit `Atlas` to keep the vanilla in-game map texture while still showing your `Image` tile in Helpy.
 
 ---
 
@@ -131,7 +131,7 @@ Once declared in `regions/*.jsonc`, use your region's `Id` cleanly everywhere el
 
 - **Quests (`/quests`):** Set `"Region": "SkyIsle"` (or set `"QuestRegion"` in the region definition — custom names are appended automatically to `/Script/Dominion.EQuestRegion`).
 - **Journal & Lore (`/journal`, `/lore`):** Reference your region in `UnlockCondition` using `JournalMapRegion` / `JournalRegionId`.
-- **Lua & Plugins:** Query or extend areas dynamically via `RuneSchemaMap` (Lua) or `MapRegistry` (native plugins) — see [World map additions](../experimental/MAP-REGISTRY.md).
+- **Lua & Plugins:** Query or extend areas dynamically via `RuneSchemaMap` (Lua) or `MapRegistry` (native plugins) — see [World map additions](../MAP-REGISTRY.md).
 
 ---
 

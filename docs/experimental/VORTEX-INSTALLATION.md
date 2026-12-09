@@ -3,107 +3,14 @@ channel: experimental
 promote_to: VORTEX-INSTALLATION.md
 ---
 
-!!! info "Experimental · 1.0.0.J00001"
-    This guide describes the experimental branch. For the current public package, see
-    [stable downloads](../CURRENT-RELEASE.md). [Experimental overview](index.md).
+# RuneSchema 1.0 guide
 
-# RuneSchema and Vortex
+This guide is now part of the main 1.0 documentation.
 
-Development builds produce one Vortex archive for Steam and Game Pass, on
-Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
+[Open the current guide](../VORTEX-INSTALLATION.md).
 
-1. Close Dragonwilds and stop its server before deployment.
-2. Install the appropriate UE4SS 4.0 build separately (including the mandatory
-   Game Pass `UE4SS_Signatures` folder if installing for Xbox Game Pass).
-3. Install `RuneSchema-<version>-Vortex.zip` with Vortex 1.14 or newer.
-4. Choose **Player or Server** in the FOMOD installer:
-   - **Player:** choose **Steam** or **Game Pass**. Steam then asks for
-     **Windows** or **Linux / Proton**. Game Pass uses Windows and goes
-     straight to installation.
-   - **Server:** choose **Windows** or **Linux**. Linux requires the Windows
-     dedicated server and UE4SS already working through Proton/Wine.
-   Steam and server choices install to
-   `RSDragonwilds\Binaries\Win64\ue4ss\Mods\RuneSchema`. Game Pass installs to
-   `RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema` inside its `Content`
-   game root. UE4SS signatures, loaders and Proton/Wine setup stay separate
-   from this framework package. For Proton prerequisites, see
-   [Steam on Linux and Steam Deck](COMPATIBILITY.md#steam-on-linux-and-steam-deck-proton).
-   The archive's override file sets the game-root Engine Injector mod type, so the
-   chosen path is relative to the game folder.
-5. All DLLs are uncompressed, so the same files work on Windows and under Proton.
-6. Deploy, then verify `main.dll` is under
-   `RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/dlls` (Steam / Epic /
-   Dedicated Server / Proton), or `Content/RSDragonwilds/Binaries/WinGDK/ue4ss/Mods/RuneSchema/dlls`
-   on Game Pass. Enable `RuneSchema : 1` in UE4SS's `Mods/mods.txt`.
-
-The installer does not detect your version of the game. If you picked the wrong
-one, reinstall the mod in Vortex and choose again.
-
-The only ordinary PAK-folder addition is
-`RSDragonwilds/Content/Paks/~mods/RuneSchema-README.txt`. It explains where the
-framework lives. It does not load content. Plugin containers stay together
-inside `RuneSchema/dlls/plugins`.
-
-## Manual installation
-
-The Steam and Game Pass manual ZIPs each contain the complete `RuneSchema`
-folder. Copy that folder into the existing `ue4ss/Mods` folder for your platform,
-using the paths above. The runtime files are identical and select the native
-platform lane when loaded. Keep local settings, activation keys, saves and
-add-on mods when upgrading. Enable `RuneSchema : 1` in UE4SS's `Mods/mods.txt`
-while preserving its other entries. UE4SS must already work for your platform.
-
-Vortex's file overrides **do not apply to collection installations**. Collection
-authors must verify their extension's mod type and destination mapping
-separately. A live Vortex deployment and collection workflow have not yet been
-certified. See the [official override documentation](https://github.com/Nexus-Mods/Vortex/wiki/File-Based-Override-Instructions).
-
-## Incomplete RegistryBridge triplets
-
-Current framework layout:
-
-```text
-RuneSchema/dlls/plugins/
-  RuneSchema.RegistryBridge/paks/RegistryBridge/
-    RegistryBridge_P.pak
-    RegistryBridge_P.ucas
-    RegistryBridge_P.utoc
-  RSNetworking/paks/Networking/
-    Networking_P.pak
-    Networking_P.ucas
-    Networking_P.utoc
-```
-
-Older installations may have a retired copy at `RSNetworking/paks/RegistryBridge`.
-The development loader prefers the validated, enabled shared provider and
-ignores that duplicate. If the shared provider is disabled or invalid, the
-legacy copy must still be complete to load.
-
-The reporter's generic `DID-NOT-START ... Incomplete pak/ucas/utoc triplet`
-message did not record observed filenames, so the exact deployment fault is
-unconfirmed. New validation compares stems without case sensitivity, ignores
-metadata-only folders, and lists missing parts and observed container names.
-A rejected optional plugin emits [RS-PLUG-009](../ERROR-CODES.md#rs-plug-009);
-the core and independent plugins continue. Dependent content may be unavailable.
-
-Ordinary NTFS hardlinks are supported. Payload symlink/reparse validation is
-unchanged. Preserve settings and add-ons, repair staging, then redeploy the
-complete plugin. Do not delete a random member of its triplet.
-
-## Build the archives
-
-The normal build adds `RuneSchema-<version>-Vortex.zip`. It replaces the
-earlier separate Steam and Game Pass archives. For an existing clean payload:
-
-```powershell
-./build/package-vortex.ps1 -RuneSchemaRoot ./dist/clean/RuneSchema `
-  -OutputPath ./dist/RuneSchema-Vortex.zip -Version 1.0.0.J00001
-```
-
-The archive holds a FOMOD (`fomod/ModuleConfig.xml`) with the Player/Server
-flow above, plus an override file that only sets the mod type. Vortex merges
-the two and applies the mod type after the FOMOD runs. Every route installs
-the same complete framework folder. The packager refuses UPX-packed DLLs,
-runtime/user data, nonempty mod folders, reparse entries and incomplete
-containers. It leaves the input intact.
-The standalone Helpy executable remains an optional separate artifact.
+<!-- Historical section anchors retained during 1.0 promotion. -->
+<span id="build-the-archives"></span>
+<span id="incomplete-registrybridge-triplets"></span>
+<span id="manual-installation"></span>
+<span id="runeschema-and-vortex"></span>

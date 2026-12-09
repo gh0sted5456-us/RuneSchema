@@ -58,8 +58,21 @@ before callbacks, preventing a serialization/reentry callback from applying
 the same range twice. Short names retain legacy behavior; qualify custom or
 conflicting tables instead of depending on traversal order.
 
+A composite without a `_Common` parent is rejected (RS-RAW-002); target one
+of its parent tables instead. When a parent changes after a composite built
+from it has already loaded (the table loaded before RuneSchema's rules were
+ready, or a live reload), RuneSchema copies the added, edited and deleted rows
+into that composite, taking each row from the last parent that has it, as the
+composite itself does. Several mods can therefore add rows to the same parent,
+for example new player attributes in `DT_Attributes_Player`, without replacing
+`DT_Composite_Attributes_Player`.
+
 Do not guess nested layouts from a USMAP alone. RuneSchema compares the target
 against live reflection before committing a row.
+
+For a PAK-owned source table supplying missing rows to a vanilla table, see the
+development [cooked-table extension guide](../../COOKED-TABLE-EXTENSIONS.md).
+Those imports run before the ordinary JSON edits described here.
 
 ## Simple rules
 
@@ -102,6 +115,18 @@ a percentage. Other drop structures use different contracts.
 - Use a unique DataTable short name or an exact cooked object path as the top-level key and the row name below it.
 - RuneSchema checks the target row's live reflected structure. Supplied fields that exist are written; unknown fields are reported.
 - Classic raw files already accept exact cooked paths. Use a registry-patch document when you also need its stricter ownership, precondition and transaction contract.
+
+### Wildcard rows and value checks
+
+- A row key of `"*"` edits every row (optionally narrowed by `$Filters`); `"*": null` empties the table.
+- Any other key containing `*` is a case-insensitive row-name pattern: `*` matches any run of characters and `?` exactly one. `"Axe_*"` edits only rows whose names start with `Axe_`; `"Axe_*": null` deletes only those rows. A row that fails is reported with its mod, file and row name, and the remaining matching rows continue.
+- Deleting a row that does not exist is not counted as a deletion.
+- `$Comment`, `$Filters`, `$Append` and `$PatchOnly` are row directives, not properties. Any other unknown key, including a mistyped `$` key, is reported as a missing property.
+- `$PatchOnly` must be `true` or `false`; any other value rejects that table's definition from this file.
+- Integer fields need whole numbers that fit the field: `3` and `3.0` work, while `2.5`, or `300` for a byte field, are rejected with the property's name. Enum byte fields need an enum name string.
+- Unknown keys inside a nested struct or object value are not written. One warning per value lists them.
+- An array object's `Action` may only be `"Clear"`; anything else is rejected.
+- During live reload, a missing table is reported and the file's other tables still reload.
 
 ## FAQ
 

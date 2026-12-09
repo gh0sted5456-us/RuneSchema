@@ -25,7 +25,7 @@ runtime needed for PIN linking. Install both components for that feature.
 Existing item identity, quantity, delivery-flag and receipt checks remain active.
 A saved approval lasts until revoked; rotating the PIN or disabling new linked
 approvals does not remove previously saved players. A different character needs
-its own approval. See [setup and revocation](experimental/SETTINGS-MENU-ACCESS.md).
+its own approval. See [setup and revocation](SETTINGS-MENU-ACCESS.md).
 
 ## Installation
 

@@ -10,7 +10,7 @@ hide:
   <div class="rs-actions">
     <a class="md-button md-button--primary" href="../INSTALLATION/">Install or update <span aria-hidden="true">→</span></a>
     <a class="md-button" href="../CURRENT-RELEASE/">Downloads &amp; channels</a>
-    <a class="md-button" href="../experimental/VORTEX-INSTALLATION/">Vortex &amp; Proton</a>
+    <a class="md-button" href="../VORTEX-INSTALLATION/">Vortex &amp; Proton</a>
   </div>
 </section>
 

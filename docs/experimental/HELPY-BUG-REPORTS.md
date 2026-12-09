@@ -3,15 +3,11 @@ channel: experimental
 promote_to: HELPY-BUG-REPORTS.md
 ---
 
-!!! info "Experimental · 0.8.1.0"
-    This guide describes the experimental branch. For the current public package, see
-    [stable downloads](../CURRENT-RELEASE.md). [Experimental overview](index.md).
+# RuneSchema 1.0 guide
 
-# Bug reports in Helpy
+This guide is now part of the main 1.0 documentation.
 
-Choose **Report a bug** from navigation or Home to open
-[RuneSchema's Nexus Bugs page](https://www.nexusmods.com/runescapedragonwilds/mods/570?tab=bugs)
-in your browser. Sign in to Nexus and write your report there.
+[Open the current guide](../HELPY-BUG-REPORTS.md).
 
-Helpy no longer collects a report form or submits report data. If the browser
-cannot open, it shows the destination so you can visit it manually.
+<!-- Historical section anchors retained during 1.0 promotion. -->
+<span id="bug-reports-in-helpy"></span>

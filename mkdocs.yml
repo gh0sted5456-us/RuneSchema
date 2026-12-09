@@ -105,136 +105,190 @@ copyright: >-
 nav:
   - Home: index.md
   - Players:
-      - Overview: users/index.md
-      - Getting started:
-          - Downloads & channels: CURRENT-RELEASE.md
-          - Install or update: INSTALLATION.md
-          - Runtime folders: RUNTIME-LAYOUT.md
-          - Manage mods: users/manage-mods.md
-          - Platforms & co-op: COMPATIBILITY.md
-      - Helpy & overlay:
-          - Desktop, overlay & settings: HELPY-STANDALONE.md
-          - Mod Menu 2 & HUD: MOD-MENU-2-AND-HUD.md
-          - Dragonwilds Wiki: HELPY-WIKI.md
-          - Web browser: HELPY-BROWSER.md
-          - Grand Exchange integration: GRAND-EXCHANGE.md
-          - Mod achievements: MOD-ACHIEVEMENTS.md
-          - Workspaces & mappings: HELPY-SCHEMA-WORKSPACES.md
-          - Profiles: HELPY-PROFILES.md
-          - Inventory marks: HELPY-INVENTORY-EXTENSIONS.md
-          - Cart recipients: HELPY-CART-RECIPIENTS.md
-          - Map travel: HELPY-MAP-TRAVEL.md
-          - Icons & cache: HELPY-ICON-CACHE.md
-      - Maintenance & support:
-          - Settings & AppData: SETTINGS-INI.md
-          - Save safety: SAFE-SAVE-AND-LEDGER.md
-          - Shared cache bundles: CACHE-BUNDLES.md
-          - Troubleshooting: TROUBLESHOOTING.md
-          - Report a bug: HELPY-BUG-REPORTS.md
+    - Overview: users/index.md
+    - Getting started:
+      - Downloads & channels: CURRENT-RELEASE.md
+      - Install or update: INSTALLATION.md
+      - Runtime folders: RUNTIME-LAYOUT.md
+      - Manage mods: users/manage-mods.md
+      - Platforms & co-op: COMPATIBILITY.md
+    - Helpy & overlay:
+      - Desktop, overlay & settings: HELPY-STANDALONE.md
+      - Mod Menu 2 & HUD: MOD-MENU-2-AND-HUD.md
+      - Dragonwilds Wiki: HELPY-WIKI.md
+      - Web browser: HELPY-BROWSER.md
+      - Grand Exchange integration: GRAND-EXCHANGE.md
+      - Mod achievements: MOD-ACHIEVEMENTS.md
+      - Workspaces & mappings: HELPY-SCHEMA-WORKSPACES.md
+      - Profiles: HELPY-PROFILES.md
+      - Inventory marks: HELPY-INVENTORY-EXTENSIONS.md
+      - Cart recipients: HELPY-CART-RECIPIENTS.md
+      - Map travel: HELPY-MAP-TRAVEL.md
+      - Icons & cache: HELPY-ICON-CACHE.md
+    - Maintenance & support:
+      - Settings & AppData: SETTINGS-INI.md
+      - Save safety: SAFE-SAVE-AND-LEDGER.md
+      - Shared cache bundles: CACHE-BUNDLES.md
+      - Troubleshooting: TROUBLESHOOTING.md
+      - Report a bug: HELPY-BUG-REPORTS.md
   - Creators:
-      - Overview: modders/index.md
-      - Start authoring:
-          - Your first mod: AUTHORING-GUIDE.md
-          - First cooked item: modders/first-cooked-item.md
-          - Choose a loader: LOADER-WALKTHROUGHS.md
-          - Examples: EXAMPLES.md
-      - Worked tutorials:
-          - FModel export to mod: modders/fmodel-to-mod.md
-          - Bigger chests: modders/bigger-chests.md
-          - Bigger inventory: modders/bigger-inventory.md
-          - Creature drops: modders/creature-drops.md
-          - Patch a cooked item: modders/cooked-item-patches.md
-          - Clone an item: modders/item-clones.md
-          - Append & targeted patches: modders/append-and-targeted-patches.md
-          - Quests & Quest Boards: modders/quests-and-questboards.md
-          - Utility spells: modders/utility-spells.md
-          - Custom mounts: modders/custom-mounts.md
-          - Custom skills & perks: modders/custom-skills.md
-          - Custom regions & maps: modders/custom-regions.md
-          - Bink videos & movies: modders/bink-videos.md
-          - Craftable quest scrolls: QUEST-SCROLLS.md
-          - Quest alternatives & NPC equipment: QUEST-ALTERNATIVES-AND-NPC-EQUIPMENT.md
-          - Test & package: modders/testing-and-compatibility.md
-      - Cooked content & registries:
-          - PAKs & mounting: PAK-CONTENT-GUIDE.md
-          - Items & attacks: WEAPONS-AND-ITEMS.md
-          - Stations & recipes: STATIONS-AND-RECIPES.md
-          - Custom armor: CUSTOM-ARMOR.md
-          - Registry declarations: COOKED-PAK-REGISTRY-MANIFEST.md
-          - Native data families: COOKED-NATIVE-DATA-FAMILIES.md
-          - Large registry shards: COOKED-REGISTRY-SHARDS.md
-          - Shared registry bridge PAK: SHARED-REGISTRY-BRIDGE-PAK.md
-          - Cooked repair-item boundary: COOKED-REPAIR-KIT.md
-      - Tooling & companions:
-          - Authoring tools: ADVANCED-AUTHORING-TOOLS.md
-          - Package your mod: MOD-PACKAGING.md
-          - Build offline caches: modders/offline-helpy-cache.md
-          - Blueprint & Lua companions: PSEUDO-LOADERS.md
-          - UE4SS Lua companions: UE4SS-LUA-COMPANIONS.md
-          - Summoning authority bridge: SUMMONING-AUTHORITY-BRIDGE.md
+    - Overview: modders/index.md
+    - Start authoring:
+      - Your first mod: AUTHORING-GUIDE.md
+      - First cooked item: modders/first-cooked-item.md
+      - Choose a loader: LOADER-WALKTHROUGHS.md
+      - Examples: EXAMPLES.md
+    - Worked tutorials:
+      - FModel export to mod: modders/fmodel-to-mod.md
+      - Bigger chests: modders/bigger-chests.md
+      - Bigger inventory: modders/bigger-inventory.md
+      - Creature drops: modders/creature-drops.md
+      - Patch a cooked item: modders/cooked-item-patches.md
+      - Clone an item: modders/item-clones.md
+      - Append & targeted patches: modders/append-and-targeted-patches.md
+      - Quests & Quest Boards: modders/quests-and-questboards.md
+      - Utility spells: modders/utility-spells.md
+      - Custom mounts: modders/custom-mounts.md
+      - Custom skills & perks: modders/custom-skills.md
+      - Custom regions & maps: modders/custom-regions.md
+      - Bink videos & movies: modders/bink-videos.md
+      - Craftable quest scrolls: QUEST-SCROLLS.md
+      - Quest alternatives & NPC equipment: QUEST-ALTERNATIVES-AND-NPC-EQUIPMENT.md
+      - Test & package: modders/testing-and-compatibility.md
+    - Cooked content & registries:
+      - PAKs & mounting: PAK-CONTENT-GUIDE.md
+      - Items & attacks: WEAPONS-AND-ITEMS.md
+      - Stations & recipes: STATIONS-AND-RECIPES.md
+      - Custom armor: CUSTOM-ARMOR.md
+      - Registry declarations: COOKED-PAK-REGISTRY-MANIFEST.md
+      - Native data families: COOKED-NATIVE-DATA-FAMILIES.md
+      - Large registry shards: COOKED-REGISTRY-SHARDS.md
+      - Shared registry bridge PAK: SHARED-REGISTRY-BRIDGE-PAK.md
+      - Cooked repair-item boundary: COOKED-REPAIR-KIT.md
+    - Tooling & companions:
+      - Authoring tools: ADVANCED-AUTHORING-TOOLS.md
+      - Package your mod: MOD-PACKAGING.md
+      - Build offline caches: modders/offline-helpy-cache.md
+      - Blueprint & Lua companions: PSEUDO-LOADERS.md
+      - UE4SS Lua companions: UE4SS-LUA-COMPANIONS.md
+      - Summoning authority bridge: SUMMONING-AUTHORITY-BRIDGE.md
   - Servers:
-      - Overview: servers/index.md
-      - Dedicated setup: servers/dedicated-setup.md
-      - Helpy on the server desktop: servers/helpy-desktop.md
-      - Client & server parity: servers/mod-parity.md
-      - Save maintenance: servers/save-maintenance.md
-      - Presentation transport: PRESENTATION-TRANSPORT.md
-      - Bridge diagnostics: BRIDGE-DIAGNOSTICS.md
-      - Optional bridges: OPTIONAL-BRIDGES.md
+    - Overview: servers/index.md
+    - Dedicated setup: servers/dedicated-setup.md
+    - Helpy on the server desktop: servers/helpy-desktop.md
+    - Client & server parity: servers/mod-parity.md
+    - Save maintenance: servers/save-maintenance.md
+    - Presentation transport: PRESENTATION-TRANSPORT.md
+    - Bridge diagnostics: BRIDGE-DIAGNOSTICS.md
+    - Optional bridges: OPTIONAL-BRIDGES.md
   - Reference:
-      - Guide map: DOCUMENTATION-INDEX.md
-      - Ask RuneSchema: ASK-RUNESCHEMA.md
-      - Diagnostic codes: ERROR-CODES.md
-      - JSON schemas: SCHEMAS.md
-      - Loaders · Content:
-          - Assets: reference/loaders/assets.md
-          - Blueprints: reference/loaders/blueprints.md
-          - Equipment: reference/loaders/equipment.md
-          - Raw tables: reference/loaders/raw.md
-          - Recipes: reference/loaders/recipes.md
-          - Registry: reference/loaders/registry.md
-          - Strings: reference/loaders/strings.md
-      - Loaders · World:
-          - Buildings: reference/loaders/buildings.md
-          - Courses: reference/loaders/courses.md
-          - Effects: reference/loaders/effects.md
-          - Events: reference/loaders/events.md
-          - NPCs: reference/loaders/npc.md
-          - Spawns: reference/loaders/spawns.md
-          - Vendors: reference/loaders/vendors.md
-      - Loaders · Stories:
-          - Dialogue: reference/loaders/dialogue.md
-          - Journal: reference/loaders/journal.md
-          - Lore: reference/loaders/lore.md
-          - Quests: reference/loaders/quests.md
-      - Loaders · Presentation:
-          - Enums: reference/loaders/enums.md
-          - Nameplates: reference/loaders/nameplates.md
-          - Niagara: reference/loaders/niagara.md
-          - Players: reference/loaders/players.md
-      - Deep-dive reference:
-          - Cache ownership & paths: HELPY-CACHE-OWNERSHIP.md
-          - Recipe discovery: RECIPE-DISCOVERY.md
-          - Recipe station inspection: HELPY-RECIPE-STATIONS.md
-          - Character copies: CHARACTER-EDITOR-NATIVE.md
-          - Combat fallback switches: COMBAT-FALLBACK-SETTINGS.md
-          - About RuneSchema & package guide: MOD-HOSTS-AND-GETTING-STARTED.md
-          - Documentation channels: DOCUMENTATION-CHANNELS.md
-          - Licensing: LICENSING.md
+    - Guide map: DOCUMENTATION-INDEX.md
+    - Ask RuneSchema: ASK-RUNESCHEMA.md
+    - Diagnostic codes: ERROR-CODES.md
+    - JSON schemas: SCHEMAS.md
+    - Loaders · Content:
+      - Assets: reference/loaders/assets.md
+      - Blueprints: reference/loaders/blueprints.md
+      - Equipment: reference/loaders/equipment.md
+      - Raw tables: reference/loaders/raw.md
+      - Recipes: reference/loaders/recipes.md
+      - Registry: reference/loaders/registry.md
+      - Strings: reference/loaders/strings.md
+    - Loaders · World:
+      - Buildings: reference/loaders/buildings.md
+      - Courses: reference/loaders/courses.md
+      - Effects: reference/loaders/effects.md
+      - Events: reference/loaders/events.md
+      - NPCs: reference/loaders/npc.md
+      - Spawns: reference/loaders/spawns.md
+      - Vendors: reference/loaders/vendors.md
+    - Loaders · Stories:
+      - Dialogue: reference/loaders/dialogue.md
+      - Journal: reference/loaders/journal.md
+      - Lore: reference/loaders/lore.md
+      - Quests: reference/loaders/quests.md
+    - Loaders · Presentation:
+      - Enums: reference/loaders/enums.md
+      - Nameplates: reference/loaders/nameplates.md
+      - Niagara: reference/loaders/niagara.md
+      - Players: reference/loaders/players.md
+    - Deep-dive reference:
+      - Cache ownership & paths: HELPY-CACHE-OWNERSHIP.md
+      - Recipe discovery: RECIPE-DISCOVERY.md
+      - Recipe station inspection: HELPY-RECIPE-STATIONS.md
+      - Character copies: CHARACTER-EDITOR-NATIVE.md
+      - Combat fallback switches: COMBAT-FALLBACK-SETTINGS.md
+      - About RuneSchema & package guide: MOD-HOSTS-AND-GETTING-STARTED.md
+      - Documentation channels: DOCUMENTATION-CHANNELS.md
+      - Licensing: LICENSING.md
   - Updates:
-      - 0.9.0.8 pre-release: RELEASE-0.9.0.8.md
-      - 0.9.0.7HF hotfix: RELEASE-0.9.0.7HF.md
-      - 0.9.0.7 main notes: RELEASE-0.9.0.7.md
-      - 0.8.0.3 stable release: RELEASE-0.8.0.3.md
-      - 0.8.0.3 changelog: CHANGELOG-0.8.0.3.md
-      - Release history:
-          - 0.8.0.2 release: RELEASE-0.8.0.2.md
-          - 0.8.0.2 changelog: CHANGELOG-0.8.0.2.md
-          - 0.8.0.1b fixes: CHANGELOG-0.8.0.1b.md
-          - 0.8.0.1 release: RELEASE-0.8.0.1.md
-          - Changes since 0.8.0.0: CHANGELOG-0.8.0.1.md
-          - 0.8.0.0 release: RELEASE-0.8.0.0.md
-          - 0.8.0.0 changelog: CHANGELOG-0.8.0.0.md
-          - Development history: ALPHA-CHANGELOG.md
+    - 0.9.0.8 pre-release: RELEASE-0.9.0.8.md
+    - 0.9.0.7HF hotfix: RELEASE-0.9.0.7HF.md
+    - 0.9.0.7 main notes: RELEASE-0.9.0.7.md
+    - 0.8.0.3 stable release: RELEASE-0.8.0.3.md
+    - 0.8.0.3 changelog: CHANGELOG-0.8.0.3.md
+    - Release history:
+      - 0.8.0.2 release: RELEASE-0.8.0.2.md
+      - 0.8.0.2 changelog: CHANGELOG-0.8.0.2.md
+      - 0.8.0.1b fixes: CHANGELOG-0.8.0.1b.md
+      - 0.8.0.1 release: RELEASE-0.8.0.1.md
+      - Changes since 0.8.0.0: CHANGELOG-0.8.0.1.md
+      - 0.8.0.0 release: RELEASE-0.8.0.0.md
+      - 0.8.0.0 changelog: CHANGELOG-0.8.0.0.md
+      - Development history: ALPHA-CHANGELOG.md
+  - RuneSchema 1.0:
+    - Release notes: RELEASE-1.0.md
+    - Install & compatibility:
+      - Vortex FOMOD: VORTEX-INSTALLATION.md
+    - Helpy, overlay & controllers:
+      - Helpy support: HELPY-SUPPORT.md
+      - Native overlay: NATIVE-OVERLAY.md
+      - Controller navigation: CONTROLLER-NAVIGATION.md
+      - Helpy delivery flags: HELPY-DELIVERY-FLAGS.md
+      - Mod series in Helpy: HELPY-MOD-SERIES.md
+      - Notifications & hotfixes: HELPY-NOTIFICATIONS.md
+      - Resource & UE4SS diagnostics: PERFORMANCE-DIAGNOSTICS.md
+    - Saves & recovery:
+      - Save recovery: SAVE-RECOVERY.md
+      - RSSaves character saves: RSSAVES.md
+      - Mod-owned save files: MOD-SAVE-FILES.md
+      - Save Sync: HELPY-SAVE-SYNC.md
+    - Servers, multiplayer & access:
+      - Compare server mods: SERVER-MOD-LIST.md
+      - Connect with a PIN: SERVER-ACCESS.md
+      - Settings Menu PIN & Helpy access: SETTINGS-MENU-ACCESS.md
+      - Server control & admin: servers/helpy-control.md
+      - Item Delivery: ITEM-DELIVERY.md
+      - World policies: BUILDING-WORLD-POLICIES.md
+      - Multiplayer plugin: modders/MULTIPLAYER-PLUGIN.md
+    - Mods, caches & tooling:
+      - Metadata & loader controls: MOD-METADATA-AND-CONTROLS.md
+      - UE4SS Pak Loader: modders/UE4SS-PAK-LOADER.md
+    - Cooked content & loaders:
+      - Cooked table extensions: COOKED-TABLE-EXTENSIONS.md
+      - Cooked world components: WORLD-COMPONENTS.md
+      - UE4SS sister content: modders/UE4SS-SISTER-CONTENT.md
+      - Mounts loader: reference/loaders/mounts.md
+      - Regions loader: reference/loaders/regions.md
+      - Skills loader: reference/loaders/skills.md
+      - Spells loader: reference/loaders/spells.md
+    - Creator how-tos (1.0):
+      - 'Luminance migration: Steam, Game Pass & servers': modders/luminance-migration-steam-gamepass.md
+    - Mod, HUD & plugin APIs:
+      - Shared HUD: modders/SHARED-HUD.md
+      - Bindings & mod HUDs: CONTROLLER-HUD-BINDINGS.md
+      - World map additions: MAP-REGISTRY.md
+      - Local mod profiles: LOCAL-MOD-PROFILES.md
+      - Multiplayer appearance: modders/CHARACTER-APPEARANCE.md
+      - Consumed-item interfaces: CONSUMED-OWNER-PRESENTATION.md
+      - Cooked host console: MOD-CONSOLE.md
+      - Mod-local services: MOD-LOCAL-SERVICES.md
+      - Plugin server requests & item grants: modders/PLUGIN-SERVER-REQUESTS.md
+      - Exact item destroy: ITEM-DESTROY.md
+      - Local automation channel: AUTOMATION-CHANNEL.md
+    - Investigations & history:
+      - Companion saves: COMPANION-SAVES.md
+      - Skills investigation: SKILL-REGISTRY.md
+      - 0.8.1.0 development history: CHANGELOG-0.8.1.0.md
   - Experimental:
-      - Overview: experimental/index.md
+    - Overview: experimental/index.md

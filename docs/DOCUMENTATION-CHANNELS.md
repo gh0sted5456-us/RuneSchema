@@ -36,7 +36,7 @@ a prerelease; automatic source archives and binary follow-ups are not full insta
 ## Pre-release page and pending changelog
 
 Keep candidate downloads, testing status and the pending changelog on
-[Pre-release](experimental/PRE-RELEASE.md). Detailed development history may stay
+[Pre-release](RELEASE-1.0.md). Detailed development history may stay
 linked separately. Publishing a prerelease does not promote its instructions
 or changelog into the stable version.
 

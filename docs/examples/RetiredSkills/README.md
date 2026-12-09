@@ -1,7 +1,7 @@
 # RetiredSkills example
 
 Brings back Defence, Herblore and Thieving as mod-owned skills through the
-[skills loader](../../experimental/reference/loaders/skills.md).
+[skills loader](../../reference/loaders/skills.md).
 
 ```text
 RuneSchema/mods/RetiredSkills/

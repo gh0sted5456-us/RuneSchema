@@ -166,4 +166,4 @@ To route spell-damage XP to a custom skill while wearing specific mod-owned gear
 
 - Skill XP is stored in character saves under each skill's `PersistenceID`.
 - With bundled **RSSaves** enabled, removing a custom skill mod preserves that skill's earned XP in RSSaves' companion record so reinstalling the mod later restores your exact level automatically.
-- For complete cooked `SkillData` examples (such as restoring Defence, Herblore, or Thieving), inspect the [Skills loader reference](../experimental/reference/loaders/skills.md) and the [RetiredSkills example](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/docs/examples/RetiredSkills).
+- For complete cooked `SkillData` examples (such as restoring Defence, Herblore, or Thieving), inspect the [Skills loader reference](../reference/loaders/skills.md) and the [RetiredSkills example](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental/docs/examples/RetiredSkills).

@@ -1,8 +1,20 @@
 # Declare cooked content for live registries
 
+`SchemaVersion` is optional informational metadata. Examples retain `1` as an
+authoring label; changing or omitting it does not disable supported declarations.
+Fields, ownership, references and limits are still validated independently.
+
 A registry declaration tells RuneSchema which cooked assets to connect to the
 game. Use a small JSONC file for an existing PAK, or include the declaration in
 your cooked content.
+
+Conventional registry-root discovery collects package names only for the
+registry filenames it needs. It still validates every container index it
+examines, and an incomplete or unsupported index retains native probing as
+the fallback. This reduces temporary package-name work without treating a
+presentation cache as registration authority. The existing startup performance
+line reports census and conventional-probe time separately; a faster container
+benchmark is not a measured reduction in total game startup time.
 
 ## Step-by-step workflow
 
@@ -70,6 +82,14 @@ conventional path for each enabled mod:
 ```
 
 For the conventional path, `RegistryOwner` must exactly match `<ModFolder>`.
+
+RuneSchema also accepts the `DA_Registry_<ModFolder>` conventional name. These
+are optional alternatives; a mod does not need both. When all mounted container
+indexes can be read, RuneSchema skips conventional packages that are absent,
+avoiding Unreal's misleading missing-package warnings for those probes. Loaded
+objects and metadata discovery remain available. If an index is unavailable,
+the native probing fallback remains active. Malformed declarations and missing
+assets explicitly referenced by a declaration still need attention.
 It may point to owned gameplay assets under another permanent content root.
 The [shared bridge walkthrough](SHARED-REGISTRY-BRIDGE-PAK.md) explains how to
 author the data asset without replacing the shared base.
@@ -159,6 +179,11 @@ not vetoed by this building-specific failure. Test old-save load, placement,
 deconstruction, host/client interaction, world exit and re-entry before release.
 
 ### Enrollment scope
+
+For additional cooked rows in a vanilla DataTable, the development
+[`LoaderDefinitions.DataTables` route](COOKED-TABLE-EXTENSIONS.md) imports missing
+rows before the usual loose JSON edits. It preserves existing target rows and
+requires a matching row struct; it is separate from native asset enrollment.
 
 Loose and cooked declarations share the same supported lanes and schemas.
 They name exact assets; they do not search every object in a PAK.
@@ -310,6 +335,33 @@ Unresolved IDs can be pruned after their content is disabled or removed and
 the applicable registry has been verified. No orphaned IDs means no cleanup
 write.
 
+## When part of a document is invalid
+
+One mistake no longer hides the rest of a mod. Since the change after 0.9.0.7:
+
+- A bad or duplicate path in `Items`, `Recipes`, `Quests`, `CombatSpells`,
+  `UtilitySpells`, `EquipmentEffects`, `Journals` or `Lore` leaves out that path
+  only. The other paths in the list still register, so items saved on characters
+  keep loading.
+- Any other section that fails its checks (for example a `WorldComponents` class
+  path without `_C`, or a `LoaderDefinitions.Recipes` body) is left out on its own.
+  An unknown section name is left out the same way.
+- In a [shard catalogue](COOKED-REGISTRY-SHARDS.md), a page that fails on its own
+  (unreadable, wrong owner, bad envelope, empty) is left out; the root and the
+  other pages still register.
+
+Each left-out part is reported as `RS-RGST-016` with the mod, file, part and reason
+(the first 20 per file, then a count). These still refuse everything:
+
+- a document with nothing usable left (the message names the first problem);
+- the 16,384-reference document limit;
+- the catalogue's 64 MiB and 262,144-reference limits;
+- conflicting bodies across pages or documents.
+
+Anything left out also keeps automatic character cleanup off for that session, as
+below, so a partial load never prunes a character. Fix the reported part and
+restart to register it.
+
 A rejected enabled cooked declaration, missing persistent registry binding,
 failed recipe/journal enrollment, or disabled required loader vetoes automatic
 character cleanup for that session. A failed load is **not** evidence of an
@@ -366,3 +418,10 @@ asset twice, hide conflicting policies, or split a journal asset between Lore
 and Journals. Conflicting publication rejects the new batch without changing
 the previous declarations. Original object paths and persistence identities
 are not rewritten.
+
+## Private world-component lane
+
+The [world-component test contract](WORLD-COMPONENTS.md) adds an optional
+`NativeRegistries.WorldComponents` list for mod-owned cooked GameState
+controllers. It requires a matching private experimental core and is not
+implemented by the published 0.8.1.0 downloads.

@@ -1,49 +1,34 @@
 # Downloads & release channels
 
-Choose the channel that matches your UE4SS installation before updating. Always
-keep `RuneSchema.dll`, `Helpy.exe`, and all bundled plugins from the **same**
-package, and install stock UE4SS separately for your game store.
+RuneSchema **1.0.0.J00003** is the 1.0 baseline on both `main` and `experimental`.
+Both require **UE4SS v4.0.0 or newer**; install the stock UE4SS host and matching
+store setup separately. Keep RuneSchema, Helpy and bundled plugins from one package.
 
-| Channel | Version | UE4SS requirement | Links |
-| --- | --- | --- | --- |
-| **Main** | **0.9** *(0.9.0.7 / 0.9.0.8)* | UE4SS 3.0.1+ | [Source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) · [0.9.0.8 notes](RELEASE-0.9.0.8.md) · [0.9.0.7 notes](RELEASE-0.9.0.7.md) |
-| **Pre-release** | **1.0** *(experimental branch)* | **UE4SS v4.0.0+** *(3.0.1 cannot load it)* | [1.0 changelog & status](experimental/PRE-RELEASE.md) · [1.0 feature guides](experimental/index.md) |
+| Channel | Version | Purpose |
+| --- | --- | --- |
+| [Main source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) | **1.0.0.J00003** | Promoted 1.0 runtime and normal guides. |
+| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.0.J00003** | Same 1.0 baseline at promotion; future integration and explicitly marked previews. |
 
-[Browse all GitHub Releases](https://github.com/gh0sted5456-us/RuneSchema/releases){ .md-button .md-button--primary }
+[1.0 notes](RELEASE-1.0.md) · [Install](INSTALLATION.md) ·
+[Vortex](VORTEX-INSTALLATION.md) · [Manual layout](RUNTIME-LAYOUT.md)
 
-!!! note "Source branches vs. installable ZIPs"
-    GitHub source archives are for development only and do not contain compiled
-    DLLs. Use an attached release package (or a local build) to install. Earlier
-    published releases keep their original versions and files until a new release
-    is published.
+The complete J00003 Vortex and manual packages have been verified and prepared
+for distribution. Source promotion does not create a GitHub binary release or
+upload a Nexus file. Check the version of the attached runtime package before
+installing; automatic source archives do not contain compiled DLLs.
 
-## What changed across channels
-
-- **Pre-release `1.0` (`experimental`)** — Built against **UE4SS v4.0.0+**. Adds
-  bundled [RSSaves](experimental/RSSAVES.md), the [`skills` loader](experimental/reference/loaders/skills.md),
-  [world map additions](experimental/MAP-REGISTRY.md),
-  [local automation channel](experimental/AUTOMATION-CHANNEL.md),
-  unified Windows (Steam/Epic/Server + Game Pass WinGDK) & Linux/Proton
-  [Vortex FOMOD installer](experimental/VORTEX-INSTALLATION.md), sticky startup
-  intro HUD, and parallel per-page icon streaming.
-- **Main `0.9`** — Includes the native Helpy in-game overlay, AppData storage
-  layout (`Win64` / `WinGDK` / `Server`), `RuneSchema.Wiki`, optional Helpy
-  browser, Grand Exchange workspace integration, Mod Menu 2, Mod Achievements,
-  controller navigation, registry isolation (`RS-RGST-016`), default
-  refused-save protection, and Settings Menu PIN → saved Helpy authorization
-  ([0.9.0.8](RELEASE-0.9.0.8.md) · [0.9.0.7HF](RELEASE-0.9.0.7HF.md) · [0.9.0.7](RELEASE-0.9.0.7.md)).
+[Published GitHub releases](https://github.com/gh0sted5456-us/RuneSchema/releases){ .md-button .md-button--primary }
 
 ## Before updating
 
-Close Dragonwilds and choose **Exit Helpy** before replacing program files. Keep
-your `mods/` folder, `runeschema.txt`, `settings/`, AppData profiles/caches,
-and character/world backups intact. See [Installation](INSTALLATION.md) and
-[Save safety](SAFE-SAVE-AND-LEDGER.md).
+Close Dragonwilds and exit Helpy. Preserve add-on mods, activation keys, settings,
+saves and backups. The new portable registry welcome requires updating server and
+clients together. See [compatibility](COMPATIBILITY.md) for remaining Wine/Proton
+acceptance limits. The Vortex installer asks Player or Server, then the applicable
+store and operating system; manual users copy the complete RuneSchema folder.
 
-## Guides & release archive
+## Release archive
 
-- Role hubs: [Players](users/index.md) · [Creators](modders/index.md) · [Servers](servers/index.md) · [1.0 Pre-release](experimental/index.md)
-- Release notes: [0.9.0.8](RELEASE-0.9.0.8.md) · [0.9.0.7HF](RELEASE-0.9.0.7HF.md) · [0.9.0.7](RELEASE-0.9.0.7.md) · [0.8.0.3](RELEASE-0.8.0.3.md) · [0.8.0.2](RELEASE-0.8.0.2.md) · [0.8.0.1](RELEASE-0.8.0.1.md) · [0.8.0.0](RELEASE-0.8.0.0.md)
-
-Each published release includes verification metadata and SHA-256 checksums.
-Automated checks do not certify every third-party mod, platform, or damaged save.
+The 0.9 line is historical: [0.9.0.8](RELEASE-0.9.0.8.md),
+[0.9.0.7HF](RELEASE-0.9.0.7HF.md), [0.9.0.7](RELEASE-0.9.0.7.md).
+Earlier release files retain their original versions and checksums.

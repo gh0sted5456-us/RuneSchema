@@ -2,7 +2,7 @@
 
 This guide walks through creating custom **UtilityMagic** spells, unlocking them through skills and perks, tuning vanilla spells, adding spell combinations, and registering detection FX or special-requirement text — **using JSON alone** (no Unreal Editor required) or alongside cooked `.pak` assets.
 
-For the complete field schema, see [Spells loader reference](../experimental/reference/loaders/spells.md) and [spells.schema.json](../schemas/spells.schema.json).
+For the complete field schema, see [Spells loader reference](../reference/loaders/spells.md) and [spells.schema.json](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/schemas/spells.schema.json).
 
 ---
 

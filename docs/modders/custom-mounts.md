@@ -2,7 +2,7 @@
 
 This walkthrough explains how mounts work natively in *RuneScape: Dragonwilds* (UE 5.6), how to create **JSON-only mount variants** in minutes, and how to author and cook **100% compatible native custom mounts** — from custom skeletal ground/hover creatures (`UNativeMountAnimInstance`) to full server-authoritative 3D flying mounts — without overriding vanilla UI widgets or loot DataTables.
 
-For the complete schema specification, see [Mounts loader reference](../experimental/reference/loaders/mounts.md) and [mounts.schema.json](../schemas/mounts.schema.json).
+For the complete schema specification, see [Mounts loader reference](../reference/loaders/mounts.md) and [mounts.schema.json](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/schemas/mounts.schema.json).
 
 ---
 

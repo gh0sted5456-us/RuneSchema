@@ -6,14 +6,14 @@ need exact field names.
 
 For upcoming **1.0 pre-release** features (UE4SS v4.0.0+, bundled RSSaves,
 `skills` / `spells` / `regions` loaders, Bink `.bk2` videos, Vortex FOMOD, and Linux/Proton tooling), see the
-[1.0 Pre-release hub](experimental/index.md) and
-[pending changelog](experimental/PRE-RELEASE.md).
+[1.0 Pre-release hub](CURRENT-RELEASE.md) and
+[pending changelog](RELEASE-1.0.md).
 
 ## Players: install, play &amp; manage
 
 1. [Player hub](users/index.md)
 2. [Downloads &amp; release channels](CURRENT-RELEASE.md)
-3. [Install or update RuneSchema](INSTALLATION.md) · [Vortex &amp; FOMOD](experimental/VORTEX-INSTALLATION.md)
+3. [Install or update RuneSchema](INSTALLATION.md) · [Vortex &amp; FOMOD](VORTEX-INSTALLATION.md)
 4. [Runtime folders &amp; AppData layout](RUNTIME-LAYOUT.md) · [Settings &amp; `settings.ini`](SETTINGS-INI.md)
 5. [Manage enabled mods &amp; load order](users/manage-mods.md)
 6. [Helpy desktop, overlay &amp; settings](HELPY-STANDALONE.md)

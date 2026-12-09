@@ -123,9 +123,9 @@ and review [cooked registry lanes &amp; limits](COOKED-PAK-REGISTRY-MANIFEST.md)
 ## Open the detailed loader reference {#open-the-detailed-loader-reference}
 
 - **Content**: [assets](reference/loaders/assets.md), [blueprints](reference/loaders/blueprints.md), [equipment](reference/loaders/equipment.md), [raw tables](reference/loaders/raw.md), [recipes](reference/loaders/recipes.md), [registry](reference/loaders/registry.md), [strings](reference/loaders/strings.md).
-- **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [regions (1.0 pre-release)](experimental/reference/loaders/regions.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
+- **World**: [buildings](reference/loaders/buildings.md), [courses](reference/loaders/courses.md), [effects](reference/loaders/effects.md), [events](reference/loaders/events.md), [NPCs](reference/loaders/npc.md), [regions (1.0 pre-release)](reference/loaders/regions.md), [spawns](reference/loaders/spawns.md), [vendors](reference/loaders/vendors.md).
 - **Stories**: [dialogue](reference/loaders/dialogue.md), [journal](reference/loaders/journal.md), [lore](reference/loaders/lore.md), [quests](reference/loaders/quests.md).
-- **Presentation, Mounts, Skills &amp; Spells**: [enums](reference/loaders/enums.md), [mounts (1.0 pre-release)](experimental/reference/loaders/mounts.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), [skills (1.0 pre-release)](experimental/reference/loaders/skills.md), and [spells (1.0 pre-release)](experimental/reference/loaders/spells.md).
+- **Presentation, Mounts, Skills &amp; Spells**: [enums](reference/loaders/enums.md), [mounts (1.0 pre-release)](reference/loaders/mounts.md), [nameplates](reference/loaders/nameplates.md), [niagara](reference/loaders/niagara.md), [players](reference/loaders/players.md), [skills (1.0 pre-release)](reference/loaders/skills.md), and [spells (1.0 pre-release)](reference/loaders/spells.md).
 
 ## File order &amp; compatibility patches
 

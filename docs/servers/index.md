@@ -10,7 +10,7 @@ hide:
   <div class="rs-actions">
     <a class="md-button md-button--primary" href="dedicated-setup/">Dedicated server setup <span aria-hidden="true">→</span></a>
     <a class="md-button" href="mod-parity/">Client &amp; server parity</a>
-    <a class="md-button" href="../experimental/SERVER-CONTROL/">1.0 Server control</a>
+    <a class="md-button" href="helpy-control/">1.0 Server control</a>
   </div>
 </section>
 
@@ -41,6 +41,6 @@ hide:
 A co-op host is also a live client and can render presentation components that a
 headless dedicated server does not. See
 [Platforms & multiplayer compatibility](../COMPATIBILITY.md) for storefront and
-co-op rules, and the [Experimental Servers & access area](../experimental/SERVER-MOD-LIST.md)
+co-op rules, and the [Experimental Servers & access area](../SERVER-MOD-LIST.md)
 for live server mod comparison, world PINs, Settings Menu PIN authorization, and
 Item Delivery.

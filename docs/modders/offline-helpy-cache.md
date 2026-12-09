@@ -1,5 +1,65 @@
 # Build a Helpy cache from cooked PAKs
 
+## Build and package inside Helpy
+
+Open **Tools > Authoring tools**. The builder has **Installed** and **Creation**
+tabs, with inputs on the left and progress/output on the right. The game can
+be closed; an installed inactive game supplies the base assets.
+
+For an installed mod, right-click it in **Mods** and choose
+**Create/Update Cache**. This selects its folder in Installed. Press
+**Start cache build** to scan its cooked files and publish `<mod>/cache`.
+Unchanged cached data can be reused. Failures retain the existing cache;
+successful replacements preserve the previous folder beside it. The new cache
+is offered to Helpy's ordinary importer for immediate browsing.
+
+In **Creation**, add or drop a `.zip`/`.7z`, a RuneSchema mod folder, loose
+RuneSchema loader folders, a UE4SS mod folder, or loose cooked PAK trio files.
+Fill in `ID.txt` fields. Mod ID is also the folder name: use up to 96 letters,
+digits, spaces, underscores or dashes. Author is required; version/build labels
+are informational. Choose Win64 for Steam/Epic/server or WinGDK for Game Pass,
+then press **Start**.
+
+Original inputs are read only. The completed ZIP goes to Windows **Downloads**:
+
+```text
+Binaries/<Win64 or WinGDK>/ue4ss/Mods/RuneSchema/mods/<ModID>/
+  ID.txt
+  paks/      # cooked files, if supplied
+  ue4ss/     # script submods, if supplied
+  registry/  # other supplied loader folders keep their names
+  cache/
+Content/Paks/~mods/runeschema.txt
+```
+
+The Content marker helps a mod manager recognize the deployment root; preserve
+both roots when installing. It cannot guarantee every Vortex installer rule.
+
+Native UE4SS DLL mods retain their separate
+`Binaries/<platform>/ue4ss/Mods/<NativeMod>/` folder. **RS-CACHE-015** explains
+the limitation: DLL subloading through RuneSchema is not assumed. Verify the
+DLL's relative paths and any integration with RuneSchema. Conversion does not
+rewrite Lua, DLLs, cooked behavior or class references. Install packages with
+native companions through Vortex/manually; Helpy's safe mod importer refuses
+to discard those companions outside its single RuneSchema mod folder.
+
+**Pause/Resume** and **Stop** use safe checkpoints. An SDK restore/build or
+individual asset decode can finish its current step first. Final publication
+completes as one operation. Exiting Helpy requests a safe stop; paused workers
+also notice the app has exited. Job logs and warnings remain in AppData.
+
+Under **Dependencies**, automatic .NET setup first checks for a
+.NET 10 SDK, including RuneSchema's private copy. If missing and enabled, it
+downloads Microsoft's SDK over HTTPS, verifies its published SHA-512 hash, and
+installs only in `%LOCALAPPDATA%/RSDragonwilds/RuneSchema/core/tools/dotnet/`.
+System PATH is unchanged. First use needs internet for missing SDK, locked NuGet
+dependencies, offline mappings or decoder. Existing inputs are reused.
+
+Archive paths, duplicate names, links and size limits are checked. No script or
+executable supplied by the mod is run. A cache contains the presentation records
+and icons the reader understands; conversion is not a gameplay compatibility
+test or a promise every custom class can be indexed.
+
 ## Windows: drop a mod ZIP to build its cache
 
 1. Make a ZIP containing your cooked `.pak`, `.utoc` and `.ucas` files and an optional

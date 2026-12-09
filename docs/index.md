@@ -17,7 +17,7 @@ hide:
     <p class="rs-hero__lead">A unified modding runtime and companion overlay for Dragonwilds. Load JSON definitions, cooked Unreal PAKs, and Lua companions cleanly across every platform.</p>
     <div class="rs-actions">
       <a class="md-button md-button--primary" href="INSTALLATION/">Install RuneSchema <span aria-hidden="true">→</span></a>
-      <a class="md-button" href="experimental/VORTEX-INSTALLATION/">Vortex &amp; Proton</a>
+      <a class="md-button" href="VORTEX-INSTALLATION/">Vortex &amp; Proton</a>
       <a class="rs-text-link" href="MOD-HOSTS-AND-GETTING-STARTED/">What is RuneSchema? <span aria-hidden="true">↗</span></a>
     </div>
   </div>
@@ -61,19 +61,19 @@ hide:
 <div class="rs-channels" aria-label="Release channels">
   <a class="rs-channel" href="CURRENT-RELEASE/">
     <div class="rs-channel__top">
-      <span class="rs-channel__ver">0.9</span>
+      <span class="rs-channel__ver">1.0</span>
       <span class="rs-badge rs-badge--ok">Main</span>
     </div>
-    <p>Current <code>main</code> release line (UE4SS 3.0.1+) with the native Helpy overlay, Dragonwilds Wiki, Mod Menu 2, Achievements, registry isolation, and refused-save protection.</p>
-    <span class="rs-channel__cta">0.9 downloads &amp; release notes →</span>
+    <p>Current <code>main</code> release line (UE4SS v4.0.0+) with the native Helpy overlay, Dragonwilds Wiki, Mod Menu 2, Achievements, registry isolation, and refused-save protection.</p>
+    <span class="rs-channel__cta">1.0 downloads &amp; release notes →</span>
   </a>
-  <a class="rs-channel rs-channel--featured" href="experimental/PRE-RELEASE/">
+  <a class="rs-channel rs-channel--featured" href="RELEASE-1.0/">
     <div class="rs-channel__top">
       <span class="rs-channel__ver">1.0</span>
-      <span class="rs-badge rs-badge--amber">Pre-release</span>
+      <span class="rs-badge rs-badge--amber">Experimental · 1.0 baseline</span>
     </div>
     <p>Built on <strong>UE4SS v4.0.0+</strong> with a shared Rust core (<code>runeschema_core</code>). Adds unified <strong>Items &amp; Vault</strong> (free quantity editing, <code>+ Add Items</code>, safe save/world deletion), in-app <strong>Help</strong> browser, pak-bundled <code>RuneSchema/</code> folders with loose override/append, <code>/movies</code> Bink <code>.bk2</code> subloader, bundled RSSaves, automatic attached-region cleanup, and low-memory trimming.</p>
-    <span class="rs-channel__cta">Explore 1.0 pre-release &amp; status →</span>
+    <span class="rs-channel__cta">Explore 1.0 changes &amp; status →</span>
   </a>
 </div>
 
@@ -145,7 +145,7 @@ hide:
       <code>&lt;XboxGames&gt;\RuneScape Dragonwilds\Content\RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema\</code>
       <button type="button" class="rs-copy-btn" data-rs-copy="Content\RSDragonwilds\Binaries\WinGDK\ue4ss\Mods\RuneSchema\">Copy path</button>
     </div>
-    <p class="rs-platforms__notes">Install stock UE4SS for WinGDK with Game Pass signatures, then select <strong>Windows → Xbox Game Pass (WinGDK)</strong> in the Vortex FOMOD (includes <code>Check-GamePassUE4SS.ps1</code>). <a href="experimental/VORTEX-INSTALLATION/">Game Pass FOMOD guide →</a></p>
+    <p class="rs-platforms__notes">Install stock UE4SS for WinGDK with Game Pass signatures, then select <strong>Player → Game Pass</strong> in the Vortex FOMOD. <a href="VORTEX-INSTALLATION/">Game Pass FOMOD guide →</a></p>
   </div>
   <div class="rs-platforms__panel" role="tabpanel" id="rs-plat-panel-srv" aria-labelledby="rs-plat-tab-srv" hidden>
     <span class="rs-badge rs-badge--neutral">Win64 Server Host</span>
@@ -161,7 +161,7 @@ hide:
       <code>&lt;SteamLibrary&gt;/steamapps/common/RuneScape Dragonwilds/RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/</code>
       <button type="button" class="rs-copy-btn" data-rs-copy="RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/">Copy path</button>
     </div>
-    <p class="rs-platforms__notes">All DLLs ship uncompressed for Wine/Proton. Select <strong>Linux (Proton)</strong> in Vortex or run <code>proton-setup.sh</code> and <code>use-ue4ss-dwmapi.sh</code> for Steam launch overrides. <a href="experimental/COMPATIBILITY/">Wine &amp; Proton guide →</a></p>
+    <p class="rs-platforms__notes">All DLLs ship uncompressed for Wine/Proton. Select <strong>Player → Steam → Linux/Proton</strong> in Vortex or run <code>proton-setup.sh</code> and <code>use-ue4ss-dwmapi.sh</code> for Steam launch overrides. <a href="COMPATIBILITY/">Wine &amp; Proton guide →</a></p>
   </div>
 </section>
 
@@ -179,8 +179,8 @@ hide:
   <article class="rs-bento__card">
     <span class="rs-badge rs-badge--ok">Save Continuity</span>
     <h3>Verified Cleanup &amp; Bundled RSSaves</h3>
-    <p>Pre-load cleanup validates live registration before touching entries, refused saves stay protected by default, and the 1.0 pre-release bundles RSSaves so removed skill/item mod progress returns when reinstalled.</p>
-    <a href="SAFE-SAVE-AND-LEDGER/">Save safety →</a> · <a href="experimental/RSSAVES/">RSSaves →</a>
+    <p>Pre-load cleanup validates live registration before touching entries, refused saves stay protected by default, and RuneSchema 1.0 bundles RSSaves so removed skill/item mod progress returns when reinstalled.</p>
+    <a href="SAFE-SAVE-AND-LEDGER/">Save safety →</a> · <a href="RSSAVES/">RSSaves →</a>
   </article>
   <article class="rs-bento__card">
     <span class="rs-badge rs-badge--info">Authoring</span>
@@ -213,7 +213,7 @@ hide:
   <p class="rs-finder__count" id="rs-guide-count" role="status" aria-live="polite">23 quick guides · use site search for all documentation</p>
   <ul class="rs-finder__list" id="rs-guide-list">
     <li data-rs-category="players" data-rs-keywords="download setup steam gamepass xbox epic upgrade install"><a href="INSTALLATION/">Install or update RuneSchema <span class="rs-finder__tag">Players</span></a></li>
-    <li data-rs-category="players" data-rs-keywords="vortex fomod linux proton steam deck gamepass dwmapi"><a href="experimental/VORTEX-INSTALLATION/">Install with Vortex (Windows &amp; Proton) <span class="rs-finder__tag">Players</span></a></li>
+    <li data-rs-category="players" data-rs-keywords="vortex fomod linux proton steam deck gamepass dwmapi"><a href="VORTEX-INSTALLATION/">Install with Vortex (Windows &amp; Proton) <span class="rs-finder__tag">Players</span></a></li>
     <li data-rs-category="players" data-rs-keywords="enable disable order addons settings runeschema.txt"><a href="users/manage-mods/">Manage enabled mods &amp; order <span class="rs-finder__tag">Players</span></a></li>
     <li data-rs-category="players" data-rs-keywords="helpy overlay f2 tray settings fps window"><a href="HELPY-STANDALONE/">Use Helpy overlay &amp; desktop app <span class="rs-finder__tag">Players</span></a></li>
     <li data-rs-category="players" data-rs-keywords="remove uninstall orphan cleanup prune character backup rssaves"><a href="SAFE-SAVE-AND-LEDGER/">Keep character saves safe <span class="rs-finder__tag">Players</span></a></li>
@@ -228,10 +228,10 @@ hide:
     <li data-rs-category="creators" data-rs-keywords="pak asset register item cooked"><a href="modders/first-cooked-item/">Add a cooked item <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="creators" data-rs-keywords="crafting processing station recipe"><a href="STATIONS-AND-RECIPES/">Connect stations and recipes <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="creators" data-rs-keywords="weapon combat spell attack"><a href="WEAPONS-AND-ITEMS/">Register attacks and spells <span class="rs-finder__tag">Creators</span></a></li>
-    <li data-rs-category="creators" data-rs-keywords="utility magic spell spells wheel unlock combination rune"><a href="experimental/modders/utility-spells/">Add a utility magic spell (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
-    <li data-rs-category="creators" data-rs-keywords="skill skills xp perk minorperk custom"><a href="experimental/modders/custom-skills/">Add a custom skill &amp; perks (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
-    <li data-rs-category="creators" data-rs-keywords="region regions island map atlas navmesh weather bridge"><a href="experimental/modders/custom-regions/">Add a custom region &amp; map (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
-    <li data-rs-category="creators" data-rs-keywords="bink bk2 video movie perk spell unlock quest boss intro"><a href="experimental/modders/bink-videos/">Add Bink (.bk2) videos &amp; movies (1.0 pre-release) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="utility magic spell spells wheel unlock combination rune"><a href="modders/utility-spells/">Add a utility magic spell (1.0) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="skill skills xp perk minorperk custom"><a href="modders/custom-skills/">Add a custom skill &amp; perks (1.0) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="region regions island map atlas navmesh weather bridge"><a href="modders/custom-regions/">Add a custom region &amp; map (1.0) <span class="rs-finder__tag">Creators</span></a></li>
+    <li data-rs-category="creators" data-rs-keywords="bink bk2 video movie perk spell unlock quest boss intro"><a href="modders/bink-videos/">Add Bink (.bk2) videos &amp; movies (1.0) <span class="rs-finder__tag">Creators</span></a></li>
     <li data-rs-category="servers" data-rs-keywords="dedicated co-op coop host multiplayer server"><a href="servers/dedicated-setup/">Set up a dedicated server <span class="rs-finder__tag">Servers</span></a></li>
     <li data-rs-category="reference" data-rs-keywords="error warning diagnostic code log console troubleshooting"><a href="ERROR-CODES/">Look up a diagnostic code <span class="rs-finder__tag">Reference</span></a></li>
     <li data-rs-category="reference" data-rs-keywords="schema json jsonc npc quest journal lore spawn building region skill spell loader"><a href="LOADER-WALKTHROUGHS/">Choose a loader folder <span class="rs-finder__tag">Reference</span></a></li>

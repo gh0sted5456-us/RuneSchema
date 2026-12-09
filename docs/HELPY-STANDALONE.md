@@ -1,6 +1,6 @@
 # Helpy desktop app
 
-For screenshots and troubleshooting, open the [Helpy support guide](experimental/HELPY-SUPPORT.md).
+For screenshots and troubleshooting, open the [Helpy support guide](HELPY-SUPPORT.md).
 
 Helpy runs as `Helpy.exe` from
 `RuneSchema/Helpy/`, beside its bridge and `SDL3.dll`.
@@ -71,7 +71,7 @@ These actions do not unload running scripts.
 Versions come from optional ID.txt, mod.json or Mod Menu metadata. Missing
 versions are labelled **Unversioned** and excluded from host-alignment totals.
 Configured state and observed loader health are separate. See
-[metadata and controls](experimental/MOD-METADATA-AND-CONTROLS.md).
+[metadata and controls](MOD-METADATA-AND-CONTROLS.md).
 
 ### Selected mod licenses (in development)
 
@@ -166,14 +166,14 @@ request; it does not permanently switch to a desktop window.
 Vulkan requires this runtime's **Vulkan startup adapter** enrollment and a game
 restart. It does not change the game's graphics API. Desktop presentation is an
 option for windowed/borderless games; disable Game overlay for a regular window.
-See [native overlay setup and limits](experimental/NATIVE-OVERLAY.md).
+See [native overlay setup and limits](NATIVE-OVERLAY.md).
 
 ### Controllers and offline access
 
 Xbox, PlayStation and Nintendo navigation/glyphs support menus, Item Bay, map
 controls and text entry. A manual glyph override and alternate shortcut are
 available. Driver/connection differences and Windows/Steam Guide handling still
-need hardware testing. See [controller controls](experimental/CONTROLLER-NAVIGATION.md).
+need hardware testing. See [controller controls](CONTROLLER-NAVIGATION.md).
 
 ## Quick Start readiness
 
@@ -197,8 +197,8 @@ and executes requests for that character. Quantity, identity and ground checks
 remain enforced; an accepted request is not a confirmed delivery.
 
 Keep host settings private. PIN sessions are temporary; saved player grants
-persist independently. See [access setup](experimental/SERVER-ACCESS.md) and
-[server controls](experimental/SERVER-CONTROL.md) for revocation, persistence and role details.
+persist independently. See [access setup](SERVER-ACCESS.md) and
+[server controls](servers/helpy-control.md) for revocation, persistence and role details.
 
 ## Registry notification preferences
 
@@ -209,7 +209,7 @@ toasts. Warnings and blocked operations retain their own notification behavior.
 Cleanup notices use plain language: **Removed X records from uninstalled mod: X**,
 or **Removed X records** when ownership is unknown. Notifications supports clearing
 all entries. Matching-version hotfix releases can be reviewed and applied with
-the game closed; see [notifications and hotfixes](experimental/NOTIFICATIONS-AND-HOTFIXES.md).
+the game closed; see [notifications and hotfixes](HELPY-NOTIFICATIONS.md).
 
 ## Optional Game Pass game log
 
@@ -264,4 +264,4 @@ files or unavailable/unverified packages leave the installation unchanged.
 
 Use matching core, bridge, application and plugin files. The UI and cached
 metadata do not bypass server authority or native gameplay checks. Test results
-and remaining platform/hardware limits are listed in [candidate status](experimental/PRE-RELEASE.md).
+and remaining platform/hardware limits are listed in [candidate status](RELEASE-1.0.md).

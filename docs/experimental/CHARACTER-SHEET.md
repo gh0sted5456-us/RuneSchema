@@ -6,7 +6,7 @@ promote_to: CHARACTER-SHEET.md
 !!! info "Experimental · in development"
     Built on `experimental` and contract-tested. Game Pass import, live J4SSaves
     store changes and Steam Cloud uploads still need in-game acceptance.
-    [Experimental overview](index.md).
+    [Experimental overview](../CURRENT-RELEASE.md).
 
 # Helpy character sheet
 
@@ -41,7 +41,7 @@ switch, which is the same one as in **Settings → Deliveries**. With it off,
 Helpy refuses deliveries you make to this character. A server host can still
 give you items. The page also lists each mod pause that applies to this
 character or its world, and whether you still honour that mod. Manage mods in
-**Settings → Deliveries**. See [Helpy delivery flags](HELPY-DELIVERY-FLAGS.md).
+**Settings → Deliveries**. See [Helpy delivery flags](../HELPY-DELIVERY-FLAGS.md).
 
 ## Save sections (J4SSaves)
 
