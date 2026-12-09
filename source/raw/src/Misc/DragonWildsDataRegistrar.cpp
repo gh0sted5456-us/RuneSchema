@@ -2321,6 +2321,8 @@ namespace DragonWilds {
         bool recipesReady = false;
         bool questsReady = false;
         bool spellsReady = false;
+        bool combatSpellsReady = false;
+        std::unordered_set<std::string> utilitySpellIds, combatSpellIds;
         std::size_t rangedEquipmentCollections = 0;
         std::size_t rangedQuickAttacks = 0;
         std::size_t rangedFullAttacks = 0;
@@ -2337,6 +2339,7 @@ namespace DragonWilds {
             auto* subsystemClass = binding.SubsystemClass;
             const bool itemBinding = dataClass->GetPathName()
                 == ItemDataClassPath;
+            const bool combatSpellBinding = RC::StringType(binding.StatusTag) == TEXT("COMBAT-SPELL");
             RegistrationStats registrationStats{};
             const auto subsystems = BootClassSnapshot::Objects(subsystemClass);
             bool foundSubsystem = false;
@@ -2400,8 +2403,13 @@ namespace DragonWilds {
                 }
                 else if (classPath == UtilitySpellDataClassPath)
                 {
-                    target = &snapshot.Spells;
+                    target = &utilitySpellIds;
                     spellsReady = true;
+                }
+                else if (combatSpellBinding)
+                {
+                    target = &combatSpellIds;
+                    combatSpellsReady = true;
                 }
                 UECustom::FScriptMapHelper idMap(
                     idMapProperty,
@@ -2476,6 +2484,7 @@ namespace DragonWilds {
             if(dataClass->GetPathName()==RecipeDataClassPath)recipesReady=recipesReady&&cleanBinding;
             if(dataClass->GetPathName()==QuestDataClassPath)questsReady=questsReady&&cleanBinding;
             if(dataClass->GetPathName()==UtilitySpellDataClassPath)spellsReady=spellsReady&&cleanBinding;
+            if(combatSpellBinding)combatSpellsReady = combatSpellsReady && cleanBinding;
             if (!foundSubsystem && binding.CleanupAuthority)
             {
                 const auto statusKey = RC::to_string(
@@ -2533,7 +2542,7 @@ namespace DragonWilds {
         BootClassSnapshot::Invalidate();
         snapshot.ItemsComplete=itemsReady;snapshot.RecipesComplete=recipesReady;
         snapshot.QuestsComplete = questsReady && !snapshot.Quests.empty();
-        snapshot.SpellsComplete = spellsReady && !snapshot.Spells.empty();
+        snapshot.SetSpellRegistries(std::move(utilitySpellIds), std::move(combatSpellIds), spellsReady, combatSpellsReady);
         snapshot.QuestCompletedState=QuestRegistry::NativeRegistry::CompletedState();
         if (auto* journalClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
                 nullptr, nullptr, JournalSubsystemClassPath, false))

@@ -19,8 +19,12 @@ Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
    game root. UE4SS signatures, loaders and Proton/Wine setup stay separate
    from this framework package. For Proton prerequisites, see
    [Steam on Linux and Steam Deck](COMPATIBILITY.md#steam-on-linux-and-steam-deck-proton).
-   The archive's override file sets the game-root Engine Injector mod type, so the
-   chosen path is relative to the game folder.
+   The J00004 override selects **Root Folder** (`runescapedragonwilds-root`) in
+   ChemBoy1's Dragonwilds extension v1.3.2 (Nexus extension 1273). Its `dinput`
+   compatibility is disabled; earlier packages using that type could deploy under
+   `Paks/~mods`. If an existing installation still shows **Default**, change its
+   type to **Root Folder** before redeploying. The chosen paths are relative to
+   the Steam game root or Game Pass `Content` folder.
 5. All DLLs are uncompressed, so the same files work on Windows and under Proton.
 6. Deploy, then verify `main.dll` is under
    `RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/dlls` (Steam / Epic /
@@ -30,10 +34,13 @@ Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
 The installer does not detect your version of the game. If you picked the wrong
 one, reinstall the mod in Vortex and choose again.
 
-The only ordinary PAK-folder addition is
-`RSDragonwilds/Content/Paks/~mods/RuneSchema-README.txt`. It explains where the
-framework lives. It does not load content. Plugin containers stay together
+The ordinary PAK-folder additions are the empty
+`RSDragonwilds/Content/Paks/~mods/.keep` marker and `RuneSchema-README.txt` beside
+it. They create and explain the folder; they do not select a Vortex mod type or
+load content. Plugin containers stay together
 inside `RuneSchema/dlls/plugins`.
+
+The extension IDs and routing were checked against its [v1.3.2 source](https://github.com/ChemGuy1611/ChemBoy1-Vortex-Games/blob/main/game-runescapedragonwilds/index.js).
 
 ## Manual installation
 

@@ -21,7 +21,7 @@ try{
     function ReadEntry([string]$name){$entry=$zip.GetEntry($name);Need ($null -ne $entry) "Missing archive entry: $name";$reader=New-Object IO.StreamReader($entry.Open());try{$reader.ReadToEnd()}finally{$reader.Dispose()}}
     try{
         $instructions=@(ConvertFrom-Json (ReadEntry 'vortex_override_instructions.json'))
-        Need ($instructions.Count -eq 1 -and $instructions[0].type -eq 'setmodtype' -and $instructions[0].value -eq 'dinput') 'Override must only set the game-root mod type; the FOMOD chooses files'
+        Need ($instructions.Count -eq 1 -and $instructions[0].type -eq 'setmodtype' -and $instructions[0].value -eq 'runescapedragonwilds-root') 'Override must only set the game-root mod type; the FOMOD chooses files'
         [xml]$config=ReadEntry 'fomod/ModuleConfig.xml';[xml]$info=ReadEntry 'fomod/info.xml'
         Need ($info.fomod.Version -eq '0.0.0.1') 'FOMOD info must carry the package version'
 
@@ -69,7 +69,10 @@ try{
         Need (@($zip.Entries|Where-Object {$_.FullName -match 'UE4SS_Signatures|RuneSchema-GamePass|RuneSchema-Proton'}).Count -eq 0) 'UE4SS signatures and setup tools are separate prerequisites'
 
         $required=@($config.config.requiredInstallFiles.file)
-        Need ($required.Count -eq 2) 'FOMOD requires only the PAK note and the override file'
+        Need ($required.Count -eq 3) 'FOMOD requires the PAK note, empty marker and override file'
+        Need (@($required|Where-Object {$_.source -eq 'RuneSchema-Paks.keep' -and $_.destination -eq 'RSDragonwilds\Content\Paks\~mods\.keep'}).Count -eq 1) 'Empty marker must deploy to ordinary PAK mods'
+        Need ($null -ne $zip.GetEntry('RuneSchema-Paks.keep') -and $zip.GetEntry('RuneSchema-Paks.keep').Length -eq 0) 'PAK folder marker must be empty'
+        Need ((ReadEntry 'INSTALL.txt').Contains('If Vortex shows Default, select Root Folder (the game-root mod type)')) 'Installer must explain the game-root fallback'
         Need (@($required|Where-Object {$_.source -eq 'RuneSchema-Paks-README.txt' -and $_.destination -eq 'RSDragonwilds\Content\Paks\~mods\RuneSchema-README.txt'}).Count -eq 1) 'Only the explanatory note belongs in ordinary PAK mods'
         Need (@($required|Where-Object {$_.source -eq 'vortex_override_instructions.json' -and $_.destination -eq 'vortex_override_instructions.json'}).Count -eq 1) 'FOMOD must pass the override file through to Vortex'
         foreach($name in @('RuneSchema/dlls/main.dll','RuneSchema/plugins/RuneSchema.HUD/dll/RuneSchema.HUD.dll','RuneSchema/mods/.keep')){Need ($null -ne $zip.GetEntry($name)) "Framework file missing: $name"}

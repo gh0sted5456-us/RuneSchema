@@ -19,6 +19,14 @@ struct RegistrySnapshot {
     // when the mounts loader ran, stayed healthy and finished this session. Otherwise no item is pruned.
     bool MountUnlockersKnown=true;
     std::optional<int64_t> QuestCompletedState;
+    // Saved spell markers include combat abilities as well as utility spells.
+    void SetSpellRegistries(std::unordered_set<std::string> utility,
+        std::unordered_set<std::string> combat,bool utilityReady,bool combatReady){
+        const bool complete=utilityReady&&combatReady&&utility.size()>=10&&!combat.empty();
+        SpellsComplete=false;
+        Spells=std::move(utility);Spells.insert(combat.begin(),combat.end());
+        SpellsComplete=complete;
+    }
     bool Ready()const{return RegistryEnrollment::Healthy()&&ItemsComplete&&RecipesComplete&&Items.size()>=500 && Recipes.size()>=300;}
     bool CanClean(RegistryEnrollment::IdentityKind kind)const{
         if(!RegistryEnrollment::Healthy(kind))return false;

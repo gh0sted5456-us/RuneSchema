@@ -296,6 +296,17 @@ int main() try {
         "GE-style Vault mode auto-restored item instead of holding it in Vault");
     Need(vaultDoc["GameProgress"]["Progress"]["RecipesUnlocked"] == Json::array({"recipe0", "mod-recipe"}),
         "GE-style Vault mode should still auto-restore kept recipes");
+    {RSSavesKept::Session session;session.Available=true;session.Character="marker-only";
+        const auto update=RSSavesKept::Update(session, {{{"Kind","SpellsNew"},{"Id","native-ability-marker"}}});
+        Need(update&&update->at("Progress").at("SpellsNew")==Json::array({"native-ability-marker"}),"new-spell marker was not kept by RSSaves");
+        std::unordered_set<std::string> utility;
+        for(int i=0;i<12;++i)utility.insert("utility"+std::to_string(i));
+        SaveCleanup::RegistrySnapshot registry;registry.SetSpellRegistries(utility,{"native-ability-marker"},true,true);
+        const Json source={{"GameProgress",{{"Progress",{{"SpellsNew",Json::array()},{"SpellsUnlocked",Json::array()}}},{"Spellcasting",{{"SelectedSpells",Json::array({"",""})}}}}}};
+        const auto restored=SaveCleanup::RestoreKeptProgress(source,update->at("Progress"),registry);
+        Need(restored.Save["GameProgress"]["Progress"]["SpellsNew"]==Json::array({"native-ability-marker"})&&restored.Remaining.empty(),"registered ability badge did not restore from kept progress");
+        Need(restored.Save["GameProgress"]["Progress"]["SpellsUnlocked"].empty()&&restored.Save["GameProgress"]["Spellcasting"]==source["GameProgress"]["Spellcasting"],"restoring a badge unlocked a spell or changed radial slots");
+        Need(SaveCleanup::RestoreKeptProgress(restored.Save,restored.Remaining,registry).Save==restored.Save,"kept badge restore was not idempotent");}
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "rssaves-kept-records: %s\n", error.what());

@@ -177,6 +177,10 @@ int main(int argc,char** argv){
         && registrar.find("does not round-trip to one live data asset")!=registrar.npos
         && registrar.find("duplicate PersistenceID resolves to multiple live assets")!=registrar.npos,
         "cleanup readiness ignores a loaded asset that failed identity round-trip, uniqueness, primary, or network registration");
+    need(registrar.find("snapshot.SetSpellRegistries(std::move(utilitySpellIds), std::move(combatSpellIds)")!=registrar.npos
+        &&registrar.find("target = &combatSpellIds;")!=registrar.npos
+        &&registrar.find("combatSpellsReady = combatSpellsReady && cleanBinding;")!=registrar.npos,
+        "spell cleanup must use both certified utility and combat/ability registries");
     need(registrar.find("ModularAbilityDataSubsystem")!=registrar.npos
         && registrar.find("CombatSpellDataSubsystem")!=registrar.npos
         && registrar.find("UtilitySpellDataSubsystem")!=registrar.npos

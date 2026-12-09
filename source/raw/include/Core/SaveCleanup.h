@@ -198,7 +198,7 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
                 if(!mount.at("MountEquipped").is_string()){if(!unresolvedOnly)throw std::runtime_error("Malformed MountEquipped identity");}
                 else {
                     const auto equipped=mount.at("MountEquipped").get<std::string>();
-                    if(!equipped.empty() && !registry->Mounts.contains(equipped)) {
+                    if(!equipped.empty() && equipped!="None" && !registry->Mounts.contains(equipped)) {
                         result.Removed.push_back({{"Kind","MountEquipped"},{"Id",equipped},{"Mod","Registry-unknown (owner unavailable)"}});
                         std::string fallback;
                         if(mount.contains("MountsUnlockedList") && mount["MountsUnlockedList"].is_array()) {
@@ -807,9 +807,11 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
                 if(!v.is_string())continue;
                 const auto id=v.get<std::string>();
                 if(id.empty())continue;
+                // Older cleanup incorrectly kept the native no-mount sentinel.
+                if(id=="None"){result.Restored.push_back({{"Section","MountEquipped"},{"Id",id},{"Retired","no mount equipped"}});continue;}
                 if(!registry.Mounts.contains(id)){rem.push_back(id);continue;}
                 const auto cur=mount.value("MountEquipped",std::string{});
-                if(cur.empty()||cur=="MountDataAsset:DA_Mount_Terrorbird_00_00"){
+                if(cur.empty()||cur=="None"||cur=="MountDataAsset:DA_Mount_Terrorbird_00_00"){
                     mount["MountEquipped"]=id;
                     result.Restored.push_back({{"Section","MountEquipped"},{"Id",id}});
                 }else{

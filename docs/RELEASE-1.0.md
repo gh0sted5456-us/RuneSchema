@@ -4,6 +4,29 @@ Build **1.0.0.J00003** is the promoted baseline for `main` and `experimental`.
 It requires UE4SS v4.0.0 or newer. The Vortex and manual distributions contain
 the matching RuneSchema/Helpy runtime; UE4SS is a separate prerequisite.
 
+## J00004 corrective candidate (experimental)
+
+- Certify both utility-spell and combat/ability registries before cleaning spell
+  progress. Preserve native ability-only `SpellsNew` badges and radial slot
+  positions. RSSaves keeps removed spell IDs and can restore badge-only records
+  once the complete live registry recognizes them; it does not invent unlocks.
+- Treat the native `MountEquipped: "None"` value as no equipped mount. Preserve
+  it during cleanup, retire erroneously kept sentinel records without equipping
+  anything, and allow a verified kept mount to restore into an empty selection.
+- Select ChemBoy1 extension v1.3.2's `runescapedragonwilds-root` Vortex mod type;
+  create `RSDragonwilds/Content/Paks/~mods/.keep` and document **Root Folder** as
+  the fallback for existing installations still marked **Default**.
+- Existing missing-building preflight remains in place: fixtures verify that
+  removing an unresolved mod piece preserves the vanilla platform, unrelated
+  pieces and valid links, then restores kept pieces without duplicates when the
+  definition returns. This is not certification of every real-world save.
+
+RSSaves' complete implementation is tracked under
+[`source/rssaves`](https://github.com/gh0sted5456-us/RuneSchema/tree/main/source/rssaves),
+including its tests, examples and notice. Keep RSSaves data and pre-cleanup
+backups when investigating an earlier cleanup; do not replace an entire
+character just to recover a badge.
+
 <span id="pending-changelog"></span>
 
 ## Changes in 1.0

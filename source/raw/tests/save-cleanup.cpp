@@ -3,6 +3,7 @@
 #include "SaveCleanupAttribution.h"
 #include "SaveUnlockAnnotations.h"
 #include <filesystem>
+#include <chrono>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -266,6 +267,26 @@ int Run() {
         PublishRegistry({});Require(!IncludeVerifiedIdentity(VerifiedKind::Item,clone)&&!ReadRegistry());
     }
     {
+        {std::unordered_set<std::string> utility,combat{"native-ability-marker"};
+            for(int i=0;i<12;++i)utility.insert("utility"+std::to_string(i));
+            RegistrySnapshot complete;complete.SetSpellRegistries(utility,combat,true,true);
+            Require(complete.CanClean(VerifiedKind::UtilitySpell)&&complete.Spells.contains("native-ability-marker"));
+            auto markers=assetSave;
+            markers["GameProgress"]["Progress"]["SpellsNew"]={"native-ability-marker","utility1"};
+            markers["GameProgress"]["Progress"]["SpellsUnlocked"]=Json::array();
+            markers["GameProgress"]["Spellcasting"]={{"SelectedSpells",Json::array({"",""})}};
+            const auto clean=PlanAvailable(markers,complete);
+            Require(clean.Save==markers&&clean.Removed.empty());
+            for(const auto readiness:{std::pair{false,true},std::pair{true,false}}){
+                RegistrySnapshot partial;partial.SetSpellRegistries(utility,combat,readiness.first,readiness.second);
+                Require(!partial.CanClean(VerifiedKind::UtilitySpell));
+                auto unavailable=markers;unavailable["GameProgress"]["Progress"]["SpellsNew"].push_back("not-yet-indexed");
+                Require(PlanAvailable(unavailable,partial).Save==unavailable);
+            }
+            RegistrySnapshot tiny;tiny.SetSpellRegistries({"utility0"},complete.Spells,true,true);
+            Require(!tiny.CanClean(VerifiedKind::UtilitySpell));
+            tiny.SetSpellRegistries(utility,{},true,true);Require(!tiny.CanClean(VerifiedKind::UtilitySpell));
+        }
         // Certified UtilitySpell cleanup: prunes unknown IDs from SpellsUnlocked / SpellsNew
         // and clears orphaned positional SelectedSpells slots to "" without shifting indices.
         auto spellRegistry=registry;
@@ -308,8 +329,8 @@ int Run() {
 
         // SaveCleanupAttribution: resolves item/building/skill IDs + asset paths to owning mods, enriches Removed rows, and persists receipts.
         {
-            const auto tempDir=std::filesystem::temp_directory_path()/("rs-cleanup-attr-test-"+std::to_string(GetCurrentProcessId()));
-            std::filesystem::remove_all(tempDir);
+            const auto tempDir=std::filesystem::temp_directory_path()/("rs-cleanup-attr-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            Require(!std::filesystem::exists(tempDir));
             std::filesystem::create_directories(tempDir);
             const auto catPath=tempDir/"attribution-catalog.json";
             const auto histPath=tempDir/"cleanup-history.json";

@@ -47,8 +47,9 @@ if($canonical -and !($triplets.Keys | Where-Object {$_ -match '^(dlls/)?plugins/
 # Vortex resolves these paths from the game/server root (Game Pass: Content).
 $destinations=@('Win64','WinGDK'|ForEach-Object {"RSDragonwilds/Binaries/$_/ue4ss/Mods/RuneSchema"})
 $paksNote='RSDragonwilds/Content/Paks/~mods/RuneSchema-README.txt'
+$paksKeep='RSDragonwilds/Content/Paks/~mods/.keep'
 $instructions=New-Object 'System.Collections.Generic.List[object]'
-$instructions.Add(@{type='setmodtype';value='dinput'})
+$instructions.Add(@{type='setmodtype';value='runescapedragonwilds-root'})
 function ConvertTo-XmlText([string]$value){[Security.SecurityElement]::Escape($value)}
 function ConvertTo-FomodPath([string]$value){$value.Replace('/','\')}
 $parent=Split-Path -Parent $output;New-Item -ItemType Directory -Path $parent -Force | Out-Null
@@ -77,8 +78,8 @@ try{
         }
     }
     $targetChoices=[ordered]@{
-        'Player'=@{Value='Player';Text='Install RuneSchema for playing Dragonwilds.'}
-        'Server'=@{Value='Server';Text='Install RuneSchema for a dedicated server. UE4SS must already work on the server.'}
+        'Player'=@{Value='Player';Text='Install RuneSchema for playing Dragonwilds. Creates RSDragonwilds/Content/Paks/~mods/.keep. Deploy from the game root; if Vortex shows Default, select Root Folder (the game-root mod type) before deployment.'}
+        'Server'=@{Value='Server';Text='Install RuneSchema for a dedicated server. UE4SS must already work on the server. Creates RSDragonwilds/Content/Paks/~mods/.keep. If Vortex shows Default, select Root Folder (the game-root mod type) before deployment.'}
     }
     $storeChoices=[ordered]@{
         'Steam'=@{Value='Steam';Text='Install into the Steam game folder.'}
@@ -137,8 +138,9 @@ $(New-ChoiceXml $step.Flag $step.Choices)
     $label=if($Version){"RuneSchema $Version"}else{'RuneSchema'}
     $texts=@{
         'RuneSchema/mods/.keep'='';
+        'RuneSchema-Paks.keep'='';
         'RuneSchema-Paks-README.txt'="RuneSchema framework location:`r`n$locations`r`n`r`nThis note does not load content. Keep framework plugin .pak/.ucas/.utoc files together inside RuneSchema/dlls/plugins. Install RuneSchema add-ons inside RuneSchema/mods.`r`nHelp: https://gh0sted5456-us.github.io/RuneSchema/INSTALLATION/`r`n";
-        'INSTALL.txt'="RuneSchema manual and Vortex installation.`r`n`r`nUE4SS 4.0 must already work for your game or server, including any Game Pass signatures or Proton/Wine configuration. This package installs RuneSchema only.`r`n`r`nVortex 1.14 or newer: choose Player or Server. Players choose Steam or Game Pass; Steam players then choose Windows or Linux / Proton. Servers choose Windows or Linux. The Linux server option requires the Windows server running through Proton/Wine. Close the game, server and Helpy before deployment. Vortex maps paths from the Steam game/server root, or the Game Pass Content folder.`r`n`r`nManual: copy the complete RuneSchema folder into your existing ue4ss/Mods folder:`r`n$locations`r`nKeep local settings, activation keys, saves and add-on mods when upgrading. Ensure RuneSchema : 1 is enabled in ue4ss/Mods/mods.txt; preserve other entries. All framework DLLs, Helpy and cooked plugin containers must stay together.`r`n`r`nVortex collections require separate verification of the mod type and install mapping.`r`n";
+        'INSTALL.txt'="RuneSchema manual and Vortex installation.`r`n`r`nUE4SS 4.0 must already work for your game or server, including any Game Pass signatures or Proton/Wine configuration. This package installs RuneSchema only.`r`n`r`nVortex 1.14 or newer: choose Player or Server. Players choose Steam or Game Pass; Steam players then choose Windows or Linux / Proton. Servers choose Windows or Linux. The Linux server option requires the Windows server running through Proton/Wine. Close the game, server and Helpy before deployment. Vortex maps paths from the Steam game/server root, or the Game Pass Content folder.`r`n`r`nManual: copy the complete RuneSchema folder into your existing ue4ss/Mods folder:`r`n$locations`r`nKeep local settings, activation keys, saves and add-on mods when upgrading. Ensure RuneSchema : 1 is enabled in ue4ss/Mods/mods.txt; preserve other entries. All framework DLLs, Helpy and cooked plugin containers must stay together.`r`n`r`nThe installer creates RSDragonwilds/Content/Paks/~mods/.keep as an empty folder marker; it loads no game content. A marker does not select a Vortex mod type. If Vortex shows Default, select Root Folder (the game-root mod type) before deployment. Vortex collections require separate verification of the mod type and install mapping.`r`n";
         'fomod/info.xml'="<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<fomod>`r`n  <Name>$(ConvertTo-XmlText $label)</Name>`r`n  <Author>RuneSchema</Author>`r`n  <Version>$(ConvertTo-XmlText $Version)</Version>`r`n  <Website>https://gh0sted5456-us.github.io/RuneSchema/</Website>`r`n</fomod>`r`n";
         'fomod/ModuleConfig.xml'=@"
 <?xml version="1.0" encoding="utf-8"?>
@@ -146,6 +148,7 @@ $(New-ChoiceXml $step.Flag $step.Choices)
   <moduleName>$(ConvertTo-XmlText $label)</moduleName>
   <requiredInstallFiles>
     <file source="RuneSchema-Paks-README.txt" destination="$(ConvertTo-XmlText (ConvertTo-FomodPath $paksNote))" />
+    <file source="RuneSchema-Paks.keep" destination="$(ConvertTo-XmlText (ConvertTo-FomodPath $paksKeep))" />
     <file source="vortex_override_instructions.json" destination="vortex_override_instructions.json" />
   </requiredInstallFiles>
   <installSteps order="Explicit">

@@ -344,6 +344,24 @@ int main() {
             }}
         };
 
+        // Native saves use "None" when no mount is equipped; it is not a missing asset.
+        for (const auto* empty : {"", "None"}) {
+            auto noMount = charSave;
+            noMount["GameProgress"]["Character"]["Mount"] = {
+                {"MountEquipped", empty}, {"MountsUnlockedList", json::array()}};
+            const auto unchanged = PS::SaveCleanup::PlanAvailable(noMount, reg);
+            assert(unchanged.Removed.empty() && unchanged.Save == noMount);
+            auto incomplete = reg; incomplete.MountsComplete = false;
+            assert(PS::SaveCleanup::PlanAvailable(charSave, incomplete).Save == charSave);
+            const auto retired = PS::SaveCleanup::RestoreKeptProgress(noMount,
+                {{"MountEquipped", json::array({"None"})}}, reg);
+            assert(retired.Save == noMount && retired.Remaining.empty());
+            const auto recovered = PS::SaveCleanup::RestoreKeptProgress(noMount,
+                {{"MountEquipped", json::array({"MountDataAsset:DA_Mount_FlyingCarpet_01_01"})}}, reg);
+            assert(recovered.Save["GameProgress"]["Character"]["Mount"]["MountEquipped"] ==
+                "MountDataAsset:DA_Mount_FlyingCarpet_01_01");
+        }
+
         // When a mount declaration fails enrollment, CanClean(Mount) MUST block pruning to protect character saves!
         PS::RegistryEnrollment::Reject("BrokenMod/mounts/10-bad.jsonc", "syntax error", PS::RegistryEnrollment::IdentityKind::Mount);
         assert(!reg.CanClean(PS::RegistryEnrollment::IdentityKind::Mount));
