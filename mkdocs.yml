@@ -104,6 +104,7 @@ copyright: >-
 
 nav:
   - Home: index.md
+  - Release 1.0.1: RELEASE-1.0.1.md
   - Players:
     - Overview: users/index.md
     - Getting started:

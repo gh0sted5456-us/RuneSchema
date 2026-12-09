@@ -1,35 +1,37 @@
 # Downloads & release channels
 
-RuneSchema **1.0.0.J00003** is the promoted 1.0 baseline on `main`.
-**1.0.0.J00006** is the corrective candidate on `experimental`.
-Both require **UE4SS v4.0.0 or newer**; install the stock UE4SS host and matching
-store setup separately. Keep RuneSchema, Helpy and bundled plugins from one package.
+RuneSchema **1.0.1** is the promoted release on both `main` and `experimental`.
+It requires **UE4SS v4.0.0 or newer**. Install the stock UE4SS host and matching
+store setup separately; keep RuneSchema, Helpy and bundled plugins together.
 
 | Channel | Version | Purpose |
 | --- | --- | --- |
-| [Main source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) | **1.0.0.J00003** | Promoted 1.0 runtime and normal guides. |
-| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.0.J00006** | Candidate: restore native Game Pass PC Direct Connect; retain spell-badge, mount and Vortex corrections. |
+| [Main source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) | **1.0.1** | Stable runtime and normal guides. |
+| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.1** | Same promoted baseline; future development starts here. |
 
-[1.0 notes](RELEASE-1.0.md) · [Install](INSTALLATION.md) ·
+[Download 1.0.1](https://github.com/gh0sted5456-us/RuneSchema/releases/tag/v1.0.1){ .md-button .md-button--primary }
+
+Choose `RuneSchema-1.0.1-Vortex.zip` for Vortex. Manual users can choose
+`RuneSchema-1.0.1-Manual-Steam.zip` or `RuneSchema-1.0.1-Manual-GamePass.zip`;
+both contain the complete `RuneSchema` folder. The standard
+`RuneSchema-1.0.1.zip` is also a complete runtime. Automatic GitHub source
+archives contain source rather than compiled DLLs. The build-dependencies ZIP
+is for compiling the project, not installation in a game.
+
+[1.0.1 notes](RELEASE-1.0.1.md) · [Install](INSTALLATION.md) ·
 [Vortex](VORTEX-INSTALLATION.md) · [Manual layout](RUNTIME-LAYOUT.md)
-
-The complete J00003 Vortex and manual packages have been verified and prepared
-for distribution. Source promotion does not create a GitHub binary release or
-upload a Nexus file. Check the version of the attached runtime package before
-installing; automatic source archives do not contain compiled DLLs.
-
-[Published GitHub releases](https://github.com/gh0sted5456-us/RuneSchema/releases){ .md-button .md-button--primary }
 
 ## Before updating
 
-Close Dragonwilds and exit Helpy. Preserve add-on mods, activation keys, settings,
-saves and backups. The new portable registry welcome requires updating server and
-clients together. See [compatibility](COMPATIBILITY.md) for remaining Wine/Proton
-acceptance limits. The Vortex installer asks Player or Server, then the applicable
-store and operating system; manual users copy the complete RuneSchema folder.
+Close Dragonwilds and exit Helpy. Preserve add-ons, activation keys, settings,
+saves and backups. Update server and clients together for the portable registry
+welcome. See [compatibility](COMPATIBILITY.md) for Wine/Proton acceptance limits
+and Game Pass PC Direct Connect. Vortex asks Player or Server, then the applicable
+store and operating system. Manual users copy the complete RuneSchema folder.
 
 ## Release archive
 
-The 0.9 line is historical: [0.9.0.8](RELEASE-0.9.0.8.md),
-[0.9.0.7HF](RELEASE-0.9.0.7HF.md), [0.9.0.7](RELEASE-0.9.0.7.md).
-Earlier release files retain their original versions and checksums.
+The previous 1.0 corrective experimentals have been superseded by 1.0.1.
+The [1.0 baseline notes](RELEASE-1.0.md) and older
+[0.9.0.8](RELEASE-0.9.0.8.md), [0.9.0.7HF](RELEASE-0.9.0.7HF.md) and
+[0.9.0.7](RELEASE-0.9.0.7.md) notes remain historical references.

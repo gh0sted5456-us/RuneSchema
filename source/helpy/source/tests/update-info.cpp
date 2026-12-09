@@ -29,6 +29,8 @@ int main(){
     assert(Compare("1.0.0.J00009","v1.0.0.J0000A")==Comparison::Newer);
     assert(Compare("1.0.0.J00010","1.0.0.J00009")==Comparison::Ahead);
     assert(Compare("1.0.0.J00001","v1.0.0.J00001")==Comparison::Current);
+    assert(IsStableReleaseTag("v1.0.1")&&Compare("1.0.0.J00006","v1.0.1")==Comparison::Newer);
+    assert(Compare("1.0.1","v1.0.1")==Comparison::Current);
     assert(MainVersion("inline constexpr char Version[] = \"1.0.0.J00001\";\n")=="1.0.0.J00001");
     assert(MainVersion("inline constexpr char Version[] = \"0.7.7.9m\";\n")=="0.7.7.9m");
     assert(!MainVersion("<html>Version: latest</html>")&&!MainVersion("char Version[] = \"oops\";"));

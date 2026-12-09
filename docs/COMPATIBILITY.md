@@ -11,7 +11,7 @@ calling a Cabinet stub. The portable codec and malformed/capacity fixtures pass 
 a real Wine client/server acceptance test remains required.
 
 
-!!! warning "Compatibility investigation — not yet verified on Linux"
+!!! warning "Compatibility investigation â€” not yet verified on Linux"
     The J00003 runtime is built and tested on Windows. It has not passed a real
     Wine/Proton client or hosted-server test. Do not interpret the presence of
     Windows DLLs or Helpy.exe as native Linux server support.
@@ -73,8 +73,8 @@ otherwise, so UE4SS never starts. You can fix that with the setup script or a
 Steam launch option.
 
 1. Install UE4SS 4.0 (with `dwmapi.dll`) into `RSDragonwilds/Binaries/Win64` as usual.
-2. Install RuneSchema. In Vortex, choose **Player → Steam → Linux / Proton**,
-   or **Server → Linux** for a Windows dedicated server already configured
+2. Install RuneSchema. In Vortex, choose **Player â†’ Steam â†’ Linux / Proton**,
+   or **Server â†’ Linux** for a Windows dedicated server already configured
    under Proton/Wine. For manual installation, copy the complete `RuneSchema`
    folder into `RSDragonwilds/Binaries/Win64/ue4ss/Mods`.
    UE4SS and its Proton configuration are separate prerequisites. The optional
@@ -262,3 +262,38 @@ fallback. These checks do not replace live Steam/Game Pass or Lua-restart tests.
 
 <!-- Historical section anchors retained during 1.0 promotion. -->
 <span id="multiplayer-co-op"></span>
+
+
+## Game Pass PC Direct Connect
+
+**Available in 1.0.1.** This restores the game's existing
+**Play â†’ Online â†’ Direct** tab in the Windows Game Pass client. It does not
+apply to an Xbox console, Steam/Epic, or a dedicated-server process.
+
+The detected runtime source lane is checked **before** signature resolution or
+hook registration. Only the Game Pass client lane can register the native gate
+and menu observer; Steam/Epic, dedicated-server and unknown lanes return without
+registering either. A matching byte signature alone cannot activate this fix in
+another lane, even when the same RuneSchema package is installed there.
+
+The current Game Pass build contains the Direct panel but collapses its tab
+and explicitly rejects that tab in the native switcher. RuneSchema restores
+the tab container after menu initialization and narrowly adjusts that rejection.
+The native IP/port, password, world-type, character-selection and join flow
+continue to run. Account sign-in, multiplayer privileges, content restrictions,
+crossplay and server authentication remain game-owned.
+
+Enter the server's address in the native Direct panel, select the appropriate
+world type, and join using a compatible character. An open tab does not prove
+that the destination is reachable or that the server accepts this client.
+
+The native function must uniquely match an executable unwind entry, and its
+online-check/Direct-tab branch context must match the inspected build. If it
+does not, the hook stays inactive and reports `[DIRECT-CONNECT][INACTIVE]`.
+`[DIRECT-CONNECT][READY]` reports that the native tab was restored; it is not a
+successful connection receipt. Keep the original UE4SS host and storefront setup.
+
+Regression checks cover client/server lane isolation, all byte-sized tab values,
+preservation of other CPU flags, changed/truncated native code, and the captured
+Game Pass function. Live connection acceptance is recorded separately from these
+checks.

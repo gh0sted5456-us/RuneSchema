@@ -1,6 +1,6 @@
-# Install or update RuneSchema (1.0)
+# Install or update RuneSchema (1.0.1)
 
-This guide covers installing or updating the **1.0** package. One
+This guide covers installing or updating the **1.0.1** package. One
 unified RuneSchema format and release archive works across **Steam, Epic, Xbox
 Game Pass (WinGDK), Dedicated Servers, and Linux/Proton** — only the stock
 UE4SS installation path differs by platform.
@@ -16,7 +16,7 @@ You need:
 
 - a working *RuneScape: Dragonwilds* installation;
 - **UE4SS v4.0.0 or newer** configured for your storefront (`Win64` for Steam/Epic/Server, `WinGDK` with Game Pass signatures for Xbox Game Pass);
-- a complete `1.0` pre-release standard or Vortex archive (see [Pre-release & pending changelog](RELEASE-1.0.md));
+- a complete `1.0.1` standard or Vortex archive (see [Downloads & release channels](CURRENT-RELEASE.md));
 - a backup of any character or world used for testing.
 
 Close Dragonwilds and choose **Exit Helpy** before replacing RuneSchema, UE4SS,

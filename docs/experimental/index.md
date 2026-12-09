@@ -6,8 +6,8 @@ hide:
 
 # Experimental integration
 
-`main` and `experimental` share the RuneSchema **1.0.0.J00003** baseline at promotion.
-Current 1.0 instructions are now normal guides: [release notes](../RELEASE-1.0.md),
+`main` and `experimental` share the RuneSchema **1.0.1** baseline at promotion.
+Current 1.0.1 instructions are now normal guides: [release notes](../RELEASE-1.0.1.md),
 [installation](../INSTALLATION.md), [Vortex](../VORTEX-INSTALLATION.md), and
 [compatibility](../COMPATIBILITY.md).
 

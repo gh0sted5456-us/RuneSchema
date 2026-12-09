@@ -9,14 +9,14 @@ $ErrorActionPreference = 'Stop'
 if ($ManagedUE4SSHost) {
     throw 'Custom UE4SS hosts are retired. RuneSchema must run on an unmodified UE4SS.dll; build a framework-only package instead.'
 }
-$Version = '1.0.0.J00006'
+$Version = '1.0.1'
 $BuildRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 if (-not (Test-Path -LiteralPath (Join-Path $BuildRoot 'source\raw\CMakeLists.txt') -PathType Leaf)) {
     $BuildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 }
 $releaseVersionPattern = '^(?:\d+\.\d+\.\d+(?:\.\d+(?:[bem]|HF|-alpha(?:\.\d+)?)?)?|1\.0\.0\.J0[0-9A-Z]{4})$'
 if ($Version -cnotmatch $releaseVersionPattern) {
-    throw "Expected a RuneSchema version such as 0.9.0.2 or 1.0.0.J00006. $Version"
+    throw "Expected a RuneSchema version such as 0.9.0.2 or 1.0.1. $Version"
 }
 $releaseBranch = $env:GITHUB_REF_NAME
 if ([string]::IsNullOrWhiteSpace($releaseBranch) -and (Test-Path -LiteralPath (Join-Path $BuildRoot '.git'))) {
@@ -34,8 +34,8 @@ $SourceRoot = Join-Path $BuildRoot 'source'
 $RawSource = Join-Path $SourceRoot 'raw'
 $DependencyCache = Join-Path $BuildRoot '.cache\dependencies'
 $CleanBase = Join-Path $DependencyCache 'runtime-template'
-$BuildDependencyArchive = Join-Path $DependencyCache 'RuneSchema-BuildDependencies-experimental.zip'
-$BuildDependencyUrl = 'https://github.com/gh0sted5456-us/RuneSchema/releases/download/experimental-build-deps/RuneSchema-BuildDependencies-experimental.zip'
+$BuildDependencyArchive = Join-Path $DependencyCache 'RuneSchema-BuildDependencies.zip'
+$BuildDependencyUrl = 'https://github.com/gh0sted5456-us/RuneSchema/releases/download/v1.0.1/RuneSchema-BuildDependencies.zip'
 $BuildDependencySha256 = '11f5eba4403c24b8085976176af0a20e0f298468e9c52fabaaa99349818cbd2c'
 $UE4SSSource = Join-Path $DependencyCache 'ue4ss-source'
 $UE4SSRepository = 'https://github.com/UE4SS-RE/RE-UE4SS.git'
