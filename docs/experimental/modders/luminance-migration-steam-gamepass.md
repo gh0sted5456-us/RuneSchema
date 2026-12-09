@@ -328,9 +328,12 @@ The sampled executable import tables have this overlap:
 
 A single **`winmm.dll` proxy plus the normal `ue4ss/UE4SS.dll` host** is therefore
 an option for testing across these three builds. It replaces the existing proxy
-choice; do not add it alongside another UE4SS loader. The common candidate has
-not been installed. All 181 WinMM export entries, name/ordinal resolution and
-isolated timer forwarding passed. Every WinMM function directly imported by the
+choice; do not add it alongside another UE4SS loader. The common candidate was published as a private preview and installed in the
+existing Steam, WinGDK and modded dedicated-server targets for a user-authorized
+trial. Each target retains only `winmm.dll` as its active UE4SS proxy; replaced
+loaders/hosts have verified H: rollback copies. Deployment hashes and preserved
+configuration/signatures were verified. All 181 WinMM export entries,
+name/ordinal resolution and isolated timer forwarding passed. Every WinMM function directly imported by the
 three captured executables is present. Game Pass evidence uses the prior read-only
 loaded-image capture, not a new on-disk read of its protected executable.
 
