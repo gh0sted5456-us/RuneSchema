@@ -7,12 +7,14 @@ promote_to: RELEASE-1.0.md
 
 The `0.9` line is on `main` (see [0.9 release notes](../RELEASE-0.9.0.7.md) and
 [Downloads & release channels](../CURRENT-RELEASE.md)). This page tracks the
-upcoming **1.0 pre-release** on `experimental` (currently staged as `1.0.0.J00001`
+upcoming **1.0 pre-release** on `experimental` (development candidate `1.0.0.J00002`
 candidate builds against UE4SS v4.0.0+).
 
 <span id="pending-changelog"></span>
 
-## 1.0 pre-release (in development · candidate `1.0.0.J00001`)
+## 1.0 pre-release (in development · candidate `1.0.0.J00002`)
+
+- **Dedicated building authority candidate `1.0.0.J00002`:** enable the existing pre-join server registry-order negotiation on verified executable layouts, add the uniquely matched Luminance Steam/Game Pass/server welcome sites, and read the authority snapshot when a connection is welcomed. Clients retain native IDs and append their extra definitions after the server's entries. Unresolved building acknowledgments now back off to ten-second retries instead of stopping after the initial window. Regression controls failed before the fix and pass afterward, including reordered shared buildings with a client-only extra. Current-build live server/client placement acceptance is still required; update both sides together.
 
 - **Nexus installer candidate `1.0.0.J00001`:** current framework, Helpy and plugin versions are aligned. Vortex asks Player or Server first; players choose Steam or Game Pass, Steam players choose Windows or Linux/Proton, and servers choose Windows or Linux (Windows server under Proton/Wine). Separate Steam and Game Pass manual packages contain the complete `RuneSchema` folder, ready to copy into the target UE4SS `Mods` folder. All packages exclude personal mods, runtime state, activation keys and UE4SS hosts/proxies/signatures; install a compatible UE4SS 4.0 setup separately. This is private upload staging, not a public release or a claim of live acceptance on every platform.
 

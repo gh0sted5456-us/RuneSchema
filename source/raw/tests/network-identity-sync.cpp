@@ -1,6 +1,7 @@
 #include "Core/NetworkIdentitySync.h"
 #include "Core/NativeWelcomeLayout.h"
 #include "Core/NetworkIdentityState.h"
+#include "Core/BuildingNetworkGuard.h"
 #include <cassert>
 #include <iostream>
 #include <random>
@@ -20,6 +21,11 @@ int Checks() {
     using namespace PS::NativeWelcomeLayout;
     assert(Find(0x00a58497,0x0de46000).Address == 0x0476b5ba);
     Refuses([]{Find(0x00a58498,0x0de46000);});
+    assert(Find(0x7dd5db8a,0x0dfdf000).Address == 0x04787a6a); // Luminance Steam: unique existing call-site signature.
+    assert(Find(0x65a36e69,0x0c983000).Address == 0x03fd2a1a); // Luminance dedicated server.
+    assert(Find(0x219ee837,0x0dd6d000).Address == 0x04f6a911); // Luminance Game Pass code-only image.
+    Refuses([]{Find(0x65a36e6a,0x0c983000);});
+
     std::array<unsigned char,23> site{0x48,0x8b,0x8e,0xa8,0x01,0x00,0x00,0x4c,0x8d,0x45,0x90,0x48,0x8b,0xd3,0x48,0x8b,0x01,0xff,0x90,0x60,0x08,0x00,0x00};
     assert(Verify(site) == 0x860);
     site[19] = 0x58; Refuses([&]{Verify(site);});
@@ -40,6 +46,25 @@ int Checks() {
     const auto untouched = local.dump();
     assert((Plan(local, server).at("items") == std::vector<std::size_t>{1, 0}));
     assert(local.dump() == untouched);
+    {
+        // Server order wins; a client-only building does not disable shared/native placement.
+        auto client=Document(), authority=client;
+        auto clientLane=client["lanes"]["items"];
+        for(auto& row:clientLane["entries"])row["type"]="/Script/Dominion.BuildingPieceData";
+        auto serverLane=clientLane;
+        serverLane["entries"]=json::array({clientLane["entries"][1],clientLane["entries"][0]});
+        clientLane["entries"].push_back({{"path","/Example/C.C"},{"identity","c"},{"type","/Script/Dominion.BuildingPieceData"}});
+        client["lanes"]={{"BUILDING",clientLane}};authority["lanes"]={{"BUILDING",serverLane}};
+        const auto order=Plan(client,authority).at("BUILDING");
+        assert((order==std::vector<std::size_t>{1,0,2}));
+        std::vector<std::string> serverRows{"native-0","native-1","b","a"}, clientRows{"native-0","native-1"};
+        for(auto index:order)clientRows.push_back(clientLane["entries"][index]["identity"].get<std::string>());
+        const auto fingerprint=[](const auto& rows,std::size_t count){return PS::NetworkIdentityPlan::Fingerprint(std::span(rows).first(count));};
+        PS::BuildingNetworkGuard::Registry serverIds{2,serverRows.size(),fingerprint(serverRows,2),fingerprint(serverRows,serverRows.size())};
+        PS::BuildingNetworkGuard::Registry clientIds{2,clientRows.size(),fingerprint(clientRows,2),fingerprint(clientRows,clientRows.size()),serverRows.size(),fingerprint(clientRows,serverRows.size())};
+        for(std::size_t id=0;id<serverRows.size();++id){assert(clientRows[id]==serverRows[id]);assert(!PS::BuildingNetworkGuard::Rejection(clientIds,serverIds,id));assert(!PS::BuildingNetworkGuard::Rejection(serverIds,clientIds,id));}
+        assert(PS::BuildingNetworkGuard::Rejection(clientIds,serverIds,4));
+    }
     std::vector<int> forward{11, 22}, reverse{0, 1};
     const auto beforeForward = forward, beforeReverse = reverse;
     Refuses([&]{Commit([&]{forward = {22, 11}; throw std::runtime_error("interrupted second table");}, []{return true;}, [&]{forward = beforeForward; reverse = beforeReverse;});});

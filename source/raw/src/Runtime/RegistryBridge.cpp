@@ -1978,7 +1978,7 @@ void RegistryBridge::StartRetryTick() {
                 if(m_helpyMutationGeneration==PS::SpawnToolRequests::Generation.load())PS::SpawnToolRequests::Publish({{"Status","Server result timed out; inspect your inventory or position before retrying. The request was not replayed."}});
                 m_helpyMutationRevision=0;m_helpyMutationComponent.Reset();m_helpyResultParts.Reset();
             }
-            if(m_buildingHandshake.Pending&&m_buildingHandshake.Attempts<PS::BuildingNetworkGuard::HandshakeRetry::Limit
+            if(m_buildingHandshake.Pending
                 &&m_buildingAuthorityWorld.Get()&&!m_sessionAuthorityFingerprint.empty()
                 &&m_buildingHandshake.Due(std::chrono::steady_clock::now())){
                 try{SendCompatibilityAck(m_sessionAuthorityFingerprint,false);}catch(...){}
@@ -1993,7 +1993,7 @@ void RegistryBridge::StartRetryTick() {
 
             m_hasTimedWork=(m_pendingMode.Get()!=nullptr && !m_authorityComponent)
                 || m_helpyMutationRevision!=0
-                || (m_buildingHandshake.Pending && m_buildingHandshake.Attempts<PS::BuildingNetworkGuard::HandshakeRetry::Limit
+                || (m_buildingHandshake.Pending
                     && m_buildingAuthorityWorld.Get()!=nullptr && !m_sessionAuthorityFingerprint.empty())
                 || PS::MultiplayerRuntime::HasPendingWork()
                 || m_modDataRelay.HasPendingWork()

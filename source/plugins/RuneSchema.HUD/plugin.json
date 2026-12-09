@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RuneSchema.HUD",
   "Name": "RuneSchema shared HUD",
-  "Version": "1.0.0.J00001",
-  "BuiltForRuneSchema": "1.0.0.J00001",
+  "Version": "1.0.0.J00002",
+  "BuiltForRuneSchema": "1.0.0.J00002",
   "EntryPoint": "RuneSchema.HUD.dll",
   "Capabilities": ["hud.surface", "hud.input-owner", "hud.extensions"],
   "MountPaks": false

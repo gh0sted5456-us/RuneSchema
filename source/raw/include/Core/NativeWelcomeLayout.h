@@ -11,6 +11,9 @@ namespace PS::NativeWelcomeLayout {
     struct Site { std::uint32_t Stamp, ImageSize, Address; std::span<const unsigned char> Code; };
     // Fail closed after an executable update; verify its UWorld::WelcomePlayer call site first.
     inline constexpr std::array Sites{
+        Site{0x7dd5db8a, 0x0dfdf000, 0x04787a6a, SteamCode}, // Luminance Steam CL-267676
+        Site{0x65a36e69, 0x0c983000, 0x03fd2a1a, SteamCode}, // Luminance dedicated server CL-267676
+        Site{0x219ee837, 0x0dd6d000, 0x04f6a911, GamePassCode}, // Luminance Game Pass 101.1, code-only capture
         Site{0x00a58497, 0x0de46000, 0x0476b5ba, SteamCode}, // Steam
         Site{0x30e25127, 0x0c7fb000, 0x03fba12a, SteamCode}, // Windows dedicated server
         Site{0x315b2d33, 0x0dbc7000, 0x04f32fe1, GamePassCode}, // Game Pass, read from its loaded image

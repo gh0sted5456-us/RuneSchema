@@ -17,7 +17,8 @@ int main(){
     Need(retry.Complete(3,true)&&!retry.Due(start+1h)&&!retry.Complete(3,true));
     retry.Begin();Need(!retry.SentReady&&retry.Revision==0&&retry.Attempts==0&&retry.Due(start));
     for(unsigned i=0;i<B::HandshakeRetry::Limit;++i){const auto now=start+2s*i;Need(retry.Due(now));retry.Attempt(now);Need(!retry.Due(now+1s));}
-    Need(retry.Attempts==16&&!retry.Due(start+1h));
+    Need(retry.Attempts==16&&!retry.Due(start+39s)&&retry.Due(start+40s));
+    retry.Attempt(start+40s);Need(retry.Attempts==16&&!retry.Due(start+49s)&&retry.Due(start+50s)); // Slow joins keep a bounded-rate recovery path.
     retry.SentReady=true;retry.Revision=99;Need(retry.Complete(99,true)); // A late matching reply still resolves it.
     retry.Begin();Need(retry.Due(start));retry={};Need(!retry.Due(start)&&!retry.Pending);
     Need(B::PlacementIndexContract("IntProperty",0,4,136)); // Observed Game Pass placement RPC.

@@ -101,11 +101,11 @@ namespace {
 void Start(Snapshot snapshot, Apply apply) {
     Stop();
     wchar_t enabled[4]{};
-    // Disabled by default until full native multiplayer checks pass.
-    if (GetEnvironmentVariableW(L"RUNESCHEMA_NETWORK_ID_SYNC", enabled, 4) != 1 || enabled[0] != L'1') return;
+    // Unknown executables still fail call-site verification before any native hook is installed.
+    if (GetEnvironmentVariableW(L"RUNESCHEMA_NETWORK_ID_SYNC", enabled, 4) == 1 && enabled[0] == L'0') return;
     WelcomeOffset = VerifiedWelcomeOffset();
     Read = std::move(snapshot); Align = std::move(apply);
-    PublishAuthority(Read());
+    // The authority snapshot is read at welcome, after its world registries exist.
     Hook::FCallbackOptions options{}; options.OwnerModName = TEXT("RuneSchema"); options.HookName = TEXT("RegistryNativeWelcome");
     WorldHook = Hook::RegisterInitGameStatePostCallback([](auto&, AGameModeBase* mode) {
         try { Install(mode); } catch (const std::exception& error) { Log<LogLevel::Warning>(STR("[NETWORK-ID-SYNC][HOOK-UNAVAILABLE] {}\n"), ToWideSafe(error.what())); }

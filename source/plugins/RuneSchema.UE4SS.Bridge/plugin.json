@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RuneSchema.UE4SS.Bridge",
   "Name": "RuneSchema UE4SS Bridge",
-  "Version": "1.0.0.J00001",
-  "BuiltForRuneSchema": "1.0.0.J00001",
+  "Version": "1.0.0.J00002",
+  "BuiltForRuneSchema": "1.0.0.J00002",
   "EntryPoint": "RuneSchema.UE4SS.Bridge.dll",
   "Capabilities": ["ue4ss.sister-content"]
 }

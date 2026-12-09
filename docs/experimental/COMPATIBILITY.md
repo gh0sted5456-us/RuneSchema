@@ -204,11 +204,19 @@ the matching PAK content.
 The host or server decides gameplay results. Clients still need matching item
 and recipe information so those results can be shown and used correctly.
 
+On verified executable builds, the server advertises its registry order before
+world entry and clients align matching local definitions to that order. Client-only
+entries remain after the authority's entries. Existing native IDs are protected;
+missing assets are not downloaded or invented. Update both the server and clients
+together. `RUNESCHEMA_NETWORK_ID_SYNC=0` explicitly disables pre-join alignment;
+unrecognized executable layouts still refuse native hook installation.
+
 Building IDs have their own exchange during joining. RuneSchema includes them
 in the first server announcement and retries the client acknowledgment up to
 16 times, two seconds apart, while the owned player connection becomes ready.
-Retries stop after a matching reply and do not repeatedly reload quest or
-world snapshots. A temporary `BUILDINGS-PENDING` message means this exchange
+After those initial attempts, unresolved exchanges continue once every ten
+seconds while the connection remains active. Retries stop after a matching
+reply and do not repeatedly reload quest or world snapshots. A temporary `BUILDINGS-PENDING` message means this exchange
 is still finishing; it does not establish that your mod lists differ. The
 `BUILDINGS-READY` message confirms the exchange completed. Each placement
 still checks the selected ID against both building lists; an actual mismatch

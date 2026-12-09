@@ -16,8 +16,8 @@ struct HandshakeRetry {
     int64_t Revision=0;
     Clock::time_point Next{};
     void Begin(){*this={};Pending=true;}
-    bool Due(Clock::time_point now)const{return Pending&&Attempts<Limit&&now>=Next;}
-    void Attempt(Clock::time_point now){Attempts=std::min(Attempts+1,Limit);Next=now+std::chrono::seconds(2);SentReady=false;Revision=0;}
+    bool Due(Clock::time_point now)const{return Pending&&now>=Next;}
+    void Attempt(Clock::time_point now){Attempts=std::min(Attempts+1,Limit);Next=now+std::chrono::seconds(Attempts>=Limit?10:2);SentReady=false;Revision=0;}
     bool Complete(int64_t revision,bool peerReady){if(!Pending||!SentReady||!Revision||revision!=Revision||!peerReady)return false;Pending=false;return true;}
 };
 inline bool PlacementIndexContract(std::string_view type,int offset,int bytes,int parameters){
