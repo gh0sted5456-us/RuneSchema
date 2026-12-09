@@ -278,13 +278,19 @@ source both resolve to `30afe5fff94a94c2313e220b2002059a080da9a0`.
 Upstream `main` is a different development line; “latest main” is not the same
 as this requested 4.0 baseline.
 
-The standard proxy is **`dwmapi.dll`** next to the shipping executable. It loads
-**`ue4ss/UE4SS.dll`**; RuneSchema's native mod is
-**`ue4ss/Mods/RuneSchema/dlls/main.dll`**. The normal dedicated-server setup uses
-these same names. There is no implied `server.dll` rename or separate upstream
-`Server` CMake target: the upstream shipping configuration is
-`Game__Shipping__Win64`. A proxy filename must match what the executable loads;
-renaming a random DLL does not establish that contract.
+The standard client proxy is **`dwmapi.dll`** next to the shipping executable.
+It loads **`ue4ss/UE4SS.dll`**; RuneSchema's native mod is
+**`ue4ss/Mods/RuneSchema/dlls/main.dll`**. Verify the server's actual imported DLL
+before choosing its proxy: the current inspected dedicated-server executable
+(CL 267676) imports **`VERSION.dll`**, and its modded profile already used
+**`version.dll`**. That profile needs an upstream-generated **version proxy** and
+the matching **UE4SS host**, rather than an additional `dwmapi.dll`.
+Do not install two UE4SS loaders into one executable directory.
+
+There is no implied `server.dll` rename or separate upstream `Server` CMake
+target: the upstream shipping configuration is `Game__Shipping__Win64`.
+Use upstream's `UE4SS_PROXY_PATH` or its proxy generator with the real Windows
+DLL's export contract. Renaming a DLL does not supply the required exports.
 
 Rebuild the upstream proxy and host together, retain upstream/third-party
 notices, audit every paired RuneSchema/plugin UE4SS import against the resulting
@@ -299,6 +305,16 @@ The 8 December rebuild completed all 454 steps for the unmodified pinned host
 and standard proxy. All 143 declared proxy export entries matched their names/ordinals;
 the core and four other built modules importing UE4SS passed the host export audit.
 This is build/ABI verification; dedicated runtime acceptance remains pending.
+
+The dedicated deployment additionally verified all 17 `version.dll` exports,
+including Windows forwarders, and tested native version-size/read/query forwarding
+with UE4SS injection disabled in the isolated test process. All ten installed
+UE4SS-dependent server mods passed the new host's export audit. The host/proxy
+pair and notices were published to the private share's optional dedicated unit
+and installed into the existing modded server profile with SHA-256 readback.
+Server settings, signatures, mods and saves were retained; no client payload
+was changed. The server was not started as part of this rollout, so boot/join
+and save/restart acceptance remain pending.
 
 ## Enable Game Pass native Dragonwilds logs
 

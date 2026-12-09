@@ -14,6 +14,7 @@ candidate builds against UE4SS v4.0.0+).
 
 ## 1.0 pre-release (in development · candidate `0.9.0.9`)
 
+- **Dedicated UE4SS host/loader rollout:** rebuilt upstream 4.0 host paired with a `version.dll` proxy for the inspected server's actual `VERSION.dll` import. Proxy forwarding, all ten installed native mod import contracts and deployment hashes passed; server boot/join acceptance remains pending. The private server-only unit stays outside default client layouts.
 - **Luminance mod-author migration guide:** [Steam, Game Pass and servers](modders/luminance-migration-steam-gamepass.md) records the sampled schema/API changes, corrected inherited equipment shifts, content/native lanes, cooked import repair, UE4SS host/proxy separation and remaining live checks.
 - **Game Pass native logging launcher parity:** saved shortcuts and copied commands now use the same package launch helper/fallback as the logging button and retain the isolated native-log arguments.
 - **Game Pass Luminance native compatibility:** wearable hide-cache evaluation and the enum-returning player-state loader use verified WinGDK variants. Older patterns and paired return-gate checks remain in place.
