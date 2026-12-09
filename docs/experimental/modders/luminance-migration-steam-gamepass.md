@@ -326,16 +326,19 @@ The sampled executable import tables have this overlap:
 | `version.dll` | Yes | No | Yes |
 | `winmm.dll` | Yes | Yes | Yes |
 
-A single **`winmm.dll` proxy plus the normal `ue4ss/UE4SS.dll` host** is therefore
-an option for testing across these three builds. It replaces the existing proxy
-choice; do not add it alongside another UE4SS loader. The common candidate was published as a private preview and installed in the
-existing Steam, WinGDK and modded dedicated-server targets for a user-authorized
-trial. Each target retains only `winmm.dll` as its active UE4SS proxy; replaced
-loaders/hosts have verified H: rollback copies. Deployment hashes and preserved
-configuration/signatures were verified. All 181 WinMM export entries,
-name/ordinal resolution and isolated timer forwarding passed. Every WinMM function directly imported by the
-three captured executables is present. Game Pass evidence uses the prior read-only
-loaded-image capture, not a new on-disk read of its protected executable.
+The **`winmm.dll` proxy plus normal `ue4ss/UE4SS.dll` host trial was withdrawn**
+after the user reported that it did not work. The previous loader/host pairs were
+restored from verified rollback copies: `dwmapi.dll` on Steam and Game Pass,
+`version.dll` on the modded dedicated server. The failed preview was removed
+from the private deployment manifest and its payload archived off the share.
+Settings, signatures, mods and saves were preserved.
+
+All 181 WinMM export entries, name/ordinal resolution and isolated timer
+forwarding had passed, and the captured executable imports were covered.
+Those checks did not establish working UE4SS startup in Dragonwilds. Do not use
+this trial as a supported replacement or infer compatibility from the imported
+DLL name alone. The failure's runtime cause has not been established.
+Game Pass import evidence came from the prior read-only loaded-image capture.
 
 The pinned upstream generator's direct DLL reader adds 1 to named-export indices;
 the inspected Windows `winmm.dll` has ordinal base 2. Generate from an accurately
@@ -343,7 +346,7 @@ verified `.exports` manifest through upstream's supported input route to preserv
 that base and the ordinal-only export. The UE4SS host remains unmodified. Verify
 against each supported Windows build before distributing an export snapshot.
 
-This establishes a candidate, not universal runtime support: test startup and
+Any future common-loader attempt must first verify startup and
 UE4SS initialization on Steam, packaged WinGDK and the dedicated server, plus the
 relevant hook, multiplayer and save/restart paths. An imported DLL name alone
 does not prove Windows/package loader policy or Wine/Proton behavior.
