@@ -23,6 +23,7 @@ Private testers who see **1.0.3** on an earlier build should install **1.0.2** m
 - [World map](HELPY-STANDALONE.md#stable-world-map-and-selectable-zones) keeps the normal artwork when new regions appear. Choose an external zone from the dropdown.
 - [Home Quick Actions](HELPY-STANDALONE.md#home-quick-actions-and-save-recovery) groups common switches and keeps all quick settings available.
 - Helpy can read server metadata without consuming pending catalog search results.
+- An interrupted delivery keeps the cart for review. When a saved Quick Send recipient is missing, choose a recipient explicitly.
 - RSSaves preserves a valid current waypoint, including a zero reset. Recovery uses a valid XYZ vector from the same character when needed.
 - Mount unlocks require a confirmed locked state. An unreadable ownership result no longer triggers repeated unlock attempts.
 

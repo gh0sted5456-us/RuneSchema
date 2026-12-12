@@ -221,7 +221,7 @@ inline void OpenQuickSend(const nlohmann::json& row){
         }
     }else if(LastQuickSendGeneration==QuickSend.Generation&&CurrentCartPlayer(UiSnapshot,LastQuickSendPath))QuickSend.Player=LastQuickSendPath;
     else if(CurrentCartPlayer(UiSnapshot,SelectedPlayer))QuickSend.Player=SelectedPlayer;
-    if(QuickSend.Player.empty()&&UiSnapshot.is_object()&&UiSnapshot.contains("Players")&&UiSnapshot["Players"].is_array()&&!UiSnapshot["Players"].empty()){
+    if(guid.empty()&&QuickSend.Player.empty()&&UiSnapshot.is_object()&&UiSnapshot.contains("Players")&&UiSnapshot["Players"].is_array()&&!UiSnapshot["Players"].empty()){
         const auto& players=UiSnapshot["Players"];
         for(const auto& p:players)if(p.is_object()&&p.value("IsLocal",false)){
             const auto path=ItemPresentation::Text(p,"Path");
