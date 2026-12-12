@@ -4,7 +4,7 @@ For screenshots and troubleshooting, open the [Helpy support guide](HELPY-SUPPOR
 
 Helpy runs as `Helpy.exe` from
 `RuneSchema/Helpy/`, beside its bridge and `SDL3.dll`.
-AppData holds settings, caches, profiles and logs. Keep all components from one
+On clients, AppData holds settings, caches, profiles and logs. Dedicated installations use [server-local storage](servers/dedicated-setup.md#dedicated-server-profile-paths). Keep all components from one
 matching runtime package.
 
 ## Welcome splash and map
@@ -265,3 +265,21 @@ files or unavailable/unverified packages leave the installation unchanged.
 Use matching core, bridge, application and plugin files. The UI and cached
 metadata do not bypass server authority or native gameplay checks. Test results
 and remaining platform/hardware limits are listed in [candidate status](RELEASE-1.0.md).
+
+## Stable world map and selectable zones
+
+Helpy opens the normal world map using the game's map alignment. Discovering a new native region updates its name and boundaries in the zone dropdown without expanding, refitting or replacing the world overview. Temporarily unloaded actors, empty snapshots and enumeration changes retain discovered regions for the current game session. A new game generation clears that discovery state.
+
+Use **Choose a zone** for Scorned Wilderness, native region close-ups and installed mod maps. **World map** returns to the normal overview. **Follow player** pans within the selected map and never switches zones when a player leaves its bounds. **Find player** remains an explicit action that can open the player's zone.
+
+Player, location and marker filters remain available. Choosing or viewing a map does not stream distant zones, edit saves, or remove valid mod locations.
+
+## Home Quick Actions and save recovery
+
+Home **Quick Actions** opens with common switches for Save Bypass, advanced logging, session-log archives, automatic reflection mappings and authoring tools. All existing quick-setting groups remain available in the same panel, including display, startup, cache, performance, saves, HUD, controllers, topics and help. Changes preserve unrelated settings and use the existing backup and concurrent-edit checks.
+
+Automatic retry of rejected character loads already exists when RSSaves can prepare the retry. The separate **Save Bypass by default** option is stronger than protected failure-only fallback and retains its confirmation and backup guidance. Neither setting repairs arbitrary malformed character JSON.
+
+The RSSaves waypoint fix preserves the current `MapCustomization.WaypointLocation` vector instead of unioning old coordinates into it. Recovery snapshots exclude malformed waypoint vectors. Restore and bypass merges accept only three finite numeric coordinates and can recover a missing or malformed vector from a valid same-character prior save. Valid current vectors, including a zero reset, take precedence. Other map data is preserved. Existing corrupt vectors without a verified valid prior value are not silently truncated or replaced with invented coordinates. Retain the original and validate any repair separately.
+
+Mount auto-unlocks now bind the native ownership parameter by reflection, grant only after a confirmed locked result, and verify ownership afterward. An unreadable ownership query stops the grant and logs once instead of repeatedly firing mount-unlock events on XP/quest callbacks. Existing unlock and equipped-mount save fields are preserved.

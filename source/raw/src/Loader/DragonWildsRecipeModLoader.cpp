@@ -995,8 +995,8 @@ namespace DragonWilds {
         }
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
         if(elapsed>=1000)PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES] Reference preparation for {} recipes took {} ms.\n"),m_recipeDefs.size(),elapsed);
-        if(m_recipeDefs.size()>=1000)PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES][REFERENCES] recipes={} snapshot_hits={} live_hits={} native_load_requests={} elapsed_ms={}; every required recipe still resolves and validates.\n"),m_recipeDefs.size(),batch.Hits,batch.LiveHits,batch.Loads,elapsed);
-        PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES][LOAD-COST] calls={} wrapper_ms={} native_ms={}; native includes engine loading and ProcessEvent callbacks.\n"),loads.Cost.Calls,loads.Cost.WrapperMs(),loads.Cost.NativeMs());
+        if(m_recipeDefs.size()>=1000)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][RECIPES][REFERENCES] recipes={} snapshot_hits={} live_hits={} native_load_requests={} elapsed_ms={}; every required recipe still resolves and validates.\n"),m_recipeDefs.size(),batch.Hits,batch.LiveHits,batch.Loads,elapsed);
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][RECIPES][LOAD-COST] calls={} wrapper_ms={} native_ms={}; native includes engine loading and ProcessEvent callbacks.\n"),loads.Cost.Calls,loads.Cost.WrapperMs(),loads.Cost.NativeMs());
     }
 
     std::vector<RC::StringType> DragonWildsRecipeModLoader::CookedReferencePaths() const
@@ -1322,9 +1322,9 @@ namespace DragonWilds {
         }
         const auto placementsFinished=std::chrono::steady_clock::now();
         const auto totalMs=std::chrono::duration_cast<std::chrono::milliseconds>(placementsFinished-workStarted).count();
-        if(m_recipeDefs.size()>=100||totalMs>=250)PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES][REGISTRATION] recipes={} total_ms={} item_reference_lookups={} item_reference_hits={} object_reference_lookups={} object_reference_hits={}.\n"),
+        if(m_recipeDefs.size()>=100||totalMs>=250)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][RECIPES][REGISTRATION] recipes={} total_ms={} item_reference_lookups={} item_reference_hits={} object_reference_lookups={} object_reference_hits={}.\n"),
             m_recipeDefs.size(),totalMs,itemReferences.Hits+itemReferences.Misses,itemReferences.Hits,objectReferences.Lookups(),objectReferences.Hits());
-        if(m_recipeDefs.size()>=100||totalMs>=250)PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES][PHASES] properties_ms={} discovery_ms={} placements_ms={} category_collection_reads={} category_index_builds={} table_resolution_ms={}.\n"),
+        if(m_recipeDefs.size()>=100||totalMs>=250)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][RECIPES][PHASES] properties_ms={} discovery_ms={} placements_ms={} category_collection_reads={} category_index_builds={} table_resolution_ms={}.\n"),
             std::chrono::duration_cast<std::chrono::milliseconds>(propertiesFinished-workStarted).count(),
             std::chrono::duration_cast<std::chrono::milliseconds>(discoveryFinished-propertiesFinished).count(),
             std::chrono::duration_cast<std::chrono::milliseconds>(placementsFinished-discoveryFinished).count(),

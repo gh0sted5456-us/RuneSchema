@@ -103,6 +103,27 @@ int main(int argc,char** argv) {
         &&source.find("found->second.Type.Get()!=type")!=std::string::npos&&source.find("m_authorityGraphRoutes.size()>=1024")!=std::string::npos
         &&source.find("action.GraphClass==path")!=std::string::npos&&source.find("m_authorityGraphRoutes.clear();")!=std::string::npos,
         "graph routes must filter names first and use bounded, serial-validated class caches invalidated on manifest/world changes");
+    const auto profile=source.substr(source.find("struct BridgeProfile {"),source.find("thread_local BridgeProfile")-source.find("struct BridgeProfile {"));
+    const auto mirror=profile.find("if(LongFrames || PS::PSConfig::Get()->IsDebugLoggingEnabled())");
+    require(mirror!=std::string::npos && profile.find("PS::DiagnosticLog::Write(row)")<mirror
+        && profile.find("RC::Output::send",mirror)!=std::string::npos && profile.find("ConsolidatedLog")==std::string::npos,
+        "healthy traffic must remain file-only unless advanced logging is enabled, and frame stalls must remain visible");
+    const auto frame=source.find("if(dedicated)Profile.Frame(");
+    require(frame!=std::string::npos && frame<source.find("if(!m_hasTimedWork && wake==m_drainedWakeEpoch)return;")
+        &&source.find("Profile.Requests")!=std::string::npos && source.find("Profile.Relay")!=std::string::npos
+        &&source.find("now-Since<std::chrono::seconds(10)")!=std::string::npos,
+        "server timing must sample idle gaps and bound reporting while measuring requests and relay work");
+    const auto lifecycle=method("ObservePlayerLifecycle");
+    require(lifecycle.find("source->IsA(playerType)")<lifecycle.find("for(auto at=m_relayPeers")
+        &&lifecycle.find("m_diagnosticOwners.erase(owner)")!=std::string::npos
+        &&lifecycle.find("std::erase_if(m_requestWindows")!=std::string::npos,
+        "non-player teardown scans relay peers or a reconnect inherits old request state");
+    require(source.find("if(!dedicated){\n                ObserveClientTransport")!=std::string::npos
+        &&source.find("if(!dedicated)try{m_serverModNotice.Observe")!=std::string::npos
+        &&source.find("if(remoteFingerprint.empty()||Storefront::IsDedicatedServer())return;")!=std::string::npos,
+        "dedicated servers must not consume client receipts, discover dialogs or initiate local player handshakes");
+    require(method("HandleGenericRequest").find("relayChunk?\"|chunk\":\"\"")!=std::string::npos,
+        "subscription requests can consume chunk rate slots");
     require(source.find("identity.ObjectSerialNumber")!=std::string::npos
         &&source.find("m_modDataRelay.Receive(peer,payload,local.Result<bool>()")!=std::string::npos
         &&source.find("channel!=\"mod.data\"&&revision<=window.Revision")!=std::string::npos

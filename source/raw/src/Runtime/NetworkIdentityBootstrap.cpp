@@ -1,6 +1,6 @@
 #include "Runtime/NetworkIdentityBootstrap.h"
 #include "Core/NetworkIdentityWelcome.h"
-#include "Core/NativeWelcomeLayout.h"
+#include "Runtime/NativeWelcomeDiscovery.h"
 #include "Core/NetworkIdentityState.h"
 #include "SDK/Helper/PropertyHelper.h"
 #include "SDK/WeakObjectHandle.h"
@@ -19,6 +19,7 @@ using namespace RC::Unreal;
 namespace PS::NetworkIdentityBootstrap {
 namespace {
     Snapshot Read;
+    NetworkIdentityWelcome::OfferCache Offer;
     Apply Align;
     Hook::GlobalCallbackId WorldHook = Hook::ERROR_ID, MapHook = Hook::ERROR_ID;
     using WelcomeFunction = void(*)(AGameModeBase*, void*, FString&);
@@ -27,20 +28,28 @@ namespace {
     std::size_t WelcomeOffset = 0;
     WeakObjectHandle Mode;
     constexpr std::string_view FailurePrefix = "runeschema-ids-error-v1:";
-    void PublishAuthority(const nlohmann::json& document) {
+    void PublishAuthority(const nlohmann::json& document, const std::string* proof=nullptr) {
         const auto& lanes=document.at("lanes");
         const auto count=lanes.contains("BUILDING")?lanes.at("BUILDING").at("prefixCount").get<std::size_t>()+lanes.at("BUILDING").at("entries").size():0;
-        NetworkIdentityState::SetAuthorityOrderProof(NetworkIdentityWelcome::OrderProof(document),count);
+        NetworkIdentityState::SetAuthorityOrderProof(proof ? *proof : NetworkIdentityWelcome::OrderProof(document),count);
     }
 
     void Welcome(AGameModeBase* mode, void* connection, FString& redirect) {
+        using Clock=std::chrono::steady_clock;
+        const auto start=Clock::now();
         Original(mode, connection, redirect);
+        const auto native=Clock::now();
         if (Mode.Get() != mode || !Read || redirect.GetCharArray().Num() > 1) return;
         try {
-            const auto document = Read(); const auto token = NetworkIdentityWelcome::Encode(document);
-            PublishAuthority(document);
-            redirect = FString(ToWideSafe(token.c_str()));
-            Log<LogLevel::Normal>(STR("[NETWORK-ID-SYNC][OFFER] Native pre-join welcome: {} lanes, {} characters.\n"), document.at("lanes").size(), token.size());
+            auto document = Read();
+            const auto snapshot=Clock::now();
+            const bool rebuilt=Offer.Refresh(std::move(document));
+            const auto encoded=Clock::now();
+            PublishAuthority(Offer.Document,&Offer.Proof);
+            redirect = FString(ToWideSafe(std::string_view(Offer.Token)));
+            const auto ms=[](auto d){return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();};
+            try { ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][OFFER] [PERF][WELCOME] native_ms={} snapshot_ms={} encode_proof_ms={} publish_ms={} cache_hit={} chars={}\n"),
+                ms(native-start),ms(snapshot-native),ms(encoded-snapshot),ms(Clock::now()-encoded),!rebuilt,Offer.Token.size()); } catch(...) {}
         } catch (const std::exception& error) {
             redirect = FString(ToWideSafe((std::string(FailurePrefix) + "Registry synchronization is unavailable; see the server log.").c_str()));
             Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][OFFER-REJECTED] {}\n"), ToWideSafe(error.what()));
@@ -60,10 +69,12 @@ namespace {
     }
     std::size_t VerifiedWelcomeOffset() {
         const auto* image = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-        const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-        const auto& site = NativeWelcomeLayout::Find(pe->FileHeader.TimeDateStamp, pe->OptionalHeader.SizeOfImage);
-        return NativeWelcomeLayout::Verify({image + site.Address, site.Code.size()}, site.Code);
+        const auto lane = NativeWelcomeDiscovery::DetectLane(Storefront::CurrentDetection());
+        const auto result = NativeWelcomeDiscovery::ResolveImage(image, lane);
+        if (result.Fallback)
+            Log<LogLevel::Normal>(STR("[NETWORK-ID-SYNC][WELCOME-DISCOVERY] Unknown build: {} stamp=0x{:X} image=0x{:X}, exact call site RVA=0x{:X} function=[0x{:X},0x{:X}) slot=0x{:X}; local contract verified, full semantic ABI not established.\n"),
+                ToWideSafe(NativeWelcomeLayout::Name(lane)), result.Stamp, result.ImageSize, result.CallsiteRva, result.FunctionBegin, result.FunctionEnd, result.Offset);
+        return result.Offset;
     }
     void Install(AGameModeBase* mode) {
         if (!mode || mode->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) return;
@@ -101,13 +112,14 @@ namespace {
 void Start(Snapshot snapshot, Apply apply) {
     Stop();
     wchar_t enabled[4]{};
-    // Unknown executables still fail call-site verification before any native hook is installed.
+    // Every executable must pass call-site verification before any native hook is installed.
     if (GetEnvironmentVariableW(L"RUNESCHEMA_NETWORK_ID_SYNC", enabled, 4) == 1 && enabled[0] == L'0') return;
     WelcomeOffset = VerifiedWelcomeOffset();
     Read = std::move(snapshot); Align = std::move(apply);
     // The authority snapshot is read at welcome, after its world registries exist.
     Hook::FCallbackOptions options{}; options.OwnerModName = TEXT("RuneSchema"); options.HookName = TEXT("RegistryNativeWelcome");
     WorldHook = Hook::RegisterInitGameStatePostCallback([](auto&, AGameModeBase* mode) {
+        Offer = {};
         try { Install(mode); } catch (const std::exception& error) { Log<LogLevel::Warning>(STR("[NETWORK-ID-SYNC][HOOK-UNAVAILABLE] {}\n"), ToWideSafe(error.what())); }
     }, options);
     options.HookName = TEXT("RegistryPreJoinIds");
@@ -161,6 +173,7 @@ void Start(Snapshot snapshot, Apply apply) {
         }
     }, options);
     if (WorldHook == Hook::ERROR_ID || MapHook == Hook::ERROR_ID) { Stop(); throw std::runtime_error("Native registry synchronization hooks are unavailable"); }
+    Log<LogLevel::Normal>(STR("[NETWORK-ID-SYNC][READY] Executable welcome contract verified; authority and client pre-join hooks registered.\n"));
     TArray<UObject*> modes;
     UECustom::UObjectGlobals::GetObjectsOfClass(AGameModeBase::StaticClass(), modes, true);
     for (auto* object : modes) if (object && !object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) {
@@ -172,6 +185,7 @@ void Stop() noexcept {
     NetworkIdentityState::SetAuthorityOrderProof({});
     Unpatch();
     for (auto* hook : {&WorldHook, &MapHook}) if (*hook != Hook::ERROR_ID) { Hook::UnregisterCallback(*hook); *hook = Hook::ERROR_ID; }
+    Offer = {};
     Read = {}; Align = {};
 }
 }

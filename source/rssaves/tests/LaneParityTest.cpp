@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
     // Both lanes hook the same game load function, and the plugin logs the shared status.
     const char* load = "/Script/Dominion.PersistentStoreLocalPlayer:OnLoadingComplete";
     Check(gamePass.find(load) != std::string::npos && steam.find(load) != std::string::npos, "both lanes load through OnLoadingComplete");
-    Check(bridge.find("j4s::DescribeLane(descriptor.Version, lane, status)") != std::string::npos, "the start-up line reports lane capabilities");
+    Check(bridge.find("j4s::DescribeLane(descriptor.Version, lane, status, !PS::ServerPaths::Runtime().empty())") != std::string::npos, "the start-up line reports lane capabilities");
     Check(bridge.find("RSSavesCharacterLoadActiveV1") != std::string::npos, "RuneSchema can ask whether character loading is on");
 
     // The status text names what is off and what that means for refused characters.
@@ -56,6 +56,8 @@ int main(int argc, char** argv) {
     Check(full.Complete() && j4s::DescribeLane("1.4.0", "Steam", full).find("OFF") == std::string::npos, "a complete lane reports no OFF");
     j4s::LaneStatus saveOnly{true, false, false, "the Xbox save API could not be hooked"};
     const auto saveText = j4s::DescribeLane("1.4.0", "Game Pass", saveOnly);
+    const auto serverText=j4s::DescribeLane("1.4.0","Steam",full,true);
+    Check(serverText.find("RuneSchema/server/RSSaves")!=std::string::npos&&serverText.find("LOCALAPPDATA")==std::string::npos,"server status reports profile-local data");
     Check(!saveOnly.Complete() && saveText.find("character loading on") != std::string::npos &&
           saveText.find("save protection OFF") != std::string::npos && saveText.find("Refused characters") == std::string::npos &&
           saveText.find("Xbox save API") != std::string::npos, "lost save hooks keep refused-character recovery");

@@ -39,13 +39,14 @@ inline fs::path Root(){
 #endif
     return RuneSchemaData::Directory();
 }
-inline std::string DefaultPlatform(){using K=HelpyEnvironment::Kind;switch(HelpyEnvironment::Current){case K::Steam:return "steam";case K::Epic:return "epic";case K::GamePass:return "gamepass";case K::Dedicated:return "server";default:return {};}}
+inline std::string DefaultPlatform(){if(!ServerPaths::Runtime().empty())return "server";using K=HelpyEnvironment::Kind;switch(HelpyEnvironment::Current){case K::Steam:return "steam";case K::Epic:return "epic";case K::GamePass:return "gamepass";case K::Dedicated:return "server";default:return {};}}
 inline fs::path WorldRoot(const std::string& runtime){
-    if(runtime!="server")return RuneSchemaData::GameSavedDirectory()/"SaveGames";
-    const auto binaries=HostServices::ModDirectory().parent_path().parent_path().parent_path();
-    auto name=binaries.filename().wstring();for(auto& c:name)c=towlower(c);
-    if(name!=L"win64"||binaries.parent_path().filename()!=L"Binaries")throw std::runtime_error("Open the dedicated server's own Helpy to recover its worlds");
-    return binaries.parent_path().parent_path()/"Saved/SaveGames";
+    if(runtime=="server"){
+        if(ServerPaths::Runtime().empty())throw std::runtime_error("Open the dedicated server's own Helpy to recover its worlds");
+        return RuneSchemaData::GameSavedDirectory()/"SaveGames";
+    }
+    if(!ServerPaths::Runtime().empty())throw std::runtime_error("Client save folders are unavailable in a dedicated-server profile");
+    return RuneSchemaData::GameSavedDirectory()/"SaveGames";
 }
 inline std::string State(const fs::path& directory,const std::string& guid,const std::string& hash){
     const auto pending=SaveBackups::Pending(directory,guid);CacheBundleIO::Safe(pending);
@@ -78,7 +79,7 @@ inline Data Scan(const fs::path& root,const std::string& runtime){
         if(!worldsRoot.empty()){
             // Auto-mirror any unmirrored or newer Game Pass .xav world containers from SystemAppData\wgs (read-only).
             try{
-                for(const auto& c:GamePassXavCodec::ListWgsContainers()){
+                if(runtime!="server")for(const auto& c:GamePassXavCodec::ListWgsContainers()){
                     if(!c.IsWorldXav||!RSSavesWorldStore::ValidSlot(c.DecodedSlot))continue;
                     std::error_code ec1,ec2;
                     const fs::path mirrorSav=worldsRoot/(RSSavesWorldStore::Utf8ToWide(c.DecodedSlot)+L".sav");
@@ -842,7 +843,7 @@ inline void RenderPortableWorldsPane(){
                             const auto root=Root();const auto runtime=Platform;const std::string targetSlot(PortableTargetSlot);
                             Start([root,runtime,chosenFile,targetSlot]{
                                 const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
-                                const auto saveGames=WorldRoot("steam");
+                                const auto saveGames=WorldRoot(DefaultPlatform()=="server"?"server":"steam");
                                 RSSavesWorldStore::ImportWorldToLocalSaveGames(worldsRoot,chosenFile,saveGames,targetSlot,GameStopped);
                                 auto result=Scan(root,runtime);
                                 result.Status="Imported '"+targetSlot+".sav' into Steam SaveGames (previous copy backed up).";
@@ -926,8 +927,9 @@ inline void RenderPortableWorldsPane(){
             }
 
             ImGui::Spacing();
-            HelpyImGuiTheme::Toggle("Create in Steam / Epic SaveGames (+ RSSaves mirror)",&CopyWriteToSteam);
-            HelpyImGuiTheme::Toggle("Also queue import for Game Pass",&CopyQueueGamePass);
+            HelpyImGuiTheme::Toggle(DefaultPlatform()=="server"?"Create in this server profile SaveGames (+ RSSaves mirror)":"Create in Steam / Epic SaveGames (+ RSSaves mirror)",&CopyWriteToSteam);
+            if(DefaultPlatform()!="server")HelpyImGuiTheme::Toggle("Also queue import for Game Pass",&CopyQueueGamePass);
+            else CopyQueueGamePass=false;
 
             const std::string newName(CopyWorldName);
             const std::string newSlot(CopyWorldSlot);
@@ -972,7 +974,7 @@ inline void RenderPortableWorldsPane(){
                 PendingSelectPortable=newSlot;
                 Start([root,runtime,srcFile,newName,newSlot,toSteam,toGp,overrideType,newDiff,newHc]{
                     const auto worldsRoot=RSSavesWorldStore::DefaultRoot();
-                    const auto localSaveGames=toSteam?WorldRoot("steam"):fs::path{};
+                    const auto localSaveGames=toSteam?WorldRoot(DefaultPlatform()=="server"?"server":"steam"):fs::path{};
                     const auto copied=RSSavesWorldSettings::CopyWorldToSlot(
                         worldsRoot,localSaveGames,srcFile,newName,newSlot,
                         GameStopped,toSteam,toGp,overrideType,newDiff,newHc);
@@ -1001,7 +1003,7 @@ inline void RenderPortableWorldsPane(){
         if(selected){
             const auto steamIt=Current.SteamWorldFiles.find(selected->Slot);
             const bool hasSteam=steamIt!=Current.SteamWorldFiles.end()&&fs::is_regular_file(steamIt->second);
-            const bool hasGamePass=GamePassXavCodec::HasWgsWorldContainer(selected->Slot);
+            const bool hasGamePass=DefaultPlatform()!="server"&&GamePassXavCodec::HasWgsWorldContainer(selected->Slot);
             const bool hasMirror=!selected->MirrorFile.empty()&&fs::is_regular_file(selected->MirrorFile);
             const std::string title=selected->WorldName.empty()?selected->Slot:selected->WorldName;
             ImGui::TextWrapped("Delete world '%s' (slot: %s)?",title.c_str(),selected->Slot.c_str());
@@ -1502,7 +1504,8 @@ inline void RenderBackupSettingsPane(){
     ImGui::EndDisabled();
     ImGui::TextWrapped("Before-cleanup backups always stay enabled. Entry snapshots are optional; no recurring save polling or mod-file copies are used.");
     ImGui::SeparatorText("RSSaves Storage");
-    ImGui::TextWrapped("RSSaves stores portable character mirrors, world mirrors (up to 5 rolling backups), kept removed items/skills/unlocks/buildings, and your PC-wide Vault under %%LOCALAPPDATA%%\\RSDragonwilds\\RuneSchema\\RSSaves.");
+    if(!ServerPaths::Runtime().empty())ImGui::TextWrapped("This server profile keeps RSSaves mirrors, backups and its Vault under RuneSchema/server/RSSaves. Native worlds use the profile Saved directory.");
+    else ImGui::TextWrapped("RSSaves stores portable character mirrors, world mirrors (up to 5 rolling backups), kept removed items/skills/unlocks/buildings, and your PC-wide Vault under %%LOCALAPPDATA%%\\RSDragonwilds\\RuneSchema\\RSSaves.");
     if(HelpyImGuiTheme::SoftButton("Open RSSaves folder")){
         try{const auto dir=PS::RSSavesRoot::Root(true);if(!dir.empty()){fs::create_directories(dir);ShellExecuteW(nullptr,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}}catch(...){}
     }

@@ -54,18 +54,18 @@ inline Dataset Parse(const std::string& bytes){
 }
 struct Selection {
     bool ShowCached=true,UpdateAfterGamePatch=true;
-    bool Players=true,Lodestones=true,Placements=true,Resources=false,AI=false,Chests=false;
+    bool Players=true,Lodestones=true,Placements=true,Resources=false,AI=false,Chests=false,Terrain=false;
     bool ObserveNearbyResources=true;double ResourceRadiusMetres=200;
     std::set<std::string> Hidden;
     bool Shows(const Category& category)const{return ShowCached&&!Hidden.contains(category.Key);}
-    Json ToJson()const{return {{"ShowCached",ShowCached},{"UpdateAfterGamePatch",UpdateAfterGamePatch},{"Hidden",Hidden},{"Players",Players},{"Lodestones",Lodestones},{"Placements",Placements},{"Resources",Resources},{"AI",AI},{"Chests",Chests},{"ObserveNearbyResources",ObserveNearbyResources},{"ResourceRadiusMetres",ResourceRadiusMetres}};}
+    Json ToJson()const{return {{"ShowCached",ShowCached},{"UpdateAfterGamePatch",UpdateAfterGamePatch},{"Hidden",Hidden},{"Players",Players},{"Lodestones",Lodestones},{"Placements",Placements},{"Resources",Resources},{"AI",AI},{"Chests",Chests},{"Terrain",Terrain},{"ObserveNearbyResources",ObserveNearbyResources},{"ResourceRadiusMetres",ResourceRadiusMetres}};}
     static Selection From(const Json& json){Selection result;
         if(!json.is_object())return result;
         if(json.contains("ShowCached")&&json["ShowCached"].is_boolean())result.ShowCached=json["ShowCached"];
         if(json.contains("UpdateAfterGamePatch")&&json["UpdateAfterGamePatch"].is_boolean())result.UpdateAfterGamePatch=json["UpdateAfterGamePatch"];
         const auto read=[&](const char* key,bool& value){if(json.contains(key)&&json[key].is_boolean())value=json[key].get<bool>();};
         read("Players",result.Players);read("Lodestones",result.Lodestones);read("Placements",result.Placements);read("Resources",result.Resources);read("AI",result.AI);
-        read("Chests",result.Chests);
+        read("Chests",result.Chests);read("Terrain",result.Terrain);
         read("ObserveNearbyResources",result.ObserveNearbyResources);if(json.contains("ResourceRadiusMetres")&&json["ResourceRadiusMetres"].is_number()){const double radius=json["ResourceRadiusMetres"].get<double>();if(std::isfinite(radius))result.ResourceRadiusMetres=std::clamp(radius,25.0,2000.0);}
         if(json.contains("Hidden")&&json["Hidden"].is_array()&&json["Hidden"].size()<=2048)for(const auto& key:json["Hidden"])if(key.is_string()&&key.get_ref<const std::string&>().size()<=256)result.Hidden.insert(key.get<std::string>());return result;
     }

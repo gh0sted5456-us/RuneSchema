@@ -15,6 +15,7 @@ int main(int argc,char** argv){
     Check(Matches(data.Markers[1].Search,"IRON ores")&&!Matches(data.Markers[1].Search,"iron tree"));
     Selection selection;Check(selection.Shows(data.Categories[0]));selection.Hidden.insert("mining:Iron");selection.Resources=true;selection.Players=false;
     const auto retained=Selection::From(selection.ToJson());Check(!retained.Shows(data.Categories[0])&&retained.Shows(data.Categories[1])&&retained.Resources&&!retained.Players);
+    selection.Terrain=true;Check(Selection::From(selection.ToJson()).Terrain&&!Selection::From(Json::object()).Terrain);
     selection.Chests=true;Check(Selection::From(selection.ToJson()).Chests&&!Selection::From(Json::object()).Chests);
     selection.ObserveNearbyResources=false;selection.ResourceRadiusMetres=350;const auto nearby=Selection::From(selection.ToJson());Check(!nearby.ObserveNearbyResources&&nearby.ResourceRadiusMetres==350);
     Check(Selection::From({{"ResourceRadiusMetres",-1}}).ResourceRadiusMetres==25&&Selection::From({{"ResourceRadiusMetres",1e9}}).ResourceRadiusMetres==2000);

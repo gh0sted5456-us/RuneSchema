@@ -227,11 +227,12 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     try{
         wchar_t file[32768]{};if(!GetModuleFileNameW(nullptr,file,32768))throw std::runtime_error("Cannot locate Helpy.exe");
         const auto executable=std::filesystem::path(file);auto root=PS::RuntimePaths::ModFromBinary(executable);
-        std::string platform;bool startHidden=false,explicitRoot=false;uint32_t gamePid=0;int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+        std::filesystem::path serverSaved;std::string platform;bool startHidden=false,explicitRoot=false;uint32_t gamePid=0;int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
         if(!argv)throw std::runtime_error("Cannot read desktop arguments");
         for(int i=1;i<argc;++i){const std::wstring_view option=argv[i];
             if(option==L"--runtime-root"&&i+1<argc){root=argv[++i];explicitRoot=true;}
             else if(option==L"--platform"&&i+1<argc){platform=std::filesystem::path(argv[++i]).string();}
+            else if(option==L"--server-saved-directory"&&i+1<argc){serverSaved=argv[++i];}
             else if(option==L"--smoke-test")smoke=true;
             else if(option==L"--start-hidden")startHidden=true;
             else if(option==L"--game-pid"&&i+1<argc){
@@ -252,6 +253,12 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             else if(PS::HelpyDesktop::Identity(root).find(L"epic")!=std::wstring::npos)platform="epic";else platform="steam";
         }
         if(platform!="steam"&&platform!="gamepass"&&platform!="epic"&&platform!="server")throw std::runtime_error("Unknown assigned runtime");
+        if(!serverSaved.empty()){
+            if(platform!="server")throw std::runtime_error("Server Saved override requires the server lane");
+            const auto selected=PS::ServerPaths::ResolveSaved(root,serverSaved);
+            if(!SetEnvironmentVariableW(L"RUNESCHEMA_SERVER_SAVED_DIR",selected.c_str()))throw std::runtime_error("Cannot bind server Saved directory");
+        }
+        PS::ServerPaths::BindHelpy(root,platform=="server");
         const auto settings=PS::RuneSchemaSettingsEditor::Read(root/"settings");
         PS::DiagnosticLogPaths::UseUE4SS=settings.value("Ok",false)&&settings.at("Document").value("logsInUE4SS",false);
         AssignedCache=PS::RuneSchemaData::PlatformDirectory(platform.c_str())/"cache";

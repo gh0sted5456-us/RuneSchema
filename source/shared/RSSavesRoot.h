@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "Core/RuneSchemaDataRoot.h"
 
 namespace PS::RSSavesRoot {
 namespace fs = std::filesystem;
@@ -195,6 +196,12 @@ inline fs::path EnsureLayout(const fs::path& localAppData, bool createIfMissing 
 }
 
 inline fs::path Root(bool createIfMissing = true) noexcept {
+    // A server owns its own database; never migrate or fall back to a player's AppData.
+    try{if(!ServerPaths::Runtime().empty()){
+        const auto target=RuneSchemaData::Directory()/L"RSSaves";RuneSchemaData::Safe(target);std::error_code error;
+        if(createIfMissing){fs::create_directories(target,error);if(error)return {};MigrateDatabaseFileName(target);}
+        return target;
+    }}catch(...){return {};}
     static std::mutex mu;
     static fs::path cachedLocal;
     static fs::path cachedRoot;
@@ -226,6 +233,7 @@ inline fs::path DatabaseFile(const fs::path& rssavesDir) {
 
 // Resolves the local RSDragonwilds SaveCharacters folder from either an RSSaves root or LOCALAPPDATA.
 inline fs::path LocalSaveCharactersDir(const fs::path& rssavesRoot = {}) {
+    if(!ServerPaths::Runtime().empty())return RuneSchemaData::GameSavedDirectory()/L"SaveCharacters";
     // Prefer direct LOCALAPPDATA lookup; if caller passed an isolated test root, check its siblings too.
     if (!rssavesRoot.empty()) {
         std::error_code ec;

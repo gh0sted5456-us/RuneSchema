@@ -468,7 +468,9 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
     for(const auto& owner:owners)for(const auto* prefix:{"DA_RuneSchemaRegistry_","DA_Registry_"})registryFiles.insert(PS::CookedRegistryShards::Fold(std::string(prefix)+owner+".uasset"));
     const auto packages=owners.empty()?PS::PakDiscovery::Result{}:PS::PakDiscovery::ReadMountedPackages(PS::PakDiscovery::ReadRoots(),"RSDragonwilds",&registryFiles);
     const auto censusComplete=std::chrono::steady_clock::now();
-    std::size_t conventional=0;
+    std::size_t conventional=0, misses=0;
+    std::chrono::steady_clock::duration missingTime{};
+    std::chrono::steady_clock::duration consumedTime{};
     // Conventional roots run first, independent of Asset Registry enumeration.
     for(const auto& owner:PS::MountedModRegistryOwners::Snapshot()) {
       for(const auto* prefix:{"DA_RuneSchemaRegistry_","DA_Registry_"}){
@@ -478,9 +480,12 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         try {const auto nativePath=PS::ToWideSafe(path.c_str());
             auto* object=UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,nativePath.c_str());
             if(!object&&packages.Complete&&!packages.Packages.contains(PS::CookedRegistryShards::Fold(path.substr(0,path.find('.')))))continue;
+            const auto lookup=std::chrono::steady_clock::now();
             if(!object)object=ActorHelper::ResolveObject(nativePath);
-            if(!object)continue;
-            consume(object,path,owner);++conventional;}
+            const auto resolved=std::chrono::steady_clock::now();
+            if(!object){++misses;missingTime+=resolved-lookup;continue;}
+            consume(object,path,owner);++conventional;
+            consumedTime+=std::chrono::steady_clock::now()-resolved;}
         catch(const std::exception& error){failedOwners.insert(owner);reject(path,error,owner);}
       }
     }
@@ -526,8 +531,11 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         reject(path,std::runtime_error("Unindexed registry shards were not enrolled; a complete enabled root is required"),owner);
     if(conventional)PS::Log<RC::LogLevel::Normal>(STR("Registry: directly loaded {} conventional cooked declaration{} missing from Asset Registry metadata.\n"),conventional,conventional==1?TEXT(""):TEXT("s"));
     const auto finished=std::chrono::steady_clock::now();
-    PS::Log<RC::LogLevel::Normal>(STR("[PERF][REGISTRY][DECLARATION-LOAD-COST] calls={} wrapper_ms={} native_ms={}; native includes engine loading and ProcessEvent callbacks.\n"),loads.Cost.Calls,loads.Cost.WrapperMs(),loads.Cost.NativeMs());
-    PS::Log<RC::LogLevel::Normal>(STR("[PERF][REGISTRY][DECLARATIONS] query_ms={} roots_ms={} metadata_ms={} directories={} candidates={} census_ms={} conventional_ms={} filename_targets={} census_packages={}; conventional and legacy discovery retained.\n"),
+    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][PROBES] complete={} misses={} misses_ms={} consume_ms={}\n"),
+        packages.Complete,misses,std::chrono::duration_cast<std::chrono::milliseconds>(missingTime).count(),
+        std::chrono::duration_cast<std::chrono::milliseconds>(consumedTime).count());
+    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][DECLARATION-LOAD-COST] calls={} wrapper_ms={} native_ms={}; native includes engine loading and ProcessEvent callbacks.\n"),loads.Cost.Calls,loads.Cost.WrapperMs(),loads.Cost.NativeMs());
+    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][DECLARATIONS] query_ms={} roots_ms={} metadata_ms={} directories={} candidates={} census_ms={} conventional_ms={} filename_targets={} census_packages={}; conventional and legacy discovery retained.\n"),
         ms(started,queryComplete),ms(queryComplete,rootsComplete),ms(rootsComplete,finished),directoryOwners.size(),candidates,ms(queryComplete,censusComplete),ms(censusComplete,rootsComplete),registryFiles.size(),packages.Packages.size());
 }
 

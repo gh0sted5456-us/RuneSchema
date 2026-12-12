@@ -675,7 +675,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
     characterLoadActive = status.characterLoad;
     saveProtectionActive = status.saveProtection;
     const auto lane = SaveLane() == j4s::SaveRuntime::Steam ? "Steam" : SaveLane() == j4s::SaveRuntime::GamePass ? "Game Pass" : "unsupported";
-    HostLog(status.Complete() ? RS_LOG_INFO : RS_LOG_WARNING, j4s::DescribeLane(descriptor.Version, lane, status));
+    HostLog(status.Complete() ? RS_LOG_INFO : RS_LOG_WARNING, j4s::DescribeLane(descriptor.Version, lane, status, !PS::ServerPaths::Runtime().empty()));
     return RS_PLUGIN_OK;
 }
 

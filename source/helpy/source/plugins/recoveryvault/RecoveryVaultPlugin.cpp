@@ -676,15 +676,16 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_Initial
         wchar_t overrideRoot[MAX_PATH]{};
         const bool hasOverride = GetEnvironmentVariableW(L"RUNESCHEMA_SAVE_SYNC_ROOT", overrideRoot, MAX_PATH) > 0;
         S->IsolatedRoot = hasOverride;
-        const auto data = hasOverride ? fs::path(overrideRoot) : LocalAppData() / "RSDragonwilds";
-        const auto rsSavesRoot = data / "RuneSchema" / "RSSaves";
+        const auto data = hasOverride ? fs::path(overrideRoot) : (PS::ServerPaths::Runtime().empty()?LocalAppData()/"RSDragonwilds":PS::ServerPaths::Project(PS::ServerPaths::Runtime()));
+        const auto rsSavesRoot = hasOverride?data/"RuneSchema"/"RSSaves":PS::RSSavesRoot::Root(true);
+        const auto syncRoot=hasOverride?data/"RuneSchema"/"helpy"/"save-sync":PS::RuneSchemaData::SharedDirectory("HELPY")/"save-sync";
         S->RsSavesRoot = rsSavesRoot;
-        S->Local = std::make_unique<Store>(data / "RuneSchema" / "helpy" / "save-sync");
+        S->Local = std::make_unique<Store>(syncRoot);
         S->Apps.Register({"helpy.vault", "helpy", "Shared Vault & Ledger", rsSavesRoot, {"recovery-vault.json", "recovery-catalog.json", "vault-settings.json"}, false, true});
         S->Apps.Register({"helpy.vault_icons", "helpy", "Vault Offline Icons", rsSavesRoot / "vault-icons", {"*.rsicon"}, false, false});
-        S->Apps.Register({"helpy.worlds", "helpy", "Worlds (Steam / Local)", data / "Saved" / "SaveGames", {"*.sav"}, false, false});
+        S->Apps.Register({"helpy.worlds", "helpy", "Worlds (Steam / Local)", (hasOverride?data/"Saved":PS::RuneSchemaData::GameSavedDirectory()) / "SaveGames", {"*.sav"}, false, false});
         S->Apps.Register({"helpy.portable_worlds", "helpy", "Portable & Game Pass Worlds", rsSavesRoot / "worlds", {"*.sav"}, false, false});
-        S->Apps.Register({"helpy.characters", "helpy", "Characters (Steam / Epic)", data / "Saved" / "SaveCharacters", {"*.json"}, false, true});
+        S->Apps.Register({"helpy.characters", "helpy", "Characters (Steam / Epic)", (hasOverride?data/"Saved":PS::RuneSchemaData::GameSavedDirectory()) / "SaveCharacters", {"*.json"}, false, true});
         S->Apps.Register({"helpy.portable_characters", "helpy", "Portable & Game Pass Characters", rsSavesRoot / "characters", {"*.json"}, false, true});
 
         if (host->RegisterCapability(Descriptor.Id, "helpy.save-sync") != RS_PLUGIN_OK

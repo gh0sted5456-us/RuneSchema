@@ -10,8 +10,7 @@ FObjectPropertyBase* AppearanceSubjectField(UFunction* function){
 
 void RegistryBridge::LoadCharacterAppearances(){
     std::map<std::string,PS::CharacterAppearance::Route> routes;
-    const auto manifest=m_registrySnapshot.empty()?nlohmann::json{{"entries",nlohmann::json::array()}}:nlohmann::json::parse(m_registrySnapshot);
-    for(const auto& entry:manifest.at("entries"))if(entry.value("kind",std::string{})=="CharacterAppearance"){
+    if(!m_registrySnapshot.empty())for(const auto& entry:RegistryParsed().at("entries"))if(entry.value("kind",std::string{})=="CharacterAppearance"){
         auto route=PS::CharacterAppearance::Declaration(entry.at("owner").get<std::string>(),entry.at("id").get<std::string>(),entry.at("appearance"));
         if(entry.at("key")!=route.Key||!routes.emplace(route.Key,route).second)throw std::runtime_error("Character appearance registry route is duplicated or inconsistent");
     }

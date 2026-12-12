@@ -62,10 +62,12 @@ namespace PS::HostServices {
     std::filesystem::path ModDirectory() { return WorkingDirectory() / "Mods" / "RuneSchema"; }
     std::filesystem::path SettingsDirectory() { return ModDirectory() / "settings"; }
     std::filesystem::path StateDirectory() {
+        if(Storefront::IsDedicatedServer())return RuneSchemaData::Directory();
         const auto package = PackageStateDirectory();
         return package.empty() ? LegacyStateDirectory() : package;
     }
     std::filesystem::path XboxSaveRoot() {
+        if(Storefront::IsDedicatedServer())return {};
         auto family = PackageFamilyName();
         if (family.empty()) family = L"JagexLimited.Dominion_srxstwq7wczqa";
         return LocalAppDataDirectory() / L"Packages" / family

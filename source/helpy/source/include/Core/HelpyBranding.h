@@ -10,7 +10,7 @@ inline constexpr char Name[]="RSMK";
 inline constexpr char FullName[]="RuneSchema Modding Kit";
 // Retained for task switching and accessibility; the image caption draws only the icon.
 inline constexpr wchar_t WindowTitle[]=L"RuneSchema";
-inline constexpr char Version[]="1.0.1";
+inline constexpr char Version[]="1.0.2";
 // The last frame of the in-game loading animation, once RuneSchema has finished loading.
 inline constexpr char ReadyLabel[]="RuneSchema 1.0";
 inline constexpr float RuntimeIconSize=36.f;

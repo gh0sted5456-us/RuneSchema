@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RuneSchema.RegionBridge",
   "Name": "RuneSchema Region Bridge",
-  "Version": "1.0.1",
-  "BuiltForRuneSchema": "1.0.1",
+  "Version": "1.0.2",
+  "BuiltForRuneSchema": "1.0.2",
   "EntryPoint": "RuneSchema.RegionBridge.dll",
   "ConsoleMessage": "RuneSchema cooked-pak region mount glue is available.",
   "Capabilities": [

@@ -229,8 +229,10 @@ void Declare(const Json& entries) {
     std::lock_guard lock(Gate);
     Routes = std::move(next);
     DeclaredTransport = std::move(transports);
-    }
+    // Attach schedules a full refresh when an authority world becomes available.
+    if (!Host) return;
     Refresh = true;
+    }
     NotifyWake();
 }
 

@@ -189,3 +189,53 @@ does not install missing meshes, sounds, or widgets on the client.
 
 If a LogicMod unexpectedly starts on the dedicated server, follow the
 [LogicMod troubleshooting steps](../TROUBLESHOOTING.md#a-logicmod-starts-on-a-dedicated-server).
+
+## Dedicated-server profile paths
+
+Each dedicated installation keeps its own RuneSchema data under
+`RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema/server`. This includes runtime
+state, cache, recovery information and `RSSaves`. It never falls back to a client's
+AppData, migrates a PC-wide RSSaves database into a profile, or creates a legacy
+AppData junction. Existing client data stays untouched. Steam/Epic and Game Pass
+clients retain their existing data paths.
+
+Native world saves remain game-owned under that executable's
+`RSDragonwilds/Saved/SaveGames`. Detection uses the assigned server installation,
+not the launcher's current directory or another installed server. A Sync launcher
+profile with its own runtime folder therefore gets its own RuneSchema state and
+RSSaves database. Unknown or redirected runtime layouts fail explicitly instead
+of selecting a client folder.
+
+### Redirected native saves
+
+For a server whose native Saved directory is redirected, edit that profile's
+`RuneSchema/settings/settings.ini`:
+
+```ini
+[serverPaths]
+savedDirectory =
+```
+
+Empty selects its own `RSDragonwilds/Saved`. Set a complete absolute Saved path
+or a relative path within that profile's `RSDragonwilds` directory, for example
+`savedDirectory = ProfileSaved`. Use the Saved directory itself, not its SaveGames
+child. UTF-8 and quoted paths with spaces are supported. Relative traversal,
+drive-relative paths and duplicate settings are rejected. A launcher may instead
+set the process-specific `RUNESCHEMA_SERVER_SAVED_DIR` environment variable;
+that takes precedence over the INI value.
+
+This points RuneSchema at the directory the game already uses. It does not move
+saves or configure the game's native save destination. Restart the assigned
+server and Helpy after changing it. Server-launched Helpy receives the resolved
+Saved path and binds to that installation's runtime, so its recovery UI, mirrors
+and log reader agree with Core. Do not share a writable RuneSchema/server folder
+between separate profiles.
+
+### Server-filter warning
+
+The old native filter signature declared 89 bytes but supplied 87, adding two
+zero padding bytes to a comparison against a relocatable call displacement.
+The corrected signature derives its length from the 87 actual bytes. Its unique
+executable-section match, native prologue checks and dedicated-server-only
+activation remain required. A changed or ambiguous build still reports
+`RS-SRV-002`. No unverified filter is enabled to hide the warning.

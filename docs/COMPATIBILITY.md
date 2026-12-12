@@ -40,7 +40,7 @@ dependencies; noninteractive window stations do not auto-launch the GUI.
 
 For a Wine test, keep the game, UE4SS, RuneSchema DLLs and Helpy in the **same Wine
 prefix and user session**. Helpy's bridge uses Windows-local IPC; a separately
-started prefix is not a remote client. AppData caches live inside that prefix.
+started prefix is not a remote client. Client AppData caches live inside that prefix. Dedicated servers use [profile-local storage](servers/dedicated-setup.md#dedicated-server-profile-paths).
 The UE4SS proxy must load as native: its maintainers describe
 `WINEDLLOVERRIDES="dwmapi.dll=n,b"` for the dwmapi proxy. Match the override to the
 proxy actually supplied by your UE4SS package; do not rename RuneSchema's DLLs
@@ -297,3 +297,35 @@ Regression checks cover client/server lane isolation, all byte-sized tab values,
 preservation of other CPU flags, changed/truncated native code, and the captured
 Game Pass function. Live connection acceptance is recorded separately from these
 checks.
+
+## Native registry welcome compatibility
+
+RuneSchema 1.0.2 recognizes Steam CL-269512, dedicated-server CL-269512 and Game Pass 101.2, along with earlier verified profiles.
+
+These updates moved the native welcome call site and changed executable fingerprints. RuneSchema recognizes the current profiles and checks their exact bytes before installing the welcome hook. Each profile belongs to its Steam, Game Pass or dedicated-server source lane. A different lane cannot select it.
+
+For an unknown fingerprint, startup can discover a relocated, unchanged call contract. It searches readable executable sections for the selected lane's exact byte sequence, requires exactly one occurrence and validates its containing runtime-function range and unwind metadata. Image bounds, section overlaps, unreadable memory, duplicate signatures and malformed exception metadata stop discovery. A known profile with changed bytes fails validation rather than escaping into discovery.
+
+Discovery returns the verified virtual-call slot, never the interior signature address as a function entry. It runs once at startup. This protects against compatible relocation. Exact local bytes cannot prove that every surrounding semantic ABI remains compatible after a game update. Changed contracts still require a disassembly audit and a new verified profile.
+
+The server supplies registry order before entry. Clients retain client-only entries while aligning shared IDs. Existing manifest, ordering and operation-specific checks remain active. Registry synchronization leaves save cleanup and mod activation to their existing policies.
+
+With advanced logging enabled, `[NETWORK-ID-SYNC][WELCOME-DISCOVERY]` identifies an unknown fingerprint resolved through discovery, including its lane, call-site RVA, containing function and slot. `[NETWORK-ID-SYNC][READY]` confirms startup validation and callback registration. `[HOOK]` confirms an authority-world hook installation. `[OFFER]`, `[MATCH]` or `[SYNCHRONIZED]` confirm subsequent negotiation. Startup readiness alone is not a completed client/server join test.
+
+### Dedicated server traffic
+
+Dedicated servers continue to answer registry, building and mod-data requests. They skip local dialog discovery, client receipt processing and local handshake attempts. Helpy still gets the server mod list. Multiplayer policy refresh waits for an authority world, and teardown clears the departing actor's request state. Only player teardown scans relay peers and appearance records.
+
+Uploads and subscription or resync requests have separate limits of 16 requests per second per player for each group. The relay still enforces its per-peer byte and packet limits. A subscription no longer uses an upload slot. Other request limits, server authorization and item ID checks are unchanged.
+
+The server drains up to 16 packets per interval, with up to four for one recipient. During a bulk transfer it checks the first 16 queued deliveries for that recipient and can send one single-packet message from another channel after the first bulk chunk and every four bulk chunks thereafter. Messages stay in order within each channel. Mods that depend on ordering between separate channels should wait for confirmation before sending the dependent action.
+
+### Reading a slow server session
+
+Look for `[PERF]` in `RuneSchema.log`. These summaries work with advanced logging off. All times are wall-clock measurements. Nested timings overlap.
+
+- `[REGISTRY][PROBES]` separates the time spent on unsuccessful native lookups from processing successful roots. `complete=false` keeps native fallback discovery available. Use `[DECLARATIONS]` for inventory and metadata timings and `[RECIPES]` for reference, property and placement costs.
+- `[IDENTITY]` separates the live data audit, building snapshot and owner/version lookup. `[WELCOME]` times native handling, the complete snapshot, encoding plus order proof and publication. A cache hit still checks live IDs. A new game mode or a changed manifest requires a new offer.
+- On a dedicated server, `[BRIDGE]` covers at least ten seconds. It reports gaps of 250 ms or more, busy callbacks and relay activity. Quiet windows are omitted. Routine traffic summaries stay in RuneSchema.log. The console also shows windows with a frame gap of at least 250 ms, or every reported window when advanced logging is enabled. `peak_gap_us` measures time between engine callbacks, including pauses. `tick_peak_us` measures the bridge's deferred work. Request time can overlap tick time. Relay queue bytes and sends cover RuneSchema mod data only.
+
+Compare the first join with a reconnect in the same world. If frame gaps remain large while bridge times stay small, capture a server game-thread profile alongside the native game log. These counters cannot establish packet loss or round-trip time.

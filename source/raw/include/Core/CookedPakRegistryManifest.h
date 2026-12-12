@@ -13,6 +13,7 @@
 #include <utility>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <nlohmann/json.hpp>
 #include "Core/NativeDataFamilies.h"
@@ -364,6 +365,13 @@ namespace PS::CookedPakRegistryManifest {
         if(existing==manifests.end())manifests.push_back(result);else *existing=result;
     }
     inline bool HasPublishedDeclarations(){std::scoped_lock lock(Detail::Mutex);return !Detail::Manifests.empty();}
+    // Hold the published immutable documents for one pass without copying every
+    // recipe body. A later publication cannot invalidate an in-flight reader.
+    inline auto ReadPublished() {
+        std::scoped_lock lock(Detail::Mutex);
+        auto owners=Detail::Manifests;
+        return std::views::transform(std::move(owners), [](const auto& p) -> const Manifest& {return *p;});
+    }
     inline std::vector<Manifest> Snapshot()
     {
         std::scoped_lock lock(Detail::Mutex);
@@ -457,7 +465,19 @@ namespace PS::CookedPakRegistryManifest {
                 const auto [found,inserted]=ownership.emplace(Detail::Fold(path),claim);
                 if(!inserted&&found->second!=claim)throw std::runtime_error("Conflicting owner or native lane for cooked object: "+path);
             }
-        for(const auto* lane:{"Recipes","Journals","Lore","Buildings"})(void)MergeDefinitions(next,lane,true);
+        // Previously published lanes already passed validation. Removing a
+        // declaration cannot introduce a conflict. Check every incoming lane
+        // against all retained declarations, including the journal/lore pair.
+        const auto touches=[&](std::string_view name) {
+            return std::ranges::any_of(batch,[&](const Manifest& m) {
+                return m.LoaderDefinitions.contains(std::string(name)) ||
+                    std::ranges::any_of(m.AssetLanes,[&](const Lane& a){return a.Name==name;});
+            });
+        };
+        const bool journals=touches("Journals")||touches("Lore");
+        for(const auto* lane:{"Recipes","Journals","Lore","Buildings"})
+            if((std::string_view(lane)=="Journals"||std::string_view(lane)=="Lore") ? journals : touches(lane))
+                (void)MergeDefinitions(next,lane,true);
         // Existing immutable manifests are shared. Only incoming data is copied;
         // every allocation and conflict check finishes before the no-throw commit.
         static_assert(noexcept(Detail::Manifests.swap(next)));

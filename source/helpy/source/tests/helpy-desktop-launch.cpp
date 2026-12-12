@@ -2,6 +2,7 @@
 #include "HelpyDesktopShortcut.h"
 #include "Core/RsmkResources.h"
 #include <winver.h>
+#include <shellapi.h>
 #include <cstring>
 #include <cassert>
 #include <iostream>
@@ -32,6 +33,18 @@ int main(int argc,char** argv)try{
     const auto stamp=fs::last_write_time(app);assert(Application(root)==app&&fs::last_write_time(app)==stamp&&!fs::exists(local)&&!fs::exists(app.parent_path()/"runtime.json"));
     fs::remove(source.parent_path()/"SDL3.dll");bool missing=false;try{Application(root);}catch(...){missing=true;}assert(missing);fs::copy_file(executable.parent_path()/"SDL3.dll",source.parent_path()/"SDL3.dll");
     assert(Arguments(root,"gamepass",true).find(L"--start-hidden")!=std::wstring::npos);
+    assert(Arguments(root,"gamepass",false).find(L"--server-saved-directory")==std::wstring::npos);
+    const auto server=fixture/"Server Profile/RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema";
+    const auto previousSaved=ServerPaths::Environment(L"RUNESCHEMA_SERVER_SAVED_DIR");
+    struct SavedEnvironment{std::wstring Value;~SavedEnvironment(){SetEnvironmentVariableW(L"RUNESCHEMA_SERVER_SAVED_DIR",Value.empty()?nullptr:Value.c_str());}} savedEnvironment{previousSaved};
+    for(const auto& saved:{(fixture/L"Native Saved").wstring(),fixture.root_path().wstring()}){
+        assert(SetEnvironmentVariableW(L"RUNESCHEMA_SERVER_SAVED_DIR",saved.c_str()));
+        int count=0;const auto command=L"Helpy.exe "+Arguments(server,"server",false);
+        auto args=CommandLineToArgvW(command.c_str(),&count);assert(args&&count==7);
+        assert(std::wstring_view(args[5])==L"--server-saved-directory");
+        assert(fs::path(args[6])==fs::path(saved).lexically_normal());LocalFree(args);
+    }
+    assert(SetEnvironmentVariableW(L"RUNESCHEMA_SERVER_SAVED_DIR",previousSaved.empty()?nullptr:previousSaved.c_str()));
     const auto name=InstanceName(root);const auto instance=CreateMutexW(nullptr,FALSE,name.c_str()),activate=CreateEventW(nullptr,FALSE,FALSE,(name+L".activate").c_str());assert(instance&&activate);
     assert(ActivateExisting(root,false)&&WaitForSingleObject(activate,0)==WAIT_TIMEOUT);assert(ActivateExisting(root,true)&&WaitForSingleObject(activate,0)==WAIT_OBJECT_0);CloseHandle(instance);CloseHandle(activate);
     wchar_t previous[32768]{};const auto previousSize=GetEnvironmentVariableW(L"SteamGameId",previous,32768);SetEnvironmentVariableW(L"SteamGameId",L"RuneSchema-launch-test");assert(InGameContext());

@@ -26,12 +26,12 @@ Follow [documentation channels](docs/DOCUMENTATION-CHANNELS.md). Maintainers
 publish verified runtime ZIPs; source archives and small binary patches are not
 complete installations. Keep existing release tags and downloads intact.
 
-Stable releases use the maintainer-approved semantic version (for example `1.0.1`).
+Stable releases use the maintainer-approved semantic version (for example `1.0.2`).
 For the 1.0.0 candidate series, use a unique serial such as `1.0.0.J00001` for the
 runtime display version, package and tag. `J0` identifies Jonesy builds. Assign
 the four uppercase base-36 characters in ascending order, starting at `0001`,
 and keep the numeric CMake and Windows versions at `1.0.0.0` for those candidates.
-Stable `1.0.1` uses CMake `1.0.1` and Windows resource version `1.0.1.0`.
+Stable `1.0.2` uses CMake `1.0.2` and Windows resource version `1.0.2.0`.
 
 Before publishing, check versions, required files, hashes and license contents
 in the actual ZIP. Use the supported build launcher or

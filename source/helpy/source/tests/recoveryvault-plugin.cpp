@@ -184,7 +184,8 @@ int main(int argc, char** argv) {
             "Partial kept-progress delete mismatch");
         Need(DeleteKeptProgressEntry(tempRoot, guid, "BuildingsUnlocked") == 1, "Section kept-progress delete failed");
         Need(DeleteKeptSkill(tempRoot, guid, "Mod_Smithing") == 1, "Kept skill delete failed");
-        Need(DeleteKeptWorldBuildings(tempRoot, "MyWorld"), "Kept world buildings delete failed");
+        Need(!DeleteKeptWorldBuildings(tempRoot, "MissingWorld"), "Missing world unexpectedly deleted kept buildings");
+        Need(DeleteKeptWorldBuildings(tempRoot, "HomeRealm"), "Kept world buildings delete failed");
         snap = ScanVault(tempRoot);
         Need(snap.Characters.empty() && snap.WorldBuildings.empty(), "Final kept-records deletion did not clear snapshot");
 

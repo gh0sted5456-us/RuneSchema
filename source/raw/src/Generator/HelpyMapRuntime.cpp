@@ -1,4 +1,8 @@
 #include "Generator/HelpyMapRuntime.h"
+#include "Core/MapTerrain.h"
+#include "Generator/ToolRequest.h"
+#include "SDK/Classes/KismetSystemLibrary.h"
+#include <chrono>
 #include "ScornedTravel.h"
 #include "Runtime/HostServices.h"
 #include "Core/MapPresentationCache.h"
@@ -270,7 +274,40 @@ nlohmann::json LiveRegions(UWorld* world) {
     return out;
 }
 
-nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
+namespace {
+MapTerrain::Grid TerrainGrid;
+UWorld* TerrainWorld=nullptr;uint64_t TerrainGeneration=0,TerrainRevision=0;
+std::chrono::steady_clock::time_point TerrainUntil{};
+nlohmann::json SurveyTerrain(UWorld* world,const MapProjection::Projection& native,const nlohmann::json& request){
+    if(!request.contains("TerrainProjection")){TerrainGrid={};TerrainWorld=nullptr;return nlohmann::json::object();}
+    auto view=MapProjection::Projection::From(request["TerrainProjection"]);view.MinZ=native.MinZ;view.MaxZ=native.MaxZ;
+    if(!MapTerrain::Valid(view))throw std::runtime_error("Terrain view bounds are invalid");
+    const auto generation=SpawnToolRequests::CurrentGeneration(),revision=request.value("TerrainRevision",uint64_t{});
+    if(TerrainWorld!=world||TerrainGeneration!=generation||TerrainRevision!=revision||!TerrainGrid.Covers(view)){
+        TerrainGrid.Reset(view);TerrainWorld=world;TerrainGeneration=generation;TerrainRevision=revision;
+    }
+    TerrainUntil=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    return TerrainGrid.ToJson();
+}
+}
+void PumpTerrain(UWorld* world){
+    if(world!=TerrainWorld||TerrainGeneration!=SpawnToolRequests::CurrentGeneration()){TerrainGrid={};TerrainWorld=nullptr;return;}
+    const auto started=std::chrono::steady_clock::now();if(!world||started>=TerrainUntil)return;
+    try{
+        for(int i=0;i<4&&std::chrono::steady_clock::now()-started<std::chrono::milliseconds(1);++i){
+            if(!TerrainGrid.Sample([&](MapProjection::Point point,double top,double bottom)->std::optional<double>{
+                FVector hit{};UObject* component=nullptr;std::string error;
+                const bool found=UECustom::UKismetSystemLibrary::LineTraceGround(world,FVector(point.X,point.Y,top),FVector(point.X,point.Y,bottom),{},hit,error,&component,true);
+                if(!error.empty())throw std::runtime_error(error);
+                if(!found)return {};
+                if(!component||component->GetWorld()!=world||!std::isfinite(hit.X())||!std::isfinite(hit.Y())||std::abs(hit.X()-point.X)>1||std::abs(hit.Y()-point.Y)>1)
+                    throw std::runtime_error("Terrain hit does not belong to its world column");
+                return hit.Z();
+            }))break;
+        }
+    }catch(const std::exception& error){TerrainGrid.Error=std::string(error.what()).substr(0,512);}
+}
+nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players,const nlohmann::json& request){
     static uint64_t mapRevision=UINT64_MAX;static nlohmann::json cachedMap,readyImage;
     if(mapRevision!=MapPresentationCache::Revision.load()){
         mapRevision=MapPresentationCache::Revision.load();cachedMap=nlohmann::json::object();readyImage=nlohmann::json::object();
@@ -294,7 +331,7 @@ nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players){
     // pawn locations without pretending those pawn paths are authority handles.
     auto locations=players.empty()?PlayerLocations(world):players;
     const auto worldPath=RC::to_string(world->GetPathName());
-    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world,renderLayers)},{"LiveRegions",LiveRegions(world)}};
+    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world,renderLayers)},{"LiveRegions",LiveRegions(world)},{"Terrain",SurveyTerrain(world,alignment,request)}};
 }
 nlohmann::json Buildings(const std::string& query,std::size_t offset){
     if(query.size()>256||offset>4096)throw std::runtime_error("Building search exceeds its bounds");

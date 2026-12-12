@@ -90,12 +90,10 @@ static void CheckAtlas() {
 
     TabState tabs;
     tabs.Following = true;
-    tabs.Track(ScornedPortal);
-    assert(tabs.Requested == ScornedTab);
-    tabs.Show(ScornedTab);
+    assert(tabs.Requested == OverviewTab);
+    tabs.Requested=ScornedTab;tabs.Show(ScornedTab);
     assert(tabs.Following && tabs.Active == ScornedTab);
     tabs.Show(OverviewTab);
-    tabs.Track(ScornedPortal);
     assert(!tabs.Following && tabs.Active == OverviewTab && tabs.Requested == OverviewTab);
 }
 
@@ -117,18 +115,30 @@ static void CheckLiveRegions() {
     assert(IsModTab(tabs.Active) && ModArea(tabs.Active).Owner=="AstralGate");
     assert(Title(FirstRegionTab)=="Renamed game region");
     assert(RegionNameAt({500100,200})=="New game region");
-    assert(Frame(OverviewTab).Contains({500100,200}));
+    assert(!Frame(OverviewTab).Contains({500100,200}));
     assert(Frame(FirstRegionTab+1).Contains({500100,200}));
     tabs.Active=tabs.Requested=FirstRegionTab+1;
     live.push_back(region("/Game/World/0","Another new region",700000));
     assert(SyncLiveRegions(live,tabs));
     assert(Title(tabs.Active)=="New game region");
     assert(!SyncLiveRegions(live,tabs));
+    const auto keptTab=tabs.Active;
+    tabs.Following=true;tabs.Active=tabs.Requested=OverviewTab;
+    assert(tabs.Requested==OverviewTab);
+    tabs.Following=false;tabs.Active=tabs.Requested=keptTab;
+    assert(!SyncLiveRegions(Json::array(),tabs));
+    assert(Title(tabs.Active)=="New game region");
+    auto partial=Json::array({live.back()});
+    assert(!SyncLiveRegions(partial,tabs));
+    assert(Title(tabs.Active)=="New game region"&&!Frame(OverviewTab).Contains({500100,200}));
+    auto reordered=live;std::reverse(reordered.begin(),reordered.end());
+    assert(!SyncLiveRegions(reordered,tabs));
+
     auto bad=live;bad[0]["Polygon"][0][0]="bad";bad[1]["Path"]=42;bad[2]["Polygon"]=Json::array();
     assert(!SyncLiveRegions(bad,tabs) && Title(tabs.Active)=="New game region");
     bad=Json::array({region("duplicate","One",100),region("duplicate","Two",300)});
-    assert(SyncLiveRegions(bad,tabs) && SurfaceAreas.size()==1);
-    assert(SyncLiveRegions(Json::array(),tabs));
+    assert(SyncLiveRegions(bad,tabs,true) && SurfaceAreas.size()==1);
+    assert(SyncLiveRegions(Json::array(),tabs,true));
     assert(LiveAreas.empty() && SurfaceAreas.size()==SurveyedSurfaceAreas.size());
     Registered.clear();
 }

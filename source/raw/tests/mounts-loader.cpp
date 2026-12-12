@@ -1,4 +1,5 @@
 #include "Core/MountDefinitions.h"
+#include "Core/MountUnlock.h"
 #include "Core/SaveCleanup.h"
 #include "../../shared/SaveCleanupAttribution.h"
 #include <cassert>
@@ -411,6 +412,17 @@ int main() {
 
         ClearAllRegistries();
         PS::RegistryEnrollment::Reset();
+        {
+            std::optional<bool> owned=false;unsigned queries=0,grants=0;
+            const auto read=[&]{++queries;return owned;};
+            const auto grant=[&]{++grants;owned=true;return true;};
+            assert(PS::MountUnlock::Ensure(read,grant)&&grants==1&&queries==2);
+            for(int event=0;event<100;++event)assert(PS::MountUnlock::Ensure(read,grant));
+            assert(grants==1); // repeated XP, quest and load callbacks must not emit a second unlock
+            owned=std::nullopt;assert(!PS::MountUnlock::Ensure(read,grant)&&grants==1);
+            owned=false;assert(!PS::MountUnlock::Ensure(read,[]{return false;})&&grants==1);
+            assert(!PS::MountUnlock::Ensure(read,[]{return true;})); // a native grant needs ownership confirmation
+        }
         std::cout << "mounts-loader: all checks passed.\n";
         return 0;
     } catch (const std::exception& error) {

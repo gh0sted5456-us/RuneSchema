@@ -262,3 +262,28 @@ The candidate exchanges a bounded building-registry fingerprint through the exis
 This guard does not copy a server's building list, remap IDs, remove client-only mods or reject connection entry. Required building definitions still need to match for those modded placements. Enable the current RuneSchema networking plugin on both client and server. A client/server without the new identity exchange cannot certify placement; retry after the handshake or align the required packages.
 
 For a policy validation/hook failure, keep the complete [RS-WLD-001](ERROR-CODES.md#rs-wld-001) message and the executable/framework version. Do not bypass signature checks or distribute private test drivers with a mod.
+
+## Dedicated building material scope
+
+`RuneSchemaFreeBuildingMaterials(Position)` remains a mod-owned cooked Blueprint
+callback returning a boolean. Its v1 signature and behavior do not change.
+
+The framework now brackets the decoded native `BuildModeComponent:Server_SpawnBuilding`
+UFunction with UE4SS pre/post callbacks. Incoming native calls can bypass global
+ProcessEvent callbacks. The waiver must begin before native construction prepares
+its placement and inventory requirement data, and end immediately afterward.
+
+Resolve the requested recipe from the same game instance's
+`BuildingPieceSubsystem.NetIdToData` array. A search over loaded recipe objects is
+not equivalent: cooked prototypes, registered clones and other worlds can have
+different identities or duplicate indices. Invalid indices, incompatible reflected
+fields and calls from another thread retain normal native material validation.
+
+Preview, selection and menu scopes retain their existing behavior. Nested calls
+outside the policy regain their original costs. Costs are restored after the
+native call and when hooks are removed. Collision, support, restricted-region,
+recipe identity and multiplayer authority checks remain in place.
+
+Keep this behavior generic. Mods provide the Blueprint policy. They need no
+mod-specific DLL, Lua binder or framework version equality check. A pak-only UI
+change does not establish authoritative free construction.

@@ -141,10 +141,6 @@ json EditorSections(const std::string& op,const json& args){
 // Steam/Epic and Game Pass keep the same character JSON; Game Pass stores it as a provider
 // blob. Steam gets a plain file in SaveCharacters. Game Pass is never written here: the copy
 // is queued for the J4SSaves importer, which creates the slot through the Xbox provider.
-std::wstring LocalAppData(){
-    wchar_t local[32768]{};const auto count=GetEnvironmentVariableW(L"LOCALAPPDATA",local,_countof(local));
-    if(!count||count>=_countof(local))throw std::runtime_error("LOCALAPPDATA is unavailable");return local;
-}
 std::string TransferFileName(const json& save){
     std::string name=save.contains("meta_data")&&save["meta_data"].is_object()?save["meta_data"].value("char_name",std::string{}):std::string{};
     std::string safe;for(const unsigned char c:name)if(c>=0x20&&c!='/'&&c!='\\'&&c!=':'&&c!='*'&&c!='?'&&c!='"'&&c!='<'&&c!='>'&&c!='|')safe+=static_cast<char>(c);
@@ -158,9 +154,9 @@ json EditorTransfer(const json& args){
     if(characterEditor.Session.Draft()!=characterEditor.Session.Original())throw std::runtime_error("Export or discard the staged edits before transferring this character");
     const auto source=EditorSource();
     if(!source.contains("Version")||!source["Version"].is_number_integer())throw std::runtime_error("This save has no native version; it cannot be transferred");
-    const auto local=fs::path(LocalAppData());
+    if(Storefront::IsDedicatedServer())throw std::runtime_error("Client save transfers are unavailable in a dedicated-server profile");
     if(target=="Steam"){
-        const auto folder=local/"RSDragonwilds/Saved/SaveCharacters";
+        const auto folder=RuneSchemaData::GameSavedDirectory()/"SaveCharacters";
         if(!fs::is_directory(folder))throw std::runtime_error("No Steam/Epic character folder was found on this PC");
         const auto live=CharacterSaveEditor::Guid(args.value("LiveCharacterGuid",std::string{}));
         fs::path existing;size_t seen=0;
@@ -238,9 +234,8 @@ json SaveEditorOperation(const std::string& op,const json& args){
         for(const auto& file:ImportedSaves()){if(files.size()>=512){warnings.push_back("Save list limited to 512 entries");break;}append(file,"Imported JSON payload","Imported");}
         // Steam/Epic JSON is also editable while running Game Pass. This is a
         // source-format decision, not inferred from the active storefront.
-        wchar_t local[32768]{};const auto count=GetEnvironmentVariableW(L"LOCALAPPDATA",local,_countof(local));
-        if(count&&count<_countof(local)){
-            const auto folder=fs::path(local)/"RSDragonwilds/Saved/SaveCharacters";std::error_code ec;
+        {
+            const auto folder=RuneSchemaData::GameSavedDirectory()/"SaveCharacters";std::error_code ec;
             if(fs::is_directory(folder,ec)){size_t entries=0;for(const auto& entry:fs::directory_iterator(folder)){
                 if(++entries>512){warnings.push_back("Local save list limited to 512 entries");break;}
                 if(files.size()>=512)break;

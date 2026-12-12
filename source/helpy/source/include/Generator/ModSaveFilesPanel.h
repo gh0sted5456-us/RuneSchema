@@ -18,14 +18,15 @@ inline void Open(const Json& snapshot,const Json& row){
         if(root.lexically_normal()!=HostServices::ModDirectory().lexically_normal())throw std::runtime_error("Open this installation's own Helpy to manage its mod saves.");
         Folder=HelpyModMetadata::Folder(root,Owner);const auto platform=SaveRecoveryPanel::DefaultPlatform();
         const auto saved=platform=="server"?SaveRecoveryPanel::WorldRoot(platform).parent_path():RuneSchemaData::GameSavedDirectory();
-        Roots={{"Mod",Folder},{"GameSaved",saved},{"LocalAppData",RuneSchemaData::LocalDirectory()},{"RoamingAppData",Roaming()}};
+        Roots={{"Mod",Folder},{"GameSaved",saved}};
+        if(platform!="server"){Roots["LocalAppData"]=RuneSchemaData::LocalDirectory();Roots["RoamingAppData"]=Roaming();}
         const auto folder=Folder;const auto roots=Roots;Worker=std::async(std::launch::async,[folder,roots]{try{return ModSaveFiles::Scan(folder,roots);}catch(const std::exception& error){return Json{{"Error",error.what()}};}});
     }catch(const std::exception& error){Status=error.what();}
 }
 inline void Render(){
     if(Worker.valid()&&Worker.wait_for(std::chrono::seconds(0))==std::future_status::ready){const auto result=Worker.get();
         if(result.contains("Error"))Status=result.at("Error").get<std::string>();
-        else if(result.contains("Output")){Output=fs::u8path(result.at("Output").get<std::string>());Status="Backup verified and saved in AppData.";}
+        else if(result.contains("Output")){Output=fs::u8path(result.at("Output").get<std::string>());Status="Backup verified and saved in this runtime's mod-save-backups folder.";}
         else{Current=result;Status.clear();}
     }
     if(Requested){Requested=false;ImGui::OpenPopup("Mod saves");}

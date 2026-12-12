@@ -53,7 +53,7 @@ class Bridge {
   SupportTick::SetLogger(logger);
   try{if(!placementBound){Placement::Install(logger);placementBound=true;}DestructionGuard::Install(logger);}catch(...){DestructionGuard::Clear();throw;}
   bound=true;
-  try{materials.InstallNative();}catch(const std::exception& error){Note(std::string("BUILDING_MENU_BIND_FAILED ")+error.what());}
+  try{materials.InstallNative(logger);}catch(const std::exception& error){Note(std::string("BUILDING_MENU_BIND_FAILED ")+error.what());}
   try{crafting.InstallNative();}catch(const std::exception& error){Note(std::string("CRAFTING_MENU_BIND_FAILED ")+error.what());}
   Note("NATIVE_CALLBACKS_BOUND version=1");
  }
@@ -89,7 +89,7 @@ public:
    const auto name=fn->GetFName();
    if(CraftingCosts::Matches(name))try{crafting.Before(object,fn,params);}catch(const std::exception& e){Note(std::string("CRAFTING_MATERIAL_FAILED ")+e.what());}
    static const FName destroyName(L"CanBeDestroyedByPlayer",FNAME_Add),tryName(L"TrySpawnPieceAtLocation",FNAME_Add),hoverName(L"OnPieceHovered",FNAME_Add),selectedName(L"OnPieceSelected",FNAME_Add);
-   if(name==spawnName||name==tryName||name==hoverName||name==selectedName)try{materials.Before(object,fn,params);}catch(const std::exception& e){Note(std::string("BUILDING_MATERIAL_FAILED ")+e.what());}
+   if(name==tryName||name==hoverName||name==selectedName)try{materials.Before(object,fn,params);}catch(const std::exception& e){Note(std::string("BUILDING_MATERIAL_FAILED ")+e.what());}
    if(name==destroyName){
     try{
      auto* input=CastField<FObjectPropertyBase>(Field(fn,L"DestroyingPlayerController"));if(!params||!input)return;
@@ -124,7 +124,7 @@ public:
    if(name==effectAdded||name==effectRemoved)try{aiPassivity.EffectEvent(owner,function,frame);if(aiPassivity.NeedsTick())EnsureTick();}catch(const std::exception& e){Note(std::string("AI_EFFECT_EVENT_FAILED ")+e.what());}
    if(name==passiveName)try{aiPassivity.After(owner,function,frame);}catch(const std::exception& e){Note(std::string("AI_PASSIVITY_GETTER_FAILED ")+e.what());}
    if(CraftingCosts::Matches(name))crafting.After(owner,function,frame);
-   if(name==spawnName||name==tryName||name==hoverName||name==selectedName)materials.After(owner,function,frame);
+   if(name==tryName||name==hoverName||name==selectedName)materials.After(owner,function,frame);
    if(name==beginName)try{enemies.Begin(owner);aiPassivity.Begin(owner);if(!enemies.Empty()||aiPassivity.NeedsTick())EnsureTick();}catch(const std::exception& e){Note(std::string("ENEMY_SPAWN_POLICY_FAILED ")+e.what());}
    if(harvestFrames.empty())return;
    for(size_t i=harvestFrames.size();i;--i){auto saved=harvestFrames[i-1];if(saved.owner==owner&&saved.function==function&&saved.frame==frame){*Field(function,L"YieldMultiplier")->ContainerPtrToValuePtr<float>(frame)=saved.original;harvestFrames.erase(harvestFrames.begin()+i-1);break;}}

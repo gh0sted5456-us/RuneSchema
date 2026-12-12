@@ -3,6 +3,7 @@
 // Vault item claims, and Save Bypass merges so players are not spammed with duplicate
 // "New Item / Recipe / Building / Spell / Journal / Region Unlocked" popups on restore.
 #include <nlohmann/json.hpp>
+#include "MapSaveData.h"
 #include <algorithm>
 #include <cstdint>
 #include <set>
@@ -125,6 +126,8 @@ inline Json ExtractUnlockSnapshot(const Json& characterDoc, const std::set<std::
     if (game.contains("MapCustomization") && (game["MapCustomization"].is_array() || game["MapCustomization"].is_object())
         && !game["MapCustomization"].empty()) {
         snap["MapCustomization"] = game["MapCustomization"];
+        auto& map=snap["MapCustomization"];
+        if(map.is_object()&&map.contains("WaypointLocation")&&!MapSaveData::ValidWaypoint(map["WaypointLocation"]))map.erase("WaypointLocation");
     }
     if (game.contains("Character") && game["Character"].is_object()
         && game["Character"].contains("Mount") && game["Character"]["Mount"].is_object()) {
@@ -271,8 +274,9 @@ inline bool ApplyRestoredUnlockAnnotations(Json& characterDoc, const Json& snaps
         } else if (snapMap.is_object()) {
             if (!game.contains("MapCustomization") || !game["MapCustomization"].is_object())
                 game["MapCustomization"] = Json::object();
+            MapSaveData::MergeWaypoint(game["MapCustomization"],snapMap);
             for (const auto& [k, v] : snapMap.items()) {
-                if (!game["MapCustomization"].contains(k)) game["MapCustomization"][k] = v;
+                if (k!="WaypointLocation"&&!game["MapCustomization"].contains(k)) game["MapCustomization"][k] = v;
             }
         }
     }

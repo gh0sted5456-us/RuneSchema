@@ -650,6 +650,7 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
     // Other loader work still runs on subsequent engine ticks; never flush or
     // block the world to stream a distant map destination.
     if(ToolMapTravelPump(m_readyWorld))return;
+    if(!PS::SpawnToolRequests::IsWaiting())PS::HelpyMapRuntime::PumpTerrain(m_readyWorld);
     // Hover queries coalesce and never own the mutation slot or load terrain.
     static auto nextMapGround=std::chrono::steady_clock::time_point{};
     const auto groundNow=std::chrono::steady_clock::now();
@@ -998,7 +999,7 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
         if(action=="MapSnapshot"){
             auto result=PS::SpawnToolRequests::Read();
             try{
-                auto& map=result["MapSnapshot"];map=PS::SlowWork::Measure("helpy.map.snapshot",[&]{return PS::HelpyMapRuntime::Snapshot(m_readyWorld,players);});map["CanBuildAndTeleport"]=GetGameMode(m_readyWorld)!=nullptr;
+                auto& map=result["MapSnapshot"];map=PS::SlowWork::Measure("helpy.map.snapshot",[&]{return PS::HelpyMapRuntime::Snapshot(m_readyWorld,players,*request);});map["CanBuildAndTeleport"]=GetGameMode(m_readyWorld)!=nullptr;
                 map["RemoteSelfTeleport"]=PS::HelpyRemoteAccess::ClientTeleport&&PS::HelpyRemoteAccess::ClientReady(PS::SpawnToolRequests::Generation.load());
                 map["PartyTravelVersion"]=2;
                 bool scanning=false;auto markers=PS::SlowWork::Measure("helpy.map.markers",[&]{return ToolMapNativeMarkers(m_readyWorld,scanning,*request,map["Players"]);});std::unordered_map<std::string,size_t> identities;

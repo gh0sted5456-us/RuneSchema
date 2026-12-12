@@ -216,7 +216,7 @@ inline void StudioHeader(){
                     // Also clean up any matching local RSSaves mirror / Game Pass queue copy
                     if(!selectedGuid.empty()){
                         try{
-                            const auto rsRoot=PS::RSSavesRoot::CanonicalDir(PS::RSSavesRoot::LocalAppDataDir());
+                            const auto rsRoot=PS::RSSavesRoot::Root(false);
                             if(!rsRoot.empty()){
                                 const auto guid8=selectedGuid.substr(0,std::min<size_t>(8,selectedGuid.size()));
                                 std::filesystem::remove(rsRoot/"vault-gamepass-queue"/(selectedGuid+".json"),ec);

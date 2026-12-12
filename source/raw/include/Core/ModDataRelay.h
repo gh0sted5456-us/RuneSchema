@@ -86,7 +86,7 @@ public:
 };
 class Server {
     struct Peer {std::map<std::string,size_t> Subscriptions;std::map<std::string,int64_t> Sequences;Clock::time_point Window{};size_t Packets=0,Bytes=0;};
-    struct Delivery {std::shared_ptr<const Message> Value;size_t Part=0;};
+    struct Delivery {std::shared_ptr<const Message> Value;size_t Part=0;bool SentShort=false;};
     std::map<std::string,Channel> Channels;
     std::map<std::string,Peer> Peers;
     std::map<std::string,std::shared_ptr<const Message>> Snapshots;
@@ -204,14 +204,29 @@ public:
             auto at=Queue.upper_bound(LastRecipient);
             if(at==Queue.end())at=Queue.begin();
             if(sent[at->first]==MaxPacketsPerPeer)break;
-            auto& next=at->second.front();
-            out.emplace_back(at->first,Packet(*next.Value,next.Part));
+            auto& deliveries=at->second;
+            auto next=deliveries.begin();
+            // Allow one independent single-packet message per four bulk chunks, even on a one-packet drain.
+            auto& head=deliveries.front();
+            if(head.Value->Data.size()>ChunkBytes && !head.SentShort && head.Part%MaxPacketsPerPeer==1){
+                const auto end=deliveries.begin()+std::min(deliveries.size(),MaxDrainPackets);
+                for(auto candidate=deliveries.begin()+1;candidate!=end;++candidate){
+                    if(candidate->Value->Data.size()>ChunkBytes)continue;
+                    if(std::any_of(deliveries.begin(),candidate,[&](const Delivery& prior){
+                        return prior.Value->Channel==candidate->Value->Channel;
+                    }))continue;
+                    next=candidate;
+                    break;
+                }
+            }
+            out.emplace_back(at->first,Packet(*next->Value,next->Part));
             LastRecipient=at->first;
             ++sent[LastRecipient];
-            if(++next.Part*ChunkBytes>=next.Value->Data.size()){
-                Release(next);
-                at->second.pop_front();
-                if(at->second.empty())Queue.erase(at);
+            head.SentShort=next!=deliveries.begin();
+            if(++next->Part*ChunkBytes>=next->Value->Data.size()){
+                Release(*next);
+                deliveries.erase(next);
+                if(deliveries.empty())Queue.erase(at);
             }
         }
         return out;

@@ -118,15 +118,41 @@ namespace PS::NetworkIdentityWelcome {
         if(!token&&wire.contains("sourceVersions")){wire.erase("sourceVersions");wire["telemetryOmitted"]=true;token=EncodeWire(wire);}
         if(!token&&!wire.at("registryOwners").empty()){wire["registryOwners"]=nlohmann::json::object();wire["telemetryOmitted"]=true;token=EncodeWire(wire);}
         Require(token.has_value(),"Registry table exceeds native welcome budget");
-        // Upgrade individual lanes without losing the compact representation needed by large mod sets.
-        for(auto& [key,lane]:wire["lanes"].items()){
-            auto compact=lane;lane["entries"]=document.at("lanes").at(key).at("entries");
-            for(auto& row:lane["entries"])row=row.at("path").get<std::string>();
+        const auto usePaths=[&](const std::string& key,nlohmann::json& lane){
+            const auto& rows=document.at("lanes").at(key).at("entries");
+            auto& entries=lane.at("entries");
+            for(std::size_t i=0;i<rows.size();++i)entries[i]=rows[i].at("path");
             lane.erase("sources");lane["entryEncoding"]="asset-path-v2";
+        };
+        // Usually every lane fits. Compress that combination once before
+        // trying the existing per-lane fallback for large mod sets.
+        if(wire.at("lanes").size()>1){
+            auto full=wire;
+            for(auto& [key,lane]:full["lanes"].items())usePaths(key,lane);
+            if(auto exact=EncodeWire(full))return std::move(*exact);
+        }
+        for(auto& [key,lane]:wire["lanes"].items()){
+            auto compact=lane;
+            usePaths(key,lane);
             if(auto exact=EncodeWire(wire))token=std::move(exact);else lane=std::move(compact);
         }
         return std::move(*token);
     }
+    // Authority game thread only. A fresh audited document is the entire key.
+    // Never reuse an offer based on counts, a timer, or a partial fingerprint.
+    struct OfferCache {
+        nlohmann::json Document;
+        std::string Token, Proof;
+        bool Refresh(nlohmann::json current) {
+            if (!Token.empty() && Document == current) return false;
+            auto token = Encode(current);
+            auto proof = OrderProof(current);
+            Document.swap(current);
+            Token.swap(token);
+            Proof.swap(proof);
+            return true;
+        }
+    };
     inline nlohmann::json Decode(std::string_view token, const nlohmann::json& local) {
         const auto output = DecodeWire(token);
         Validate(local);

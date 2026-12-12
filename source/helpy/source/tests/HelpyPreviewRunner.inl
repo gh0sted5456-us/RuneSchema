@@ -88,6 +88,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
     SpawnToolRequests::RemoteSubmit=[&](nlohmann::json request){
         const auto action=request.value("Action",std::string{});const auto id=request.value("_RequestId",uint64_t{});
         if(action=="MapSnapshot"){
+            if(request.contains("TerrainProjection"))throw std::runtime_error("The normal world map requested a terrain survey");
             if(atlasReview){
                 const auto p=atlasSample.value_or(scornedPlayer?MapProjection::Point{-715800,766000}:MapProjection::Point{96700,61000});
                 const auto projection=MapAtlas::Mainland.Project(-90000,90000);
@@ -210,6 +211,30 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             if(HelpySupportPage::BrowserReady())throw std::runtime_error("Embedded support pane remained visible on another page");
             HelpySupportPage::Close();
             std::ofstream(output/"render-result.txt")<<"Embedded WebView2 rendered the support page and hid when leaving Help.\n";
+        }else if(capture&&std::getenv("RUNESCHEMA_QUICK_ACTIONS_REVIEW")){
+            std::filesystem::create_directories(output);PreviewSelectSections=true;SplashEntered=true;CurrentPage=Page::Home;
+            HelpyPreviewHooks::MouseEnabled=true;HelpyPreviewHooks::Mouse={-100,-100};
+            const auto frames=[&]{for(int i=0;i<6;++i)RenderFrame();};
+            const auto click=[&](ImVec4 rect){
+                if(rect.z<=rect.x||rect.w<=rect.y)throw std::runtime_error("Quick Actions control did not render");
+                HelpyPreviewHooks::Mouse={(rect.x+rect.z)*.5f,(rect.y+rect.w)*.5f};
+                HelpyPreviewHooks::MouseDown=false;RenderFrame();HelpyPreviewHooks::MouseDown=true;RenderFrame();HelpyPreviewHooks::MouseDown=false;frames();HelpyPreviewHooks::Mouse={-100,-100};
+            };
+            frames();PreviewCapture=output/"home.png";RenderFrame();PreviewCapture.clear();click(PreviewHomeQuick);
+            if(!ImGui::IsPopupOpen("Home quick settings",ImGuiPopupFlags_AnyPopupId)||RuneSchemaSettingsPanel::QuickSection!=-1)throw std::runtime_error("Home must open Quick Actions first");
+            for(const auto* label:{"Save Bypass by default","Advanced logging","Archive session logs","Automatic reflection mappings","Authoring tools"})if(!HelpyPreviewHooks::AuthoringButtons.contains(label))throw std::runtime_error(std::string("Quick action missing: ")+label);
+            PreviewCapture=output/"quick-actions-bounds.png";RenderFrame();PreviewCapture.clear();
+            if(PreviewHomeQuickPopup.x<0||PreviewHomeQuickPopup.y<0||PreviewHomeQuickPopup.z>ImGui::GetIO().DisplaySize.x||PreviewHomeQuickPopup.w>ImGui::GetIO().DisplaySize.y)throw std::runtime_error("Quick Actions escaped the viewport: "+std::to_string(PreviewHomeQuickPopup.x)+","+std::to_string(PreviewHomeQuickPopup.y)+","+std::to_string(PreviewHomeQuickPopup.z)+","+std::to_string(PreviewHomeQuickPopup.w)+" in "+std::to_string(ImGui::GetIO().DisplaySize.x)+","+std::to_string(ImGui::GetIO().DisplaySize.y));
+            PreviewCapture=output/"quick-actions.png";RenderFrame();PreviewCapture.clear();
+            for(const auto* tab:{"Display","Startup","Cache","Performance","Saves","HUD","Controllers","Topics","Help"}){
+                const auto key=std::string("helpy-settings/")+tab;if(!HelpyPreviewHooks::MenuTabs.contains(key))throw std::runtime_error("Quick-setting group missing: "+key);
+                click(HelpyPreviewHooks::MenuTabs.at(key));
+                if(!PageErrors[static_cast<size_t>(Page::Home)].empty())throw std::runtime_error(PageErrors[static_cast<size_t>(Page::Home)]);
+            }
+            click(HelpyPreviewHooks::MenuTabs.at("helpy-settings/Actions"));
+            click(HelpyPreviewHooks::AuthoringButtons.at("Close quick settings"));
+            if(ImGui::IsPopupOpen("Home quick settings",ImGuiPopupFlags_AnyPopupId))throw std::runtime_error("Quick Actions did not close");
+            std::ofstream(output/"render-result.txt")<<"Home Quick Actions, every quick-settings group, popup bounds and close control passed.\n";
         }else if(atlasReview){
             std::filesystem::create_directories(output);
             PreviewSelectSections=true;SplashEntered=true;CurrentPage=Page::Map;MapPanel::Data.ShowParty=true;
@@ -222,6 +247,11 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 HelpyPreviewHooks::MouseDown=true;RenderFrame();
                 HelpyPreviewHooks::MouseDown=false;frames();
                 HelpyPreviewHooks::Mouse={-100,-100};
+            };
+            const auto selectZone=[&](const char* title){
+                click(HelpyPreviewHooks::AtlasZones);
+                if(!HelpyPreviewHooks::AtlasZoneChoices.contains(title))throw std::runtime_error(std::string("Zone missing from dropdown: ")+title);
+                click(HelpyPreviewHooks::AtlasZoneChoices.at(title));
             };
             const auto rightClick=[&](ImVec4 rect){
                 HelpyPreviewHooks::Mouse={(rect.x+rect.z)*.5f,(rect.y+rect.w)*.5f};
@@ -256,7 +286,20 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 ||HelpyPreviewHooks::AtlasPartyRegions["preview-player"]!="Live game region")
                 throw std::runtime_error("Live game regions did not update the atlas and party label");
             PreviewCapture=output/"atlas-live-regions.png";RenderFrame();PreviewCapture.clear();
+            const auto normalProjection=MapPanel::Data.Projection.ToJson();
+            MapPanel::Data.AtlasTabs.Following=true;frames();
+            const auto normalZoom=MapPanel::Data.Zoom;
+            MapPanel::Data.Snapshot["LiveRegions"].push_back({{"Path","/Preview/NorthernRegion"},{"Name","Northern external zone"},
+                {"Polygon",{{500000,700000},{510000,700000},{510000,710000},{500000,710000}}}});
+            atlasSample=MapProjection::Point{505000,705000};MapPanel::Data.Next={};frames();
+            if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab||MapPanel::Data.Projection.ToJson()!=normalProjection||MapPanel::Data.Zoom!=normalZoom)
+                throw std::runtime_error("Discovering or following an external zone changed the normal world map");
+            selectZone("Northern external zone");
+            if(MapAtlas::Title(MapPanel::Data.AtlasTabs.Active)!="Northern external zone")throw std::runtime_error("Discovered northern zone is not manually selectable");
+            click(HelpyPreviewHooks::AtlasOverview);atlasSample.reset();MapPanel::Data.Next={};frames();
             MapPanel::Data.Snapshot.erase("LiveRegions");frames();
+            if(MapAtlas::RegionNameAt({198000,91450})!="Live game region")throw std::runtime_error("An empty snapshot discarded the discovered game region");
+            MapAtlas::SyncLiveRegions(nlohmann::json::array(),MapPanel::Data.AtlasTabs,true);frames();
             click(HelpyPreviewHooks::AtlasTransportOutlines);
             if(MapPanel::Data.ShowTransportOutlines||HelpyPreviewHooks::AtlasOutlinesDrawn)
                 throw std::runtime_error("Transport filter did not hide the map outlines");
@@ -272,7 +315,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             PreviewCapture=output/"atlas-zone.png";RenderFrame();PreviewCapture.clear();
             click(HelpyPreviewHooks::AtlasOverview);
             if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab)throw std::runtime_error("World map did not return from the zone");
-            click(HelpyPreviewHooks::AtlasScorned);
+            selectZone("Scorned Wilderness");
             if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::ScornedTab)throw std::runtime_error("Scorned tab did not select");
             scornedPlayer=true;MapPanel::Data.Next={};frames();
             if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::ScornedTab||!MapPanel::AtlasPlayer()||
@@ -328,8 +371,8 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             click(HelpyPreviewHooks::AtlasOverview);
             if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab)throw std::runtime_error("Overview tab did not select");
             click(HelpyPreviewHooks::AtlasFollow);
-            if(!MapPanel::Data.AtlasTabs.Following||MapPanel::Data.AtlasTabs.Active!=MapAtlas::ScornedTab)
-                throw std::runtime_error("Follow player did not select Scorned Wilderness");
+            if(!MapPanel::Data.AtlasTabs.Following||MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab)
+                throw std::runtime_error("Follow player changed the selected world map");
             click(HelpyPreviewHooks::AtlasOverview);
             if(MapPanel::Data.AtlasTabs.Following||MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab)
                 throw std::runtime_error("Manual overview selection did not pause follow");
@@ -406,6 +449,18 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::ScornedTab||MapPanel::Data.ShowTransportOutlines||
                MapPanel::Data.View.Zoom<MapPanel::Data.View.FitZoom()*1.9||!HelpyPreviewHooks::AtlasLocalPin)
                 throw std::runtime_error("Find player must open the player's atlas area and reveal the local pin");
+            MapPanel::Data.AtlasTabs.Requested=MapAtlas::OverviewTab;atlasSample.reset();scornedPlayer=false;MapPanel::Data.Next={};frames();
+            MapPanel::Data.Operation=0;
+            HelpyMapCache::Current().Filters.Terrain=true;MapPanel::Data.Next={};frames();frames();
+            if(!MapPanel::Data.AtlasVisible||MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab||!MapPanel::Data.Texture||MapPanel::Data.Texture->Status!=ImTextureStatus_OK||HelpyPreviewHooks::TerrainCellsDrawn)throw std::runtime_error("A retained terrain preference replaced the normal world map");
+            PreviewCapture=output/"normal-world-map.png";RenderFrame();PreviewCapture.clear();
+            click(HelpyPreviewHooks::AtlasZones);PreviewCapture=output/"zone-dropdown.png";RenderFrame();PreviewCapture.clear();
+            if(!HelpyPreviewHooks::AtlasZoneChoices.contains("Scorned Wilderness"))throw std::runtime_error("External zone missing from dropdown");
+            click(HelpyPreviewHooks::AtlasZoneChoices.at("Scorned Wilderness"));
+            if(MapPanel::Data.AtlasTabs.Active!=MapAtlas::ScornedTab)throw std::runtime_error("Dropdown did not select the external zone");
+            click(HelpyPreviewHooks::AtlasOverview);
+            HelpyMapCache::Current().Filters.Terrain=false;
+            if(!std::getenv("RUNESCHEMA_MAP_REVIEW_ONLY")){
             const auto capturePage=[&](Page page,const char* name){
                 CurrentPage=page;HelpyPreviewHooks::Mouse={-100,-100};frames();
                 PreviewCapture=output/name;RenderFrame();PreviewCapture.clear();
@@ -426,7 +481,8 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             RuneSchemaSettingsPanel::QuickSection=8;capturePage(Page::Settings,"support-help.png");
             NotificationsPanel::Inbox.ObserveRelease("0.8.1.0","1.0.0",NotificationsPanel::Now());
             NotificationsPanel::Loaded=true;capturePage(Page::Notifications,"support-notifications.png");
-            std::ofstream(output/"render-result.txt")<<"All "<<MapAtlas::TabCount
+            }
+            std::ofstream(output/"render-result.txt")<<"Normal world artwork, explicit zone dropdown and all "<<MapAtlas::TabCount
                 <<" atlas tabs passed rendered world-coordinate clicks and player pins after pan and zoom. Transport filter, world-to-zone navigation, native Scorned art, inset routing, context actions, follow/manual override and Rasthin's Rest confirmation passed.\n";
         }else if(capture){
             if(!BrandTexture||!GameBrandTexture||!SteamTexture||!EpicTexture||!XboxTexture||!LoadingRingTexture||!SplashSprites[0].Texture||!SplashSprites[1].Texture||!SplashSprites[2].Texture)throw std::runtime_error("Packaged application, split logo, loading ring or platform logo failed to load");
@@ -1332,6 +1388,8 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 if(PreviewHomeQuickPopup.w-PreviewHomeQuickPopup.y<HelpyImGuiTheme::Current.Y(400))throw std::runtime_error("Quick settings must open as a usable scrollable panel");
                 PreviewCapture=output/"home-quick-settings.png";RenderFrame();PreviewCapture.clear();
                 const auto revealQuick=[&](const char* label){for(unsigned i=0;i<8;++i){RenderFrame();const auto found=Hooks::AuthoringButtons.find(label);if(found==Hooks::AuthoringButtons.end())throw std::runtime_error(std::string("Quick settings control missing: ")+label);const auto rect=found->second;if(rect.y>=PreviewHomeQuickPopup.y+40&&rect.w<PreviewHomeQuickPopup.w-45)return;ImGuiWindow* child=nullptr;for(auto* window:ImGui::GetCurrentContext()->Windows)if(std::strstr(window->Name,"Quick settings body")){child=window;break;}if(!child)throw std::runtime_error("Quick settings scroll panel missing");ImGui::SetScrollFromPosY(child,rect.y-child->Pos.y,.25f);}throw std::runtime_error(std::string("Quick settings control is not reachable: ")+label);};
+                if(RuneSchemaSettingsPanel::QuickSection!=-1||!Hooks::AuthoringButtons.contains("Advanced logging")||!Hooks::AuthoringButtons.contains("Save Bypass by default"))throw std::runtime_error("Home Quick Actions must expose common settings first");
+                for(const auto* tab:{"Display","Startup","Cache","Performance","Saves","HUD","Controllers","Topics","Help"})if(!Hooks::MenuTabs.contains(std::string("helpy-settings/")+tab))throw std::runtime_error("Home Quick Actions lost a quick-settings group");
                 click(Hooks::MenuTabs.at("helpy-settings/Performance"));
                 revealQuick("Game FPS overlay");const auto fpsBounds=Hooks::AuthoringButtons.at("Game FPS overlay");
                 if(fpsBounds.x<PreviewHomeQuickPopup.x||fpsBounds.z>PreviewHomeQuickPopup.z||fpsBounds.w>PreviewHomeQuickPopup.w)throw std::runtime_error("Performance controls escaped Quick settings");
@@ -1372,6 +1430,9 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 MapPanel::Data.Operation=0;CurrentPage=Page::Items;
                 // The filter popup remains fully usable at all desktop sizes.
                 CurrentPage=Page::Map;Hooks::MouseEnabled=true;for(int i=0;i<3;++i)RenderFrame();
+                HelpyMapCache::Current().Filters.Terrain=true;MapPanel::Data.Next={};for(int i=0;i<8;++i)RenderFrame();
+                if(Hooks::TerrainCellsDrawn)throw std::runtime_error("The normal map started a terrain survey");
+                HelpyMapCache::Current().Filters.Terrain=false;
                 const auto savedResponsiveCache=HelpyMapCache::Current();auto& responsiveCache=HelpyMapCache::Current();
                 const std::string responsiveMarkers=R"({"source":"RuneScape: Dragonwilds Wiki","licence":"CC BY-NC-SA 3.0","built":"2026-10-16","groups":[{"id":"mining","label":"Ores and rocks","categories":[{"name":"Iron","points":[[198000,98000],[208000,98000]]}]}]})";
                 responsiveCache.Data=std::make_shared<MapFilters::Dataset>(MapFilters::Parse(responsiveMarkers));responsiveCache.Filters={};++responsiveCache.Revision;

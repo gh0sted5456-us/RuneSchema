@@ -21,7 +21,7 @@ struct LaneStatus {
     bool Complete() const { return characterLoad && saveProtection && receipts; }
 };
 
-inline std::string DescribeLane(std::string_view version, std::string_view lane, const LaneStatus& status) {
+inline std::string DescribeLane(std::string_view version, std::string_view lane, const LaneStatus& status, bool dedicated=false) {
     const auto on = [](bool value) { return value ? "on" : "OFF"; };
     std::string text = "RSSaves " + std::string(version) + " on the " + std::string(lane) + " lane: character loading " +
         on(status.characterLoad) + ", save protection " + on(status.saveProtection) + ", save receipts " + on(status.receipts) + ".";
@@ -29,7 +29,7 @@ inline std::string DescribeLane(std::string_view version, std::string_view lane,
         text += " Refused characters cannot be recovered automatically this session; RuneSchema keeps them out of the world"
                 " rather than saving over them.";
     if (!status.reason.empty()) text += " Reason: " + status.reason;
-    text += " Data: %LOCALAPPDATA%\\RSDragonwilds\\RuneSchema\\RSSaves";
+    text += dedicated?" Data: RuneSchema/server/RSSaves":" Data: %LOCALAPPDATA%\\RSDragonwilds\\RuneSchema\\RSSaves";
     return text;
 }
 }

@@ -69,6 +69,52 @@ constexpr size_t MaxPresentationRoutes = 128;
 // registry protocol; the channel suffix is diagnostic, not a parity mismatch.
 const std::string BuildIdentity{PS::BuildInfo::Version};
 
+// Game-thread samples only. Measure matched callbacks after name filtering.
+// No identifiers, packet contents, file writes or allocations per event.
+struct BridgeProfile {
+    using Clock=std::chrono::steady_clock;
+    struct Sample {
+        uint64_t Calls{}, TotalUs{}, PeakUs{};
+        struct Scope {
+            Sample& Target;
+            Clock::time_point Start=Clock::now();
+            ~Scope() noexcept {
+                const uint64_t us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-Start).count();
+                ++Target.Calls;
+                Target.TotalUs+=us;
+                Target.PeakUs=std::max(Target.PeakUs,us);
+            }
+        };
+    };
+    Sample Tick, Requests, Relay;
+    Clock::time_point Since{}, Last{};
+    uint64_t Frames{}, LongFrames{}, PeakGapUs{}, PeakQueue{}, Packets{};
+    void Frame(uint64_t queued) noexcept {
+        const auto now=Clock::now();
+        if(Last==Clock::time_point{}) {Since=Last=now;return;}
+        const uint64_t gap=std::chrono::duration_cast<std::chrono::microseconds>(now-Last).count();
+        Last=now;
+        ++Frames;
+        if(gap>=250000)++LongFrames;
+        PeakGapUs=std::max(PeakGapUs,gap);
+        PeakQueue=std::max(PeakQueue,queued);
+        if(now-Since<std::chrono::seconds(10))return;
+        try {
+            if(LongFrames||Requests.Calls||Packets||PeakQueue||Tick.PeakUs>=2000) {
+                const auto row=std::format(STR("[RuneSchema] [PERF][BRIDGE] window_ms={} frames={} gaps_250ms={} peak_gap_us={} tick_calls={} tick_total_us={} tick_peak_us={} requests={} request_total_us={} request_peak_us={} relay_peak_us={} queue_peak_bytes={} relay_sent={}\n"),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now-Since).count(),Frames,LongFrames,PeakGapUs,
+                    Tick.Calls,Tick.TotalUs,Tick.PeakUs,Requests.Calls,Requests.TotalUs,Requests.PeakUs,Relay.PeakUs,PeakQueue,Packets);
+                PS::DiagnosticLog::Write(row);
+                if(LongFrames || PS::PSConfig::Get()->IsDebugLoggingEnabled())
+                    RC::Output::send<LogLevel::Normal>(STR("{}"),row);
+            }
+        } catch(...) {}
+        *this={};
+        Since=Last=now;
+    }
+};
+thread_local BridgeProfile Profile;
+
 struct BridgeFunctionNames {
     const FName Acknowledge{TEXT("ServerAcknowledgeRuneSchemaPresentation"),FNAME_Add}, Resync{TEXT("ServerRequestRuneSchemaResync"),FNAME_Add},
         Presentation{TEXT("MulticastRuneSchemaPluginPresentation"),FNAME_Add}, ClientPresentation{TEXT("ClientRuneSchemaPluginPresentation"),FNAME_Add},
@@ -113,20 +159,6 @@ std::string MappingState(const std::string& local,const std::string& remote) {
     if(local.empty())return "authority-only";
     if(remote.empty())return "client-only";
     return local==remote?"match":"different";
-}
-
-std::string Fingerprint(const std::string& bytes) {
-    // A deterministic content identity is sufficient here: clients receive no
-    // trust from this value; they only compare it with their installed file.
-    uint64_t value=14695981039346656037ull;
-    for(const auto byte:bytes){value^=static_cast<unsigned char>(byte);value*=1099511628211ull;}
-    std::ostringstream out;out<<"fnv1a64:"<<std::hex<<std::setfill('0')<<std::setw(16)<<value;
-    return out.str();
-}
-
-std::string EffectiveRegistryFingerprint(const std::string& snapshot) {
-    return Fingerprint(PS::RegistryManifestSummary::NetworkSnapshot(snapshot) + "\nnetwork-identities="
-        + PS::NetworkIdentityState::Fingerprint());
 }
 
 PS::RegistryManifestSummary::Fingerprints OwnerFingerprints(
@@ -366,13 +398,16 @@ void RegistryBridge::ResetWorld() {
     m_diagnosticOwners.clear();m_nextDiagnosticOwner=0;
     const auto role=Storefront::IsDedicatedServer()?"dedicated-server":"listen-server";
     const auto& mapping=LocalMapping();
-    m_diagnostics.BeginWorld(role,BuildIdentity,Protocol,EffectiveRegistryFingerprint(m_registrySnapshot),mapping.Available?"available":"unavailable",
+    m_diagnostics.BeginWorld(role,BuildIdentity,Protocol,EffectiveRegistryFingerprint(),mapping.Available?"available":"unavailable",
         PS::PSConfig::Get()->GetSettings().bridgeDiagnostics.verbose);
 }
 
 std::map<std::string, std::string> RegistryBridge::RegistryOwnerFingerprints() const {
-    return m_registrySnapshot.empty() ? std::map<std::string, std::string>{}
-        : PS::RegistryManifestSummary::Owners(m_registrySnapshot);
+    return m_registryOwners;
+}
+
+std::string RegistryBridge::EffectiveRegistryFingerprint() const {
+    return m_networkPrefix.Finish(PS::NetworkIdentityState::Fingerprint());
 }
 
 void RegistryBridge::SetEnabledMods(const nlohmann::json& mods) {
@@ -382,7 +417,7 @@ void RegistryBridge::SetEnabledMods(const nlohmann::json& mods) {
 
 void RegistryBridge::SetRegistrySnapshot(std::string snapshot) {
     if(snapshot.size()>4*1024*1024)throw std::runtime_error("Merged mod registry exceeds 4 MiB");
-    const auto parsed=nlohmann::json::parse(snapshot);
+    auto parsed=nlohmann::json::parse(snapshot);
     if(!parsed.is_object() || parsed.value("kind",std::string{})!="RuneSchemaRegistryBridgeManifest"
         || parsed.value("schemaVersion",0)!=1 || parsed.value("protocolVersion",0)!=Protocol
         || !parsed.contains("entries") || !parsed["entries"].is_array())
@@ -391,12 +426,16 @@ void RegistryBridge::SetRegistrySnapshot(std::string snapshot) {
     for(const auto& entry:parsed["entries"])if(entry.value("kind",std::string{})=="DataRelay")relayChannels.push_back(PS::ModDataRelay::Declaration(entry.at("owner").get<std::string>(),entry.at("relay")));
     for(const auto& channel:relayChannels)if(channel.Key==PS::ServerModList::Route.Key)
         throw std::runtime_error("Server mod-list channel is reserved by RuneSchema");
+    auto owners=PS::RegistryManifestSummary::ParsedOwners(parsed);
+    const PS::RegistryManifestSummary::NetworkPrefix prefix(snapshot);
     m_modDataRelay.Configure(relayChannels,&PS::ServerModList::Route);
     m_serverModsPublished=false;
     PS::MultiplayerRuntime::Declare(parsed["entries"]);
     m_registrySnapshot=std::move(snapshot);
-    m_registryParsed=parsed;
-    m_manifestFingerprint=EffectiveRegistryFingerprint(m_registrySnapshot);
+    m_registryParsed=std::move(parsed);
+    m_registryOwners=std::move(owners);
+    m_networkPrefix=prefix;
+    m_manifestFingerprint=EffectiveRegistryFingerprint();
     Trace("registry.discovery",nullptr,"manifest","validate",0,{},"cooked_registry_validated","accepted","accepted");
     LoadAuthorityActions();
     LoadPresentationRoutes();
@@ -416,7 +455,7 @@ std::string RegistryBridge::CompactPayload(UObject* buildingContext) const {
     payload["sessionPolicy"]={{"mode","server-baseline-permissive"},
         {"clientExtras","allowed"},{"missingContent","allowed"},
         {"actionValidation","independent"},{"sharedRegistries","authority-first-warn"}};
-    payload["registryOwners"]=PS::RegistryManifestSummary::Owners(m_registrySnapshot);
+    payload["registryOwners"]=m_registryOwners;
     payload["networkIdentityLanes"]=PS::NetworkIdentityState::Snapshot();
     payload["networkIdentityOwners"]=PS::NetworkIdentityState::OwnerSnapshot();
     payload["nativeIdAuthority"]=PS::NetworkIdentityState::GetAuthorityOrderProof();
@@ -832,7 +871,25 @@ void RegistryBridge::ObservePlayerLifecycle(UObject* source,UFunction* function)
     PS::MultiplayerRuntime::ObserveActor(source,name==Names().BeginPlay);
     if(name==Names().EndPlay){
         m_helpyPolicyPeers.erase(source);
+        if(const auto owner=m_diagnosticOwners.find(source);owner!=m_diagnosticOwners.end()){
+            const auto prefix="player-"+std::to_string(owner->second)+"|";
+            std::erase_if(m_requestWindows,[&](const auto& row){return row.first.starts_with(prefix);});
+            m_diagnosticOwners.erase(owner);
+        }
+        m_buildingPeers.erase(source);
         if(m_helpyPolicyController.Get()==source)ResetHelpyClientAccess();
+        if(m_relayPeers.empty()&&m_characterAppearanceRoutes.empty())return;
+    }
+    static thread_local PS::WeakObjectHandle playerClass;
+    auto* playerType=static_cast<UClass*>(playerClass.Get());
+    if(!playerType){
+        playerType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+        playerClass.Assign(playerType);
+    }
+    if(!playerType||!source->IsA(playerType)
+        || source->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))
+        ||(name==Names().BeginPlay&&source->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))))return;
+    if(name==Names().EndPlay){
         for(auto at=m_relayPeers.begin();at!=m_relayPeers.end();){
             auto* comp=at->second.Get();
             if(!comp||comp->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))||comp->GetOuterPrivate()==source){
@@ -841,12 +898,8 @@ void RegistryBridge::ObservePlayerLifecycle(UObject* source,UFunction* function)
             }else ++at;
         }
         PruneCharacterAppearances();
-        if(m_characterAppearanceRoutes.empty())return;
+        if(m_characterAppearanceRoutes.empty()||Storefront::IsDedicatedServer())return;
     }
-    auto* playerType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
-    if(!playerType||!source->IsA(playerType)
-        || source->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))
-        ||(name==Names().BeginPlay&&source->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))))return;
     DragonWilds::ActorHelper::FunctionCall authority(source,TEXT("/Script/Engine.Actor:HasAuthority"));authority.Invoke();
     if(name==Names().EndPlay){
         if(!authority.Result<bool>()&&!m_characterAppearanceRoutes.empty())AdvertiseCharacterAppearanceSubject(source,false);
@@ -980,6 +1033,7 @@ void RegistryBridge::ObservePresentationPre(UObject* source,UFunction* function,
 }
 
 void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,void* parameters) {
+    BridgeProfile::Sample::Scope measure{Profile.Requests};
     if(!source||!function||!BridgeClassMatches<BridgeKind::Player>(source)||!parameters)return;
     const auto channel=ParameterString(function,parameters,TEXT("Channel"),64);
     const auto entity=ParameterString(function,parameters,TEXT("EntityId"),512);
@@ -988,10 +1042,10 @@ void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,vo
         channel=="mod.data"?PS::ModDataRelay::WirePacketBytes:MaxActionPayloadBytes);
     const auto revision=ParameterInt64(function,parameters,TEXT("Revision"));
     if(!Token(channel,64)||!Token(entity,512)||!Token(action,64)||revision<=0)throw std::runtime_error("Generic bridge envelope is invalid");
-    const auto payload=nlohmann::json::parse(payloadText,[](int depth,nlohmann::json::parse_event_t,nlohmann::json&){if(depth>64)throw std::runtime_error("Bridge payload nesting exceeds its limit");return true;});if(!payload.is_object()||payload.size()>32)throw std::runtime_error("Generic bridge payload must be a bounded object");
     DragonWilds::ActorHelper::FunctionCall owner(source,TEXT("/Script/Engine.ActorComponent:GetOwner"));owner.Invoke();auto* caster=owner.Result<UObject*>();
     auto* actorClass=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Engine.Actor"));if(!caster||!actorClass||!caster->IsA(actorClass))throw std::runtime_error("Generic bridge has no owning actor");
     DragonWilds::ActorHelper::FunctionCall authority(caster,TEXT("/Script/Engine.Actor:HasAuthority"));authority.Invoke();if(!authority.Result<bool>())return;
+    const auto payload=nlohmann::json::parse(payloadText,[](int depth,nlohmann::json::parse_event_t,nlohmann::json&){if(depth>64)throw std::runtime_error("Bridge payload nesting exceeds its limit");return true;});if(!payload.is_object()||payload.size()>32)throw std::runtime_error("Generic bridge payload must be a bounded object");
     const bool relayChunk=channel=="mod.data"&&action=="chunk";
     std::string correlation;
     if(!relayChunk){
@@ -1002,7 +1056,8 @@ void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,vo
             ?BridgeDiagnostics::CorrelationFrom(diagnosticEpoch,diagnosticInstance,revision):DiagnosticCorrelation(caster,revision);
         Trace(channel,caster,entity,action,revision,correlation,"server_envelope_received","accepted","accepted");
     }
-    const auto ownerKey=DiagnosticOwner(caster)+"|"+channel;auto& window=m_requestWindows[ownerKey];const auto now=std::chrono::steady_clock::now();
+    // A subscription or resync must not consume a slot in an in-flight chunk stream.
+    const auto ownerKey=DiagnosticOwner(caster)+"|"+channel+(relayChunk?"|chunk":"");auto& window=m_requestWindows[ownerKey];const auto now=std::chrono::steady_clock::now();
     if(window.Started.time_since_epoch().count()==0||now-window.Started>=std::chrono::seconds(1)){window.Started=now;window.Count=0;}
     const auto requestsPerSecond=channel=="mod.data"?PS::ModDataRelay::PacketsPerSecond:MaxRequestsPerSecond;
     if(++window.Count>requestsPerSecond) {
@@ -1061,17 +1116,15 @@ void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,vo
             std::erase_if(m_buildingPeers,[](const auto& entry){return entry.second.Actor.Get()!=entry.first;});
             if(!m_buildingPeers.contains(caster)&&m_buildingPeers.size()>=512)throw std::runtime_error("Building peer identity limit exceeded");
             m_buildingPeers[caster]={PS::WeakObjectHandle(caster),buildings};
-            if(BuildingRegistry)SendNotification(source,"system.buildings","registry",revision,
-                PS::BuildingNetworkGuard::Encode(BuildingRegistry(caster)).dump());
             const bool protocolMatch=payload.value("protocolVersion",0)==Protocol;
             const bool buildMatch=payload.value("build",std::string{})==BuildIdentity;
             const bool registryMatch=payload.value("registryFingerprint",std::string{})
-                ==EffectiveRegistryFingerprint(m_registrySnapshot);
+                ==EffectiveRegistryFingerprint();
             const auto mappingState=MappingState(LocalMapping().Fingerprint,payload.value("mappingFingerprint",std::string{}));
             const auto clientRegistry=OwnerFingerprints(payload,"registryOwners");
             const auto clientNetwork=OwnerFingerprints(payload,"networkIdentityOwners");
             const auto registrySession=PS::RegistryManifestSummary::Negotiate(clientRegistry,
-                PS::RegistryManifestSummary::Owners(m_registrySnapshot));
+                m_registryOwners);
             const auto networkSession=PS::RegistryManifestSummary::Negotiate(clientNetwork,
                 PS::NetworkIdentityState::OwnerSnapshot());
             const auto parity=PS::RegistryManifestSummary::Compatibility(registrySession,networkSession,
@@ -1090,6 +1143,8 @@ void RegistryBridge::HandleGenericRequest(UObject* source,UFunction* function,vo
                 "; registry("+registrySession.Summary()+"); network("+networkSession.Summary()+
                 "); build="+(buildMatch?"match":"different")+", registry="+(registryMatch?"match":"different")+
                 ", mapping-telemetry="+mappingState+". Content differences are warnings; individual operations remain authority-validated.";
+            if(BuildingRegistry)SendNotification(source,"system.buildings","registry",revision,
+                PS::BuildingNetworkGuard::Encode(BuildingRegistry(caster)).dump());
             SendReceipt(source,channel,entity,revision,compatible,detail);return;
         }
         if(channel=="registry.action") {
@@ -1536,7 +1591,7 @@ void RegistryBridge::ReplayPresentationSnapshot(UObject* context,const std::stri
 }
 
 void RegistryBridge::SendCompatibilityAck(const std::string& remoteFingerprint,bool resync) {
-    if(remoteFingerprint.empty())return;
+    if(remoteFingerprint.empty()||Storefront::IsDedicatedServer())return;
     m_buildingHandshake.Attempt(std::chrono::steady_clock::now());
     auto* playerType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));if(!playerType)return;
     TArray<UObject*> players;UECustom::UObjectGlobals::GetObjectsOfClass(playerType,players,true);const auto contract=ResolveContract();
@@ -1544,9 +1599,9 @@ void RegistryBridge::SendCompatibilityAck(const std::string& remoteFingerprint,b
         DragonWilds::ActorHelper::FunctionCall local(player,TEXT("/Script/Engine.Pawn:IsLocallyControlled"));local.Invoke();if(!local.Result<bool>())continue;
         const auto components=static_cast<AActor*>(player)->GetComponentsByClass(contract.Type);if(!components.Num())continue;auto* rpc=components[0]->GetFunctionByNameInChain(TEXT("ServerRequestRuneSchemaAction"));if(!rpc)continue;
         const auto buildings=BuildingRegistry?BuildingRegistry(player):PS::BuildingNetworkGuard::Registry{};
-        const nlohmann::json payload={{"protocolVersion",Protocol},{"build",BuildIdentity},{"registryFingerprint",EffectiveRegistryFingerprint(m_registrySnapshot)},
+        const nlohmann::json payload={{"protocolVersion",Protocol},{"build",BuildIdentity},{"registryFingerprint",EffectiveRegistryFingerprint()},
             {"authorityFingerprint",remoteFingerprint},{"mappingFingerprint",LocalMapping().Fingerprint},
-            {"registryOwners",PS::RegistryManifestSummary::Owners(m_registrySnapshot)},
+            {"registryOwners",m_registryOwners},
             {"networkIdentityOwners",PS::NetworkIdentityState::OwnerSnapshot()},
             {"nativeIdAuthority",PS::NetworkIdentityState::GetAuthorityOrderProof()},
             {"networkIdentityLanes",PS::NetworkIdentityState::Snapshot()},
@@ -1701,7 +1756,7 @@ bool RegistryBridge::Attach(AGameModeBase* mode) {
     // even after SetRegistrySnapshot had accepted it.
     LoadAuthorityActions();
 
-    m_manifestFingerprint=EffectiveRegistryFingerprint(m_registrySnapshot);
+    m_manifestFingerprint=EffectiveRegistryFingerprint();
     if(contract.Compact) {
         m_registryRevision=std::max<uint32_t>(1,m_registryRevision+1);
         WriteString(component,contract.IdentityPayload,CompactPayload(actor));
@@ -1730,7 +1785,8 @@ bool RegistryBridge::Attach(AGameModeBase* mode) {
     } catch (const std::exception& error) {
         PS::Log<LogLevel::Warning>(STR("Multiplayer policy world attachment unavailable: {}.\n"),PS::ToWideSafe(error.what()));
     }
-    if(m_serverModsReady&&Storefront::IsDedicatedServer())m_serverModNotice.Receive(actor,PS::ServerModList::Decode(m_enabledMods));
+    if(m_serverModsReady&&Storefront::IsDedicatedServer())
+        PS::SpawnToolRequests::CatalogProgress({{"ServerMods",PS::ServerModList::Decode(m_enabledMods)}});
     m_pendingMode.Reset();
     Trace("bridge.lifecycle",actor,"world","attach",0,{},"player_bridge_attachment_ready","accepted","accepted");
     // One bounded world-ready scan covers pawns whose BeginPlay preceded the
@@ -1962,9 +2018,11 @@ void RegistryBridge::StartRetryTick() {
     Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");
     options.HookName=TEXT("RegistryBridgeDeferredAttach");
     m_retryTick=Hook::RegisterEngineTickPostCallback(
-        [this](Hook::TCallbackIterationData<void>&,UEngine*,float deltaSeconds,bool){
+        [this,dedicated=Storefront::IsDedicatedServer()](Hook::TCallbackIterationData<void>&,UEngine*,float deltaSeconds,bool){
+            if(dedicated)Profile.Frame(m_modDataRelay.PendingBytes());
             const auto wake=m_workWakeEpoch.load(std::memory_order_acquire);
             if(!m_hasTimedWork && wake==m_drainedWakeEpoch)return;
+            BridgeProfile::Sample::Scope measure{Profile.Tick};
             m_drainedWakeEpoch=wake;
 
             if(m_authorityComponent && PS::PSConfig::Get()->NeedsHelpyAuthoritySync(m_sentHelpyAuthorityVersion)){
@@ -1978,7 +2036,7 @@ void RegistryBridge::StartRetryTick() {
                 if(m_helpyMutationGeneration==PS::SpawnToolRequests::Generation.load())PS::SpawnToolRequests::Publish({{"Status","Server result timed out; inspect your inventory or position before retrying. The request was not replayed."}});
                 m_helpyMutationRevision=0;m_helpyMutationComponent.Reset();m_helpyResultParts.Reset();
             }
-            if(m_buildingHandshake.Pending
+            if(!Storefront::IsDedicatedServer()&&m_buildingHandshake.Pending
                 &&m_buildingAuthorityWorld.Get()&&!m_sessionAuthorityFingerprint.empty()
                 &&m_buildingHandshake.Due(std::chrono::steady_clock::now())){
                 try{SendCompatibilityAck(m_sessionAuthorityFingerprint,false);}catch(...){}
@@ -1993,7 +2051,7 @@ void RegistryBridge::StartRetryTick() {
 
             m_hasTimedWork=(m_pendingMode.Get()!=nullptr && !m_authorityComponent)
                 || m_helpyMutationRevision!=0
-                || (m_buildingHandshake.Pending
+                || (!Storefront::IsDedicatedServer()&&m_buildingHandshake.Pending
                     && m_buildingAuthorityWorld.Get()!=nullptr && !m_sessionAuthorityFingerprint.empty())
                 || PS::MultiplayerRuntime::HasPendingWork()
                 || m_modDataRelay.HasPendingWork()
@@ -2008,11 +2066,13 @@ void RegistryBridge::StartRetryTick() {
 
 void RegistryBridge::TickModDataRelay(float deltaSeconds){
     if(m_relayPeers.empty()||!m_modDataRelay.HasPendingWork())return;m_relayElapsed+=std::max(0.0f,deltaSeconds);if(m_relayElapsed<0.25f)return;m_relayElapsed=0;
+    BridgeProfile::Sample::Scope measure{Profile.Relay};
     for(auto at=m_relayPeers.begin();at!=m_relayPeers.end();){auto* component=at->second.Get();
         if(!component||component->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){m_modDataRelay.Remove(at->first);at=m_relayPeers.erase(at);}else ++at;}
     for(const auto& [peer,packet]:m_modDataRelay.Drain(PS::ModDataRelay::MaxDrainPackets,PS::ModDataRelay::Clock::now()))try{
         const auto at=m_relayPeers.find(peer);if(at==m_relayPeers.end())continue;auto* component=at->second.Get();if(!component)continue;
         SendNotification(component,"mod.data",packet.at("channel").get<std::string>(),packet.at("sequence").get<int64_t>(),packet.dump());
+        ++Profile.Packets;
     }catch(const std::exception&){PS::Log<LogLevel::Verbose>(STR("[MOD-DATA][DELIVERY-UNAVAILABLE] Mod-data packet not delivered; subscriber may request a fresh snapshot.\n"));}
 }
 
@@ -2049,16 +2109,15 @@ void RegistryBridge::Observe(UObject* source,UFunction* function) {
             ||(!buildings.Valid()&&m_buildingAuthority.Valid())){m_buildingHandshake.Begin();SignalWork();}
         m_buildingAuthority=buildings;
         m_buildingAuthorityWorld.Assign(source->GetWorld());
-        const auto& local=m_registrySnapshot;
         const auto remote=state.value("registryFingerprint",std::string{});
         const auto localMapping=LocalMapping().Fingerprint;
         const auto remoteMapping=state.value("mappingFingerprint",std::string{});
-        const auto comparison=remote+"|"+EffectiveRegistryFingerprint(local)+"|"+localMapping+"|"+remoteMapping;
+        const auto comparison=remote+"|"+EffectiveRegistryFingerprint()+"|"+localMapping+"|"+remoteMapping;
         if(m_sessionComparisonFingerprint!=comparison) {
             m_sessionRegistryOwners=OwnerFingerprints(state,"registryOwners");
             m_sessionNetworkOwners=OwnerFingerprints(state,"networkIdentityOwners");
             const auto registrySession=PS::RegistryManifestSummary::Negotiate(
-                PS::RegistryManifestSummary::Owners(local),m_sessionRegistryOwners);
+                m_registryOwners,m_sessionRegistryOwners);
             const auto networkSession=PS::RegistryManifestSummary::Negotiate(
                 PS::NetworkIdentityState::OwnerSnapshot(),m_sessionNetworkOwners);
             const auto parity=PS::RegistryManifestSummary::Compatibility(registrySession,networkSession,
@@ -2067,7 +2126,7 @@ void RegistryBridge::Observe(UObject* source,UFunction* function) {
                 PS::NetworkIdentityState::MatchesAuthorityOrderProof(state.value("nativeIdAuthority",std::string{})));
             if(parity=="different")
                 PS::Log<LogLevel::Warning>(STR("[RS-NET-002] RuneSchema registry parity DIFFERENT: registry ({}; {}); network ({}; {}). Content differences are warnings; ID synchronization is reported separately and operations remain authority-validated.\n"),
-                    PS::ToWideSafe(registrySession.Summary().c_str()),PS::ToWideSafe(PS::RegistryManifestSummary::Difference(PS::RegistryManifestSummary::Owners(local),m_sessionRegistryOwners).c_str()),
+                    PS::ToWideSafe(registrySession.Summary().c_str()),PS::ToWideSafe(PS::RegistryManifestSummary::Difference(m_registryOwners,m_sessionRegistryOwners).c_str()),
                     PS::ToWideSafe(networkSession.Summary().c_str()),PS::ToWideSafe(PS::RegistryManifestSummary::Difference(PS::NetworkIdentityState::OwnerSnapshot(),m_sessionNetworkOwners).c_str()));
             else PS::Log<LogLevel::Normal>(STR("RuneSchema shared registry parity {}: registry ({}); network ({}); client extras remain active, unavailable local content is permitted, and actions validate independently.\n"),
                 PS::ToWideSafe(parity.c_str()),PS::ToWideSafe(registrySession.Summary().c_str()),PS::ToWideSafe(networkSession.Summary().c_str()));
@@ -2093,7 +2152,7 @@ void RegistryBridge::Observe(UObject* source,UFunction* function) {
         if(!revision || revision<=m_seenRegistryRevision)return;
         const auto& local=m_registrySnapshot;
         const auto remote=ReadString(source,contract.RegistryFingerprint);
-        const bool manifestMatch=!local.empty()&&EffectiveRegistryFingerprint(local)==remote;
+        const bool manifestMatch=!local.empty()&&EffectiveRegistryFingerprint()==remote;
         if(!manifestMatch&&m_sessionAuthorityFingerprint!=remote) {
             PS::Log<LogLevel::Normal>(STR("RuneSchema legacy registry parity unverified: authority fingerprint differs and legacy telemetry cannot verify native network IDs. No registry IDs were rewritten.\n"));
             m_sessionAuthorityFingerprint=remote;
@@ -2335,11 +2394,20 @@ void RegistryBridge::Start() {
         }
     },options);
     options.HookName=TEXT("RegistryBridgeRepNotify");
-    m_processEvent=Hook::RegisterProcessEventPostCallback([this](Hook::TCallbackIterationData<void>&,UObject* source,UFunction* function,void* parameters){
+    m_processEvent=Hook::RegisterProcessEventPostCallback([this,dedicated=Storefront::IsDedicatedServer()](Hook::TCallbackIterationData<void>&,UObject* source,UFunction* function,void* parameters){
         if(!source||!function)return;const auto name=function->GetFName();
-        try{m_serverModNotice.Observe(source,function,parameters);}catch(const std::exception& error){PS::Log<LogLevel::Verbose>(STR("[NETWORK][MOD-NOTICE] Native warning text left unchanged: {}. Server list remains available in Helpy.\n"),PS::ToWideSafe(error.what()));}
+        if(!dedicated)try{m_serverModNotice.Observe(source,function,parameters);}catch(const std::exception& error){PS::Log<LogLevel::Verbose>(STR("[NETWORK][MOD-NOTICE] Native warning text left unchanged: {}. Server list remains available in Helpy.\n"),PS::ToWideSafe(error.what()));}
         if(!Names().Post(name)&&!AuthorityEntry(name))return;
-        try{ObservePlayerLifecycle(source,function);ObserveAuthorityPost(source,function,parameters);Observe(source,function);ObserveClientTransport(source,function,parameters);ObservePresentationTransport(source,function,parameters);ReceiveCharacterAppearance(source,function,parameters);}catch(const std::exception& error){PS::LogStructuredFallback<LogLevel::Warning>(
+        try{
+            ObservePlayerLifecycle(source,function);
+            ObserveAuthorityPost(source,function,parameters);
+            Observe(source,function);
+            if(!dedicated){
+                ObserveClientTransport(source,function,parameters);
+                ObservePresentationTransport(source,function,parameters);
+                ReceiveCharacterAppearance(source,function,parameters);
+            }
+        }catch(const std::exception& error){PS::LogStructuredFallback<LogLevel::Warning>(
             PS::StructuredDiagnosticB3D::Report("RS-CORE-053","Warning","Partial",
                 "Registry bridge update failed",error.what(),"RegistryBridgeRepNotify","Application"),
             STR("Registry bridge update rejected: {}.\n"),PS::ToWideSafe(error.what()));}

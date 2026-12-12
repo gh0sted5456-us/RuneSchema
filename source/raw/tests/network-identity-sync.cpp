@@ -7,6 +7,9 @@
 #include <random>
 #ifdef _WIN32
 #include "Core/NetworkIdentityWelcome.h"
+#include "Runtime/NativeWelcomeDiscovery.h"
+#include <fstream>
+#include <chrono>
 #endif
 using nlohmann::json;
 using namespace PS::NetworkIdentitySync;
@@ -17,8 +20,115 @@ json Document() {
         {"lanes", {{"items", {{"prefixCount", std::size_t{2}}, {"prefixFingerprint", "vanilla-v1"},
             {"entries", json::array({{{"path", "/Example/A.A"}, {"identity", "a"}, {"type", "/Script/Dominion.ItemData"}}, {{"path", "/Example/B.B"}, {"identity", "b"}, {"type", "/Script/Dominion.ItemData"}}})}}}}}};
 }
+#ifdef _WIN32
+namespace WelcomeTest {
+using Lane=PS::NativeWelcomeLayout::Lane;
+namespace D=PS::NativeWelcomeDiscovery;
+struct Image {
+    std::vector<unsigned char> Bytes=std::vector<unsigned char>(0x8000);
+    IMAGE_NT_HEADERS64& Nt(){return *reinterpret_cast<IMAGE_NT_HEADERS64*>(Bytes.data()+0x80);}
+    IMAGE_SECTION_HEADER* Sections(){return IMAGE_FIRST_SECTION(&Nt());}
+    IMAGE_RUNTIME_FUNCTION_ENTRY& Function(){return *reinterpret_cast<IMAGE_RUNTIME_FUNCTION_ENTRY*>(Bytes.data()+0x4100);}
+    explicit Image(Lane lane){
+        auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(Bytes.data());dos->e_magic=IMAGE_DOS_SIGNATURE;dos->e_lfanew=0x80;
+        auto& nt=Nt();nt.Signature=IMAGE_NT_SIGNATURE;nt.FileHeader.Machine=IMAGE_FILE_MACHINE_AMD64;
+        nt.FileHeader.NumberOfSections=2;nt.FileHeader.TimeDateStamp=0x13572468;nt.FileHeader.SizeOfOptionalHeader=sizeof(IMAGE_OPTIONAL_HEADER64);
+        nt.OptionalHeader.Magic=IMAGE_NT_OPTIONAL_HDR64_MAGIC;nt.OptionalHeader.SizeOfImage=static_cast<DWORD>(Bytes.size());nt.OptionalHeader.SizeOfHeaders=0x400;
+        nt.OptionalHeader.NumberOfRvaAndSizes=IMAGE_NUMBEROF_DIRECTORY_ENTRIES;nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION]={0x4100,sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY)};
+        auto* sections=Sections();sections[0].VirtualAddress=0x1000;sections[0].Misc.VirtualSize=0x2000;sections[0].SizeOfRawData=0x2000;
+        sections[0].Characteristics=IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_EXECUTE;
+        sections[1].VirtualAddress=0x4000;sections[1].Misc.VirtualSize=0x2000;sections[1].SizeOfRawData=0x2000;sections[1].Characteristics=IMAGE_SCN_MEM_READ;
+        std::fill(Bytes.begin()+0x1000,Bytes.begin()+0x3000,0xcc);
+        Function()={0x1100,0x1400,0x4200};Bytes[0x4200]=1;
+        Put(lane,0x1200);
+    }
+    void Put(Lane lane,std::size_t at){auto code=PS::NativeWelcomeLayout::CodeFor(lane);assert(at+code.size()<=Bytes.size());std::copy(code.begin(),code.end(),Bytes.begin()+at);}
+    D::Result Resolve(Lane lane){return D::ResolveImage(Bytes.data(),lane);}
+};
+void Synthetic(){
+    for(auto lane:{Lane::SteamClient,Lane::GamePassClient,Lane::DedicatedServer}){
+        Image image(lane);const auto code=PS::NativeWelcomeLayout::CodeFor(lane);
+        auto found=image.Resolve(lane);assert(found.Fallback&&found.CallsiteRva==0x1200&&found.Offset==0x860&&found.FunctionBegin==0x1100&&found.FunctionEnd==0x1400);
+        auto moved=image;std::fill_n(moved.Bytes.begin()+0x1200,code.size(),0xcc);moved.Put(lane,0x1300);assert(moved.Resolve(lane).CallsiteRva==0x1300);
+        for(std::size_t i=0;i<code.size();++i){auto altered=image;altered.Bytes[0x1200+i]^=1;Refuses([&]{altered.Resolve(lane);});}
+        auto duplicate=image;duplicate.Put(lane,0x1500);Refuses([&]{duplicate.Resolve(lane);}); // second match has no containing function
+        auto noncode=image;noncode.Put(lane,0x4400);assert(noncode.Resolve(lane).CallsiteRva==0x1200);
+        auto secondSection=image;secondSection.Nt().FileHeader.NumberOfSections=3;auto& section=secondSection.Sections()[2];section.VirtualAddress=0x6000;section.Misc.VirtualSize=0x1000;section.Characteristics=IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_EXECUTE;secondSection.Put(lane,0x6100);Refuses([&]{secondSection.Resolve(lane);});
+        section.Characteristics|=IMAGE_SCN_MEM_WRITE;assert(secondSection.Resolve(lane).CallsiteRva==0x1200);
+        auto exactEnd=image;exactEnd.Function().EndAddress=0x1200+static_cast<DWORD>(code.size());assert(exactEnd.Resolve(lane).Offset==0x860);
+        --exactEnd.Function().EndAddress;Refuses([&]{exactEnd.Resolve(lane);});
+        auto truncated=image;std::fill_n(truncated.Bytes.begin()+0x1200,code.size(),0xcc);truncated.Put(lane,0x3000-code.size()+1);Refuses([&]{truncated.Resolve(lane);});
+        auto wrong=image;Refuses([&]{wrong.Resolve(lane==Lane::GamePassClient?Lane::SteamClient:Lane::GamePassClient);});
+        auto missing=image;missing.Nt().OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION]={};Refuses([&]{missing.Resolve(lane);});
+        auto bad=image;bad.Function().UnwindData=0x7000;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Bytes[0x4200]=0;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Function().BeginAddress=0x1400;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Nt().OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size=13;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Nt().OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress=0x7ffc;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Sections()[1].VirtualAddress=0x2000;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Sections()[0].VirtualAddress=0xfffff000;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Nt().OptionalHeader.SizeOfHeaders=0x100;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Nt().FileHeader.NumberOfSections=97;Refuses([&]{bad.Resolve(lane);});
+        bad=image;bad.Nt().OptionalHeader.SizeOfImage=0xffffffff;Refuses([&]{bad.Resolve(lane);});
+        Refuses([&]{image.Resolve(Lane::Unknown);});
+        auto* pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,image.Bytes.size(),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));assert(pages);
+        std::copy(image.Bytes.begin(),image.Bytes.end(),pages);DWORD old=0;assert(VirtualProtect(pages+0x1000,0x1000,PAGE_NOACCESS,&old));
+        Refuses([&]{D::ResolveImage(pages,lane);});assert(VirtualProtect(pages+0x1000,0x1000,old,&old));
+        assert(VirtualProtect(pages+0x4000,0x1000,PAGE_NOACCESS,&old));Refuses([&]{D::ResolveImage(pages,lane);});assert(VirtualProtect(pages+0x4000,0x1000,old,&old));assert(VirtualFree(pages,0,MEM_RELEASE));
+    }
+    for(const auto& site:PS::NativeWelcomeLayout::Sites){
+        Image known(site.Role);known.Nt().FileHeader.TimeDateStamp=site.Stamp;known.Nt().OptionalHeader.SizeOfImage=site.ImageSize;
+        Refuses([&]{known.Resolve(site.Role);}); // a known profile's missing/changed address cannot escape into discovery
+        Refuses([&]{known.Resolve(site.Role==Lane::GamePassClient?Lane::SteamClient:Lane::GamePassClient);});
+    }
+    PS::Storefront::Detection detection;assert(D::DetectLane(detection)==Lane::Unknown);
+    detection.Value=PS::Storefront::Kind::SteamEpic;assert(D::DetectLane(detection)==Lane::SteamClient);
+    detection.DedicatedServer=true;assert(D::DetectLane(detection)==Lane::DedicatedServer);
+    detection.HasPackageIdentity=true;assert(D::DetectLane(detection)==Lane::Unknown);
+    detection.DedicatedServer=false;detection.Value=PS::Storefront::Kind::GamePass;assert(D::DetectLane(detection)==Lane::GamePassClient);
+    detection.SteamLauncher=true;assert(D::DetectLane(detection)==Lane::Unknown);
+    Refuses([]{D::ResolveImage(nullptr,Lane::SteamClient);});
+    Refuses([]{D::ResolveImage(reinterpret_cast<const unsigned char*>(UINTPTR_MAX-32),Lane::SteamClient);});
+}
+void RealImage(const char* mode,const char* filename){
+    const std::string kind(mode);const auto lane=kind=="--gamepass-image"?Lane::GamePassClient:kind=="--server-pe"?Lane::DedicatedServer:Lane::SteamClient;
+    assert(kind=="--gamepass-image"||kind=="--server-pe"||kind=="--steam-pe");
+    std::ifstream input(filename,std::ios::binary|std::ios::ate);assert(input.good());const auto length=input.tellg();assert(length>4096&&length<=512*1024*1024);std::vector<unsigned char> bytes(static_cast<std::size_t>(length));input.seekg(0);input.read(reinterpret_cast<char*>(bytes.data()),length);assert(input.good());
+    auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(bytes.data());assert(dos->e_magic==IMAGE_DOS_SIGNATURE&&dos->e_lfanew>=sizeof(*dos)&&dos->e_lfanew<=4096);
+    auto* nt=reinterpret_cast<IMAGE_NT_HEADERS64*>(bytes.data()+dos->e_lfanew);assert(nt->Signature==IMAGE_NT_SIGNATURE&&nt->OptionalHeader.SizeOfImage<=512*1024*1024);
+    if(kind!="--gamepass-image"){
+        std::vector<unsigned char> mapped(nt->OptionalHeader.SizeOfImage);assert(nt->OptionalHeader.SizeOfHeaders<=bytes.size()&&nt->OptionalHeader.SizeOfHeaders<=mapped.size());std::copy_n(bytes.data(),nt->OptionalHeader.SizeOfHeaders,mapped.data());
+        const auto* sections=IMAGE_FIRST_SECTION(nt);assert(nt->FileHeader.NumberOfSections<=96);
+        for(std::size_t i=0;i<nt->FileHeader.NumberOfSections;++i){const auto& s=sections[i];assert(s.PointerToRawData<=bytes.size()&&s.SizeOfRawData<=bytes.size()-s.PointerToRawData&&s.VirtualAddress<=mapped.size()&&s.SizeOfRawData<=mapped.size()-s.VirtualAddress);std::copy_n(bytes.data()+s.PointerToRawData,s.SizeOfRawData,mapped.data()+s.VirtualAddress);}
+        bytes=std::move(mapped);
+    }
+    std::cerr<<"Image loaded; validating known profile\n";auto profile=D::ResolveImage(bytes.data(),lane);assert(!profile.Fallback&&profile.Offset==0x860);
+    bytes[profile.CallsiteRva]^=1;Refuses([&]{D::ResolveImage(bytes.data(),lane);});bytes[profile.CallsiteRva]^=1;
+    dos=reinterpret_cast<IMAGE_DOS_HEADER*>(bytes.data());nt=reinterpret_cast<IMAGE_NT_HEADERS64*>(bytes.data()+dos->e_lfanew);nt->FileHeader.TimeDateStamp^=0x80000000;assert(!PS::NativeWelcomeLayout::Known(nt->FileHeader.TimeDateStamp,nt->OptionalHeader.SizeOfImage));
+    std::cerr<<"Known profile passed; checking relocated contract\n";const auto started=std::chrono::steady_clock::now();auto discovered=D::ResolveImage(bytes.data(),lane);
+    assert(discovered.Fallback&&discovered.CallsiteRva==profile.CallsiteRva&&discovered.Offset==profile.Offset);
+    std::cout<<"Real image known profile and unknown-fingerprint fallback verified at RVA 0x"<<std::hex<<discovered.CallsiteRva<<std::dec<<" in "<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()<<" ms\n";
+}
+}
+#endif
+
 int Checks() {
+#ifdef _WIN32
+    WelcomeTest::Synthetic();
+#endif
     using namespace PS::NativeWelcomeLayout;
+    assert(Find(0x2b8b37bd,0x0c982000).Address == 0x03fd329a);
+    assert(Verify(SteamCode,Find(0x2b8b37bd,0x0c982000).Code)==0x860);
+    Refuses([]{Find(0x2b8b37be,0x0c982000);});
+    Refuses([]{Find(0x2b8b37bd,0x0dfd6000);}); // server identity cannot select the Steam client lane
+    assert(Find(0x1dda6671,0x0dfd6000).Address == 0x047869fa);
+    assert(Find(0xc25162a0,0x0dd6f000).Address == 0x04f6b581);
+    assert(Verify(SteamCode,Find(0x1dda6671,0x0dfd6000).Code)==0x860);
+    assert(Verify(GamePassCode,Find(0xc25162a0,0x0dd6f000).Code)==0x860);
+    Refuses([]{Find(0x1dda6671,0x0dfd6001);});
+    Refuses([]{Find(0xc25162a1,0x0dd6f000);});
+    auto alteredGamePass=std::to_array(GamePassCode);alteredGamePass.back()^=1;
+    Refuses([&]{Verify(alteredGamePass,Find(0xc25162a0,0x0dd6f000).Code);});
     assert(Find(0x00a58497,0x0de46000).Address == 0x0476b5ba);
     Refuses([]{Find(0x00a58498,0x0de46000);});
     assert(Find(0x7dd5db8a,0x0dfdf000).Address == 0x04787a6a); // Luminance Steam: unique existing call-site signature.
@@ -129,6 +239,20 @@ int Checks() {
         auto trailing=frame;trailing.push_back(0);Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(trailing));});
         auto corrupt=frame;corrupt.back()^=1;Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(corrupt));});
         frame.pop_back();Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(frame));});}
+    OfferCache cache;
+    assert(cache.Refresh(server) && !cache.Refresh(server));
+    assert(cache.Proof == OrderProof(server) && Decode(cache.Token,local)==server);
+    auto changedOffer=server;
+    changedOffer["sourceVersions"]={{"example","2"}};
+    assert(cache.Refresh(changedOffer) && cache.Proof==OrderProof(server));
+    assert(Decode(cache.Token,local)==changedOffer);
+    assert(cache.Refresh(local) && cache.Proof==OrderProof(local));
+    auto invalidOffer=local;
+    invalidOffer["lanes"]["items"]["entries"][0]["identity"]="";
+    Refuses([&]{cache.Refresh(invalidOffer);});
+    assert(!cache.Refresh(local) && Decode(cache.Token,local)==local);
+    cache={};
+    assert(cache.Refresh(local));
     const auto token = Encode(server); assert(token.starts_with("runeschema-ids-v2:")); assert(token.size() < MaxWelcome && Decode(token, local) == server);
     {
         auto legacy=server;legacy["indexEncoding"]="identity-delta-v1";auto& lane=legacy["lanes"]["items"];
@@ -144,7 +268,8 @@ int Checks() {
     assert((Plan(sameSource,Decode(token,sameSource)).at("items")==std::vector<std::size_t>{1,0,2}));
     auto absent=local;absent["lanes"]["items"]["entries"].erase(0);Refuses([&]{Decode(token,absent);});
     PS::HelpyCacheSources::Reset(); PS::HelpyCacheSources::SetDisplayName("Example","Example","1.0");
-    assert(PS::HelpyCacheSources::Snapshot().Versions.at("example")=="1.0");
+    assert(PS::HelpyCacheSources::Versions()==PS::HelpyCacheSources::Snapshot().Versions);
+    assert(PS::HelpyCacheSources::Versions().at("example")=="1.0");
     auto versions=server; versions["sourceVersions"]={{"example","2.0"}};
     auto older=local; older["sourceVersions"]={{"example","1.0"}};
     assert(Decode(Encode(versions),older)==versions && Plan(older,versions)==Plan(local,server));
@@ -160,6 +285,12 @@ int Checks() {
     assert(Decode(Encode(large), large) == large);
     std::reverse(large["lanes"]["items"]["entries"].begin(), large["lanes"]["items"]["entries"].end());
     assert(Decode(Encode(large), large) == large);
+    auto many=Document();
+    for(int i=0;i<12;++i)many["lanes"]["lane"+std::to_string(i)]=Document()["lanes"]["items"];
+    const auto fullToken=Encode(many);
+    assert(Decode(fullToken,many)==many);
+    const auto wire=ParseJson(DecodeWire(fullToken));
+    for(const auto& lane:wire.at("lanes"))assert(lane.at("entryEncoding")=="asset-path-v2");
     auto mixed=large;
     for(int i=4000;i<5000;++i)mixed["lanes"]["items"]["entries"].push_back({{"path","/Example/Item_"+std::to_string(i)},{"identity","item-"+std::to_string(i)},{"type","/Script/Dominion.ItemData"}});
     for(auto& row:mixed["lanes"]["items"]["entries"])row["path"]="/Example/"+std::string(1800,'x')+row["path"].get<std::string>();
@@ -185,4 +316,8 @@ int Checks() {
     std::cout << "Network identity synchronization planning checks passed\n";
     return 0;
 }
-int main() { try { return Checks(); } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; } }
+int main(int argc,char** argv) { try { const auto result=Checks();
+#ifdef _WIN32
+if(argc==3)WelcomeTest::RealImage(argv[1],argv[2]);
+#endif
+return result; } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; } }

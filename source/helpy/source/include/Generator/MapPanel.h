@@ -789,9 +789,11 @@ inline void Filters(){
     HelpyPreviewHooks::MapFiltersButton=HelpyPreviewHooks::LastRect();
 #endif
     ImGui::SetNextWindowSizeConstraints({theme.X(300),0},{std::max(theme.X(300),ImGui::GetIO().DisplaySize.x-theme.X(32)),ImGui::GetIO().DisplaySize.y-theme.Y(24)});
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(),ImGuiCond_Always,{.5f,.5f});
     if(!ImGui::BeginPopup("Map filters"))return;
     HelpyImGuiTheme::BeginPanel("##filter-body",{theme.X(330),std::max(theme.Y(120),ImGui::GetIO().DisplaySize.y-theme.Y(160))},false);
-    bool changed=false;ImGui::SeparatorText("Cached map layers");
+    bool changed=false;
+    ImGui::SeparatorText("Cached map layers");
     changed|=HelpyImGuiTheme::Toggle("Show cached locations",&cache.Filters.ShowCached);
     if(cache.Data){
         if(ImGui::SmallButton("Show all")){cache.Filters.ShowCached=true;cache.Filters.Hidden.clear();changed=true;}ImGui::SameLine();
@@ -909,10 +911,11 @@ inline void Poll(){
     if(MapCacheWriter.valid()&&MapCacheWriter.wait_for(std::chrono::seconds(0))==std::future_status::ready)try{MapCacheWriter.get();}catch(const std::exception& error){Data.Error=error.what();}
     Reap();if(Data.Texture&&Data.Texture->Status==ImTextureStatus_OK&&Data.Texture->Pixels)Data.Texture->DestroyPixels();
     const auto generation=SpawnToolRequests::CurrentGeneration();const auto now=Clock::now();
+    if(generation!=Data.Generation){MapAtlas::SyncLiveRegions(Json::array(),Data.AtlasTabs,true);}
     if(generation!=Data.Generation){Data.RiskSamples.clear();Data.GroundReadPending=0;Data.HoverActive=false;Data.HoverGround=Json::object();Data.NextGroundRead={};Data.View={};Data.FitRequested=false;Data.BuildingAction=Data.BuildingBrowserOpen=false;Data.PlacementResult=Json::object();Data.BuildingCategories=Json::array();Data.BuildingCategory=-1;}
     if(generation!=Data.Generation){Data.PartyMoving.clear();Data.PartyDestination.clear();Data.PartyPicking.clear();Data.PartyConfirmWanted=false;Data.PartySelection.clear();Data.PartyTarget.clear();Data.DirectCoordsPartyMember.clear();Data.Generation=generation;Data.Pending=Data.SpawnPending=Data.ProbePending=Data.BuildingsPending=0;Data.Snapshot=Json::object();Data.NativeProjection=Data.Projection={};Data.Definition=Data.Building=Data.Ground=Json::object();Data.Buildings=Json::array();Data.ProbeWanted=Data.BuildingsWanted=Data.HasPoint=false;Data.Next={};Data.Popup=false;Data.Error.clear();Data.Status.clear();Data.Center={0.5,0.5};Data.Zoom=1;Data.TravelAction=Data.CancelSent=false;}
     if (MapAtlas::SyncLiveRegions(MapAreas::SameWorld(ItemPresentation::Text(Data.Snapshot,"World"), MapAreas::DefaultWorld)
-            ? Data.Snapshot.value("LiveRegions",Json::array()) : Json::array(), Data.AtlasTabs)) Data.FitRequested=true;
+            ? Data.Snapshot.value("LiveRegions",Json::array()) : Json::array(), Data.AtlasTabs) && Data.AtlasTabs.Active!=MapAtlas::OverviewTab) Data.FitRequested=true;
     static uint64_t mapRevision=UINT64_MAX;static Json cachedMap=Json::object();
     if(mapRevision!=MapPresentationCache::Revision.load()){
         mapRevision=MapPresentationCache::Revision.load();
@@ -954,7 +957,8 @@ inline void Poll(){
     if(Data.Pending&&SpawnToolRequests::TakeCompleted(Data.Pending,receipt)){
         Data.Pending=0;
         if(receipt.contains("MapSnapshot")&&receipt["MapSnapshot"].is_object()){
-            Data.Snapshot=receipt["MapSnapshot"];Data.NativeProjection=MapProjection::Projection::From(Data.Snapshot.value("Projection",Json::object()));
+            Data.Snapshot=receipt["MapSnapshot"];
+            Data.NativeProjection=MapProjection::Projection::From(Data.Snapshot.value("Projection",Json::object()));
             try{const auto error=ItemPresentation::Text(Data.Snapshot,"Error");if(!error.empty())throw std::runtime_error(error);if(!Data.NativeProjection.Valid())throw std::runtime_error("The game did not provide valid map alignment");LoadImage(Data.Snapshot.value("Image",Json::object()));Data.Error.clear();}
             catch(const std::exception& error){Data.Error=error.what();try{useCachedMap();}catch(...) {}}
         }else Data.Error="Map data is unavailable. Install the matching RuneSchema Map bridge and load a world.";
@@ -969,7 +973,8 @@ inline void Poll(){
     if(!Data.Popup&&now>=Data.Next){
         const auto id=++Data.Sequence;Data.Next=now+std::chrono::milliseconds(1500);
         const auto& options=HelpyMapCache::Current().Filters;
-        if(SpawnToolRequests::TrySubmit({{"Action","MapSnapshot"},{"Lodestones",Data.ShowLodestones},{"Placements",Data.ShowPlaced},{"Resources",Data.ShowResources},{"AI",Data.ShowAI},{"Chests",Data.ShowChests},{"ObserveNearbyResources",options.ObserveNearbyResources},{"ResourceRadiusMetres",options.ResourceRadiusMetres},{"_Source","HelpyMap"},{"_RequestId",id}})){Data.Pending=id;Data.Requested=now;}
+        Json request={{"Action","MapSnapshot"},{"Lodestones",Data.ShowLodestones},{"Placements",Data.ShowPlaced},{"Resources",Data.ShowResources},{"AI",Data.ShowAI},{"Chests",Data.ShowChests},{"ObserveNearbyResources",options.ObserveNearbyResources},{"ResourceRadiusMetres",options.ResourceRadiusMetres},{"_Source","HelpyMap"},{"_RequestId",id}};
+        if(SpawnToolRequests::TrySubmit(std::move(request))){Data.Pending=id;Data.Requested=now;}
     }
 }
 inline void BuildingBrowser(){
@@ -1713,69 +1718,63 @@ inline void ApplyAtlasView(){
     if(atlas){
         auto& tabs=Data.AtlasTabs;
         const auto local=AtlasPlayer();
-        if(local)tabs.Track(*local);
         const auto choose=[&](size_t tab){tabs.Pause();tabs.Requested=tab;};
         const float width=ImGui::GetContentRegionAvail().x;
         float used=0;
         ImGui::PushID("map-pages");
-        for(const auto i:{MapAtlas::OverviewTab,MapAtlas::ScornedTab}){
-            if(HelpyMenu::Tab(MapAtlas::Title(i).data(),i==MapAtlas::PrimaryTab(tabs.Requested),used,width,&FocusCanvas))choose(i);
+        if(HelpyMenu::Tab("World map",tabs.Requested==MapAtlas::OverviewTab,used,width,&FocusCanvas))choose(MapAtlas::OverviewTab);
 #if defined(HELPY_PREVIEW)
-            if(i==MapAtlas::OverviewTab)HelpyPreviewHooks::AtlasOverview=HelpyPreviewHooks::LastRect();
-            if(i==MapAtlas::ScornedTab)HelpyPreviewHooks::AtlasScorned=HelpyPreviewHooks::LastRect();
+        HelpyPreviewHooks::AtlasOverview=HelpyPreviewHooks::LastRect();
 #endif
-        }
-        for(size_t i=0;i<MapAtlas::Registered.size();++i){
-            const auto& area=MapAtlas::Registered[i];
-            const auto tab=MapAtlas::FirstModTab+i;ImGui::PushID(static_cast<int>(tab));
-            if(HelpyMenu::Tab(MapAtlas::Title(tab).data(),tab==tabs.Requested,used,width,&FocusCanvas))choose(tab);
-            if(ImGui::IsItemHovered()){
-                std::string tip=area.Group.empty()?("Modded map · Added by "+area.Owner):(area.Group+" · Added by "+area.Owner);
-                if(!area.RegionTag.empty())tip+="\nTag: "+area.RegionTag;
-                if(area.PowerLevel>0)tip+="\nPower level: "+std::to_string(area.PowerLevel);
-                if(!area.Description.empty())tip+="\n"+area.Description;
-                HelpyImGuiTheme::Tooltip("%s",tip.c_str());
-            }
-            ImGui::PopID();
-        }
         ImGui::PopID();
-        if(tabs.Requested!=MapAtlas::ScornedTab){
-            const float areaWidth=std::min(HelpyImGuiTheme::Current.X(214),width);
-            if(used+areaWidth+ImGui::GetStyle().ItemSpacing.x<=width)ImGui::SameLine();
-            ImGui::SetNextItemWidth(areaWidth);
-            if(ImGui::BeginCombo("##map-area",tabs.Requested==MapAtlas::OverviewTab?"Choose a zone":MapAtlas::Title(tabs.Requested).data())){
-                for(size_t group=0;group<MapAtlas::Groups.size();++group){
-                    ImGui::SeparatorText(MapAtlas::Groups[group]);
-                    for(size_t i=MapAtlas::FirstRegionTab;i<MapAtlas::TabCount;++i)
-                        if(MapAtlas::SurfaceAreas[i-MapAtlas::FirstRegionTab].Group==group&&
-                           ImGui::Selectable(MapAtlas::Title(i).data(),tabs.Requested==i))choose(i);
-                }
-                if(!MapAtlas::Registered.empty()){
-                    std::vector<std::string> modGroups;
-                    for(const auto& area:MapAtlas::Registered){
-                        const std::string groupName=area.Group.empty()?"Modded maps":area.Group;
-                        if(std::find(modGroups.begin(),modGroups.end(),groupName)==modGroups.end())modGroups.push_back(groupName);
-                    }
-                    for(const auto& groupName:modGroups){
-                        ImGui::SeparatorText(groupName.c_str());
-                        for(size_t i=0;i<MapAtlas::Registered.size();++i){
-                            const std::string g=MapAtlas::Registered[i].Group.empty()?"Modded maps":MapAtlas::Registered[i].Group;
-                            if(g!=groupName)continue;
-                            const auto tab=MapAtlas::FirstModTab+i;
-                            ImGui::PushID(static_cast<int>(tab));
-                            if(ImGui::Selectable(MapAtlas::Title(tab).data(),tabs.Requested==tab))choose(tab);
-                            ImGui::PopID();
-                        }
-                    }
-                }
-                ImGui::EndCombo();
+        const float areaWidth=std::min(HelpyImGuiTheme::Current.X(250),width);
+        if(used+areaWidth+ImGui::GetStyle().ItemSpacing.x<=width)ImGui::SameLine();
+        ImGui::SetNextItemWidth(areaWidth);
+        const bool zonesOpen=ImGui::BeginCombo("##map-area",tabs.Requested==MapAtlas::OverviewTab?"Choose a zone":MapAtlas::Title(tabs.Requested).data());
+#if defined(HELPY_PREVIEW)
+        HelpyPreviewHooks::AtlasZones=HelpyPreviewHooks::LastRect();
+        HelpyPreviewHooks::AtlasZoneChoices.clear();
+#endif
+        if(zonesOpen){
+            const auto option=[&](size_t tab){
+                ImGui::PushID(static_cast<int>(tab));
+                if(ImGui::Selectable(MapAtlas::Title(tab).data(),tabs.Requested==tab))choose(tab);
+#if defined(HELPY_PREVIEW)
+                HelpyPreviewHooks::AtlasZoneChoices[std::string(MapAtlas::Title(tab))]=HelpyPreviewHooks::LastRect();
+#endif
+                ImGui::PopID();
+            };
+            option(MapAtlas::OverviewTab);
+            ImGui::SeparatorText("External zones");
+            option(MapAtlas::ScornedTab);
+            for(size_t group=0;group<MapAtlas::Groups.size();++group){
+                if(std::none_of(MapAtlas::SurfaceAreas.begin(),MapAtlas::SurfaceAreas.end(),[&](const auto& area){return area.Group==group;}))continue;
+                ImGui::SeparatorText(MapAtlas::Groups[group]);
+                for(size_t i=MapAtlas::FirstRegionTab;i<MapAtlas::TabCount;++i)
+                    if(MapAtlas::SurfaceAreas[i-MapAtlas::FirstRegionTab].Group==group)option(i);
             }
+            if(!MapAtlas::Registered.empty()){
+                std::vector<std::string> modGroups;
+                for(const auto& area:MapAtlas::Registered){
+                    const std::string groupName=area.Group.empty()?"Modded maps":area.Group;
+                    if(std::find(modGroups.begin(),modGroups.end(),groupName)==modGroups.end())modGroups.push_back(groupName);
+                }
+                for(const auto& groupName:modGroups){
+                    ImGui::SeparatorText(groupName.c_str());
+                    for(size_t i=0;i<MapAtlas::Registered.size();++i){
+                        const auto& area=MapAtlas::Registered[i];
+                        if((area.Group.empty()?"Modded maps":area.Group)==groupName)option(MapAtlas::FirstModTab+i);
+                    }
+                }
+            }
+            ImGui::EndCombo();
         }
         tabs.Show(tabs.Requested);
         if(HelpyImGuiTheme::Toggle("Follow player",&tabs.Following)&&!tabs.Following)tabs.Pause();
 #if defined(HELPY_PREVIEW)
         HelpyPreviewHooks::AtlasFollow=HelpyPreviewHooks::LastRect();
 #endif
+        if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Pan within the selected map. Choose external zones from the dropdown.");
         if(tabs.Following&&!local){ImGui::SameLine();ImGui::TextDisabled("Waiting for local surface position");}
         const double projMinZ=MapAtlas::IsModTab(tabs.Active)?MapAtlas::ModArea(tabs.Active).MinZ:(Data.NativeProjection.Valid()?Data.NativeProjection.MinZ:-90000.0);
         const double projMaxZ=MapAtlas::IsModTab(tabs.Active)?MapAtlas::ModArea(tabs.Active).MaxZ:(Data.NativeProjection.Valid()?Data.NativeProjection.MaxZ:90000.0);
@@ -2223,6 +2222,9 @@ inline void Render(){
             {min.x+static_cast<float>(end.X),min.y+static_cast<float>(end.Y)}, {static_cast<float>(a.X),static_cast<float>(a.Y)},{static_cast<float>(b.X),static_cast<float>(b.Y)},tint);
     };
     const auto hoverWorldForAtlas=hovered?Data.View.WorldAt(Data.Projection,{pointer.x-min.x,pointer.y-min.y}):std::nullopt;
+#if defined(HELPY_PREVIEW)
+    HelpyPreviewHooks::TerrainCellsDrawn=0;
+#endif
     if(Data.AtlasVisible){
         DrawAtlas(draw,min,imageReady,artwork,hoverWorldForAtlas);
         if(!imageReady&&!scorned&&!MapAtlas::IsModTab(Data.AtlasTabs.Active))

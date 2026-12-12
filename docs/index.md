@@ -16,8 +16,9 @@ hide:
     <h1 id="rs-home-title">Your mods.<br><span class="rs-hero__accent">Your world.</span></h1>
     <p class="rs-hero__lead">A unified modding runtime and companion overlay for Dragonwilds. Load JSON definitions, cooked Unreal PAKs, and Lua companions cleanly across every platform.</p>
     <div class="rs-actions">
-      <a class="md-button md-button--primary" href="INSTALLATION/">Install RuneSchema <span aria-hidden="true">→</span></a>
+      <a class="md-button md-button--primary" href="INSTALLATION/">Install RuneSchema 1.0.2 <span aria-hidden="true">→</span></a>
       <a class="md-button" href="VORTEX-INSTALLATION/">Vortex &amp; Proton</a>
+      <a class="rs-text-link" href="RELEASE-1.0.2/">What changed in 1.0.2</a>
       <a class="rs-text-link" href="MOD-HOSTS-AND-GETTING-STARTED/">What is RuneSchema? <span aria-hidden="true">↗</span></a>
     </div>
   </div>

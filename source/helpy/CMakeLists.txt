@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 # Framework and bundled Helpy share this release version.
-project(Helpy VERSION 1.0.1 LANGUAGES C CXX RC)
+project(Helpy VERSION 1.0.2 LANGUAGES C CXX RC)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "Helpy requires the Windows x64 MSVC toolchain")
 endif()
@@ -367,7 +367,7 @@ target_compile_options(diagnostic-live-reader PRIVATE /UNDEBUG)
 target_link_libraries(diagnostic-live-reader PRIVATE helpy_imgui shell32)
 add_test(NAME diagnostic-live-reader COMMAND diagnostic-live-reader)
 set_tests_properties(diagnostic-live-reader PROPERTIES ENVIRONMENT "TEMP=${CMAKE_CURRENT_BINARY_DIR}/test-temp;TMP=${CMAKE_CURRENT_BINARY_DIR}/test-temp")
-foreach(test helpy-settings helpy-authoring item-authoring map-landing-search source-cache icon-pack player-status menu-icon-cache item-paging item-bay-layout item-cart cart-recipients item-transfer item-presentation map-projection map-bridge helpy-kit-files recipe-workspace authoring-policy helpy-lazy-thread item-search-expression update-info live-log dedicated-server-ini)
+foreach(test helpy-settings helpy-authoring item-authoring map-landing-search source-cache icon-pack player-status menu-icon-cache item-paging item-bay-layout item-cart cart-recipients item-transfer item-presentation map-projection map-terrain map-bridge helpy-kit-files recipe-workspace authoring-policy helpy-lazy-thread item-search-expression update-info live-log dedicated-server-ini)
   add_executable(${test} source/tests/${test}.cpp ../raw/src/Core/ConfigFiles.cpp)
   # Assertions are meaningful checks in a Release build, too.
   target_compile_options(${test} PRIVATE /UNDEBUG)
@@ -565,6 +565,8 @@ target_compile_definitions(helpy-transport PRIVATE RUNESCHEMA_PLUGIN_CLIENT=1)
 target_compile_options(helpy-transport PRIVATE /UNDEBUG /bigobj)
 target_link_libraries(helpy-transport PRIVATE helpy_ui)
 add_test(NAME helpy-transport COMMAND helpy-transport)
+add_test(NAME helpy-quick-actions COMMAND helpy-transport)
+set_tests_properties(helpy-quick-actions PROPERTIES ENVIRONMENT "RUNESCHEMA_QUICK_ACTIONS_ONLY=1")
 
 # Same production renderer with a synthetic host; never shipped as the plugin.
 add_executable(HelpyPreview WIN32 source/tests/HelpyPreview.cpp ${HELPY_UI_SOURCES} source/resources/RSMK.rc "${HELPY_SUPPORT_RESOURCE}")

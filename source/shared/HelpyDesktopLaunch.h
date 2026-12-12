@@ -45,7 +45,9 @@ inline bool InGameContext(){
 inline std::wstring Arguments(const fs::path& root,const std::string& platform,bool hidden,uint32_t gamePid=0){
     const auto text=root.wstring();if(text.find_first_of(L"\"\r\n")!=text.npos)throw std::runtime_error("Invalid assigned runtime path");
     const auto key=RuneSchemaData::RuntimeKey(platform);if(key=="core/runtime/unknown")throw std::runtime_error("Choose a Helpy runtime");
-    return L"--runtime-root \""+text+L"\" --platform "+std::wstring(platform.begin(),platform.end())+(hidden?L" --start-hidden":L"")+(gamePid?L" --game-pid "+std::to_wstring(gamePid):L"");
+    const auto saved=platform=="server"?ServerPaths::Saved(root).generic_wstring():std::wstring{};
+    if(saved.find_first_of(L"\"\r\n")!=saved.npos)throw std::runtime_error("Invalid server Saved directory");
+    return L"--runtime-root \""+text+L"\" --platform "+std::wstring(platform.begin(),platform.end())+(saved.empty()?L"":L" --server-saved-directory \""+saved+L"\"")+(hidden?L" --start-hidden":L"")+(gamePid?L" --game-pid "+std::to_wstring(gamePid):L"");
 }
 inline std::vector<wchar_t> SanitizedWineEnvironment(){
     std::vector<wchar_t> block;

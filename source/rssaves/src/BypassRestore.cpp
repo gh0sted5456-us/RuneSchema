@@ -1,5 +1,6 @@
 #include "BypassRestore.h"
 #include "NativeSaveJson.h"
+#include "MapSaveData.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -54,6 +55,10 @@ std::size_t MergeObject(Json& current, const Json& before) {
     if (!current.is_object() || !before.is_object()) return 0;
     std::size_t added = 0;
     for (auto it = before.begin(); it != before.end(); ++it) {
+        if (it.key() == "WaypointLocation") {
+            added += PS::MapSaveData::MergeWaypoint(current,before);
+            continue;
+        }
         auto* mine = Child(current, it.key().c_str());
         if (!mine) { current[it.key()] = it.value(); ++added; continue; }
         if (mine->is_array()) added += Union(*mine, it.value());
@@ -469,8 +474,13 @@ BypassMerge RestoreAfterBypass(std::string_view current, std::string_view before
     // Sections the save does not have at all come back whole, except the loadout.
     for (auto it = oldProgress->begin(); it != oldProgress->end(); ++it)
         if (it.key() != "Loadout" && !Child(*progress, it.key().c_str())) {
-            (*progress)[it.key()] = it.value();
-            note(it.key().c_str(), 1);
+            if (it.key()=="MapCustomization" && it.value().is_object()) {
+                (*progress)[it.key()]=Json::object();
+                note(it.key().c_str(),MergeObject((*progress)[it.key()],it.value()));
+            } else {
+                (*progress)[it.key()] = it.value();
+                note(it.key().c_str(), 1);
+            }
         }
     if (!merge.restored.empty()) merge.document = now.dump();
     return merge;

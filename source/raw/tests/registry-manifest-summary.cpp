@@ -42,4 +42,10 @@ int main()
     check(Owners(profiles.dump())==Owners(baseline.dump()));
     check(NetworkSnapshot(profiles.dump())==baseline.dump());
     check(NetworkSnapshot(local)==local);
+    for(const auto& bytes:{local,authority,profiles.dump(),std::string{}}) {
+        NetworkPrefix cached(bytes);
+        for(const auto* ids:{"","lanes-a","lanes-b"})
+            check(cached.Finish(ids)=="fnv1a64:"+Fingerprint(NetworkSnapshot(bytes)+"\nnetwork-identities="+ids));
+        if(!bytes.empty())check(ParsedOwners(nlohmann::json::parse(bytes))==Owners(bytes));
+    }
 }

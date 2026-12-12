@@ -35,8 +35,7 @@ struct LocalProfileFrame {
 
 void RegistryBridge::LoadLocalProfiles(){
     std::unordered_map<std::string,std::string> routes;
-    const auto manifest=m_registrySnapshot.empty()?nlohmann::json{{"entries",nlohmann::json::array()}}:nlohmann::json::parse(m_registrySnapshot);
-    for(const auto& entry:manifest.at("entries")){
+    if(!m_registrySnapshot.empty())for(const auto& entry:RegistryParsed().at("entries")){
         if(entry.value("kind",std::string{})!="LocalProfile")continue;
         const auto path=PS::LocalModProfiles::Class(entry.at("profile"));
         const auto key=entry.at("owner").get<std::string>()+":"+entry.at("id").get<std::string>();

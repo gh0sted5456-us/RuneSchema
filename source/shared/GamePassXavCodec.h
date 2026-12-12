@@ -372,6 +372,7 @@ struct WgsContainerEntry {
 
 // Locates %LOCALAPPDATA%\Packages\JagexLimited.Dominion_*\SystemAppData\wgs if installed on this PC.
 inline fs::path DefaultXboxWgsRoot() {
+    if (!PS::ServerPaths::Runtime().empty()) return {};
     wchar_t local[MAX_PATH]{};
     const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return {};
@@ -561,7 +562,7 @@ inline std::size_t DeleteWgsContainerByBlobOrSlot(
         std::chrono::system_clock::now().time_since_epoch()).count());
     fs::path backupBase;
     try {
-        const auto rsRoot = RSSavesRoot::CanonicalDir(RSSavesRoot::LocalAppDataDir());
+        const auto rsRoot = RSSavesRoot::Root(true);
         if (!rsRoot.empty()) {
             backupBase = rsRoot / L"vault-backups" / L"deleted-wgs" / RSSavesWorldStore::Utf8ToWide(stamp);
         }

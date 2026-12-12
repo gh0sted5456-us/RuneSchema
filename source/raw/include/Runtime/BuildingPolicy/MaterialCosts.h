@@ -39,6 +39,10 @@ public:
 class MaterialCosts {
  struct Frame {UObject* owner;UFunction* function;void* params;std::unique_ptr<MaterialWaiver> waiver;};
  std::vector<Frame> frames;
+ UFunction* spawnFunction=nullptr;
+ CallbackId spawnPre=InvalidCallbackId,spawnPost=InvalidCallbackId;
+ DWORD gameThread=0;
+ std::function<void(const std::string&)> report;
  static inline std::unique_ptr<PLH::x64Detour> menuHook;
  static inline uint64_t menuOriginal=0;
  static inline DWORD menuThread=0;
@@ -60,14 +64,37 @@ class MaterialCosts {
   if(GetCurrentThreadId()==menuThread&&(!providers.empty()||MaterialWaiver::HasActive()))try{waiver=MenuScope(slot);}catch(const std::exception&){}
   reinterpret_cast<void(*)(UObject*)>(menuOriginal)(slot);
  }
- static UObject* ByIndex(int index){
-  std::vector<UObject*> data;UObjectGlobals::FindAllOf(L"BuildingPieceData",data);
-  for(auto* item:data)if(Live(item)&&*static_cast<int*>(Value(item->GetClassPrivate(),item,L"BuildingPieceDataIndex"))==index)return item;
-  return nullptr;
+ static UObject* ByIndex(UObject* context,int index){
+  Call get(Find<UObject>(L"/Script/Engine.Default__SubsystemBlueprintLibrary"),L"GetGameInstanceSubsystem");
+  get.Object(L"ContextObject",context);get.Object(L"Class",Find<UClass>(L"/Script/Dominion.BuildingPieceSubsystem"));get.Invoke();
+  auto* subsystem=get.Result();if(!Live(subsystem))return nullptr;
+  auto* field=CastField<FArrayProperty>(Field(subsystem->GetClassPrivate(),L"NetIdToData"));
+  auto* inner=field?CastField<FObjectProperty>(field->GetInner()):nullptr;
+  if(!DragonWilds::ReflectedContract::Fits(field,subsystem->GetClassPrivate()->GetPropertiesSize())||field->GetSize()!=sizeof(FScriptArray)
+     ||!inner||inner->GetElementSize()!=sizeof(UObject*))throw std::runtime_error("Building material registry contract differs");
+  auto* array=field->ContainerPtrToValuePtr<FScriptArray>(subsystem);
+  if(array->Num()<0||array->Num()>65535||(array->Num()&&!array->GetData()))throw std::runtime_error("Building material registry count differs");
+  if(index<0||index>=array->Num())return nullptr;
+  auto* data=inner->GetObjectPropertyValue(static_cast<unsigned char*>(array->GetData())+index*sizeof(UObject*));
+  return Live(data)&&data->IsA(Find<UClass>(L"/Script/Dominion.BuildingPieceData"))?data:nullptr;
  }
 public:
  std::function<void(UObject*,UObject*,bool)> ObserveMenu;
- void InstallNative(){
+ void InstallNative(std::function<void(const std::string&)> logger){
+  report=std::move(logger);
+  if(!spawnFunction){
+   auto* fn=Find<UFunction>(L"/Script/Dominion.BuildModeComponent:Server_SpawnBuilding");
+   if(!fn->HasAllFunctionFlags(static_cast<EFunctionFlags>(FUNC_Native|FUNC_Net|FUNC_NetServer)))throw std::runtime_error("Building spawn native entry changed");
+   DragonWilds::ReflectedContract::Frame(fn);gameThread=GetCurrentThreadId();
+   // Incoming native RPCs can bypass ProcessEvent; hook the decoded UFunction boundary.
+   spawnPre=fn->RegisterPreHook([this,fn](UnrealScriptFunctionCallableContext& call,void*){
+    try{if(GetCurrentThreadId()!=gameThread)throw std::runtime_error("Building material request is off the game thread");Before(call.Context,fn,call.TheStack.Locals());}
+    catch(const std::exception& error){if(report)report(std::string("BUILDING_MATERIAL_FAILED ")+error.what());}
+   });
+   try{spawnPost=fn->RegisterPostHook([this,fn](UnrealScriptFunctionCallableContext& call,void*){After(call.Context,fn,call.TheStack.Locals());});}
+   catch(...){fn->UnregisterHook(spawnPre);spawnPre=InvalidCallbackId;throw;}
+   spawnFunction=fn;if(report)report("BUILDING_MATERIAL_RPC_BOUND version=1");
+  }
   if(menuHook)return;auto* fn=Find<UFunction>(L"/Script/Dominion.BuildingUISlotBase:SetBuildableOpacity");
   if(!fn->HasAnyFunctionFlags(FUNC_Native)||fn->HasAnyFunctionFlags(FUNC_Static)||DragonWilds::ReflectedContract::Count(fn)!=0)throw std::runtime_error("Building menu native entry changed");
   auto hook=std::make_unique<PLH::x64Detour>(NativeMethod(fn,0),reinterpret_cast<uint64_t>(&Menu),&menuOriginal);
@@ -84,7 +111,7 @@ public:
    auto* number=first?CastField<FNumericProperty>(first):nullptr;
    if(!number||!BuildingNetworkGuard::PlacementIndexContract(RC::to_string(first->GetClass().GetName()),first->GetOffset_Internal(),first->GetSize(),fn->GetParmsSize()))throw std::runtime_error("Building material index contract differs");
    const auto index=number->GetSignedIntPropertyValue(first->ContainerPtrToValuePtr<void>(frame));
-   if(index<0||index>65535)throw std::runtime_error("Building material index is out of range");data=ByIndex(static_cast<int>(index));
+   if(index<0||index>65535)throw std::runtime_error("Building material index is out of range");data=ByIndex(object,static_cast<int>(index));
   }else if(path==L"/Script/Dominion.BuildModeComponent:TrySpawnPieceAtLocation"){
    Check(fn,L"InLocation",L"StructProperty",sizeof(Vec3));position=*Field(fn,L"InLocation")->ContainerPtrToValuePtr<Vec3>(frame);
    auto* property=CastField<FObjectPropertyBase>(Field(fn,L"BuildingPieceData"));if(!property)throw std::runtime_error("Building material recipe argument differs");data=property->GetObjectPropertyValue(property->ContainerPtrToValuePtr<void>(frame));
@@ -95,6 +122,6 @@ public:
   if(Live(data))frames.push_back({object,fn,frame,std::make_unique<MaterialWaiver>(object->GetWorld(),position,data)});
  }
  void After(UObject* object,UFunction* fn,void* frame){for(size_t i=frames.size();i;--i)if(frames[i-1].owner==object&&frames[i-1].function==fn&&frames[i-1].params==frame){frames.erase(frames.begin()+i-1);return;}}
- void Clear(){while(!frames.empty())frames.pop_back();if(menuHook){menuHook->unHook();menuHook.reset();}menuOriginal=0;menuThread=0;current=nullptr;}
+ void Clear(){if(spawnFunction){spawnFunction->UnregisterHook(spawnPre);spawnFunction->UnregisterHook(spawnPost);spawnFunction=nullptr;}spawnPre=spawnPost=InvalidCallbackId;gameThread=0;while(!frames.empty())frames.pop_back();if(menuHook){menuHook->unHook();menuHook.reset();}menuOriginal=0;menuThread=0;current=nullptr;report={};}
 };
 }

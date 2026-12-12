@@ -36,9 +36,8 @@ namespace PS::RegistryManifestSummary {
         }
     };
 
-    inline std::string Fingerprint(const std::string& bytes)
+    inline std::string Fingerprint(const std::string& bytes, std::uint64_t value = 14695981039346656037ULL)
     {
-        std::uint64_t value = 14695981039346656037ULL;
         for (const unsigned char byte : bytes)
         {
             value ^= byte;
@@ -54,9 +53,8 @@ namespace PS::RegistryManifestSummary {
         return result;
     }
 
-    inline Fingerprints Owners(const std::string& snapshot)
+    inline Fingerprints ParsedOwners(const nlohmann::json& manifest)
     {
-        const auto manifest = nlohmann::json::parse(snapshot);
         if (!manifest.is_object() || !manifest.contains("entries")
             || !manifest.at("entries").is_array())
             throw std::runtime_error("Registry owner summary requires a manifest entries array");
@@ -87,6 +85,10 @@ namespace PS::RegistryManifestSummary {
         return result;
     }
 
+    inline Fingerprints Owners(const std::string& snapshot) {
+        return ParsedOwners(nlohmann::json::parse(snapshot));
+    }
+
     inline std::string NetworkSnapshot(const std::string& snapshot)
     {
         if(snapshot.empty())return snapshot;
@@ -106,6 +108,19 @@ namespace PS::RegistryManifestSummary {
         }
         return manifest.dump();
     }
+
+    // Keep the FNV state just before the mutable native lane suffix. The
+    // resulting bytes must match the original full-string fingerprint.
+    struct NetworkPrefix {
+        std::uint64_t State=14695981039346656037ULL;
+        explicit NetworkPrefix(const std::string& snapshot={}) {
+            for (unsigned char c : NetworkSnapshot(snapshot) + "\nnetwork-identities=")
+                State=(State^c)*1099511628211ULL;
+        }
+        std::string Finish(const std::string& lanes) const {
+            return "fnv1a64:"+Fingerprint(lanes,State);
+        }
+    };
 
     inline std::string Difference(const Fingerprints& local,
         const Fingerprints& authority)

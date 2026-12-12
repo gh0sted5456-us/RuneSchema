@@ -107,6 +107,7 @@ template<class Manifest> inline void DeclareManifest(const Manifest& manifest) n
         for(const auto& [lane,entries]:manifest.LoaderDefinitions.items())for(const auto& [path,body]:entries.items())add(path);
     }catch(...){} // Optional bookkeeping cannot undo an accepted registry.
 }
+inline auto Versions(){std::lock_guard lock(Mutex);return Current.Versions;}
 inline Plan Snapshot(){std::lock_guard lock(Mutex);auto result=Current;result.AssetOwners=CurrentAssetOwners;return result;}
 // Cheap change probe for per-frame/per-tick pollers; Snapshot() copies every owner map.
 inline std::uint64_t CurrentRevision(){std::lock_guard lock(Mutex);return Current.Revision;}

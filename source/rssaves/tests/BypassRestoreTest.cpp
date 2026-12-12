@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -222,6 +223,59 @@ int main(int argc, char** argv) try {
         CHECK(docV87["GameProgress"]["FutureGuildSystem"]["Rank"] == 4);
     }
 
+    // Saving successive XYZ waypoints must not concatenate them into an invalid vector.
+    for (const auto& current : {Json::array({4,5,6}),Json::array({0,0,0})}) {
+        Json old={{"meta_data",{{"char_guid","same"}}},{"GameProgress",{{"MapCustomization",{{"WaypointLocation",{1,2,3}},{"Pins",Json::array({{{"Id","old"}}})}}}}}};
+        Json now=old;now["GameProgress"]["MapCustomization"]["WaypointLocation"]=current;
+        now["GameProgress"]["MapCustomization"]["Pins"]=Json::array();
+        for(int save=0;save<6;++save){
+            const auto result=RetainProgressOnSave(now.dump(),old.dump());
+            if(!result.document.empty())now=Json::parse(result.document);
+            CHECK(now["GameProgress"]["MapCustomization"]["WaypointLocation"]==current);
+            CHECK(now["GameProgress"]["MapCustomization"]["Pins"].size()==1);
+            old=now;
+        }
+        old["GameProgress"]["MapCustomization"]["WaypointLocation"]=Json::array({1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18});
+        const auto result=RetainProgressOnSave(now.dump(),old.dump());
+        CHECK(result.document.empty());
+    }
+    {
+        Json previous={{"meta_data",{{"char_guid","same"}}},{"GameProgress",{{"MapCustomization",{{"WaypointLocation",{0,0,0}}}}}}};
+        for(int move=1;move<=6;++move){
+            Json outgoing=previous;const auto expected=Json::array({move*100,move*-25,move+7});
+            outgoing["GameProgress"]["MapCustomization"]["WaypointLocation"]=expected;
+            const auto saved=RetainProgressOnSave(outgoing.dump(),previous.dump());
+            previous=saved.document.empty()?outgoing:Json::parse(saved.document);
+            CHECK(previous["GameProgress"]["MapCustomization"]["WaypointLocation"]==expected);
+        }
+    }
+    for(const auto& invalid : {Json(nullptr),Json("1,2,3"),Json::object(),Json::array({1,2}),Json::array({1,2,3,4,5,6}),Json::array({1,true,3}),Json::array({1,"2",3}),Json::array({1.0,2.0,std::numeric_limits<double>::infinity()})}){
+        CHECK(!PS::MapSaveData::ValidWaypoint(invalid));
+        Json good={{"WaypointLocation",{0,0,0}},{"Pins",Json::array({{{"Id","keep"}}})}};
+        const Json original=good;Json bad={{"WaypointLocation",invalid}};
+        CHECK(PS::MapSaveData::MergeWaypoint(good,bad)==0&&good==original);
+        CHECK(PS::MapSaveData::MergeWaypoint(bad,good)==1&&bad["WaypointLocation"]==good["WaypointLocation"]);
+        Json missing=Json::object();CHECK(PS::MapSaveData::MergeWaypoint(missing,Json{{"WaypointLocation",invalid}})==0&&missing.empty());
+    }
+    {
+        Json old={{"meta_data",{{"char_guid","same"}}},{"GameProgress",{{"MapCustomization",{{"WaypointLocation",{1,2,3,4,5,6}},{"Pins",Json::array({{{"Id","keep"}}})}}}}}};
+        Json now={{"meta_data",{{"char_guid","same"}}},{"GameProgress",Json::object()}};
+        const auto saved=RetainProgressOnSave(now.dump(),old.dump());CHECK(!saved.document.empty());
+        const auto map=Json::parse(saved.document)["GameProgress"]["MapCustomization"];
+        CHECK(!map.contains("WaypointLocation")&&map["Pins"].size()==1);
+        const auto missingMap=Json::parse(RestoreAfterBypass(now.dump(),old.dump()).document)["GameProgress"]["MapCustomization"];
+        CHECK(!missingMap.contains("WaypointLocation")&&missingMap["Pins"].size()==1);
+        now["GameProgress"]["MapCustomization"]={{"WaypointLocation",{0,0,0}},{"Pins",Json::array()}};
+        const auto bypass=RestoreAfterBypass(now.dump(),old.dump());
+        const auto restored=Json::parse(bypass.document)["GameProgress"]["MapCustomization"];
+        CHECK(restored["WaypointLocation"]==Json::array({0,0,0})&&restored["Pins"].size()==1);
+        old["GameProgress"]["MapCustomization"]["WaypointLocation"]=Json::array({9,8,7});
+        now["GameProgress"]["MapCustomization"]["WaypointLocation"]=Json::array({1,2,3,4,5,6});
+        const auto repaired=RetainProgressOnSave(now.dump(),old.dump());
+        CHECK(Json::parse(repaired.document)["GameProgress"]["MapCustomization"]["WaypointLocation"]==Json::array({9,8,7}));
+        old["meta_data"]["char_guid"]="other";
+        CHECK(RetainProgressOnSave(now.dump(),old.dump()).document.empty());
+    }
     std::cout << "Bypass restore checks passed.\n";
     return 0;
 } catch (const std::exception& error) {

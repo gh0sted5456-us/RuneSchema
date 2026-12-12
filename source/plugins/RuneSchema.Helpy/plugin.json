@@ -1,8 +1,8 @@
 {
   "SchemaVersion": 1,
   "Id": "RuneSchema.Helpy",
-  "Version": "1.0.1",
-  "BuiltForRuneSchema": "1.0.1",
+  "Version": "1.0.2",
+  "BuiltForRuneSchema": "1.0.2",
   "EntryPoint": "RuneSchema.Helpy.dll",
   "ConsoleMessage": "Helpy is ready. Configure its shortcut, in-game FPS counter and theme reload in Home > Quick settings.",
   "Capabilities": [

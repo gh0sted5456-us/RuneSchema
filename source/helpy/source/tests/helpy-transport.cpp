@@ -13,6 +13,8 @@
 #include "Runtime/HelpyCursorRestore.h"
 #include <imgui_internal.h>
 #include <cassert>
+#include <cstdlib>
+#include <iostream>
 namespace {
 using json=nlohmann::json;
 json LastQuery,LastSubmission,LastHostRead,HostSnapshot={{"Players",json::array({{{"Path","/Player/Local"},{"Name","Local player"}}})}};
@@ -25,7 +27,7 @@ unsigned IconManifestReads=0;
 int IconMailboxRoom=1000;bool IconLegacyHost=false;unsigned IconBatchCalls=0;json LastIconBatch;
 unsigned CrashOptionReads=0;
 std::map<std::string,unsigned> GuardedCalls;
-json SettingsDoc={{"advancedLogging",false},{"persistence",{{"allowCorruptCharacterEntry",false}}},{"future",std::string(10000,'x')}};
+json SettingsDoc={{"archiveLogs",false},{"advancedLogging",false},{"persistence",{{"allowCorruptCharacterEntry",false}}},{"future",std::string(10000,'x')}};
 PS::HelpyAuthoring::Session AuthoringHost;
 int32_t RS_PLUGIN_CALL HostCall(const char*,const char* service,const char* input,char* output,uint32_t capacity,uint32_t* size){
     if(ThrowHost)throw std::runtime_error("host read failed");
@@ -53,7 +55,7 @@ int32_t RS_PLUGIN_CALL HostCall(const char*,const char* service,const char* inpu
             assert(request["ExpectedContents"]=="fixture-contents");
             for(const auto& [path,value]:request.at("Patch").items())SettingsDoc[json::json_pointer(path)]=value;
         }
-        reply={{"Ok",true},{"Document",SettingsDoc},{"Editable",{{"/advancedLogging",false},{"/persistence/allowCorruptCharacterEntry",false}}},
+        reply={{"Ok",true},{"Document",SettingsDoc},{"Editable",{{"/archiveLogs",false},{"/advancedLogging",false},{"/persistence/allowCorruptCharacterEntry",false}}},
             {"ExpectedContents","fixture-contents"},{"Status","Saved for next launch"}};
     }
     else if(action=="QuickLoadRead"||action=="AdditionalLoggingRead")reply={{"Ok",true},{"Document",{{"Mode","lessRestrictive"},{"CharacterName",""},{"WorldName",""}}},{"ExpectedContents",std::string(10000,'x')},{"Characters",json::array()},{"Worlds",json::array()}};
@@ -263,9 +265,13 @@ int main(){
     {json reply;assert(CallCore(&state,{{"Action","CrashDumpRead"}},reply)&&reply.at("ExpectedContents").get<std::string>().size()==10000&&CrashOptionReads==1);}
     {json reply;const auto before=HostCalls["HelpyModMenuRead"];assert(CallCore(&state,{{"Action","HelpyModMenuRead"}},reply)&&reply.at("Available")==true&&reply.at("Snapshot").at("Padding").get<std::string>().size()==32000);assert(HostCalls["HelpyModMenuRead"]==before+2);}
     for(const auto* action:{"List","Activate","Deactivate"}){json reply;const auto before=HostCalls["HudExtensions"];assert(CallCore(&state,{{"Action","HudExtensions"},{"Payload",{{"Action",action}}}},reply)&&reply.at("Accepted")==true);assert(HostCalls["HudExtensions"]==before+1);}
-    {json manifest;assert(PS::HelpySourceCache::RemoteSnapshot(manifest)&&manifest.at("Padding").get<std::string>().size()==20000&&IconManifestReads==1);
+    {json manifest;bool read=PS::HelpySourceCache::RemoteSnapshot(manifest);
+        if(!read&&state.SourceRead.valid()&&state.SourceRead.wait_for(std::chrono::seconds(2))==std::future_status::ready)read=PS::HelpySourceCache::RemoteSnapshot(manifest);
+        assert(read&&manifest.at("Padding").get<std::string>().size()==20000&&IconManifestReads==2);
         PS::HelpySourceCache::Current.Provisional=true;PS::HelpySourceCache::CachedSourcesAttempted=true;PS::HelpySourceCache::Next={};
-        assert(PS::HelpySourceCache::Poll({})&&PS::HelpySourceCache::Ready()&&!PS::HelpySourceCache::Current.Provisional);
+        bool published=PS::HelpySourceCache::Poll({});const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while(!published&&std::chrono::steady_clock::now()<deadline){std::this_thread::sleep_for(std::chrono::milliseconds(1));PS::HelpySourceCache::Next={};published=PS::HelpySourceCache::Poll({});}
+        assert(published&&PS::HelpySourceCache::Ready()&&!PS::HelpySourceCache::Current.Provisional);
         assert(PS::HelpySourceCache::Fingerprint("/Game/UI/T_Power.T_Power")=="abcdef0123456789");
         PS::HelpySourceCache::Current={};}
     for(const auto* action:{"ModsRead","ModsSave","ModsImport","QuickLoadSave","AdditionalLoggingSave","CrashDumpSave"}){
@@ -292,6 +298,16 @@ int main(){
     assert(PS::RuneSchemaSettingsPanel::Patch()==json({{"/advancedLogging",true}}));
     PS::RuneSchemaSettingsPanel::Save();assert(SettingsWrites==1&&!PS::RuneSchemaSettingsPanel::Dirty&&SettingsDoc["advancedLogging"]==true);
     PS::RuneSchemaSettingsPanel::Save();assert(SettingsWrites==1); // no duplicate write to fetch a large reply
+    const auto unrelated=SettingsDoc.at("future");
+    PS::RuneSchemaSettingsPanel::SaveQuick("/archiveLogs",true);
+    assert(SettingsWrites==2&&SettingsDoc.at("archiveLogs")==true&&SettingsDoc.at("advancedLogging")==true&&SettingsDoc.at("future")==unrelated);
+    PS::RuneSchemaSettingsPanel::SaveQuick("/archiveLogs",false);
+    assert(SettingsWrites==3&&SettingsDoc.at("archiveLogs")==false&&SettingsDoc.at("persistence").at("allowCorruptCharacterEntry")==false);
+    PS::RuneSchemaSettingsPanel::Draft["advancedLogging"]=false;
+    PS::RuneSchemaSettingsPanel::SaveQuick("/archiveLogs",true);
+    assert(SettingsWrites==3&&SettingsDoc.at("archiveLogs")==false); // an open draft must not be discarded
+    PS::RuneSchemaSettingsPanel::Load();
+    if(std::getenv("RUNESCHEMA_QUICK_ACTIONS_ONLY")){std::cout<<"Quick Actions settings transport checks passed.\n";return 0;}
     using namespace PS::LazyCatalog;
     ResetForGeneration(41);FirstOpen(41);flushCatalog();
     assert(LastQuery["Operation"]=="CatalogWindow"&&LastQuery["Category"]==0&&LastQuery["ClientGeneration"]==41&&LastQuery["Mode"]=="Alphabetical");

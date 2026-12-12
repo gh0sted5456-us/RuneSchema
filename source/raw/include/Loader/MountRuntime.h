@@ -3,6 +3,7 @@
 // category injection, UConsumableMountUnlocker generation/binding, server-authority unlock
 // delivery, and ADominionPlayerCharacter runtime component attachment for the `mounts` loader.
 #include "Core/MountDefinitions.h"
+#include "Core/MountUnlock.h"
 #include "Core/CookedPakRegistryManifest.h"
 #include "Core/NetworkIdentityPlan.h"
 #include "Core/NetworkIdentityState.h"
@@ -1056,50 +1057,32 @@ inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::strin
     auto* mountComp = getComp.Result<UObject*>();
     if (!Detail::Usable(mountComp) || !mountComp->IsA(mountCompClass)) return false;
 
-    // Skip SetMountUnlocked if already unlocked (prevents redundant replication/events on repeated XP ticks).
-    try {
-        ActorHelper::FunctionCall isUnlocked(mountComp, TEXT("/Script/Dominion.DominionMountComponent:IsMountUnlocked"));
-        isUnlocked.Arg(TEXT("MountData"), mountObj).Invoke();
-        if (isUnlocked.Result<bool>()) return true;
-    } catch (...) {}
-
-    auto* setUnlockedFn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
-        nullptr, nullptr, TEXT("/Script/Dominion.DominionMountComponent:SetMountUnlocked"), false);
-    if (!setUnlockedFn) return false;
-
-    const auto parmsSize = static_cast<std::size_t>(std::max<int32>(setUnlockedFn->GetParmsSize(), 32));
-    std::vector<std::uint8_t> parms(parmsSize, 0);
-    for (auto* p : TFieldRange<FProperty>(setUnlockedFn, EFieldIterationFlags::IncludeDeprecated))
-        p->InitializeValue_InContainer(parms.data());
-
-    bool boundMount = false, boundFlag = false;
-    for (auto* p : TFieldRange<FProperty>(setUnlockedFn, EFieldIterationFlags::IncludeDeprecated)) {
-        if (!p->HasAnyPropertyFlags(CPF_Parm) || p->HasAnyPropertyFlags(CPF_ReturnParm)) continue;
-        if (!boundMount) {
-            if (auto* objProp = CastField<FObjectProperty>(p); objProp && objProp->GetElementSize() == sizeof(UObject*)) {
-                void* ptr = objProp->ContainerPtrToValuePtr<void>(parms.data());
-                std::memcpy(ptr, &mountObj, sizeof(mountObj));
-                boundMount = true;
-                continue;
-            }
+    namespace C=DragonWilds::ReflectedContract;
+    const auto ownership=[&]()->std::optional<bool>{
+        try{
+            auto* query=mountComp->GetFunctionByNameInChain(TEXT("IsMountUnlocked"));C::Frame(query);
+            auto* result=CastField<FBoolProperty>(query->GetReturnProperty());
+            if(C::Count(query)!=2||!C::Output(result,query)||!query->HasAnyFunctionFlags(FUNC_Native)||query->HasAnyFunctionFlags(FUNC_Net))throw std::runtime_error("Mount ownership query changed");
+            FObjectPropertyBase* input=nullptr;
+            for(auto* field:TFieldRange<FProperty>(query,EFieldIterationFlags::IncludeDeprecated))if(C::Input(field,query))input=CastField<FObjectPropertyBase>(field);
+            if(!input||input->GetElementSize()!=sizeof(UObject*)||!input->GetPropertyClass()||!mountObj->IsA(input->GetPropertyClass()))throw std::runtime_error("Mount ownership argument changed");
+            ActorHelper::FunctionCall read(mountComp,query);read.Arg(input->GetName().c_str(),mountObj).Invoke();return read.Result<bool>();
+        }catch(const std::exception& error){
+            static bool reported=false;if(!reported){reported=true;PS::Log<RC::LogLevel::Warning>(STR("[MOUNTS][UNLOCK][INACTIVE] {}. Automatic grants wait for a verified ownership query; saved unlocks are unchanged.\n"),PS::ToWideSafe(error.what()));}
+            return std::nullopt;
+        }catch(...){return std::nullopt;}
+    };
+    return PS::MountUnlock::Ensure(ownership,[&]{
+        auto* setter=mountComp->GetFunctionByNameInChain(TEXT("SetMountUnlocked"));C::Frame(setter);
+        if(C::Count(setter)!=2||!setter->HasAnyFunctionFlags(FUNC_Native)||setter->HasAnyFunctionFlags(FUNC_Net))return false;
+        FObjectPropertyBase* mount=nullptr;FBoolProperty* flag=nullptr;
+        for(auto* field:TFieldRange<FProperty>(setter,EFieldIterationFlags::IncludeDeprecated))if(C::Input(field,setter)){
+            if(auto* object=CastField<FObjectPropertyBase>(field))mount=object;
+            else if(auto* boolean=CastField<FBoolProperty>(field))flag=boolean;
         }
-        if (!boundFlag) {
-            if (auto* boolProp = CastField<FBoolProperty>(p)) {
-                boolProp->SetPropertyValueInContainer(parms.data(), true);
-                boundFlag = true;
-                continue;
-            }
-        }
-    }
-
-    bool ok = false;
-    if (boundMount && boundFlag) {
-        mountComp->ProcessEvent(setUnlockedFn, parms.data());
-        ok = true;
-    }
-    for (auto* p : TFieldRange<FProperty>(setUnlockedFn, EFieldIterationFlags::IncludeDeprecated))
-        p->DestroyValue_InContainer(parms.data());
-    return ok;
+        if(!mount||!flag||mount->GetElementSize()!=sizeof(UObject*)||!mount->GetPropertyClass()||!mountObj->IsA(mount->GetPropertyClass()))return false;
+        ActorHelper::FunctionCall grant(mountComp,setter);grant.Arg(mount->GetName().c_str(),mountObj).Arg(flag->GetName().c_str(),true).Invoke();return true;
+    });
 }
 
 // Attaches declared PlayerComponents to a live gameplay ADominionPlayerCharacter (replacing

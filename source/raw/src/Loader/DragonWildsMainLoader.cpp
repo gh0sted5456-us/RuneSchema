@@ -666,25 +666,7 @@ namespace {
 
     fs::path LocalWorldSaveDirectory()
     {
-        fs::path saves;
-        if (PS::Storefront::IsDedicatedServer()) {
-            const auto& executable = PS::Storefront::CurrentDetection().Executable;
-            const auto binaries = executable.parent_path();
-            if (PS::Storefront::Lower(binaries.filename().wstring()) != L"win64"
-                || PS::Storefront::Lower(binaries.parent_path().filename().wstring())
-                    != L"binaries")
-                throw std::runtime_error("dedicated server executable layout is unrecognized");
-            saves = binaries.parent_path().parent_path()
-                / L"Saved" / L"SaveGames";
-        } else {
-            wchar_t appData[32768]{};
-            const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", appData, _countof(appData));
-            if (!length || length >= _countof(appData))
-                throw std::runtime_error("LOCALAPPDATA is unavailable");
-            saves = fs::path(std::wstring(appData, length))
-                / L"RSDragonwilds" / L"Saved" / L"SaveGames";
-        }
-        return saves;
+        return PS::RuneSchemaData::GameSavedDirectory()/L"SaveGames";
     }
 
     void RunSelectedLocalWorldBuildingPreflight(DragonWilds::DragonWildsBuildingModLoader* buildingLoader,
@@ -1843,11 +1825,19 @@ namespace DragonWilds {
         PS::ServerFilterStartup::Start();
         try {
             PS::NetworkIdentityBootstrap::Start([this] {
+                using Clock=std::chrono::steady_clock;
+                const auto start=Clock::now();
                 auto result = m_dataRegistrar.NetworkIdentityManifest();
+                const auto data=Clock::now();
                 PS::NetworkIdentitySync::Require(m_buildingLoader!=nullptr,"Building registry service is unavailable");
                 result["lanes"]["BUILDING"]=m_buildingLoader->NetworkIdentityManifest();
+                const auto buildings=Clock::now();
                 result["registryOwners"] = m_registryBridge.RegistryOwnerFingerprints();
-                result["sourceVersions"] = PS::HelpyCacheSources::Snapshot().Versions; return result;
+                result["sourceVersions"] = PS::HelpyCacheSources::Versions();
+                const auto ms=[](auto d){return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();};
+                try { PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][IDENTITY] data_ms={} buildings_ms={} owners_versions_ms={} lanes={}\n"),
+                    ms(data-start),ms(buildings-data),ms(Clock::now()-buildings),result.at("lanes").size()); } catch(...) {}
+                return result;
             }, [this](const auto& order) {
                 auto dataOrder=order;
                 const auto building=dataOrder.find("BUILDING");
@@ -2492,7 +2482,7 @@ namespace DragonWilds {
                 const auto& kind=loader->GetModFolderType();
                 if(!PS::PSConfig::Get()->IsLoaderEnabled(kind)){
                     const std::string lane=kind=="recipes"?"Recipes":kind=="journal"?"Journals":kind=="lore"?"Lore":kind=="buildings"?"Buildings":"";
-                    if(!lane.empty())for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot()){
+                    if(!lane.empty())for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished()){
                         const bool declared=manifest.LoaderDefinitions.contains(lane)||std::any_of(manifest.AssetLanes.begin(),manifest.AssetLanes.end(),[&](const auto& value){return value.Name==lane;});
                         if(declared){
                             if(kind=="buildings")static_cast<DragonWildsBuildingModLoader*>(loader.get())->RejectCleanup("required loader is disabled: "+kind);

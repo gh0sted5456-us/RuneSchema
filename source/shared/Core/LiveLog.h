@@ -15,6 +15,7 @@
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
+#include "Core/RuneSchemaDataRoot.h"
 #endif
 
 namespace PS::LiveLog {
@@ -41,6 +42,9 @@ inline std::filesystem::path GamePassLog(const std::filesystem::path& mod,const 
 }
 inline std::filesystem::path ResolveGameLog(const std::filesystem::path& mod,const std::filesystem::path& local){
     if(DiagnosticLogPaths::UseUE4SS){const auto central=DiagnosticLogPaths::UE4SS(mod)/"RSDragonwilds.log";std::error_code error;if(std::filesystem::is_regular_file(central,error)&&!std::filesystem::is_symlink(central,error))return central;}
+#ifdef _WIN32
+    if(!ServerPaths::Runtime().empty())return RuneSchemaData::GameSavedDirectory()/"Logs"/"RSDragonwilds.log";
+#endif
     const auto assigned=GamePassLog(mod,local);std::error_code assignedError;
     if(!assigned.empty()&&std::filesystem::is_regular_file(assigned,assignedError)&&!std::filesystem::is_symlink(assigned,assignedError))return assigned;
     std::vector<std::filesystem::path> folders;if(!local.empty())folders.push_back(local/"RSDragonwilds"/"Saved"/"Logs");folders.push_back(LogPath(mod,Stream::Game).parent_path());

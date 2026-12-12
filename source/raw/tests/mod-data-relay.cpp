@@ -69,6 +69,32 @@ int main()try{
     server.Remove("new-player");assert(server.SavedBytes()==6&&server.PendingBytes()==0);
     server.Subscribe("late-player",authorityRoute.Key,1);auto replay=server.Drain(4,now);assert(replay.size()==1&&replay[0].second.at("sequence")==2);
     auto wide=bulk;wide.Broadcast=wide.Snapshot=true;
+    // A bulk snapshot must not block an unrelated one-packet update to the same subscriber.
+    R::Server mixed;mixed.Configure({wide,authorityRoute});
+    mixed.Subscribe("same-peer",wide.Key,1,false,R::MaxBytes);
+    mixed.Subscribe("same-peer",authorityRoute.Key,1);
+    mixed.Publish(wide.Key,std::string(12*R::ChunkBytes,'a'),1);
+    mixed.Publish(wide.Key,"later",2);
+    for(int sequence=1;sequence<=5;++sequence)mixed.Publish(authorityRoute.Key,"ready",sequence);
+    size_t bulkParts=0,quick=0;bool later=false;
+    for(int tick=0;tick<18;++tick){
+        const auto batch=mixed.Drain(1,now);assert(batch.size()==1);
+        const auto& packet=batch.front().second;
+        if(packet.at("channel")==authorityRoute.Key){
+            assert(packet.at("sequence")==++quick);
+            assert(bulkParts==12||bulkParts==1+4*(quick-1));
+        }else if(packet.at("sequence")==1){
+            assert(packet.at("part")==bulkParts++);
+        }else{
+            assert(bulkParts==12&&packet.at("sequence")==2);later=true;
+        }
+        if(tick==1)assert(quick==1&&bulkParts==1);
+    }
+    assert(later&&quick==5&&!mixed.HasPendingWork()&&!mixed.PendingBytes()&&!mixed.PendingStorage());
+    mixed.Publish(wide.Key,large.Data,3);
+    mixed.Publish(authorityRoute.Key,"short",6);
+    assert(mixed.Drain(R::MaxDrainPackets,now).size()==R::MaxPacketsPerPeer);
+    mixed.Remove("same-peer");assert(!mixed.HasPendingWork()&&!mixed.PendingStorage());
     R::Server fanout;fanout.Configure({wide,authorityRoute});
     fanout.Subscribe("legacy",wide.Key,1);
     for(int peer=0;peer<80;++peer)fanout.Subscribe("player-"+std::to_string(peer),wide.Key,1,false,R::MaxBytes);

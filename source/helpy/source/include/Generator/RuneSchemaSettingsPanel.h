@@ -91,6 +91,9 @@ inline void QuickToggle(const char* label,const char* path,bool risky=false){
     const auto pointer=json::json_pointer(path);if(!Snapshot.at("Editable").contains(path)||!Snapshot.at("Document").contains(pointer))return;
     ImGui::PushID(path);bool value=Snapshot.at("Document").at(pointer).get<bool>();const bool dirty=!Patch().empty();ImGui::BeginDisabled(dirty);
     if(HelpyImGuiTheme::Toggle(label,&value)){if(risky&&value)ImGui::OpenPopup("Confirm save bypass");else SaveQuick(path,value);}ImGui::EndDisabled();
+#if defined(HELPY_PREVIEW)
+    HelpyPreviewHooks::AuthoringButtons[label]=HelpyPreviewHooks::LastRect();
+#endif
     if(HelpyImGuiTheme::BeginCenteredModal("Confirm save bypass",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+HelpyImGuiTheme::Current.X(390));
         ImGui::TextWrapped("Use Save Bypass by default next launch, rather than failure-only fallback? Back up your character and disable any standalone bypass. This does not repair the save; later saves may persist incomplete progress.");ImGui::PopTextWrapPos();
@@ -149,12 +152,12 @@ inline void CachePreferences(){
         if(!status.empty())ImGui::TextWrapped("%s",status.c_str());
     }
 }
-inline int QuickSection=0;
+inline int QuickSection=-1;
 inline std::function<void()> ModMenuSettings,TopicSettings,BrowserSettings,OpenDiagnosticsPerformance;
 inline void QuickSettings(){
-    HelpyFeatureSettings::Load();constexpr std::array allLabels{"Display","Startup","Cache","Performance","Saves","HUD","Controllers","Topics","Help","Mod Menu 2"};
-    const auto labels=std::span(allLabels).first(HelpyFeatureSettings::Key&&ModMenuSettings?10:9);
-    HelpyMenu::Tabs("helpy-settings",labels,QuickSection);
+    HelpyFeatureSettings::Load();constexpr std::array allLabels{"Actions","Display","Startup","Cache","Performance","Saves","HUD","Controllers","Topics","Help","Mod Menu 2"};
+    const auto labels=std::span(allLabels).first(HelpyFeatureSettings::Key&&ModMenuSettings?11:10);
+    int selected=QuickSection+1;HelpyMenu::Tabs("helpy-settings",labels,selected);QuickSection=selected-1;
     const bool body=HelpyMenu::BeginBody("Quick settings body",QuickSection);
     if(body){
     if(QuickSection==5)HelpyHudPanel::Render();
@@ -164,7 +167,24 @@ inline void QuickSettings(){
     if(QuickSection==9&&ModMenuSettings)ModMenuSettings();
     const auto hint=[](const std::string& text){if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
         PS::HelpyImGuiTheme::Tooltip("%s",text.c_str());}};
-    if((QuickSection==1||QuickSection==4)&&!Loaded&&Status.empty())Load();
+    if((QuickSection==-1||QuickSection==1||QuickSection==4)&&!Loaded&&Status.empty())Load();
+    if(QuickSection==-1){
+        ImGui::TextWrapped("Common switches are below. Every quick setting remains available in the tabs above.");
+        ImGui::SeparatorText("Save recovery");
+        ImGui::TextWrapped("Failed character loads retry automatically when RSSaves can prepare a retry. Normal and Quick Launch also allow protected fallback after rejection.");
+        if(Loaded)QuickToggle("Save Bypass by default","/persistence/allowCorruptCharacterEntry",true);
+        hint("Stronger than failure-only fallback: request bypass by default next launch. This does not repair malformed saves; keep a character backup. Automatic retry is already built in.");
+        ImGui::SeparatorText("Diagnostics & authoring");
+        if(Loaded){
+            QuickToggle("Advanced logging","/advancedLogging");
+            QuickToggle("Archive session logs","/archiveLogs");
+            QuickToggle("Automatic reflection mappings","/autoUpdateMappings");
+            QuickToggle("Authoring tools","/authoringTools");
+        }
+        ImGui::TextWrapped("These switches apply on the next game launch. Display and performance controls identify their immediate changes in their tabs.");
+        if(!Status.empty())ImGui::TextWrapped("%s",Status.c_str());
+        if(!Loaded&&HelpyImGuiTheme::SoftButton("Retry settings connection"))Load();
+    }
     if(QuickSection==0){
     ImGui::SeparatorText("Window & overlay");
     auto& theme=HelpyImGuiTheme::Current;
@@ -427,7 +447,7 @@ inline void Field(const std::string& key,json& value,const std::string& path){
         }
     }
     if(path=="/persistence/allowCorruptCharacterEntry"){
-        ImGui::TextWrapped("Use Save Bypass by default. When off, Normal and Quick Launch use failure-only fallback after native rejection. Native loading runs once; no automatic reload. Restart required. Disable the standalone bypass first.");
+        ImGui::TextWrapped("Use Save Bypass by default. When off, Normal and Quick Launch use failure-only fallback after native rejection. Rejected loads can retry automatically with RSSaves protection. Restart required. Disable the standalone bypass first.");
         ImGui::TextWrapped("Dedicated servers use Less Restrictive loading and failure-only fallback by default; native world startup is unchanged.");
         ImGui::TextWrapped("This does not repair unreadable data. Back up the character; later game saves can persist incomplete progress.");
         ImGui::TextWrapped("Current session: %s",Snapshot.value("BypassStatus",std::string("Not reported")).c_str());

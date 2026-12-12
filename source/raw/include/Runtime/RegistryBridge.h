@@ -1,4 +1,5 @@
 #pragma once
+#include "Runtime/RegistryManifestSummary.h"
 #include "Core/HelpyRemoteResult.h"
 
 #include <atomic>
@@ -247,6 +248,9 @@ private:
     bool m_nativeAuthorityActionObserved = false;
     std::string m_manifestFingerprint;
     std::string m_registrySnapshot;
+    PS::RegistryManifestSummary::Fingerprints m_registryOwners;
+    PS::RegistryManifestSummary::NetworkPrefix m_networkPrefix;
+    std::string EffectiveRegistryFingerprint() const;
     // The merged registry, parsed once when it is set (it can be several MiB).
     nlohmann::json m_registryParsed;
     const nlohmann::json& RegistryParsed();

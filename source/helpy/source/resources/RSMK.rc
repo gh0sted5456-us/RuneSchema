@@ -29,8 +29,8 @@ IDR_WORLD_MODE_HARDCORE RCDATA "../../../../resources/helpy-ui/v1/world-mode-har
 #endif
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,1,0
- PRODUCTVERSION 1,0,1,0
+ FILEVERSION 1,0,2,0
+ PRODUCTVERSION 1,0,2,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
  FILEFLAGS 0
  FILEOS VOS_NT_WINDOWS32
@@ -47,9 +47,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "RuneSchema Community Team"
    VALUE "FileDescription", "RuneSchema Helpy"
-   VALUE "FileVersion", "1.0.1"
+   VALUE "FileVersion", "1.0.2"
    VALUE "ProductName", "RuneSchema Helpy"
-   VALUE "ProductVersion", "1.0.1"
+   VALUE "ProductVersion", "1.0.2"
    VALUE "LegalCopyright", "Copyright (c) 2026 RSDW Modding Community"
   END
  END

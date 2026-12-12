@@ -13,6 +13,7 @@
 //     rssaves.kept-progress for an uninstalled mod and suppressing duplicate "NEW!" popups
 //     for already-acknowledged entries.
 #include "Store.h"
+#include "MapSaveData.h"
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <functional>
@@ -109,6 +110,10 @@ inline std::size_t MergeAdditiveObject(OrderedJson& target, const OrderedJson& o
     if (!target.is_object() || !oldObj.is_object()) return 0;
     std::size_t added = 0;
     for (auto it = oldObj.begin(); it != oldObj.end(); ++it) {
+        if (it.key() == "WaypointLocation") {
+            added += PS::MapSaveData::MergeWaypoint(target, oldObj);
+            continue;
+        }
         auto* existing = ChildObj(target, it.key().c_str());
         if (!existing) {
             target[it.key()] = it.value();
@@ -268,8 +273,13 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                 if (!oldSec) continue;
                 auto* curSec = detail::ChildObj(*game, mapSec);
                 if (!curSec) {
-                    (*game)[mapSec] = *oldSec;
-                    note(mapSec, 1);
+                    if (std::string_view(mapSec)=="MapCustomization" && oldSec->is_object()) {
+                        (*game)[mapSec]=detail::OrderedJson::object();
+                        note(mapSec,detail::MergeAdditiveObject((*game)[mapSec],*oldSec));
+                    } else {
+                        (*game)[mapSec] = *oldSec;
+                        note(mapSec, 1);
+                    }
                 } else if (curSec->is_object() && oldSec->is_object()) {
                     note(mapSec, detail::MergeAdditiveObject(*curSec, *oldSec));
                 } else if (curSec->is_array() && oldSec->is_array()) {

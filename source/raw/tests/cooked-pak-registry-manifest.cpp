@@ -341,6 +341,8 @@ int main()
     for(int i=0;i<count;++i){const auto name="R_"+std::to_string(i);const auto path="/Large/Recipes/"+name+"."+name;
         large.LoaderDefinitions["Recipes"][path]={{"Unlock",false},{"Discovery",{{"AllItems",{"/Large/I.I","/Large/J.J"}}}}};}
     PublishBatch({large});
+    const auto live=ReadPublished();
+    assert(live.size()==1 && &live.front()==Detail::Manifests.front().get());
     const auto* retained=&Detail::Manifests[0]->LoaderDefinitions.get_ref<const nlohmann::json::object_t&>();
     Manifest unrelated;unrelated.Owner="Other";unrelated.Source="items.jsonc";unrelated.AssetLanes.push_back({"Items",{"/Other/I.I"}});
     PublishBatch({unrelated});
@@ -355,6 +357,8 @@ int main()
     PublishBatch({replacement,large}); // Last update to the same owner/source wins.
     assert(Detail::Manifests.size()==2&&Definitions("Recipes").front().Body.at("Unlock")==false);
     PublishBatch({replacement});
+    assert(live.front().LoaderDefinitions.at("Recipes").size()==count);
+    assert(&live.front()!=Detail::Manifests.front().get());
     assert(Definitions("Recipes").front().Body.at("Unlock")==true&&owned.front().Body.at("Unlock")==false);
     Reset();assert(owned.size()==count&&owned.front().Body.at("Unlock")==false);
     Manifest defaults;defaults.Owner="A";defaults.Source="a";defaults.LoaderDefinitions["Recipes"]["/Shared/R.R"]=nlohmann::json::object();

@@ -422,6 +422,16 @@ int Run() {
             Require(gp["RevealedFog"]["RevealedRegionsBitmap"]==7);
         }
     }
+    {
+        Json original={{"GameProgress",{{"MapCustomization",{{"WaypointLocation",{1,2,3,4,5,6}},{"Pins",Json::array({{{"Id","keep"}}})}}}}}};
+        const auto captured=PS::SaveUnlockAnnotations::ExtractUnlockSnapshot(original);
+        Require(!captured["MapCustomization"].contains("WaypointLocation"));
+        Require(original["GameProgress"]["MapCustomization"]["WaypointLocation"].size()==6);
+        Json restored={{"GameProgress",{{"MapCustomization",{{"WaypointLocation",{0,0,0}}}}}}};
+        PS::SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(restored,captured);
+        Require(restored["GameProgress"]["MapCustomization"]["WaypointLocation"]==Json::array({0,0,0}));
+        Require(restored["GameProgress"]["MapCustomization"]["Pins"].size()==1);
+    }
     PublishRegistry({});Require(!ReadRegistry() && snapshot->Ready());
     return 0;
 }

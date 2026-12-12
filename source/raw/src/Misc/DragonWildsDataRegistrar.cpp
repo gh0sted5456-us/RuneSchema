@@ -1,3 +1,4 @@
+#include "Core/RuneSchemaDataRoot.h"
 #include "Loader/SkillPerkIndex.h"
 #include "Loader/SpellBookSkillOrderFix.h"
 #include "Loader/UtilitySpellRuntime.h"
@@ -328,15 +329,7 @@ namespace DragonWilds {
 
         std::filesystem::path LocalCharacterSaveDirectory()
         {
-            const auto required = GetEnvironmentVariableW(
-                L"LOCALAPPDATA", nullptr, 0);
-            if (!required) throw std::runtime_error("LOCALAPPDATA is unavailable");
-            std::vector<wchar_t> value(required);
-            if (GetEnvironmentVariableW(L"LOCALAPPDATA", value.data(), required)
-                    + 1 != required)
-                throw std::runtime_error("LOCALAPPDATA changed while it was read");
-            return std::filesystem::path(value.data()) / L"RSDragonwilds"
-                / L"Saved" / L"SaveCharacters";
+            return PS::RuneSchemaData::GameSavedDirectory()/L"SaveCharacters";
         }
 
         struct CharacterBackup {
@@ -696,8 +689,8 @@ namespace DragonWilds {
         const auto cleaned=std::chrono::steady_clock::now();
         PS::StartupTrace::Mark("data registrar cleanup deferred to world entry");
         const auto milliseconds=[](auto start,auto end){return std::chrono::duration_cast<std::chrono::milliseconds>(end-start).count();};
-        PS::Log<LogLevel::Normal>(STR(
-            "[PERF][REGISTRY] discovery_ms={} registration_ms={} confirmation_ms={} cleanup_ms={} total_ms={}; required startup work only, not total game loading.\n"),
+        PS::ConsolidatedLog<LogLevel::Normal>(STR(
+            "[RuneSchema] [PERF][REGISTRY] discovery_ms={} registration_ms={} confirmation_ms={} cleanup_ms={} total_ms={}; required startup work only, not total game loading.\n"),
             milliseconds(began,discovered),milliseconds(discovered,registered),
             milliseconds(registered,confirmed),milliseconds(confirmed,cleaned),milliseconds(began,cleaned));
         PS::Log<LogLevel::Normal>(STR(
@@ -910,7 +903,7 @@ namespace DragonWilds {
         // Restrict preloading to persistence classes in RuneSchema-owned mount
         // namespaces; loading every cooked asset caused unacceptable stalls.
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
-        const auto manifests = PS::CookedPakRegistryManifest::Snapshot();
+        const auto manifests = PS::CookedPakRegistryManifest::ReadPublished();
         PS::RecipeBatchWork::References<RC::StringType,PS::WeakObjectHandle> references;
         std::unordered_set<UClass*> indexedClasses;
         std::size_t indexedObjects=0;
@@ -1638,7 +1631,7 @@ namespace DragonWilds {
         if(skills){CreateDeclaredNewSkills();AssignSkillTypes();PlaceNewSkillsInMenu();}
         if(spells)CreateNewSpellUnlockPerks();
         const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
-        for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
+        for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
             auto paths=lane.Paths;
             if(family==&PS::NativeDataFamilies::Skills)std::erase_if(paths,refused);
@@ -1674,7 +1667,7 @@ namespace DragonWilds {
         for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second&&skillDetail)
             PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} of {} declared; characters get records for them when they are built.\n"),PS::ToWideSafe(owner),counts.first,counts.second);
         // Perks name their skill (PerkUnlockInfo.AssociatedSkill), so they enroll after every skill.
-        for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes){
+        for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes){
             if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
             if(enrolled)UtilitySpellRuntime::BacklinkCookedSkillPerkSpells(lane.Paths,m_createdSkills);
@@ -2093,7 +2086,7 @@ namespace DragonWilds {
                 requests.push_back({path,owner,idOf(object),typeOf(object),pinned});
             };
             for(const auto& skill:PS::SkillDefinitions::Registry::Get().Snapshot())request(skill.Owner,skill.Path,skill.SkillType);
-            for(const auto& manifest:PS::CookedPakRegistryManifest::Snapshot())for(const auto& lane:manifest.AssetLanes)
+            for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes)
                 if(PS::NativeDataFamilies::Gated(lane.Name,true)==&PS::NativeDataFamilies::Skills)for(const auto& path:lane.Paths)request(manifest.Owner,path,std::nullopt);
             if(requests.empty())return;
 
@@ -3308,13 +3301,14 @@ namespace DragonWilds {
                     throw std::runtime_error(
                         "duplicate PersistenceID resolves to multiple live assets");
 
-                const auto networkId = EnsureNetworkIdentity(candidate, subsystem,
-                    baselineAudit.ReverseProperty, baselineAudit.ArrayProperty);
-                if (networkId < 0)
-                {
-                    throw std::runtime_error("network registry rejected the asset");
+                // Existing entries already round-tripped in the baseline audit.
+                // Only append missing objects. The final audit still checks every ID.
+                if (!baselineAudit.Objects.contains(candidate)) {
+                    if (EnsureNetworkIdentity(candidate, subsystem,
+                            baselineAudit.ReverseProperty, baselineAudit.ArrayProperty) < 0)
+                        throw std::runtime_error("network registry rejected the asset");
+                    syncLane.Managed.insert(candidate);
                 }
-                if (!baselineAudit.Objects.contains(candidate)) syncLane.Managed.insert(candidate);
                 if (stats) EquipmentWearableBridge::TryRegister(subsystem, candidate);
                 try{cacheSourcePaths.try_emplace(PS::HelpyCacheSources::Source(record.AssetPath),record.AssetPath);}catch(...){}
                 if(PS::PSConfig::Get()->IsDebugLoggingEnabled())sourceCounts.Add(record.AssetPath,inserted);
@@ -3415,9 +3409,17 @@ namespace DragonWilds {
             const std::vector<std::string> prefix(audit.OrderedPaths.begin(), audit.OrderedPaths.begin() + lane.PrefixCount);
             Require(PS::NetworkIdentityPlan::Fingerprint(prefix) == lane.PrefixFingerprint, "Protected native IDs changed after startup");
             auto rows = nlohmann::json::array(), protectedRows = nlohmann::json::array();
+            // Reflected fields are per class. Keep them only for this live audit.
+            std::unordered_map<UClass*,std::pair<FStrProperty*,std::string>> fields;
             for (std::size_t i = 0; i < audit.Count; ++i) {
                 auto* object = audit.OrderedObjects[i];
-                auto* property = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(), TEXT("PersistenceID")));
+                auto* type = object->GetClassPrivate();
+                auto [field, inserted] = fields.try_emplace(type);
+                if (inserted && type) {
+                    field->second.first = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(type, TEXT("PersistenceID")));
+                    field->second.second = RC::to_string(type->GetPathName());
+                }
+                auto* property = field->second.first;
                 Require(property != nullptr, "Registry identity field is unavailable");
                 const auto identity = property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object));
                 const auto identityText=RC::to_string(RC::StringType(*identity));
@@ -3427,7 +3429,7 @@ namespace DragonWilds {
                         + " index=" + std::to_string(i) + " protected=" + std::to_string(lane.PrefixCount)
                         + " asset=" + audit.OrderedPaths[i]);
                 (i < lane.PrefixCount ? protectedRows : rows).push_back({{"path", audit.OrderedPaths[i]}, {"identity", identityText},
-                    {"type", RC::to_string(object->GetClassPrivate()->GetPathName())}});
+                    {"type", field->second.second}});
             }
             result["lanes"][key] = {{"prefixCount", lane.PrefixCount}, {"prefixFingerprint", PS::CacheBundleIO::Hash(protectedRows.dump())}, {"entries", std::move(rows)}};
             result["fixedLanes"].erase(key);

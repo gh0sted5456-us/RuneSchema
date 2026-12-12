@@ -233,6 +233,7 @@ namespace PS {
         std::string helpyHotkey = "F2";
         // One native UE4SS reflection dump per changed executable; restart required.
         bool autoUpdateMappings = true;
+        // Client main-menu DLC promotion only; restart after changing.
         // Logging detail and advanced authoring/diagnostic facilities are
         // independent. Core loaders and network bridges are never gated here.
         bool advancedLogging = false;

@@ -1,5 +1,6 @@
 #pragma once
 #include "Core/CacheBundleIO.h"
+#include "Core/GameplayTagsContainer.h"
 #include "Core/HelpyCacheSources.h"
 #include <functional>
 #include <limits>
@@ -107,6 +108,15 @@ inline Result IoStore(File& file,const std::string& game,const std::set<std::str
         if(!(flags&8)&&!directorySize&&containerId==UINT64_MAX&&chunks==1&&offset<=file.Size
             &&HelpyCacheSources::Lower(file.Path.filename().string())=="global.utoc"){
             Result result;result.Complete=true;result.MetadataOnly=true;result.IndexKey=CacheBundleIO::Hash(header);return result;
+        }
+        // This generated companion contains no Unreal packages. Its paired
+        // config PAK still goes through normal index and hash validation.
+        const auto& empty=GameplayTagsPak::EmptyZenUtoc202;
+        if(file.Size==empty.size()&&file.Path.filename()==GameplayTagsPak::GeneratedUtocName){
+            const auto bytes=file.Read(0,file.Size);
+            if(std::equal(empty.begin(),empty.end(),reinterpret_cast<const std::uint8_t*>(bytes.data()))){
+                Result result;result.Complete=true;result.IndexKey=CacheBundleIO::Hash(bytes);return result;
+            }
         }
         throw std::runtime_error("IoStore directory index unavailable");
     }

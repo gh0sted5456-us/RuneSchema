@@ -83,21 +83,7 @@ inline Bounds Extent(std::span<const Point> shape) {
 }
 
 inline Bounds Frame(size_t tab) {
-    if (tab == OverviewTab) {
-        // The overview widens to every Ashenfall area that asks to be on it, so you can scroll there.
-        auto bounds = Mainland;
-        for (const auto& area : SurfaceAreas) {
-            const auto ext = Extent(area.Shape);
-            bounds.Min = {std::min(bounds.Min.X, ext.Min.X), std::min(bounds.Min.Y, ext.Min.Y)};
-            bounds.Max = {std::max(bounds.Max.X, ext.Max.X), std::max(bounds.Max.Y, ext.Max.Y)};
-        }
-        for (const auto& area : Registered) if (area.Overview && MapAreas::SameWorld(area.World, MapAreas::DefaultWorld)) {
-            const auto ext = CombinedBounds(area);
-            bounds.Min = {std::min(bounds.Min.X, ext.Min.X), std::min(bounds.Min.Y, ext.Min.Y)};
-            bounds.Max = {std::max(bounds.Max.X, ext.Max.X), std::max(bounds.Max.Y, ext.Max.Y)};
-        }
-        return bounds;
-    }
+    if (tab == OverviewTab) return Mainland;
     if (tab == ScornedTab) return Scorned;
     if (tab >= FirstModTab) return IsModTab(tab) ? CombinedBounds(ModArea(tab)) : Mainland;
     auto bounds = Extent(SurfaceAreas[tab - FirstRegionTab].Shape);
@@ -202,9 +188,6 @@ struct TabState {
     size_t Active = OverviewTab, Requested = OverviewTab;
     bool Following = false;
 
-    void Track(Point point) {
-        if (Following) Requested = CoordinateTab(point);
-    }
     void Pause() {
         Following = false;
         Requested = Active;
@@ -223,8 +206,8 @@ struct LiveArea {
 };
 inline std::vector<LiveArea> LiveAreas;
 inline nlohmann::json LastLiveRegions = nullptr;
-inline bool SyncLiveRegions(const nlohmann::json& rows, TabState& tabs) {
-    if (!rows.is_array() || rows.size() > 256 || rows == LastLiveRegions) return false;
+inline bool SyncLiveRegions(const nlohmann::json& rows, TabState& tabs, bool reset=false) {
+    if (!rows.is_array() || rows.size() > 256 || (!reset && rows.empty())) return false;
     std::vector<LiveArea> next;
     std::set<std::string> keys;
     for (const auto& row : rows) {
@@ -252,6 +235,13 @@ inline bool SyncLiveRegions(const nlohmann::json& rows, TabState& tabs) {
         if (keys.insert(area.Key).second) next.push_back(std::move(area));
     }
     if (!rows.empty() && next.empty()) return false;
+    // Streaming snapshots contain loaded actors, not deletions from the world atlas.
+    if(!reset)for(const auto& area:LiveAreas)if(!keys.contains(area.Key))next.push_back(area);
+    if(next.size()>256)return false;
+    std::sort(next.begin(),next.end(),[](const auto& a,const auto& b){return a.Key<b.Key;});
+    auto signature=nlohmann::json::array();
+    for(const auto& area:next){auto polygon=nlohmann::json::array();for(const auto& p:area.Shape)polygon.push_back({p.X,p.Y});signature.push_back({area.Key,area.Name,area.Group,std::move(polygon)});}
+    if(!reset&&signature==LastLiveRegions)return false;
     const auto key = [](size_t tab) -> std::string {
         if (IsModTab(tab)) return "mod:" + ModArea(tab).Key();
         if (tab >= FirstRegionTab && tab < TabCount) {
@@ -272,7 +262,7 @@ inline bool SyncLiveRegions(const nlohmann::json& rows, TabState& tabs) {
         return OverviewTab;
     };
     tabs.Active = restore(active); tabs.Requested = restore(requested);
-    LastLiveRegions = rows;
+    LastLiveRegions = std::move(signature);
     return true;
 }
 

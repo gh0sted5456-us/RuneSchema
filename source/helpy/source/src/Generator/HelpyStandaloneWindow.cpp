@@ -1301,10 +1301,10 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     }
     ImGui::Spacing();ImGui::Separator();ImGui::Spacing();
     // Secondary tools stay below the main choices; explanatory controls are on demand.
-    const float buttonWidth=std::min(width,std::max(theme.X(128),ImGui::CalcTextSize("Quick settings").x+ImGui::GetStyle().FramePadding.x*2+theme.X(16)));
+    const float buttonWidth=std::min(width,std::max(theme.X(128),ImGui::CalcTextSize("Quick Actions").x+ImGui::GetStyle().FramePadding.x*2+theme.X(16)));
     const float profileWidth=theme.X(92),actionsWidth=buttonWidth+gap+profileWidth;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-actionsWidth)*.5f));
-    if(HelpyImGuiTheme::SoftButton("Quick settings",{buttonWidth,theme.Y(36)}))ImGui::OpenPopup("Home quick settings");
+    if(HelpyImGuiTheme::SoftButton("Quick Actions",{buttonWidth,theme.Y(36)})){RuneSchemaSettingsPanel::QuickSection=-1;ImGui::OpenPopup("Home quick settings");}
 #if defined(HELPY_PREVIEW)
     PreviewHomeQuick=HelpyPreviewHooks::LastRect();
 #endif
@@ -1326,7 +1326,7 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     HelpyImGuiTheme::CenterNextWindow();
     bool quickSettingsOpen=true;
     if(HelpyImGuiTheme::BeginCenteredModal("Home quick settings",&quickSettingsOpen,ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings)){
-        ImGui::SeparatorText("Quick settings");
+        ImGui::SeparatorText("Quick Actions");
         if(HelpyImGuiTheme::BeginPanel("Quick settings sections",{0,-ImGui::GetFrameHeightWithSpacing()-theme.Y(8)},ImGuiChildFlags_None,ImGuiWindowFlags_AlwaysUseWindowPadding))
             RuneSchemaSettingsPanel::QuickSettings();
         PS::HelpyImGuiTheme::EndPanel();

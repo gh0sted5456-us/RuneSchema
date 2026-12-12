@@ -23,8 +23,7 @@ bool GameLogMatchesProcess(const std::filesystem::path& file){
 void Run()noexcept{
     try{
         const auto root=RuntimeModPath::Resolve(HostServices::ModDirectory());
-        wchar_t local[32768]{};const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);
-        if(!length||length>=32768)throw std::runtime_error("Local AppData is unavailable for mod-health statistics");
+        const auto local=Storefront::IsDedicatedServer()?std::filesystem::path{}:RuneSchemaData::LocalDirectory();
         const auto folder=RuneSchemaData::SharedDirectory("health");
         const auto file=folder/(Storefront::IsDedicatedServer()?"mods-server.json":Storefront::Current()==Storefront::Kind::GamePass?"mods-gamepass.json":"mods-steam.json");
         ModManager::Safe(file);ModHealth::Ledger ledger;bool dirty=false;
@@ -50,7 +49,7 @@ void Run()noexcept{
                 WIN32_FILE_ATTRIBUTE_DATA attributes{};
                 const bool currentGameValid=!paths[2].empty()&&GetFileAttributesExW(paths[2].c_str(),GetFileExInfoStandard,&attributes)!=FALSE;
                 if(!currentGameValid){
-                    const auto game=LiveLog::ResolveGameLog(root,local);
+                    const auto game=Storefront::IsDedicatedServer()?RuneSchemaData::GameSavedDirectory()/"Logs/RSDragonwilds.log":LiveLog::ResolveGameLog(root,local);
                     // Never replay an older play/storefront's game log into this session.
                     if(processTime&&GetFileAttributesExW(game.c_str(),GetFileExInfoStandard,&attributes)&&CompareFileTime(&attributes.ftLastWriteTime,&started)>=0&&GameLogMatchesProcess(game)){if(game!=paths[2]){paths[2]=game;cursors[2]={};}}
                     else{publish|=readable[2];paths[2].clear();cursors[2]={};readable[2]=false;}

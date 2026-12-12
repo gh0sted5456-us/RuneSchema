@@ -5,6 +5,7 @@
 #include <vector>
 #include <Windows.h>
 #include <algorithm>
+#include "Core/ServerPaths.h"
 
 namespace PS::RuneSchemaData {
 namespace fs=std::filesystem;
@@ -25,7 +26,10 @@ inline fs::path LocalDirectory(){
     if(GetEnvironmentVariableW(L"LOCALAPPDATA",value.data(),length)+1!=length)throw std::runtime_error("LOCALAPPDATA changed while being read");
     return fs::path(value.data());
 }
-inline fs::path GameSavedDirectory(){return LocalDirectory()/L"RSDragonwilds"/L"Saved";}
+inline fs::path GameSavedDirectory(){
+    if(const auto mod=ServerPaths::Runtime();!mod.empty()){static const auto saved=[]{const auto selected=ServerPaths::Saved(ServerPaths::Runtime());Safe(selected);return fs::weakly_canonical(selected);}();return saved;}
+    return LocalDirectory()/L"RSDragonwilds"/L"Saved";
+}
 inline fs::path Resolve(const fs::path& local){
     if(!local.is_absolute())throw std::runtime_error("LOCALAPPDATA must name an absolute directory");
     // Resolve the trusted application root once; child cache/settings paths still reject links.
@@ -80,7 +84,9 @@ inline void Migrate(const fs::path& root){
     for(const auto* name:{L"HELPY",L"runeschema.profile",L"health"})MoveLegacyFolder(root,name,fs::path(L"core")/name);
     for(const auto* key:{"steam","epic","gamepass","server"}){const std::string text(key);MoveLegacyFolder(root,std::wstring(text.begin(),text.end()),PlatformFolder(text));}
 }
-inline const fs::path& Directory(){static const fs::path directory=[]{auto root=Resolve(LocalDirectory());try{Migrate(root);}catch(...){}return root;}();return directory;}
+inline const fs::path& Directory(){static const fs::path directory=[]{
+    if(const auto mod=ServerPaths::Runtime();!mod.empty()){Safe(mod);const auto root=ServerPaths::Data(mod);Safe(root);return root;}
+    auto root=Resolve(LocalDirectory());try{Migrate(root);}catch(...){}return root;}();return directory;}
 inline fs::path SharedDirectoryLocation(const fs::path& root,const std::string& name){
     if(name!="HELPY"&&name!="runeschema.profile"&&name!="health"&&name!="grandexchange")throw std::runtime_error("Unknown RuneSchema shared folder");
     const auto destination=root/"core"/name,existing=root/name;
@@ -111,6 +117,7 @@ inline std::string RuntimeKey(std::string platform){
 // in place while its new folder does not exist yet.
 inline fs::path PlatformDirectory(const fs::path& root,const std::string& platform){
     const auto key=RuntimeKey(platform);const auto folder=PlatformFolder(key);
+    if(key=="server")if(const auto mod=ServerPaths::Runtime();!mod.empty()&&root==Directory())return root;
     if(folder.empty())return root/key;
     const auto destination=root/folder;
     if(!ActualName(root,folder).empty())return destination;
