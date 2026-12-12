@@ -3409,10 +3409,16 @@ namespace DragonWilds {
             const std::vector<std::string> prefix(audit.OrderedPaths.begin(), audit.OrderedPaths.begin() + lane.PrefixCount);
             Require(PS::NetworkIdentityPlan::Fingerprint(prefix) == lane.PrefixFingerprint, "Protected native IDs changed after startup");
             auto rows = nlohmann::json::array(), protectedRows = nlohmann::json::array();
+            auto* element = CastField<FObjectPropertyBase>(audit.ArrayProperty->GetInner());
+            auto* keyField = CastField<FObjectPropertyBase>(audit.ReverseProperty->GetKeyProp());
+            auto* elementClass = element ? element->GetPropertyClass().Get() : nullptr;
+            auto* keyClass = keyField ? keyField->GetPropertyClass().Get() : nullptr;
+            Require(elementClass && keyClass, "Registry object class is unavailable");
             // Reflected fields are per class. Keep them only for this live audit.
             std::unordered_map<UClass*,std::pair<FStrProperty*,std::string>> fields;
             for (std::size_t i = 0; i < audit.Count; ++i) {
                 auto* object = audit.OrderedObjects[i];
+                Require(object->IsA(elementClass) && object->IsA(keyClass), "Registry object has the wrong native class");
                 auto* type = object->GetClassPrivate();
                 auto [field, inserted] = fields.try_emplace(type);
                 if (inserted && type) {
@@ -3495,7 +3501,7 @@ namespace DragonWilds {
             }
         };
         Commit([&]{write(false);}, [&]{
-            for (const auto& patch : patches) { const auto audit = AuditNetworkRegistry(patch.Subsystem); if (!audit.Valid || audit.Fingerprint != patch.Fingerprint) return false; }
+            for (const auto& patch : patches) { const auto audit = AuditNetworkRegistry(patch.Subsystem); if (!audit.Valid || audit.OrderedObjects != patch.After || audit.Fingerprint != patch.Fingerprint) return false; }
             return true;
         }, [&]{write(true);});
         for (const auto& patch : patches) PS::NetworkIdentityState::Publish(patch.Key, patch.Fingerprint);

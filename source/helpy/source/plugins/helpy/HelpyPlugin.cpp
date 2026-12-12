@@ -465,7 +465,8 @@ void ConfigureTransport(State* state) {
         };
         PS::SpawnToolRequests::RemoteCompleted=[state](uint64_t id,nlohmann::json& receipt){std::lock_guard lock(state->ToolsMutex);const auto found=state->Completed.find(id);if(found==state->Completed.end())return false;receipt=std::move(found->second);state->Completed.erase(found);return true;};
         PS::SpawnToolRequests::RemoteReadQuick=[state](uint64_t& revision,int category,nlohmann::json& snapshot){
-            PumpCatalog(state);SyncHost(state,false,category==-2);
+            if(category!=-2) PumpCatalog(state);
+            SyncHost(state,false,category==-2);
             SharedSnapshot result;CatalogPieces catalog;
             nlohmann::json players,mapGround;uint64_t current;
             {

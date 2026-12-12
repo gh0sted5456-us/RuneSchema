@@ -86,6 +86,33 @@ namespace PS::NetworkIdentityWelcome {
         });
         return result;
     }
+    inline void CheckBuild(const nlohmann::json& authority, std::string_view localBuild) {
+        const auto it = authority.find("runeSchemaBuild");
+        Compatible(it != authority.end() && it->is_string() && !localBuild.empty()
+            && it->get_ref<const std::string&>() == localBuild,
+            "Authority RuneSchema build is missing or different");
+    }
+
+    // Check the entire live permutation, including client-only rows and protected IDs.
+    inline void VerifyApplied(const nlohmann::json& before, const Permutations& plan, const nlohmann::json& after) {
+        Require(after.at("fixedLanes") == before.at("fixedLanes")
+            && after.at("lanes").size() == plan.size() && before.at("lanes").size() == plan.size(),
+            "Registry lanes changed during alignment");
+        for (const auto& [key, indices] : plan) {
+            const auto& prior = before.at("lanes").at(key);
+            const auto& live = after.at("lanes").at(key);
+            Require(prior.at("prefixCount") == live.at("prefixCount")
+                && prior.at("prefixFingerprint") == live.at("prefixFingerprint")
+                && prior.at("entries").size() == indices.size() && live.at("entries").size() == indices.size(),
+                "Protected registry IDs or lane size changed during alignment");
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                if (live.at("entries").at(i) != prior.at("entries").at(indices[i]))
+                    throw std::runtime_error("Registry asset, persistence ID or class changed in " + key
+                        + " at ID " + std::to_string(live.at("prefixCount").get<std::size_t>() + i));
+            }
+        }
+    }
+
     inline std::string OrderProof(const nlohmann::json& document) {
         return CacheBundleIO::Hash(nlohmann::json{{"kind",document.at("kind")},{"version",document.at("version")},
             {"lanes",document.at("lanes")},{"fixedLanes",document.at("fixedLanes")}}.dump());

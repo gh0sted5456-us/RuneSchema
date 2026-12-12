@@ -262,6 +262,30 @@ int Checks() {
         lane["entries"]=json::array({1,0});Refuses([&]{Decode(*EncodeWire(legacy),local);});
     }
     assert(Decode(token,extras)==server);
+    {
+        auto tagged = server;
+        tagged["runeSchemaBuild"] = "1.0.2";
+        const auto welcome = Decode(Encode(tagged), extras);
+        CheckBuild(welcome, "1.0.2");
+        for (auto incompatible : {server, tagged}) {
+            bool skipped = false;
+            try { CheckBuild(incompatible, "1.0.1"); } catch (const Incompatible&) { skipped = true; }
+            assert(skipped);
+        }
+        const auto plan = Plan(extras, welcome);
+        auto actual = extras;
+        auto& rows = actual["lanes"]["items"]["entries"];
+        std::swap(rows[0],rows[2]);
+        VerifyApplied(extras, plan, actual);
+        Refuses([&]{ VerifyApplied(extras, plan, extras); });
+        for (const auto index : {0, 2}) {
+            auto wrong = actual;
+            wrong["lanes"]["items"]["entries"][index]["type"] = "/Script/Dominion.RecipeData";
+            Refuses([&]{ VerifyApplied(extras, plan, wrong); });
+        }
+        actual["lanes"]["items"]["prefixFingerprint"] = "changed";
+        Refuses([&]{ VerifyApplied(extras, plan, actual); });
+    }
     auto sameSource=local;
     sameSource["lanes"]["items"]["entries"].push_back({{"path","/Example/Items/New.New"},{"identity","extra-same-source"},{"type","/Script/Dominion.ItemData"}});
     assert(Decode(token,sameSource)==server);

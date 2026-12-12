@@ -3260,7 +3260,8 @@ namespace DragonWilds {
         Require(inner&&inner->GetElementSize()==sizeof(UObject*),"Building registry is not ready for pre-join planning");
         std::map<std::string,nlohmann::json> active;
         std::unordered_set<UObject*> managed;
-        const auto row=[](UObject* object){
+        const auto row=[expected=inner->GetPropertyClass().Get()](UObject* object){
+            Require(expected && object && object->IsA(expected),"Building registry object has the wrong native class");
             auto* id=object?CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("PersistenceID"))):nullptr;
             Require(id!=nullptr,"Building persistence identity is unavailable");
             const auto value=id->GetPropertyValue(id->ContainerPtrToValuePtr<void>(object));

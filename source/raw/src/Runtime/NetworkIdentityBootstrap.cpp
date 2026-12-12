@@ -6,6 +6,7 @@
 #include "SDK/WeakObjectHandle.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "Utility/Logging.h"
+#include "Utility/BuildInfo.h"
 #include <Unreal/AGameModeBase.hpp>
 #include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <Unreal/FWorldContext.hpp>
@@ -42,6 +43,7 @@ namespace {
         if (Mode.Get() != mode || !Read || redirect.GetCharArray().Num() > 1) return;
         try {
             auto document = Read();
+            document["runeSchemaBuild"] = PS::BuildInfo::Version;
             const auto snapshot=Clock::now();
             const bool rebuilt=Offer.Refresh(std::move(document));
             const auto encoded=Clock::now();
@@ -138,6 +140,7 @@ void Start(Snapshot snapshot, Apply apply) {
             nlohmann::json local;
             try { local = Read(); } catch(const std::exception& problem) { throw NetworkIdentitySync::Incompatible(problem.what()); }
             const auto authority = NetworkIdentityWelcome::Decode(token, local);
+            NetworkIdentityWelcome::CheckBuild(authority, PS::BuildInfo::Version);
             if(authority.value("telemetryOmitted",false))
                 Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][TELEMETRY-REDUCED] Optional source metadata was reduced to fit the native welcome; complete shared-ID verification remains required.\n"));
             if(authority.contains("sourceVersions")&&local.contains("sourceVersions"))
@@ -147,23 +150,26 @@ void Start(Snapshot snapshot, Apply apply) {
             if(!authority.at("registryOwners").empty()&&local.at("registryOwners") != authority.at("registryOwners"))
                 Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-WARNING] Registry definitions or versions differ; shared IDs are negotiated independently.\n"));
             auto order = NetworkIdentitySync::Plan(local, authority);
-            bool changed = false;
-            for (const auto& [key, rows] : order) for (std::size_t i = 0; i < rows.size(); ++i) changed = changed || rows[i] != i;
+            std::size_t moved = 0;
+            for (const auto& [key, rows] : order) for (std::size_t i = 0; i < rows.size(); ++i) moved += rows[i] != i;
+            const bool changed = moved != 0;
+            ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][PLAN] build={} lanes={} moved={}\n"),
+                ToWideSafe(PS::BuildInfo::Version), order.size(), moved);
             NetworkIdentitySync::Permutations undo;
             for (const auto& [key, rows] : order) { auto& inverse = undo[key]; inverse.resize(rows.size()); for (std::size_t i = 0; i < rows.size(); ++i) inverse[rows[i]] = i; }
-            try { if (changed) Align(order); }
-            catch(const std::exception& problem) { throw NetworkIdentitySync::Incompatible(problem.what()); }
+            if (changed) Align(order);
             try {
-                const auto checked = NetworkIdentitySync::Plan(Read(), authority);
-                for(const auto& [key,rows]:checked) for(std::size_t i=0;i<rows.size();++i)
-                    NetworkIdentitySync::Require(rows[i]==i,"Shared registry IDs did not match the authority");
+                NetworkIdentityWelcome::VerifyApplied(local, order, Read());
+                PublishAuthority(authority);
+            } catch (const std::exception& problem) {
+                if (changed) Align(undo);
+                // A failed live audit must stop this join, even for an Incompatible exception.
+                throw std::runtime_error(problem.what());
             }
-            catch (...) { if (changed) Align(undo); throw; }
-            PublishAuthority(authority);
             std::size_t clientCount=0,authorityCount=0;
             for(const auto& [key,lane]:local.at("lanes").items())clientCount+=lane.at("entries").size();
             for(const auto& [key,lane]:authority.at("lanes").items())authorityCount+=lane.at("entries").size();
-            Log<LogLevel::Normal>(STR("[NETWORK-ID-SYNC][{}] {} native registry lanes verified before LoadMap/SendJoin; protected IDs retained; {} client-only entries retained locally.\n"), changed ? STR("SYNCHRONIZED") : STR("MATCH"), order.size(),clientCount-authorityCount);
+            ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][{}] {} native registry lanes verified before LoadMap/SendJoin; protected IDs retained; {} client-only entries retained locally.\n"), changed ? STR("SYNCHRONIZED") : STR("MATCH"), order.size(),clientCount-authorityCount);
         } catch (const NetworkIdentitySync::Incompatible& problem) {
             Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-WARNING] {}; alignment skipped, native entry remains available.\n"), ToWideSafe(problem.what()));
         } catch (const std::exception& problem) {

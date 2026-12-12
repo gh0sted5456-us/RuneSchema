@@ -119,7 +119,7 @@ inline void ReconcileCartRecipients(const nlohmann::json& snapshot){
     }
     if(!CurrentCartPlayer(snapshot,SelectedPlayer))SelectedPlayer.clear();
     // Auto-select the local player (or sole connected player) by default so Give items is ready immediately.
-    if(!CartRecipientsChosen&&SelectedPlayer.empty()&&snapshot.is_object()&&snapshot.contains("Players")&&snapshot["Players"].is_array()&&!snapshot["Players"].empty()){
+    if(!CartNeedsReview&&!CartRecipientsChosen&&SelectedPlayer.empty()&&snapshot.is_object()&&snapshot.contains("Players")&&snapshot["Players"].is_array()&&!snapshot["Players"].empty()){
         const auto& players=snapshot["Players"];
         for(const auto& row:players)if(row.is_object()&&row.value("IsLocal",false)){
             const auto path=ItemPresentation::Text(row,"Path");

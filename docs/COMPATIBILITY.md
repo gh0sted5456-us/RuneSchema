@@ -308,7 +308,11 @@ For an unknown fingerprint, startup can discover a relocated, unchanged call con
 
 Discovery returns the verified virtual-call slot, never the interior signature address as a function entry. It runs once at startup. This protects against compatible relocation. Exact local bytes cannot prove that every surrounding semantic ABI remains compatible after a game update. Changed contracts still require a disassembly audit and a new verified profile.
 
-The server supplies registry order before entry. Clients retain client-only entries while aligning shared IDs. Existing manifest, ordering and operation-specific checks remain active. Registry synchronization leaves save cleanup and mod activation to their existing policies.
+The server supplies registry order before entry. A client only applies the order when the welcome identifies the same RuneSchema release. A missing or different build leaves the local order unchanged and keeps native entry available. Update both sides together. A content warning about an individual mod version does not establish whether any IDs moved.
+
+Check `RuneSchema.log` for `[NETWORK-ID-SYNC][PLAN]`. The `moved` count lists slots that would change, including planned building slots. A zero means the client needs no reorder. `[MATCH]` or `[SYNCHRONIZED]` follows verification. The client checks the live registry classes, exact asset paths, persistence IDs, protected prefixes and client-only rows against the plan. A failed post-alignment check triggers rollback and stops that join before map load.
+
+Clients retain client-only entries while aligning shared IDs. Existing manifest, ordering and operation-specific checks remain active. Registry synchronization leaves save cleanup and mod activation to their existing policies.
 
 With advanced logging enabled, `[NETWORK-ID-SYNC][WELCOME-DISCOVERY]` identifies an unknown fingerprint resolved through discovery, including its lane, call-site RVA, containing function and slot. `[NETWORK-ID-SYNC][READY]` confirms startup validation and callback registration. `[HOOK]` confirms an authority-world hook installation. `[OFFER]`, `[MATCH]` or `[SYNCHRONIZED]` confirm subsequent negotiation. Startup readiness alone is not a completed client/server join test.
 
