@@ -13,6 +13,11 @@ int main(){
     assert(Name({{"Name",Json::object()},{"InternalName","IronBar"}})=="Iron Bar");
     assert(Name({{"Name","Épée"}})=="Épée");
     assert(Name(nullptr)=="Unnamed item");
+    Json wood={{"Path","/Game/Gameplay/Items/Resources/Wood/ITEM_Resources_Wood_Ash.ITEM_Resources_Wood_Ash"}};
+    assert(OriginalName(wood)=="Ash Logs");
+    wood["Name"]="Resources Wood Ash";assert(OriginalName(wood)=="Ash Logs");
+    wood["Name"]="Local name";assert(OriginalName(wood)=="Local name");
+    wood["DisplayName"]="Translated name";assert(OriginalName(wood)=="Translated name");
     const Json cached={{"Name","RangerBodyBlack"},{"DisplayName","Ranger Body (Dyed Black)"},{"InternalName","armour_ranger_body_black"},{"Path","/Example/ITEM_RangerBody.ITEM_RangerBody"}};
     assert(Name(cached)=="Ranger Body (Dyed Black)"&&Name(cached,true)=="armour_ranger_body_black");
     assert(Name({{"Name","Ranger Body"},{"Path","/Example/ITEM_RangerBody.ITEM_RangerBody"}},true)=="ITEM_RangerBody");

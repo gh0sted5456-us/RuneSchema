@@ -1963,7 +1963,7 @@ inline nlohmann::json LoaderSchemas() {
                 {"QuestRegion",{{"type","string"},{"pattern","^[A-Za-z0-9_.-]{1,64}$"},{"description","Optional EQuestRegion name used when quests reference this region."}}},
                 {"JournalMapRegion",objPath},
                 {"JournalRegionId",{{"type","integer"},{"minimum",0}}},
-                {"RegionId",{{"type","integer"},{"minimum",0},{"maximum",255},{"description","Optional native MapRegion.RegionID byte (0..31 maps to RevealedMapRegionsBitmap bits). Auto-allocated from unused bits if omitted."}}},
+                {"RegionId",{{"type","integer"},{"minimum",0},{"maximum",255},{"description","Requested discovery bit (1..63). Omit for automatic allocation. Native regions take priority. The bridge skips invalid or exhausted requests."}}},
                 {"PowerLevel",{{"type","integer"},{"minimum",0},{"maximum",999},{"default",1},{"description","Optional native MapRegion.PowerLevel value."}}},
                 {"SpawnNativeRegion",{{"type","boolean"},{"default",true},{"description","When true (default), spawns a transient /Script/Dominion.MapRegion spline actor in the matching world so entering it triggers the native region-name banner and MapRegionTag."}}},
                 {"ShowBanner",{{"type","boolean"},{"default",true},{"description","When true (default), entering this region displays the native region-name banner."}}},

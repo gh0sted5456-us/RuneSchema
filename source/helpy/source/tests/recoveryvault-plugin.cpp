@@ -1,5 +1,6 @@
 // Tests RuneSchema.RecoveryVault.dll lifecycle + RecoveryVaultStore SQLite & sidecar retirement + HoldItemsInVault settings.
 #include "RecoveryVaultStore.h"
+#include "SaveCleanupAttribution.h"
 #include "RecoveryVaultFile.h"
 #include "RSSavesVaultSettings.h"
 #include "Runtime/RuneSchemaPluginApi.h"
@@ -135,6 +136,82 @@ int main(int argc, char** argv) {
 
         // 2. Test VaultStore scanning, unplaced loadout, kept world buildings, retirement & revision safety
         const std::string guid = "0123456789abcdef0123456789abcdef";
+        // Exercise Purge All against isolated Steam, queued Game Pass and RSSaves copies.
+        {
+            namespace History = PS::SaveCleanupAttribution;
+            const auto root = tempRoot / "batch" / "RuneSchema" / "RSSaves";
+            const auto steam = tempRoot / "batch" / "Saved" / "SaveCharacters" / "test.json";
+            const auto queue = PS::RSSavesVaultSettings::GamePassQueuePath(guid, root);
+            const auto database = root / "RSSaves.sqlite3";
+            fs::create_directories(root);
+            SeedDatabase(database, guid);
+            std::set<std::string> ids{"Mod_Smithing","Mod_DragonSword","Mod_Rec1"};
+            Json picked = Json::array({"keep"});
+            for (int i=0; i<130; ++i) {
+                auto id = "missing" + std::to_string(i);
+                picked.push_back(id);
+                ids.insert(id);
+            }
+            Json character = {{"Version",1},{"meta_data",{{"char_guid",guid}}},
+                {"GameProgress",{{"Progress",{{"ItemsPickedUp",picked}}}}}};
+            const auto original = character.dump();
+            PS::RSSavesWorldStore::WriteAtomicVerified(steam, original);
+            PS::RSSavesWorldStore::WriteAtomicVerified(queue, original);
+            const auto history = root / "history.json";
+            History::CleanupReceiptEvent receipt;
+            receipt.Scope="Character";receipt.TargetId=guid;receipt.TotalRemoved=2;
+            receipt.Items={{"Item","Mod_DragonSword"},{"Item","keep"}};
+            auto other=receipt;other.TargetId="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            auto world=receipt;world.Scope="World";
+            Need(History::SaveCleanupHistory({receipt,other,world},history),"Seed history");
+            sqlite3* locked=nullptr;
+            Need(sqlite3_open(PS::RSSavesWorldStore::WideToUtf8(database.wstring()).c_str(),&locked)==SQLITE_OK,"Open lock");
+            Need(sqlite3_exec(locked,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)==SQLITE_OK,"Lock DB");
+            bool failed=false;
+            try { PurgeOrphanedRecords(root,guid,ids); } catch (const std::exception&) { failed=true; }
+            sqlite3_close(locked);
+            Need(failed && !fs::exists(root/"vault-backups") && History::LoadCleanupHistory(history)[0].Items.size()==2,"Busy purge must allow retry");
+            KeptEdits batch;
+            batch.Items={"Mod_RuneBar"};batch.Skills={"Mod_Smithing","MissingSkill"};
+            batch.Quantity=9;batch.Xp=5000;
+            failed=false;
+            try { EditKeptValues(root,guid,batch); } catch(const std::exception&){failed=true;}
+            Need(failed && ScanVault(root).Characters.at(0).Items.at(1).Count==25,"Missing skill must roll back stack change");
+            batch.Skills.erase("MissingSkill");
+            batch.Quantity=26;failed=false;
+            try { EditKeptValues(root,guid,batch); } catch(const std::exception&){failed=true;}
+            Need(failed,"Unknown stack limit cannot allow an increase");
+            batch.Quantity=9;
+            Need(EditKeptValues(root,guid,batch)==2,"Mixed quantity and XP edit");
+            const auto changed=ScanVault(root).Characters.at(0);
+            Need(changed.Skills.at(0).second==5000 && changed.Items.at(1).Count==9 && changed.Items.at(0).Count==1,"Edit scope");
+            Need(EditKeptValues(root,guid,batch)==0,"Identical edit is a no-op");
+            const auto result=PurgeOrphanedRecords(root,guid,ids);
+            Need(result.KeptDbRemoved==3 && result.SteamFilesUpdated==1 && result.GamePassQueued==1,"Batch counts");
+            for(const auto& file:{steam,queue}){
+                const auto doc=Json::parse(PS::RSSavesWorldStore::ReadBinary(file,1024*1024));
+                Need(doc.at("GameProgress").at("Progress").at("ItemsPickedUp")==Json::array({"keep"}),"Keep unrelated progress");
+                Need(doc.at("meta_data").at("char_guid")==guid && doc.value("__rs_full_character_replace",false)==(file==queue),"Save scope");
+            }
+            Need(History::RemoveCharacterHistoryItems(guid,ids,history),"Update character log");
+            const auto rows=History::LoadCleanupHistory(history);
+            Need(rows.size()==3 && rows[0].Items.size()==1 && rows[0].Items[0].Id=="keep" && rows[1].Items.size()==2 && rows[2].Items.size()==2,"Limit log edits to selected character");
+            const auto again=PurgeOrphanedRecords(root,guid,ids);
+            Need(!again.KeptDbRemoved && !again.SteamFilesUpdated && !again.GamePassQueued,"Repeat purge must be a no-op");
+            int copies=0,editBackups=0;
+            for(const auto& f:fs::directory_iterator(root/"vault-backups")){
+                if(f.path().filename().string().starts_with("kept-edit-")){
+                    const auto saved=Json::parse(PS::RSSavesWorldStore::ReadBinary(f.path(),1024*1024));
+                    Need(saved.at("character")==guid && saved.at("items").at("items").at(1).at("Record").at("Count")==25
+                         && saved.at("skills").at("skills").at("Mod_Smithing")==7500,"Pre-edit values");
+                    ++editBackups;
+                    continue;
+                }
+                Need(PS::RSSavesWorldStore::ReadBinary(f.path(),1024*1024)==original,"Original backup");
+                ++copies;
+            }
+            Need(copies==2 && editBackups==1,"Exactly one backup per changed save or edit");
+        }
         SeedDatabase(tempRoot / L"J4SSaves.sqlite3", guid);
 
         // Add Save Bypass rescued unplaced-loadout file

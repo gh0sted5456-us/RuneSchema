@@ -45,7 +45,7 @@
       "id": "SlowWork",
       "code": "RS-PERF-001",
       "title": "A runtime task took too long",
-      "severity": "warning",
+      "severity": "info",
       "subsystem": "Performance",
       "summary": "A measured work slice exceeded its reporting threshold.",
       "impact": "This attributes slow work; it does not prove network rejection or save corruption.",
@@ -915,19 +915,19 @@
       "id": "ProcessCpuHigh",
       "code": "RS-PERF-002",
       "title": "Sustained process CPU activity",
-      "severity": "warning",
+      "severity": "info",
       "subsystem": "Performance",
-      "summary": "Helpy or Dragonwilds exceeded the configured CPU-time threshold across three samples.",
+      "summary": "Earlier builds reported this when the following condition applied. Helpy or Dragonwilds exceeded the configured CPU-time threshold across three samples.",
       "impact": "CPU is normalized to total logical-processor capacity; this is not per-mod attribution.",
-      "action": "Compare the named process, current workload and resource panel; adjust the threshold if expected."
+      "action": "CPU activity is now shown in the resource panel for reference only."
     },
     {
       "id": "SystemMemoryPressure",
       "code": "RS-PERF-003",
       "title": "System memory pressure",
-      "severity": "warning",
+      "severity": "info",
       "subsystem": "Performance",
-      "summary": "Physical RAM use stayed above the configured threshold.",
+      "summary": "Earlier builds reported this when the following condition applied. Physical RAM use stayed above the configured threshold.",
       "impact": "Helpy and Dragonwilds working sets are shown when Windows permits access; other processes may account for remaining use.",
       "action": "Check process memory and available system RAM. A high working set alone does not prove a leak."
     },
@@ -937,19 +937,19 @@
       "title": "Sustained GPU engine activity",
       "severity": "info",
       "subsystem": "Performance",
-      "summary": "A measured GPU engine for Helpy or Dragonwilds stayed above the configured threshold.",
+      "summary": "Earlier builds reported this when the following condition applied. A measured GPU engine for Helpy or Dragonwilds stayed above the configured threshold.",
       "impact": "High GPU use can be normal. Missing or warming Windows counters are unavailable, not zero usage.",
       "action": "Compare frame rate, resolution and workload. The metric uses the busiest measured engine and does not blame a mod."
     },
     {
       "id": "ProcessMemoryGrowth",
       "code": "RS-PERF-005",
-      "title": "Process private memory increased",
-      "severity": "info",
+      "title": "Rapid private memory growth",
+      "severity": "warning",
       "subsystem": "Performance",
-      "summary": "Helpy or Dragonwilds private memory increased by more than 256 MiB over a minute.",
-      "impact": "Asset loading and retained caches can explain growth; one increase does not establish a memory leak.",
-      "action": "Compare repeated samples during steady gameplay, after changing pages and after delivery; include the timestamps when reporting."
+      "summary": "Private memory grew by more than 1.5 GB (1,500,000,000 bytes) in 60 seconds for Helpy or Dragonwilds individually.",
+      "impact": "Loading assets or filling caches can cause temporary growth. A single warning does not establish a leak.",
+      "action": "Compare private bytes for the named process during steady gameplay. Include timestamps and recent travel or loading activity when reporting repeated growth."
     },
     {
       "id": "LuaCompanionError",

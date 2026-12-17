@@ -1,11 +1,251 @@
+#include "Core/EntryGround.h"
+#include "Core/LocalWorldReadiness.h"
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <stdexcept>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include "Core/QuickLaunchStartup.h"
-static void Need(bool value,const char* message){if(!value)throw std::runtime_error(message);}
+static void Need(bool value,const char* message){if(!value){std::fprintf(stderr, "%s\n", message);std::exit(1);}}
+static void CheckLocalLanding() {
+    using namespace PS::EntryGround;
+    using PS::Network::Role;
+    const Readiness walk{true,false,false,false,false,true};
+    for (auto role : {Role::Standalone,Role::ListenServer,Role::Client,Role::DedicatedServer,Role::Unknown}) {
+        const bool local = role==Role::Standalone || role==Role::ListenServer || role==Role::Client;
+        for (unsigned mask=0;mask<8;++mask)
+            Need(LocalLanding::Allows(role,mask&1,mask&2,mask&4,walk)==(local && mask==7),
+                 "only locally controlled gameplay with completed streaming and idle save");
+        for (auto blocked : {Readiness{true,true,false,false,false}, Readiness{false,false,false,false,false},
+                Readiness{true,false,true,false,false}, Readiness{true,false,false,true,false},
+                Readiness{true,false,false,false,true}, Readiness{true,false,false,false,false,false}})
+            Need(!LocalLanding::Allows(role,true,true,true,blocked),"no existing readiness, UI or travel override");
+    }
+    const Sample floor{15512,185093,-3145,-3147,1,false};
+    LocalLanding proof;
+    proof.Begin(1000,7,floor);
+    Need(!proof.Confirm(2000,7,walk,floor,true) && !proof.Confirm(2001,7,walk,floor,true) &&
+          proof.Confirm(3000,7,walk,floor,true) && !proof.Confirm(3001,7,walk,floor,true),
+         "a steady local landing gets only one handoff");
+    for (int caseId=0;caseId<10;++caseId) {
+        proof.Begin(1000,7,floor);
+        Need(!proof.Confirm(2000,7,walk,floor,true),"single sample cannot complete");
+        auto f=floor; auto s=walk;
+        if (caseId==0) f.x+=9000;
+        if (caseId==1) f.y+=9;
+        if (caseId==2) f.floor-=5;
+        if (caseId==3) f.penetrating=true;
+        if (caseId==4) f.normalZ=0.3;
+        if (caseId==5) s.gameplay=false;
+        if (caseId==6) f.feet+=5;
+        Need(!proof.Confirm(caseId==7?4000:3000,caseId==8?8:7,s,f,caseId!=9) && !proof.active &&
+              !proof.Confirm(3100,7,walk,floor,true), "discard stale, unsupported or interrupted evidence");
+    }
+    proof.Begin(1000,7,{});
+    Need(!proof.active,"unknown support is never evidence");
+    auto distant=floor; distant.floor=distant.feet-10.1;
+    proof.Begin(1000,7,distant);
+    Need(!proof.active,"no distant landing");
+}
+
+static void CheckWorldReadiness() {
+    using namespace PS::EntryGround;
+    const Readiness walking{true,false,false,false,false};
+    const Readiness loaded{true,true,false,false,false};
+    BorderTrace trace;
+    Need(trace.Record(1000,Block::Travel),"first guard rejection recorded");
+    for(unsigned t=2000;t<=30000;t+=1000)
+        Need(!trace.Record(t,Block::Travel),"no repeating transition log");
+    Need(trace.Record(31000,Block::Partition) && trace.since==1000,"measure the delay before partition recovery");
+    for(unsigned t=32000;t<45000;t+=1000)
+        trace.Record(t,t%2000==0?Block::Input:Block::Travel);
+    Need(trace.count==5 && !trace.Record(45000,Block::None) && trace.Record(46000,Block::Player) &&
+         trace.since==46000,"limit noisy transitions and reset between freezes");
+    // HF6 Game Pass: walking returned at +5.375s but menus were unavailable
+    // until native travel. A verified release can request one early input refresh.
+    WorldReadiness landing;
+    landing.AfterLanding(10000);
+    Need(landing.Observe(10500,walking)==FollowUp::RefreshAfterLanding && landing.pending &&
+         landing.attempts==0,"verified landing may refresh without claiming world completion");
+    landing.AfterLanding(10600);
+    Need(landing.Observe(11000,walking)==FollowUp::None && landing.Observe(12000,walking)==FollowUp::Stream &&
+         landing.Observe(18000,walking)==FollowUp::Stream && landing.Observe(25235,walking)==FollowUp::Exhausted,
+         "repeated releases cannot repeat the early refresh or reset streaming");
+    Need(landing.Observe(90297,loaded)==FollowUp::RefreshInput && !landing.pending,
+         "late native readiness still refreshes after travel");
+    landing.AfterLanding(91000);
+    Need(landing.Observe(91500,loaded)==FollowUp::RefreshInput &&
+         landing.Observe(92000,loaded)==FollowUp::None,"fast readiness wins over the early refresh");
+    landing.AfterLanding(93000);
+    for (auto blocked : {Readiness{true,false,true,false,false}, Readiness{true,false,false,true,false},
+                         Readiness{true,false,false,false,true}, Readiness{true,false,false,false,false,false},
+                         Readiness{false,false,false,false,false}})
+        Need(landing.Observe(93500,blocked)==FollowUp::None,"blocked input or movement must remain untouched");
+    Need(landing.Observe(96000,walking)==FollowUp::Stream,"deferred handoff expires across a long pause");
+    WorldReadiness request;
+    Need(!request.RequestRegionCheck(10,loaded) && !request.pending, "healthy regions stay idle");
+    for (auto blocked : {Readiness{true,false,true,true,false}, Readiness{false,false,false,false,false},
+                         Readiness{true,false,false,false,true},Readiness{true,false,false,false,false,false}})
+        Need(!request.RequestRegionCheck(10,blocked) && !request.pending, "region notification cannot bypass gameplay guards");
+    Need(request.RequestRegionCheck(20,walking) && !request.RequestRegionCheck(21,walking) &&
+         request.Observe(100,walking)==FollowUp::Stream, "coalesce overlapping entry and level requests");
+    for (unsigned t=101;t<6100;++t)
+        Need(!request.RequestRegionCheck(t,walking) && request.Observe(t,walking)==FollowUp::None,
+             "notification flood cannot accelerate retries");
+    Need(request.Observe(6100,walking)==FollowUp::Stream &&
+         request.Observe(15020,walking)==FollowUp::Exhausted && !request.RequestRegionCheck(16000,walking),
+         "old budget survives region events");
+    Need(request.Observe(17000,loaded)==FollowUp::RefreshInput &&
+         request.RequestRegionCheck(18000,walking),"next visit gets a new budget");
+    WorldReadiness watch;
+    for (unsigned t=0; t<10000; ++t)
+        Need(watch.Observe(t,loaded)==FollowUp::None && !watch.pending, "no extra work for a healthy player");
+    watch.Begin(10000);
+    Need(watch.Observe(11000,loaded)==FollowUp::RefreshInput && watch.Observe(12000,loaded)==FollowUp::None,
+         "immediate native readiness refreshes input once without streaming");
+    // Temple Wood: HF4 released walking on stable terrain but world remained false for 158 seconds.
+    // Repeated recovery notifications must not allocate new budgets.
+    unsigned streams=0, stops=0;
+    for (unsigned t=0; t<=158000; t+=100) {
+        if (t%3000==0) watch.Begin(t);
+        const auto action=watch.Observe(t,walking);
+        if (action==FollowUp::Stream) {
+            Need(t==2000 || t==8000,"unexpected streaming request time");
+            ++streams;
+        } else if (action==FollowUp::Exhausted) {
+            Need(t==15000,"retry budget expires after 15 seconds");
+            ++stops;
+        } else Need(action==FollowUp::None,"false flag cannot refresh input");
+    }
+    Need(streams==2 && stops==1 && watch.attempts==2,"long stalls are bounded and quiet");
+    Need(watch.Observe(159000,loaded)==FollowUp::RefreshInput && !watch.pending &&
+         watch.Observe(160000,loaded)==FollowUp::None,"late completion is handled exactly once");
+    Need(watch.Observe(165000,walking)==FollowUp::None && watch.Observe(167000,walking)==FollowUp::Stream,
+         "a new region crossing gets its own budget after native completion");
+    for(auto inactive : {Readiness{true,false,true,true,false},Readiness{true,false,false,true,false},
+                         Readiness{false,false,false,false,false},Readiness{true,true,false,false,true},
+                         Readiness{true,true,false,false,false,false},Readiness{true,false,false,false,false,false}}) {
+        Need(watch.Observe(173000,inactive)==FollowUp::None && watch.attempts==1,
+             "no action while frozen, unavailable or outside gameplay");
+    }
+    Need(watch.Observe(174000,walking)==FollowUp::Stream && watch.Observe(175000,loaded)==FollowUp::RefreshInput,
+         "retries resume only during gameplay");
+    watch.Begin(180000);
+    Need(watch.Observe(191000,walking)==FollowUp::Stream && watch.Observe(191001,walking)==FollowUp::None &&
+         watch.Observe(195000,walking)==FollowUp::Exhausted,"a hitch cannot create a burst");
+    watch={};
+    Need(watch.Observe(210000,loaded)==FollowUp::None,"no pending input refresh survives ownership change");
+}
+static void CheckEntryGround() {
+    using namespace PS::EntryGround;
+    constexpr Sample mainland{50600, 189023, -3581, -3583, 1.0, false};
+    Gate gate;
+    // Possession followed by stalled game ticks. Nothing is ready while WP owns the freeze.
+    Need(!gate.Observe(7056, {}) && !gate.Observe(7220, {}) &&
+         !gate.Observe(9577, mainland) && !gate.Observe(9777, mainland) &&
+         gate.Observe(9977, mainland), "wait for three supported observations after native readiness");
+    Need(!gate.Observe(17000, mainland) && !gate.Observe(17001, mainland) &&
+         !gate.Observe(17200, mainland), "a long stall or adjacent frames cannot count as stability");
+    Need(!gate.Observe(17400, {}) && !gate.Observe(17600, mainland) &&
+         !gate.Observe(17800, mainland), "missing collision resets a partial streak");
+    auto changed = mainland;
+    changed.x += 100;
+    Need(!gate.Observe(18000, changed), "a teleport must discard the previous floor");
+    changed.floor -= 12;
+    Need(!gate.Observe(18200, changed) && !gate.Observe(18400, changed) &&
+         gate.Observe(18600, changed), "a replaced floor needs new observations");
+    changed.feet -= 10;
+    Need(!gate.Observe(18800, changed), "a descending pawn cannot carry over grounded samples");
+    for (auto bad : {Sample{0,0,0,-3999,1,false}, Sample{0,0,0,-41,1,false},
+                     Sample{0,0,0,10,1,false}, Sample{0,0,0,0,0.4,false},
+                     Sample{0,0,0,0,1,true}, Sample{0,0,0,0,-1,false},
+                     Sample{0,0,0,std::numeric_limits<double>::quiet_NaN(),1,false}}) {
+        Need(!bad.Supported() && !gate.Observe(19000, bad), "invalid floor must leave native state intact");
+    }
+    const Readiness stuck{true,false,true,true,true};
+    const Readiness normal{true,true,false,false,false};
+    // Captured Temple Wood entry: gameplay input present, loaded flag false,
+    // actor ready, partition freeze and MOVE_None. No 15-second delay.
+    const Readiness border{true,false,true,true,false};
+    Need(border.PartitionWait() && border.CanProbe(0), "check partition support on the first eligible tick");
+    for(const auto state : {stuck,normal,Readiness{false,false,true,true,false},
+                             Readiness{true,false,false,true,false},Readiness{true,false,true,false,false},
+                             Readiness{true,true,true,true,false}}) {
+        Need(!state.PartitionWait() && !state.CanProbe(400), "only the observed terrain wait skips stall grace");
+    }
+    RecoveryGate crossing;
+    Need(crossing.Observe(0,0,border,mainland,false)==Path::Wait &&
+         crossing.Observe(200,200,border,mainland,true)==Path::Wait &&
+         crossing.Observe(201,201,border,mainland,true)==Path::Wait &&
+         crossing.Observe(400,400,border,mainland,true)==Path::Wait &&
+         crossing.Observe(600,600,border,mainland,true)==Path::Stalled,
+         "release after three spaced observations with a stable floor and active cells");
+    for(int loss=0;loss<4;++loss) {
+        RecoveryGate interrupted;
+        auto moved=mainland; moved.x+=100;
+        Need(interrupted.Observe(0,0,border,mainland,true)==Path::Wait &&
+             interrupted.Observe(200,200,border,mainland,true)==Path::Wait, "initial confirmation");
+        Need(interrupted.Observe(400,400,loss==2?stuck:border,
+             loss==0?std::nullopt:std::optional{loss==3?moved:mainland},loss!=1)==Path::Wait,
+             "missing contact, missing streaming, missing input or changed location interrupts confirmation");
+        const auto t=600u;
+        Need(interrupted.Observe(t,t,border,mainland,true)==Path::Wait &&
+             interrupted.Observe(t+200,t+200,border,mainland,true)==Path::Wait &&
+             interrupted.Observe(t+400,t+400,border,mainland,true)==Path::Stalled,
+             "each crossing must earn fresh confirmation");
+    }
+    RecoveryGate paused;
+    Need(paused.Observe(0,0,border,mainland,true)==Path::Wait &&
+         paused.Observe(200,200,border,mainland,true)==Path::Wait &&
+         paused.Observe(1800,1800,border,mainland,true)==Path::Wait, "a hitch never earns ground stability");
+    Need(crossing.Observe(800,TimeoutMs,border,mainland,true)==Path::Wait,"expiry never forces a release");
+    RecoveryGate recovery;
+    for (const auto t : {0u, 7056u, 7220u, 14400u, 14600u, 14800u})
+        Need(recovery.Observe(t,t,stuck,mainland,true) == Path::Wait, "a stall cannot skip the grace period");
+    for (unsigned t=15000; t<17000; t+=200)
+        Need(recovery.Observe(t,t,stuck,mainland,true)==Path::Wait,"premature partition recovery");
+    Need(recovery.Observe(17000,17000,stuck,mainland,true)==Path::Stalled,
+         "a stuck world flag, black screen and freeze must be recoverable on independently activated terrain");
+    for (const auto interrupted : {false,true}) {
+        RecoveryGate interruptedGate;
+        for (unsigned t=15000;t<=19000;t+=200) {
+            const bool gap=t==17000;
+            const auto decision=interruptedGate.Observe(t,t,stuck,gap&&interrupted?std::nullopt:std::optional{mainland},!gap||interrupted);
+            Need(decision==Path::Wait,"loss of either the floor or streaming must restart confirmation");
+        }
+        Need(interruptedGate.Observe(19200,19200,stuck,mainland,true)==Path::Stalled,"support re-established");
+    }
+    RecoveryGate remote;
+    for (unsigned t=15000;t<=18000;t+=200) {
+        Need(remote.Observe(t,t,{false,false,true,true,false},mainland,true)==Path::Wait,
+             "no native readiness cannot be overridden by a client request");
+    }
+    Need(remote.Observe(18200,18200,stuck,mainland,true)==Path::Wait &&
+         remote.Observe(19000,19000,stuck,mainland,true)==Path::Wait &&
+         remote.Observe(21500,21500,stuck,mainland,true)==Path::Wait,
+         "a server hitch is not sustained confirmation");
+    Need(remote.Observe(21700,21700,normal,mainland,false)==Path::Wait &&
+         remote.Observe(21900,21900,normal,mainland,false)==Path::Wait &&
+         remote.Observe(22100,22100,normal,mainland,false)==Path::Normal,
+         "normal readiness must use fresh evidence without a streaming probe");
+    Need(remote.Observe(22300,TimeoutMs,normal,mainland,true)==Path::Wait,"timeout never releases movement");
+    for (const auto state : {Readiness{true,true,false,false,true}, Readiness{true,true,true,false,false},
+                             Readiness{false,true,false,true,false}, Readiness{true,false,false,true,false}}) {
+        RecoveryGate delayed;
+        for (unsigned t=15000;t<=17000;t+=200)
+            Need(delayed.Observe(t,t,state,mainland,true)==(t==17000?Path::Stalled:Path::Wait),
+                 "missing input, walking freezes or a stale readiness bit need a guarded recovery path");
+    }
+    Gate authority;
+    Need(!authority.Observe(19000, mainland) && !authority.Observe(19200, mainland) &&
+         authority.Observe(19400, mainland), "authority checks require their own full streak");
+}
 int main(int argc,char** argv){
+    CheckEntryGround();
+    CheckLocalLanding();
+    CheckWorldReadiness();
     PS::QuickLaunchStartup::Gate gate;gate.Arm(5000);
     Need(gate.Due(5000,true,false,false)&&!gate.Due(5001,true,false,false)&&gate.Due(5500,true,false,false),"frontend readiness probes must be bounded to 500 ms");
     Need(!gate.Due(6000,true,true,false)&&!gate.Due(6000,true,false,true)&&!gate.Due(6000,false,false,false),"requested/finished/disabled launches cannot replay");
@@ -13,6 +253,95 @@ int main(int argc,char** argv){
     PS::QuickLaunchStartup::Gate late;late.Arm(0);Need(late.Due(6000,true,false,false)&&!late.Due(6500,true,false,false)&&late.Due(8000,true,false,false),"slow frontends must back off instead of repeatedly scanning native slots");
     Need(argc==2,"source/raw root required");const std::filesystem::path root=argv[1];
     const auto read=[](const std::filesystem::path& path){std::ifstream stream(path,std::ios::binary);Need(bool(stream),"contract source unavailable");return std::string(std::istreambuf_iterator<char>(stream),{});};
+    auto control=read(root/"include/Runtime/PlayerControlRecovery.h");
+    std::erase(control,'\r'); // Match the same source contract in LF and CRLF checkouts.
+    for(const char* unsafe:{"Client_NotifyTeleportWithDelayComplete","Client_OnEveryCellsLoadedForTheFirstTime",
+            "WriteBool(pawn","K2_SetActorLocation","ReleaseFreezeLocks","pushUnique("})
+        Need(control.find(unsafe)==control.npos,"no synthetic completion, repositioning or sweeping locker guesses");
+    const auto contains=[&](const char* name){return control.find(name)!=control.npos;};
+    Need(contains("bWorldLoadedAroundCharacter") && contains("IsPlayerReady(controller)") &&
+         contains("if (travel.Result<bool>()) {") && contains("TraceBorder(pawn,traceNow,Block::Travel,input,*player);\n            return {};") && contains("FatalDamagePending(pawn)") && contains("SweepPlayerFloor") &&
+         contains("WorldPartitionStreamingSourceComponent:IsStreamingCompleted") &&
+         contains("owner.Result<UObject*>() != pawn") && contains("WorldPartitionAwareComponent"),
+         "verify native readiness, teleport exclusion, player collision and specific lock owner");
+    Need(contains("PollRecovery(gate, cells") && contains("PollRecovery(ground, cells") &&
+         contains("!authority.Result<bool>() || ObservePlayer") && contains("ArmSettleCheck(ctrl, pwn, true)") &&
+         contains("path != Path::Stalled || !RepairPartitionFreeze") && contains("!stalled || !RepairPartitionFreeze"),
+         "local recovery, watchdog and authority must validate sustained stability before a targeted release");
+    Need(contains("RC::Unreal::IsInGameThreadRaw()") && !contains("IsInGameThread()"),
+         "possession callbacks before engine tick must never ask for an uninitialized thread id");
+    Need(contains("!state->CanProbe(elapsed)") && contains("g_nextSampleMs = g_armedAtMs;") &&
+         contains("observed.PartitionWait() || g_watchdogOnly") &&
+         contains("!partitionOnly && (stuckMove || stuckLook)") && contains("!partitionOnly && stuckViewTarget") &&
+         contains("if (partitionOnly && (hasIntroWidget") && contains("[GROUND-RESULT]"),
+         "fast recovery uses current floor evidence and does not reset unrelated input or camera ownership");
+    const auto follow=control.find("inline void FollowWorldReadiness(");
+    const auto guard=control.find("inline void EnsureMidSessionFreezeGuard(");
+    const auto handling=control.find("if (state) FollowWorldReadiness(ctrl, pwn, world, *state, now);");
+    Need(follow<guard && guard<handling && handling<control.find("if (!state || (!state->movementNone",guard),
+         "reuse the watchdog observation before its healthy movement exit");
+    const auto readyStart=control.rfind("namespace LocalReady {",follow);
+    Need(readyStart<follow,"local ready guard unavailable");
+    const auto repair=control.substr(readyStart,follow-readyStart);
+    Need(repair.contains("WorldPartitionSubsystem:IsAllStreamingCompleted") &&
+         repair.contains("HasAnyPropertyFlags(CPF_Net)") && repair.contains("IsRestoringState") &&
+         repair.contains("bIsTearingDown") && repair.contains("Network::Detect(ctrl)") &&
+         repair.contains("LocalLanding::Allows") && repair.contains("CustomEntry::Covers") &&
+         repair.contains("SetPropertyValueInContainer(pawn,true)") &&
+         !control.contains("bIsWorldLoadedAroundFirstPlayer") &&
+         !repair.contains("RegisterEngineTick") && !repair.contains("GetObjectsOfClass") &&
+         control.contains("released && cells.attempted && cells.Activated(world,pwn)") &&
+         control.contains("LocalReady::CheckRetry(ctrl,pwn,world,state,now)") &&
+         control.contains("LocalReady::Arm(request,pawn,world,now,serial)"),
+         "only verified local mainland landings may set the nonreplicated pawn bit");
+    const auto callback=control.find("inline void OnRegionReadiness(");
+    Need(follow<callback && callback<guard, "cooked handoff present");
+    const auto bridge=control.substr(callback,guard-callback);
+    Need(bridge.contains("IsOverlappingActor") && bridge.contains("IsDedicatedServer") &&
+         bridge.contains("GetOuterPrivate") && bridge.contains("LocalLevels") &&
+         bridge.contains("g_readinessWorld.Get()") && bridge.contains("g_tick!=Hook::ERROR_ID") &&
+         bridge.contains("RequestRegionCheck") && bridge.contains("ObservePlayer(ctrl,pawn,world,true)") &&
+         !bridge.contains("SetPropertyValue") && !bridge.contains("ProbeGround") && !bridge.contains("GetObjectsOfClass") &&
+         !bridge.contains("LocalReady::Apply") && !bridge.contains("RegisterEngineTick") &&
+         repair.contains("Visible(world,local)") && repair.contains("ProbeIslandFloor(pawn,world)"),
+         "only scoped requests from cooked actors, verify streamed terrain before commit");
+    const auto retry=control.substr(follow,callback-follow);
+    Need(contains("g_worldReadiness.AfterLanding(now)") && retry.contains("[LANDING-INPUT]") &&
+         retry.find("IsMoveInputIgnored")<retry.find("RefreshInputMode") &&
+         retry.find("IsLookInputIgnored")<retry.find("RefreshInputMode") &&
+         retry.find("HoldingArrival(pawn)")<retry.find("RefreshInputMode"),
+         "landing refresh must respect existing input and arrival guards");
+    Need(retry.contains("Storefront::IsDedicatedServer()") && retry.contains("g_readinessWorld.Get() != world") &&
+         retry.contains("request.Activated(world,pawn,3.f)") && retry.contains("RefreshInputMode") &&
+         !retry.contains("RegisterEngineTick") && !retry.contains("ObservePlayer(") &&
+         !retry.contains("ProbeGround") && !retry.contains("GetObjectsOfClass") &&
+         !retry.contains("Teleport") && !retry.contains("WriteBool") && !retry.contains("ResetIgnore"),
+         "no extra polling, scans, direct flag writes or movement overrides in the streaming scheduler");
+    Need(contains("ProbeIslandFloor(actor,level,&surface)") && contains("GetCollisionResponseToChannel") &&
+         contains("terrain.Ready(now,line)") && contains("elapsed >= EntryGround::TimeoutMs"),
+         "a missed capsule can fall back to blocking cooked terrain without an endless hold");
+    Need(control.find("if (stuckInput || stuckIntroMode || hasIntroWidget)")<control.find("SetInputMode_GameOnly") &&
+         control.find("DismissStuckLoadingOverlays(world, &cleared)")<control.find("RefreshInputMode"),
+         "ordinary movement recovery leaves gameplay input alone and restores controller focus after overlays");
+    Need(contains("RegisterEngineTickPreCallback") && contains("CustomEntry::Covers") &&
+         contains("WatchArrival(ctrl, pawn)") && contains("if (HoldingArrival(pawn))") &&
+         contains("if (mode < 0 || mode > 3 || FatalDamagePending(actor))"),
+         "custom entries must cover the first falling frame before normal recovery");
+    Need(contains("LocalReady::Visible(level,LocalReady::LocalLevels(actor,path),surface)") &&
+         contains("owner==level") && contains("if (required.empty()) return matched;") &&
+         contains("floorComponent.Get() != surface") && contains("raised.Ready(now,line,retry)") &&
+         contains("ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift)"),
+         "raised recovery requires the same blocking component and visible local RegionBridge level");
+    Need(contains("locker = WeakObject(token)") && contains("entry.Release()") &&
+         contains("if (travel.Result<bool>()) return false;") && contains("support.Ready(now,sample)") &&
+         contains("if (g_arrivals.empty())") && !contains("SetFallDamageImmune"),
+         "entry hold uses a scoped native locker and leaves travel and fall damage alone");
+    const auto region=read(root/"plugins/RegionBridgeRuntime.cpp");
+    const auto early=region.find("MountPakLevels(world,nearby)");
+    Need(early!=region.npos && region.find("CustomEntry::Covers")<early &&
+         early<region.find("if (loading)",early) && region.find("MountPakLevels(world, immediate)",early)!=region.npos &&
+         region.find("!m_mountedRequests.insert(lowerPkg).second")!=region.npos,
+         "the saved level should stream before local readiness without duplicate mounts");
     const auto ui=read(root/"../helpy/source/include/Generator/RuneSchemaSettingsPanel.h");
     Need(ui.find("ImGui::RadioButton(\"Normal\"")!=ui.npos&&ui.find("ImGui::RadioButton(\"Quick Launch\"")!=ui.npos,"launch selector must offer Normal and Quick Launch as exclusive circular controls");
     Need(ui.find("ImGui::TreeNode(\"Advanced\")")<ui.find("HelpyImGuiTheme::Toggle(\"Vanilla Load\""),"Vanilla Load belongs under Advanced");

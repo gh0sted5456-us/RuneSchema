@@ -111,6 +111,7 @@ namespace DragonWilds {
             bool bNativeBuilding = false;
             bool bAllowDeconstruction = false;
             bool bCellActivated = false;
+            bool bRegionVisitor = false; // Valid for one authority retry pass only.
             bool bTimeAllowed = false;
             bool bDeconstructed = false;
             bool bExistsInWorld = false;
@@ -599,6 +600,7 @@ namespace DragonWilds {
         void RetireTimedActor(RC::Unreal::AActor* actor);
         void TryProcessSpawns(RC::Unreal::UWorld* world, const std::vector<UECustom::FBox>* bounds, const wchar_t* trigger);
         void ProcessSpawns(RC::Unreal::UWorld* world, const std::vector<UECustom::FBox>* bounds,bool groundRetriesOnly=false);
+        void RefreshRegionVisits();
         void ReconcileGroundingRetries(float deltaSeconds);
         double m_groundingRetryElapsed=0;
         void ProcessAISpawnPointEntry(RC::Unreal::UWorld* world, SpawnInfo& spawn);

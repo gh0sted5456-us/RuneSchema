@@ -579,9 +579,7 @@ void PluginHost::LoadCatalog(const std::vector<PluginCatalog::Plugin>& catalog){
         if(!manifest.Enabled||manifest.Host!="game")continue;
         auto identity=manifest.Id;std::transform(identity.begin(),identity.end(),identity.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
         if(!m_state->SelectedIds.insert(identity).second){m_state->Messages.push_back(manifest.Id+": duplicate plugin identity rejected");continue;}
-        // The desktop bridge and networking policy are available on dedicated hosts.
-        if(Storefront::IsDedicatedServer()&&manifest.Id!="RuneSchema.Helpy"&&manifest.Id!="RSNetworking"
-            &&!(manifest.ServerCompatible&&(!manifest.ModOwner.empty()||!manifest.GameEntryPoint.empty())))continue;
+        if (Storefront::IsDedicatedServer() && !PluginCatalog::DedicatedEligible(manifest)) continue;
         std::vector<std::filesystem::path> packages;
         try{packages=PluginCatalog::PakDirectories(manifest);}
         catch(const std::exception& error){

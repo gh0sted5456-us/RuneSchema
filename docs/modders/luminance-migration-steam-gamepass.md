@@ -225,9 +225,26 @@ imports and bytecode still need an individual audit.
 - `[WEARABLE-BRIDGE][INACTIVE]` means the native wearable hide-cache bridge did
   not bind. Item registration can still work. Test equip/unequip, mesh hiding,
   variants and reload separately from successful registry summaries.
-- Ground recovery is shared reflected logic: missing ground, trace failure,
-  timeout or an invalid actor must not release the movement lock. Do not repair
-  a stuck player by unfreezing movement before collision is ready.
+- Possession can happen while the mainland is still streaming. RuneSchema
+  never sets the world's loaded flag, announces cell or teleport completion,
+  teleports the player, or changes damage protection to repair a stalled load.
+- Normally, both the player and their surrounding world must report ready.
+  With no native freeze, RuneSchema checks for walkable support within 40 cm
+  of the feet using three Pawn-profile capsule sweeps at least 200 ms apart.
+- A black screen, missing input mode or freeze may persist after collision
+  loads. After 15 seconds, if at least one readiness signal is present, a
+  temporary, non-replicated streaming source can check the player's current
+  location. Both cell activation and stable support must hold for two seconds.
+  Recovery may release only the current pawn's World Partition movement lock.
+  Other freezes remain in force. Active teleports and detected deaths block
+  recovery. The source never moves the player.
+- A missing floor, penetration, a changed position or a sampling gap over one
+  second resets confirmation. At 45 seconds the check ends without forcing
+  movement. Persistent movement or input stalls can trigger a fresh check.
+  Look for `[PLAYER-CONTROL][STALLED-ENTRY]` and `[PLAYER-CONTROL][DEFERRED]`
+  in `RuneSchema.log` when testing a slow load.
+- Remote movement requests require the server to independently confirm pawn
+  ownership, authority, streaming readiness and ground support.
 - A dedicated server must run authoritative recovery without relying on a client
   HUD/capture. Test first spawn, reconnect, teleport, streamed-region transitions
   and save reload with the relevant authority and clients. Current client schema

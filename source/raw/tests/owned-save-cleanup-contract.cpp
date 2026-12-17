@@ -16,6 +16,20 @@ int main(int argc,char** argv){
         &&registrar.find("NativePersistencePolicy::Release")==registrar.npos,
         "native load audit must match its payload without restoring the session loading policy");
     const auto beforeLoad=registrar.find("void DragonWildsDataRegistrar::ScrubCharacterJsonBeforeLoad");
+    const auto characterHooks=registrar.find("void DragonWildsDataRegistrar::InstallCharacterHooks()");
+    const auto hooks=registrar.find("void DragonWildsDataRegistrar::InstallHooks()");
+    const auto install=registrar.find("InstallCharacterHooks();",hooks);
+    need(characterHooks<registrar.find("Hook::RegisterProcessEventPreCallback",characterHooks)
+        &&registrar.find("Hook::RegisterProcessEventPreCallback",characterHooks)<hooks
+        &&registrar.find("Hook::RegisterProcessEventPostCallback",characterHooks)<hooks
+        &&registrar.rfind("AttachNativeLoadBoundary(")<hooks
+        &&registrar.find("if (!PS::Storefront::IsDedicatedServer())",hooks)<install
+        &&install<registrar.find("const auto& combat",hooks)
+        &&registrar.find("InstallCharacterHooks();",install+1)==registrar.npos,
+        "dedicated hosts must not register player JSON callbacks; combat and world hooks stay independent");
+    need(registrar.find("if (PS::Storefront::IsDedicatedServer()) return;",beforeLoad)
+        <registrar.find("NativePersistenceRecovery::EnsureSessionPolicy",beforeLoad),
+        "dedicated character handlers must exit before touching player state");
     const auto scopedGate=registrar.find("!IsGameplayCharacterLoadContext(context)",beforeLoad);
     need(registrar.find("/Script/Dominion.DominionPlayerControllerBase:Server_ReceiveLoadFromDisk")!=registrar.npos
         &&registrar.find("name==diskResult")<registrar.find("return native&&function==native"),
@@ -52,7 +66,11 @@ int main(int argc,char** argv){
         &&mainLoader.find("WorldCleanupPolicy::BlanketAtEntry")!=mainLoader.npos,
         "on-demand world cleanup must stay isolated from the blanket fallback and release its hook");
     need(pruner.find("if(prepared)*prepared=false;")!=pruner.npos
-        &&pruner.find("jsonProperty->SetPropertyValue(jsonAddress, value);")<pruner.find("if(prepared)CharacterLoadAudit::Prepared();")
+        &&pruner.find("auto& value = *jsonProperty->GetPropertyValuePtr(jsonAddress);")<pruner.find("PruneCharacterJson(value,&prepared)")
+        &&pruner.find("SaveCleanup::CommitArgument(characterJson")<pruner.find("commitKept(cleaned.Removed)")
+        &&pruner.find("PruneCharacterJson(value,&prepared)")<pruner.find("if(prepared)CharacterLoadAudit::Prepared();")
+        &&registrar.find("m_nativeDiskResult")==registrar.npos
+        &&registrar.find("DominionPlayerControllerBase:Client_LoadFromDisk")!=registrar.npos
         &&pruner.find("if(prepared)*prepared=true;")!=pruner.npos,
         "automatic bypass eligibility must follow successful gameplay preflight and native payload writeback, never mere JSON discovery");
     need(registrar.find("m_prepareCharacterRegistries(context)",beforeLoad)<registrar.find("m_pruner.PruneBeforeCharacterLoad",beforeLoad)
@@ -273,6 +291,11 @@ int main(int argc,char** argv){
     const auto combatFilter=registrar.substr(registrar.find("static bool IsCombatComponentReadyFunction"),registrar.find("static void RememberRecoveryBinding")-registrar.find("static bool IsCombatComponentReadyFunction"));
     need(combatFilter.find("if(name!=restart&&name!=inventory&&name!=personal)return false")<combatFilter.find("GetPathName()"),"unrelated Lua/UI events must not allocate a full function path in the combat hook");
     const auto directPreflight=pruner.find("std::size_t PersistencePruner::PruneCharacterJson");
+    need(pruner.find("if (Storefront::IsDedicatedServer()) return false;",reflectedPreflight)
+            <pruner.find("SaveCleanup::ReadRegistry()",reflectedPreflight)
+        &&pruner.find("if (Storefront::IsDedicatedServer()) return 0;",directPreflight)
+            <pruner.find("SaveCleanup::ReadRegistry()",directPreflight),
+        "never read, archive or rewrite dedicated player documents via either cleanup entry point");
     const auto registryGuard=pruner.find("if ((!registry || !registry->AnyCleanable())&&!backupWork)",reflectedPreflight);
     need(registryGuard!=pruner.npos&&registryGuard<pruner.find("ReflectedContract::Frame(function)",reflectedPreflight)
         &&pruner.find("if(CharacterLoadAudit::Token()&&!backups.empty())",reflectedPreflight)!=pruner.npos,

@@ -10,6 +10,8 @@
 #include "Core/ShareableCoordinates.h"
 #include "ScornedTravel.h"
 #include "Runtime/MapRegistry.h"
+#include "Loader/RegionSpawns.h"
+#include "Loader/AISpawnClass.h"
 #include "SDK/Helper/PlayerVitals.h"
 #include "Core/PartyStatWire.h"
 #include "SDK/Helper/EquipmentDelivery.h"
@@ -1204,7 +1206,6 @@ namespace DragonWilds {
         std::string aiClass;
         PS::JsonHelpers::ParseString(value, "AIClass", aiClass);
         spawn.AIClassPath = RC::to_generic_string(aiClass);
-        spawn.Properties["AIClass"] = aiClass;
         // Preserve legacy GUIDs, but give each newly-authored v5 placement its
         // own stable identity even when two intentional placements coincide.
         if(RC::to_string(spawn.EntryId).starts_with("RS_v5_"))
@@ -1242,6 +1243,16 @@ namespace DragonWilds {
                     spawn.ClassPath, spawn.ModName);
             }
         }
+
+        // AIClass is the public spawn format. Recent builds store that reference
+        // in a soft class property on the point, including its Blueprint subclasses.
+        auto* pointClass = ResolveClass(spawn.ClassPath);
+        if (!pointClass)
+            throw std::runtime_error("Cannot resolve the AI spawn point class");
+        const bool hasSoftClassPtr = PropertyHelper::GetPropertyByName<FSoftClassProperty>(
+            pointClass, TEXT("AIClassPtr")) != nullptr;
+        Spawns::AssignAIClass(spawn.Properties, aiClass, hasSoftClassPtr,
+            !hasSoftClassPtr && PropertyHelper::GetPropertyByName(pointClass, TEXT("AIClass")) != nullptr);
 
         auto copy = [&](const char* source, const char* property) {
             if (PS::JsonHelpers::FieldExists(value, source))
@@ -3209,6 +3220,7 @@ namespace DragonWilds {
                         spawn.bExistsInWorld = false;
                         spawn.bSpawnFailed = false;
                         spawn.bCellActivated = false;
+                        spawn.bRegionVisitor = false;
                         spawn.bTimeAllowed = false;
                         spawn.bDeconstructed = false;
                         spawn.bTemporaryResourceSpawned = false;
@@ -3262,6 +3274,15 @@ namespace DragonWilds {
         return std::nullopt;
     }
 
+    static RegionSpawns::Visits SpawnRegionsForWorld(UWorld* world)
+    {
+        const auto path=RC::to_string(world->GetPathName());
+        RegionSpawns::Visits visits;
+        std::lock_guard lock(PS::MapRegistry::Lock);
+        for (const auto& [key,area]:PS::MapRegistry::Areas) visits.Add(area,path);
+        return visits;
+    }
+
     void DragonWildsSpawnLoader::ProcessSpawns(UWorld* world, const std::vector<UECustom::FBox>* bounds,bool groundRetriesOnly)
     {
         if (!world)
@@ -3269,10 +3290,13 @@ namespace DragonWilds {
             return;
         }
 
+        const auto reloadRegions=(!bounds && !groundRetriesOnly)
+            ? SpawnRegionsForWorld(world) : RegionSpawns::Visits{};
         unsigned groundBudget=4;
         for (auto& spawn : m_spawns)
         {
-            if(groundRetriesOnly&&!spawn.bCellActivated)continue;
+            const bool visitingAI=spawn.Type==ESpawnEntryType::AISpawnPoint && spawn.bRegionVisitor;
+            if(groundRetriesOnly&&!spawn.bCellActivated&&!visitingAI)continue;
             if (spawn.bExistsInWorld || spawn.bSpawnFailed || spawn.bDeconstructed
                 || (spawn.bTemporaryResource && spawn.bTemporaryResourceSpawned))
             {
@@ -3301,7 +3325,13 @@ namespace DragonWilds {
             {
                 continue;
             }
-            else spawn.bCellActivated = true;
+            else if (!groundRetriesOnly)
+            {
+                // Do not turn a reload into unconditional activation of distant points.
+                if (!spawn.bCellActivated && reloadRegions.Mask(
+                        {spawn.AuthoredLocation.X(),spawn.AuthoredLocation.Y()},spawn.GroundReferenceZ)) continue;
+                spawn.bCellActivated = true;
+            }
 
             if(!spawn.GroundRetry.PlacementReady())continue;
             // Resource/prop placement does not depend on AI-director readiness.
@@ -3339,6 +3369,9 @@ namespace DragonWilds {
                 {
                 case ESpawnEntryType::AISpawnPoint:
                     ProcessAISpawnPointEntry(world, spawn);
+                    if (visitingAI && spawn.bExistsInWorld && !spawn.bCellActivated)
+                        PS::Log<LogLevel::Verbose>(STR("[spawns.region] Activated '{}' from '{}' at ({}, {}).\n"),
+                            spawn.EntryId,spawn.ModName,spawn.Location.X(),spawn.Location.Y());
                     break;
                 case ESpawnEntryType::Actor:
                     ProcessActorEntry(world, spawn);
@@ -4219,15 +4252,95 @@ namespace DragonWilds {
         nativeGuard.release();
     }
 
+    // Dynamic sublevels need not produce World Partition cell events. A visit
+    // authorizes the normal AI placement pass, never a direct pawn spawn.
+    void DragonWildsSpawnLoader::RefreshRegionVisits()
+    {
+        if (m_processingSpawns) return;
+        const auto pending = [&](const SpawnInfo& spawn) {
+            return spawn.Type==ESpawnEntryType::AISpawnPoint && (!m_readyWorld ||
+                (!spawn.bCellActivated && !spawn.bExistsInWorld && !spawn.bSpawnFailed));
+        };
+        if (std::none_of(m_spawns.begin(),m_spawns.end(),pending)) return;
+        {
+            std::lock_guard lock(PS::MapRegistry::Lock);
+            if (PS::MapRegistry::Areas.empty()) return;
+        }
+        auto* world=m_readyWorld;
+        if (!world) {
+            // A player may resume in a sublevel before any stock cell is shown.
+            const auto context=PS::Network::Detect();
+            if (!PS::Network::OwnsGameplay(context.Mode)) return;
+            world=static_cast<UWorld*>(context.World);
+        }
+        if (!IsWorldStillLoaded(world)) return;
+        const bool authoritative=GetGameMode(world)!=nullptr;
+        if (!authoritative) return;
+        auto visits=SpawnRegionsForWorld(world);
+        if (visits.Zones.empty()) return;
+        const auto membership=[&](const SpawnInfo& spawn) {
+            return visits.Mask({spawn.AuthoredLocation.X(),spawn.AuthoredLocation.Y()},spawn.GroundReferenceZ);
+        };
+        if (std::none_of(m_spawns.begin(),m_spawns.end(),[&](const auto& spawn) {
+            return pending(spawn) && membership(spawn);
+        })) return;
+
+        auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr,nullptr,TEXT("/Script/Dominion.DominionPlayerController"));
+        auto* character=UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr,nullptr,TEXT("/Script/Dominion.DominionPlayerCharacter"));
+        if (!type || !character) return;
+        TArray<UObject*> controllers;
+        UECustom::UObjectGlobals::GetObjectsOfClass(type,controllers,true);
+        if (controllers.Num()<0 || controllers.Num()>256) return;
+        const auto invalid=static_cast<EObjectFlags>(
+            RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed);
+        for (auto* controller:controllers) {
+            if (!controller || controller->HasAnyFlags(invalid) || controller->GetWorld()!=world) continue;
+            try {
+                auto* pawn=ActorHelper::GetObjectRef(controller,TEXT("Pawn"));
+                if (!pawn || pawn->HasAnyFlags(invalid) || pawn->GetWorld()!=world || !pawn->IsA(character)
+                    || ActorHelper::GetObjectRef(pawn,TEXT("Controller"))!=controller) continue;
+                const auto pos=ActorHelper::GetActorLocation(static_cast<AActor*>(pawn));
+                visits.Visit({pos.X(),pos.Y()},pos.Z());
+            } catch (const std::exception&) { continue; } // Possession can change during travel.
+        }
+        if (!visits.Occupied) return;
+        if (!m_readyWorld && std::none_of(m_spawns.begin(),m_spawns.end(),[&](const SpawnInfo& spawn) {
+            return pending(spawn) && (membership(spawn) & visits.Occupied);
+        })) return;
+        if (!m_readyWorld) {
+            const std::vector<UECustom::FBox> noCells;
+            TryProcessSpawns(world,&noCells,STR("custom region visit"));
+        }
+        if (m_readyWorld!=world) return;
+        for (auto& spawn:m_spawns) {
+            if (!pending(spawn)) continue;
+            spawn.bRegionVisitor=visits.Eligible(membership(spawn),authoritative,spawn.bCellActivated,
+                spawn.bExistsInWorld,spawn.bSpawnFailed);
+        }
+    }
+
     void DragonWildsSpawnLoader::ReconcileGroundingRetries(float deltaSeconds)
     {
         if(!std::isfinite(deltaSeconds)||deltaSeconds<=0)return;
         m_groundingRetryElapsed+=std::min(1.0,static_cast<double>(deltaSeconds));
         if(m_groundingRetryElapsed<1.0)return;
         m_groundingRetryElapsed=0;
-        if(!m_readyWorld||!GetGameMode(m_readyWorld))return;
+        for(auto& spawn:m_spawns)spawn.bRegionVisitor=false;
+        try { RefreshRegionVisits(); }
+        catch(const std::exception& error) {
+            // Do not interrupt normal cell retries if the world is changing.
+            static bool reported=false;
+            if(!reported) {
+                reported=true;
+                PS::Log<LogLevel::Verbose>(STR("[spawns.region] Visit check deferred: {}.\n"),
+                    PS::ToWideSafe(error.what()));
+            }
+        }
+        if(!m_readyWorld||!IsWorldStillLoaded(m_readyWorld)||!GetGameMode(m_readyWorld))return;
         bool ready=false;
-        for(auto& spawn:m_spawns)if(spawn.bCellActivated&&!spawn.bExistsInWorld&&!spawn.bSpawnFailed){
+        for(auto& spawn:m_spawns)if((spawn.bCellActivated||spawn.bRegionVisitor)&&!spawn.bExistsInWorld&&!spawn.bSpawnFailed){
             // A shown cell can precede AI-director/condition readiness as well
             // as collision. Revisit eligible unplaced entries, not live actors
             // or saved native-depletion records already marked satisfied.
@@ -4273,7 +4386,8 @@ namespace DragonWilds {
         };
         LoaderPass::Memo<std::string,bool> questCompleted; // One roster scan per quest key per pass.
         for(auto& spawn:m_spawns) {
-            if(spawn.bNativeBuilding||spawn.Type==ESpawnEntryType::RemoveActor || (spawn.Time==TimeOfDay::Requirement::Any && spawn.QuestCompleted.empty() && !spawn.bTemporaryResource) || !spawn.bCellActivated)continue;
+            if(spawn.bNativeBuilding||spawn.Type==ESpawnEntryType::RemoveActor || (spawn.Time==TimeOfDay::Requirement::Any && spawn.QuestCompleted.empty() && !spawn.bTemporaryResource) || (!spawn.bCellActivated
+                && !(spawn.Type==ESpawnEntryType::AISpawnPoint && spawn.bExistsInWorld)))continue;
             auto* actor=spawn.LiveActor.Get();
             if(actor && (actor->GetWorld()!=m_readyWorld
                 || actor->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))))actor=nullptr;
@@ -4356,6 +4470,12 @@ namespace DragonWilds {
                 spawn.bSatisfiedByExisting=false;spawn.bExistsInWorld=false;
             }
             if(actor) {spawn.LiveActor=PS::WeakObjectHandle(actor);spawn.bExistsInWorld=true;continue;}
+            // Retire existing conditional AI normally. Only the visitor pass
+            // can recreate a missing point outside World Partition.
+            if(!spawn.bCellActivated && spawn.Type==ESpawnEntryType::AISpawnPoint) {
+                spawn.bExistsInWorld=false;
+                continue;
+            }
             if(spawn.bTemporaryResource && spawn.bTemporaryResourceSpawned)continue;
             if(spawn.bBuildingProp && spawn.bExistsInWorld && spawn.bAllowDeconstruction) {
                 spawn.bDeconstructed=true;
@@ -4432,7 +4552,8 @@ namespace DragonWilds {
 
         for (auto& spawn : m_spawns)
         {
-            if (spawn.bNativeBuilding || spawn.Type == ESpawnEntryType::RemoveActor || !spawn.bCellActivated)
+            if (spawn.bNativeBuilding || spawn.Type == ESpawnEntryType::RemoveActor
+                || (!spawn.bCellActivated && !(spawn.Type==ESpawnEntryType::AISpawnPoint && spawn.bExistsInWorld)))
                 continue;
             // Conditional actors are retired by ReconcileTimedBuildingProps.
             // Do not rediscover the actor during its deferred destruction and

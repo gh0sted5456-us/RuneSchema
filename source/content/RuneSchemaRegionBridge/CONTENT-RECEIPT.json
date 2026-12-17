@@ -1,45 +1,46 @@
-﻿{
-    "SchemaVersion":  1,
-    "Plugin":  "RuneSchema.RegionBridge",
-    "ContentMount":  "/RuneSchemaRegionBridge",
-    "Packages":  [
-                     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume",
-                     "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator"
-                 ],
-    "ParentClass":  "/Script/Engine.TriggerBox",
-    "CoordinatorClass":  "/Script/Engine.Actor",
-    "Callbacks":  [
-                      "RS_OnRegionEntered",
-                      "RS_OnRegionExited",
-                      "RS_BindLevelStreaming",
-                      "RS_OnSyncTimer",
-                      "RS_OnGroundSafetyTimer",
-                      "RS_OnBannerTimer",
-                      "RS_OnBannerWatchdogTimer",
-                      "RS_OnFarNavTimer",
-                      "RS_OnMembershipTimer",
-                      "RS_OnCellEditTimer",
-                      "RS_OnPatrolTimer",
-                      "RS_OnCaveRiverTimer",
-                      "RS_OnStreamedLevelLoaded",
-                      "RS_OnStreamedLevelShown",
-                      "RS_OnStreamedLevelHidden"
-                  ],
-    "Containers":  [
-                       {
-                           "Name":  "RuneSchemaRegionBridge_P.pak",
-                           "Bytes":  347,
-                           "SHA256":  "75E7144577253917F6DA7312EF5E585B12FB728226A22B0938323751A6B555CD"
-                       },
-                       {
-                           "Name":  "RuneSchemaRegionBridge_P.ucas",
-                           "Bytes":  10658,
-                           "SHA256":  "A168443840E501BA97511BC9E13DBE432E20E4E332804F6AF0544FE35717587D"
-                       },
-                       {
-                           "Name":  "RuneSchemaRegionBridge_P.utoc",
-                           "Bytes":  585,
-                           "SHA256":  "4F370AA081D24BE763A0F60F032E0E9817214E31377D593EEF248189B29C1EA5"
-                       }
-                   ]
+{
+  "SchemaVersion": 1,
+  "Plugin": "RuneSchema.RegionBridge",
+  "ContentMount": "/RuneSchemaRegionBridge",
+  "Packages": [
+    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume",
+    "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator"
+  ],
+  "ParentClass": "/Script/Engine.TriggerBox",
+  "CoordinatorClass": "/Script/Engine.Actor",
+  "Callbacks": [
+    "RS_RequestLocalReadiness",
+    "RS_OnRegionEntered",
+    "RS_OnRegionExited",
+    "RS_BindLevelStreaming",
+    "RS_OnSyncTimer",
+    "RS_OnGroundSafetyTimer",
+    "RS_OnBannerTimer",
+    "RS_OnBannerWatchdogTimer",
+    "RS_OnFarNavTimer",
+    "RS_OnMembershipTimer",
+    "RS_OnCellEditTimer",
+    "RS_OnPatrolTimer",
+    "RS_OnCaveRiverTimer",
+    "RS_OnStreamedLevelLoaded",
+    "RS_OnStreamedLevelShown",
+    "RS_OnStreamedLevelHidden"
+  ],
+  "Containers": [
+    {
+      "Name": "RuneSchemaRegionBridge_P.pak",
+      "Bytes": 347,
+      "SHA256": "75E7144577253917F6DA7312EF5E585B12FB728226A22B0938323751A6B555CD"
+    },
+    {
+      "Name": "RuneSchemaRegionBridge_P.ucas",
+      "Bytes": 11488,
+      "SHA256": "BDBC4FE09D7EC5367949A0DADEE53FB07F416327651CB8776565AFBF91D53E9D"
+    },
+    {
+      "Name": "RuneSchemaRegionBridge_P.utoc",
+      "Bytes": 585,
+      "SHA256": "856B48F0AE8EA92DDEACD748E9101303B5E0FBB4E7AEFC86CBAA16DB2E0A7C28"
+    }
+  ]
 }

@@ -6,8 +6,14 @@
 #include <stdexcept>
 #include <thread>
 #include <atomic>
+#include <source_location>
 
-static void Check(bool value){if(!value)throw std::runtime_error("Frame-rate sampling regression");}
+static void Check(bool value,std::source_location where=std::source_location::current()){
+    if(!value){
+        std::fprintf(stderr,"Helpy performance regression on line %u\n",unsigned(where.line()));
+        throw std::runtime_error("Frame-rate sampling regression");
+    }
+}
 int main(){
     using namespace std::chrono_literals;
     using namespace PS;
@@ -21,18 +27,27 @@ int main(){
     GameFrameRate::UpdatedMs=0;Check(!GameFrameRate::Available());
     GameFrameRate::UpdatedMs=GameFrameRate::Stamp(FrameRate::Clock::now())-4000;Check(!GameFrameRate::Available());
     GameFrameRate::UpdatedMs=GameFrameRate::Stamp(FrameRate::Clock::now());Check(GameFrameRate::Available());
-    unsigned reads=0;
+    std::atomic<unsigned> reads=0;
+    // Frame-rate requests run off the UI thread. Collect the pending result
+    // through the normal poll path before checking its value or request count.
+    const auto collect=[]{
+        if(HelpyPerformance::Worker.valid()){
+            Check(HelpyPerformance::Worker.wait_for(2s)==std::future_status::ready);
+            HelpyPerformance::PollGame(true,500,{});
+        }
+        Check(!HelpyPerformance::Worker.valid());
+    };
     const auto read=[&](const nlohmann::json& request,nlohmann::json& reply){Check(request.at("Action")=="FrameRate");++reads;reply={{"Available",true},{"Fps",61.0}};return true;};
     HelpyPerformance::Poll(false,500,read);Check(reads==0);
     for(int i=0;i<50;++i)HelpyPerformance::Poll(true,500,read);
-    Check(reads==1&&HelpyPerformance::GameFps==61.0);
+    collect();Check(reads==1&&HelpyPerformance::GameFps==61.0);
     Check(HelpyPerformance::Label(false).find("Game 61")!=std::string::npos);
     Check(HelpyPerformance::Label(true).find("Server tick 61")!=std::string::npos);
     HelpyPerformance::Next={};HelpyPerformance::Poll(true,1000,{});Check(HelpyPerformance::GameFps==0);
-    HelpyPerformance::Next={};HelpyPerformance::Poll(true,1000,[](const auto&,auto& reply){reply={{"Available",true},{"Fps","invalid"}};return true;});Check(HelpyPerformance::GameFps==0);
+    HelpyPerformance::Next={};HelpyPerformance::Poll(true,1000,[](const auto&,auto& reply){reply={{"Available",true},{"Fps","invalid"}};return true;});collect();Check(HelpyPerformance::GameFps==0);
     HelpyPerformance::Poll(false,1000,read);Check(HelpyPerformance::UiFps==0&&reads==1);
     HelpyPerformance::PollGame(false,1000,read);
-    HelpyPerformance::PollGame(true,500,read);Check(reads==2&&HelpyPerformance::GameLabel()=="Game 61 FPS");
+    HelpyPerformance::PollGame(true,500,read);collect();Check(reads==2&&HelpyPerformance::GameLabel()=="Game 61 FPS");
     for(int i=0;i<50;++i){HelpyPerformance::Poll(false,500,read);HelpyPerformance::PollGame(true,500,read);}Check(reads==2);
     for(int i=0;i<50;++i)HelpyPerformance::PollGame(false,500,read);Check(reads==2&&HelpyPerformance::GameFps==0);
     PlayerCoordinates::Store positions;Check(!positions.Read(1).at("Available").get<bool>());Check(positions.TakeRequest()&&!positions.TakeRequest());

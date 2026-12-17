@@ -104,10 +104,12 @@ int main(int argc,char** argv) {
         &&source.find("action.GraphClass==path")!=std::string::npos&&source.find("m_authorityGraphRoutes.clear();")!=std::string::npos,
         "graph routes must filter names first and use bounded, serial-validated class caches invalidated on manifest/world changes");
     const auto profile=source.substr(source.find("struct BridgeProfile {"),source.find("thread_local BridgeProfile")-source.find("struct BridgeProfile {"));
-    const auto mirror=profile.find("if(LongFrames || PS::PSConfig::Get()->IsDebugLoggingEnabled())");
-    require(mirror!=std::string::npos && profile.find("PS::DiagnosticLog::Write(row)")<mirror
-        && profile.find("RC::Output::send",mirror)!=std::string::npos && profile.find("ConsolidatedLog")==std::string::npos,
-        "healthy traffic must remain file-only unless advanced logging is enabled, and frame stalls must remain visible");
+    const auto fallback=profile.find("if(!PS::DiagnosticLog::Write(row))");
+    const auto output=profile.find("RC::Output::send");
+    require(fallback<output && output!=std::string::npos && profile.find("RC::Output::send",output+1)==std::string::npos
+        && profile.find("peak_gap_us=")!=std::string::npos && profile.find("Frame gap")==std::string::npos
+        && profile.find("IsDebugLoggingEnabled")==std::string::npos,
+        "keep frame gaps in the bridge file and use console output only if writing failed");
     const auto frame=source.find("if(dedicated)Profile.Frame(");
     require(frame!=std::string::npos && frame<source.find("if(!m_hasTimedWork && wake==m_drainedWakeEpoch)return;")
         &&source.find("Profile.Requests")!=std::string::npos && source.find("Profile.Relay")!=std::string::npos

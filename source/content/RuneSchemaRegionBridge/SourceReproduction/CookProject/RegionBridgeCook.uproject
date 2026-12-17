@@ -1,0 +1,19 @@
+﻿{
+  "FileVersion": 3,
+  "EngineAssociation": "5.6",
+  "Category": "",
+  "Description": "Isolated cook project for RuneSchemaRegionBridge",
+  "Modules": [
+    {
+      "Name": "RegionBridgeAuthoring",
+      "Type": "Editor",
+      "LoadingPhase": "Default"
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "RuneSchemaRegionBridge",
+      "Enabled": true
+    }
+  ]
+}

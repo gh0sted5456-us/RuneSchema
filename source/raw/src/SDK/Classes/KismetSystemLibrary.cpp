@@ -183,7 +183,7 @@ namespace UECustom {
         UObject* WorldContext,const FVector& Start,const FVector& End,
         const std::vector<AActor*>& ActorsToIgnore,FVector& ImpactPoint,std::string& Error,
         UObject** HitComponent,bool TraceComplex,FVector* ImpactNormal,bool* StartPenetrating,
-        double Radius,double HalfHeight)
+        double Radius,double HalfHeight,bool pawnProfile)
     {
         if (HitComponent) *HitComponent = nullptr;
         try
@@ -237,7 +237,7 @@ namespace UECustom {
                 auto* profile=CastField<FNameProperty>(function->FindProperty(FName(TEXT("ProfileName"),FNAME_Find)));
                 if(!DragonWilds::ReflectedContract::Input(profile,function)||profile->GetSize()!=sizeof(FName))
                     throw std::runtime_error("Capsule trace profile-name contract changed");
-                const FName name(TEXT("BlockAll"),FNAME_Add);
+                const FName name(pawnProfile ? TEXT("Pawn") : TEXT("BlockAll"),FNAME_Add);
                 profile->CopyCompleteValue(profile->ContainerPtrToValuePtr<void>(parameters.data()),&name);
             }
             SetNumericParameter(function, parameters, TEXT("DrawDebugType"), 0);

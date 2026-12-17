@@ -1,7 +1,9 @@
 #pragma once
 
 #include "Core/MapProjection.h"
+#include "Core/MapCanvas.h"
 #include "MapAreas.h"
+#include "RegionStreamPolicy.h"
 #include "Runtime/RuneSchemaPluginApi.h"
 #include "Unreal/Hooks.hpp"
 
@@ -20,6 +22,7 @@ class AActor;
 class FName;
 class UObject;
 class UWorld;
+class UFunction;
 }
 
 namespace RuneSchema::RegionBridge {
@@ -27,9 +30,9 @@ namespace RuneSchema::RegionBridge {
 // Lean, event-driven cooked-pak region mount glue.
 // Responsibilities:
 //   1. Mount cooked .umap sublevels declared in /regions (or pak-bundled RuneSchema/regions/)
-//      into L_World at normal background priority after the player's spawn area finishes loading.
+//      into L_World at normal priority. Request the saved zone before waiting for local readiness.
 //   2. Adopt cooked AMapRegion actors baked inside streamed .umaps (ensuring non-colliding
-//      RegionID bits 1..31 and registering them with WorldMapSubsystem).
+//      RegionID bits 1..63 and registering them with WorldMapSubsystem).
 //   3. Optionally spawn a lightweight transient AMapRegion for regions that set
 //      SpawnNativeRegion=true without baking one into their .umap.
 //   4. Enroll custom Location.Region.* GameplayTags into RegionSpecificGlobalWeatherActor
@@ -95,27 +98,71 @@ private:
     bool m_spawningInternalActor = false;
     bool m_loadMapCompleted = false;
     bool m_syncTimerArmed = false;
-    int32_t m_syncRetryRemaining = 0;
+    Streaming::Retry m_syncRetry;
+    struct Watch {
+        WeakRef volume;
+        Streaming::Window window;
+        bool requested = false;
+    };
+    std::map<std::string, Watch> m_watches;
+    struct EarlySource {
+        WeakRef anchor;
+        double x, y;
+    };
+    std::vector<EarlySource> m_earlySources;
+    std::atomic_bool m_hasWatches{false};
+    void ClearWatches() noexcept;
+    void HandleDemand(RC::Unreal::UObject*, RC::Unreal::UFunction*, void*);
+    bool WatchApproach(RC::Unreal::UWorld*, const std::string&, Streaming::Window);
+    void RetrySync(RC::Unreal::UWorld*, bool complete);
     std::chrono::steady_clock::time_point m_syncTimerExpiresAt{};
     std::chrono::steady_clock::time_point m_nextSyncArmAttemptAt{};
     std::chrono::steady_clock::time_point m_localPlayerReadyAt{};
 
+    WeakRef m_entryProbeWorld;
+    std::optional<std::array<double,3>> m_entryProbe;
     WeakRef m_syncedWorld;
     uint64_t m_syncedRevision = 0;
-    std::string m_syncedAreasSignature;
 
     WeakRef m_mountedWorld;
     std::set<std::string> m_mountedRequests;
     std::set<std::string> m_mountedQueued;
-    std::set<std::string> m_adoptedNativeRegions;
+    std::set<std::string> m_reportedVisible;
+    std::map<std::string, WeakRef> m_streamHandles;
+    struct Adopted {
+        WeakRef Actor;
+        int AuthoredId;
+        int AssignedId;
+    };
+    std::map<std::string, Adopted> m_adoptedNativeRegions;
+    std::set<std::string> m_discoveryWarnings;
     std::vector<SpawnedRegion> m_spawnedRegions;
     std::vector<MountedRegionTag> m_mountedTags;
     bool m_farBuildCellEnsured = false;
 
     WeakRef m_mapLayersWorld;
     std::string m_syncedLayersSignature;
-    int32_t m_mapLayersRetryCount = 0;
-    std::vector<WeakRef> m_spawnedMapLayers;
+    std::atomic_bool m_hasCanvasLayers{false};
+    struct CanvasTile {
+        WeakRef Image,Slot;
+        std::chrono::steady_clock::time_point Retry{};
+        std::optional<MapCanvas::Tile> Layout,LastProjection;
+    };
+    struct CanvasState {
+        WeakRef Canvas,Panel;
+        WeakRef PanWidget;
+        MapCanvas::PanBounds OriginalPan{},AppliedPan{};
+        bool FullMap=false;
+        unsigned ProjectionReports=0;
+        std::vector<CanvasTile> Tiles;
+        std::chrono::steady_clock::time_point Retry{};
+        bool Reported=false;
+    };
+    std::vector<PS::MapAreas::ResolvedMapLayer> m_mapLayers;
+    std::vector<CanvasState> m_canvases;
+    void UpdateCanvas(RC::Unreal::UObject* widget);
+    void ExtendMapPan(RC::Unreal::UObject* widget, CanvasState& state);
+    void RemoveCanvas(CanvasState& state);
 
     mutable std::mutex m_atlasMutex;
     std::string m_originalAtlasWorld;
@@ -139,9 +186,8 @@ private:
     bool HandleCoordinatorCallback(const RC::Unreal::FName& fnName);
 
     void SyncMountedRegions();
-    void MountPakLevels(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas);
-    size_t AdoptCookedMapRegions(RC::Unreal::UWorld* world);
-    void SyncFallbackMapRegions(RC::Unreal::UWorld* world, uint64_t currentRevision, const std::vector<PS::MapAreas::Area>& areas);
+    bool MountPakLevels(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas);
+    bool SyncMapRegions(RC::Unreal::UWorld* world, uint64_t currentRevision, const std::vector<PS::MapAreas::Area>& areas);
     void DestroySpawnedRegions(RC::Unreal::UWorld* expectedWorld);
     size_t EnrollWeatherTags(RC::Unreal::UWorld* world);
     size_t EnrollUtilityMagicTags(RC::Unreal::UWorld* world);

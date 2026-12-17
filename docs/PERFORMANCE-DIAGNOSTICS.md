@@ -1,16 +1,14 @@
 # Resource, UE4SS and play-time diagnostics
 
-Open **Settings → Diagnostics → Performance** for measurements and thresholds.
+Open **Settings → Diagnostics → Performance** for readings and warning settings.
 **Quick Settings → Performance** also has switches for resource diagnostics,
 UE4SS activity diagnostics and play-time reminders. These are saved preferences;
 changes apply without restarting the game.
 
-**Resource alerts during startup** is off by default in both menus. Measurements
-continue, but CPU, RAM, GPU and private-memory-growth notices wait two minutes
-after monitoring starts or a new game process attaches. Turn it on to include
-startup activity. Changing this switch applies immediately; it does not change
-other diagnostics or the five-second sampling rate. Existing preferences without
-this setting use the quiet startup behavior.
+**Resource alerts during startup** is off by default. The panel still shows
+measurements during the first two minutes of monitoring each process. Helpy
+starts a fresh one-minute window after that quiet period so loading activity
+cannot trigger a delayed warning. Enable this option to include startup samples.
 
 ## Computer and process measurements
 
@@ -36,16 +34,22 @@ Driver/counter availability still matters. See Microsoft's
 [GPU performance overview](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 and [wildcard counter API](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw).
 
-CPU/RAM/GPU activity notices require three high samples. The default thresholds
-are 90% CPU-time capacity, 90% physical RAM use and 98% GPU-engine activity;
-adjust them for expected workloads. Repeat notices have a ten-minute cooldown.
-After the startup quiet period, three fresh high samples are required; loading
-activity is not replayed as a delayed warning. A normal sampling pause resets
-measurement baselines without starting another startup quiet period.
-A separate informational observation reports private-memory growth exceeding
-256 MiB over a minute. Loading and retained caches can explain that growth:
-compare steady gameplay, page changes and item delivery before calling it a leak.
-Sampling gaps and process identity changes reset the relevant baselines.
+## When a performance warning appears
+
+Helpy warns only when **private memory grows by more than 1.5 GB
+(1,500,000,000 bytes) over 60 seconds** in either Helpy or the attached
+Dragonwilds process. Each has its own rolling window and ten-minute cooldown.
+Exactly 1.5 GB of growth stays quiet. The measurements include the entire
+game process, so a warning alone cannot identify an individual mod or a leak.
+
+Each new reading is compared with the reading one minute earlier. If the
+sampling times drift, Helpy estimates that baseline from the two surrounding
+readings. A process restart, missing reading or gap longer than 20 seconds
+requires a fresh minute of samples. CPU, GPU, total RAM use and working sets
+remain visible in the panel. Older percentage preferences have no effect.
+
+Slow work and bridge frame gaps remain available in RuneSchema.log for
+troubleshooting. Enable advanced logging to capture slow-work timing.
 
 ## Stock UE4SS evidence
 
@@ -105,9 +109,9 @@ an account-wide or historical play-time tracker.
 
 ## Reference codes
 
-- [RS-PERF-002: process CPU activity](ERROR-CODES.md#rs-perf-002)
-- [RS-PERF-003: physical memory pressure](ERROR-CODES.md#rs-perf-003)
-- [RS-PERF-004: GPU-engine activity](ERROR-CODES.md#rs-perf-004)
+- [RS-PERF-002: process CPU activity (legacy)](ERROR-CODES.md#rs-perf-002)
+- [RS-PERF-003: physical memory pressure (legacy)](ERROR-CODES.md#rs-perf-003)
+- [RS-PERF-004: GPU-engine activity (legacy)](ERROR-CODES.md#rs-perf-004)
 - [RS-PERF-005: private-memory growth](ERROR-CODES.md#rs-perf-005)
 - [RS-LUA-001: Lua companion error](ERROR-CODES.md#rs-lua-001)
 - [RS-LUA-002: attributed log activity](ERROR-CODES.md#rs-lua-002)

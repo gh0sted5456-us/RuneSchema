@@ -60,8 +60,14 @@ namespace PS {
             }
             const auto equals=line.find('=');if(equals==line.npos)throw invalid();
             const auto key=IniTrim(std::string_view(line).substr(0,equals));
-            const auto value=IniTrim(std::string_view(line).substr(equals+1));
-            if(!IniName(key)||value.empty())throw invalid();
+            auto value=IniTrim(std::string_view(line).substr(equals+1));
+            if(!IniName(key))throw invalid();
+            if(value.empty()){
+                // Older packages shipped an unquoted empty profile path. Only
+                // this option defines an empty assignment as the native default.
+                if(section.size()!=1 || section.front()!="serverPaths" || key!="savedDirectory")throw invalid();
+                value="\"\"";
+            }
             auto* object=&document;std::string identity;
             for(const auto& part:section){
                 identity+=part+'.';

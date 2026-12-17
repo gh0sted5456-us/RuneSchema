@@ -34,6 +34,19 @@ int main(int argc,char** argv){
         Reject([]{DecodeIniDocument("[helpyAuthority]\npermittedPlayerNames=[\"broken\"");});
         Reject([]{DecodeIniDocument("[RuneSchema]\nloaders=true\n[loaders]\nspawns=true");});
         Reject([]{DecodeIniDocument("; only comments\n");});
+        // The 1.0.3 template ended in a bare assignment. Preserve unrelated
+        // settings and accept both forms through the ordinary session reader.
+        const std::string prefix="[RuneSchema]\r\nadvancedLogging = true\r\n[serverPaths]\r\nsavedDirectory = ";
+        const auto legacyPath=DecodeIniDocument(prefix+"\r\n");
+        Check(legacyPath.at("serverPaths").at("savedDirectory")=="");
+        Check(legacyPath==DecodeIniDocument(prefix+"\"\"\r\n"));
+        Check(DecodeIniDocument(EncodeIniDocument(legacyPath))==legacyPath);
+        Check(DecodeSettings(legacyPath.dump()).advancedLogging);
+        Check(DecodeIniDocument(prefix+"ProfileSaved").at("serverPaths").at("savedDirectory")=="ProfileSaved");
+        Reject([&]{DecodeIniDocument(prefix+"\nsavedDirectory=AnotherProfile\n");});
+        Reject([]{DecodeIniDocument("[serverPaths]\nother=\n");});
+        Reject([]{DecodeIniDocument("[other.serverPaths]\nsavedDirectory=\n");});
+        Reject([]{DecodeIniDocument("[RuneSchema]\nadvancedLogging=\n");});
         const auto fresh=root/"fresh";
         auto created=SettingsStore::Load(fresh);
         Check(created.File.filename()=="settings.ini"&&fs::exists(created.File)&&!fs::exists(fresh/"settings.jsonc"));
@@ -106,7 +119,10 @@ int main(int argc,char** argv){
         Check(SettingsStore::Load(locked).Settings.advancedLogging&&!fs::exists(path));
 #endif
         if(argc>1){
-            const auto shipped=DecodeIniDocument(ConfigFiles::Read(fs::path(argv[1])/"source/settings/settings.ini"));
+            const auto templateText=ConfigFiles::Read(fs::path(argv[1])/"source/settings/settings.ini");
+            const auto shipped=DecodeIniDocument(templateText);
+            Check(shipped.at("serverPaths").at("savedDirectory")=="");
+            Check(templateText.find("savedDirectory = \"\"")!=std::string::npos); // older runtime compatibility
             const auto previous=nlohmann::json::parse(StripJsonComments(ConfigFiles::Read(fs::path(argv[1])/"source/settings/settings.jsonc")));
             Check(SettingsDocument(DecodeSettings(shipped.dump()))==SettingsDocument(DecodeSettings(previous.dump())));
             const auto build=ConfigFiles::Read(fs::path(argv[1])/"build/build.ps1");

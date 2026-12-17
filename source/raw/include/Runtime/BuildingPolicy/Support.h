@@ -28,14 +28,15 @@ class SupportTick {
   auto found=contexts.find(component);
   if(found!=contexts.end())try{
    auto& context=found->second;
-   if(context.manager.Get()&&GetCurrentThreadId()==context.thread){
+   if(auto* manager=context.manager.Get();Live(manager)&&GetCurrentThreadId()==context.thread&&
+      NeedsPolicyUpdate(HasWorldPolicy(manager->GetWorld(),L"RuneSchemaForceBuildingSupport"),!context.originals.empty())){
     // Placement and toggles can happen before the periodic coordinator update.
     RefreshPolicies(context.manager.Get()->GetWorld());
     auto* queue=reinterpret_cast<FScriptArray*>(reinterpret_cast<char*>(component)+outputOffset);
     if(queue->Num()<0||queue->Num()>2000000)throw std::runtime_error("Native stability output count differs");
     std::unordered_map<unsigned,Vec3> positions;
     if(queue->Num()||!context.originals.empty()){
-     auto* manager=context.manager.Get();auto* map=CastField<FMapProperty>(Field(manager->GetClassPrivate(),L"BuildingPieces"));auto* state=CastField<FStructProperty>(map->GetValueProp());
+     auto* map=CastField<FMapProperty>(Field(manager->GetClassPrivate(),L"BuildingPieces"));auto* state=CastField<FStructProperty>(map->GetValueProp());
      auto* client=CastField<FStructProperty>(Field(state->GetStruct(),L"ClientVisible"));auto* location=Field(client->GetStruct(),L"Location");if(location->GetSize()!=sizeof(Vec3))throw std::runtime_error("Native support positions differ");
      MapPairs(map,manager,[&](void* key,void* value){positions.emplace(*static_cast<unsigned*>(key),*location->ContainerPtrToValuePtr<Vec3>(client->ContainerPtrToValuePtr<void>(value)));});
     }

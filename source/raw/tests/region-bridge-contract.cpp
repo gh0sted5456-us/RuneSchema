@@ -1,10 +1,14 @@
+#include "../plugins/RegionStreamPolicy.h"
 #include "Core/FogPolygonTriangulator.h"
 #include "Core/MapProjection.h"
+#include "Core/MapCanvas.h"
 #include "MapAreas.h"
 #include <nlohmann/json.hpp>
 
 #include <cassert>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -56,12 +60,224 @@ int main(int argc, char** argv) {
     //    - Adopts cooked AMapRegion actors and registers with WorldMapSubsystem
     //    - Enrolls weather + utility magic tags and ensures global CellBuildingManager for far regions
     assert(runtimeSrc.find("MountPakLevels") != std::string::npos);
-    assert(runtimeSrc.find("AdoptCookedMapRegions") != std::string::npos);
+    assert(runtimeSrc.contains("Discovery::Plan(occupied,declared,streamed)") &&
+           runtimeSrc.contains("plan.at(item.key)") && runtimeSrc.contains("plan.at(area.Key())"));
+    assert(runtimeSrc.contains("m_streamHandles[lowerPkg] = MakeWeak(handleObj)") &&
+           runtimeSrc.contains("GetObjectProp(level,TEXT(\"OwningWorld\"))==world") &&
+           runtimeSrc.contains("ResolveWeak(previous->second.Actor)==obj"));
+    assert(runtimeSrc.contains("!idProp || idProp->GetArrayDim()!=1") &&
+           runtimeSrc.contains("!GetMapRegionsSetProperty(subsystem)") &&
+           !runtimeSrc.contains("RevealedMapRegionsBitmap"));
+    const auto callback=runtimeSrc.find("if (fnName == levelLoadedName || fnName == levelShownName)");
+    assert(callback!=runtimeSrc.npos && runtimeSrc.substr(callback,550).contains("RequestResync()"));
+    assert(runtimeSrc.contains("/Game/Gameplay/Map/BP_MapRegion.BP_MapRegion_C") &&
+           runtimeSrc.contains("spawnClass != mapRegionClass ? 100000.0"));
     assert(runtimeSrc.find("EnrollWeatherTags") != std::string::npos);
     assert(runtimeSrc.find("EnrollUtilityMagicTags") != std::string::npos);
     assert(runtimeSrc.find("EnsureGlobalBuildingCell") != std::string::npos);
     assert(runtimeSrc.find("SyncMapLayers") != std::string::npos);
+    assert(runtimeSrc.find("Canvas_Backgrounds")!=std::string::npos);
+    // Steam and Game Pass pass bIsCircular through AddMapIcon to InternalTickIcon.
+    assert(runtimeSrc.contains("FindProp(widget->GetClassPrivate(),TEXT(\"bIsCircular\"))"));
+    assert(runtimeSrc.contains("project.Coordinates(point,circular)"));
+    assert(runtimeSrc.contains("shape->SetPropertyValueInContainer(m_buf.data(),circular)"));
+    assert(runtimeSrc.contains("toUV(origin)") && runtimeSrc.contains("toUV(FVector(layer.Min.X") &&
+           runtimeSrc.contains("toUV(FVector(layer.Max.X"));
+    assert(runtimeSrc.find("SpawnActorSafe(m_host, world, mapBgClass")==std::string::npos);
+    {
+        using namespace RuneSchema::RegionBridge::MapCanvas;
+        View world{{1000,2000},{.5,.5},{.625,.5},{.5,.75}};
+        auto rect=world.Project({744,1872},{1256,2128});
+        assert(rect && rect->Min.X==.25 && rect->Max.Y==.75 && rect->Degrees==0);
+        View radar{{1000,2000},{.5,.5},{.5,.75},{.25,.5}};
+        auto rotated=radar.Project({1000,2000},{1256,2128});
+        assert(rotated && rotated->Min.X==.125 && rotated->Max.Y==.875 && rotated->Degrees==90);
+        assert(!radar.Project({50000,0},{51000,1000}));
+        assert(world.Project({1500,2000},{2500,3000}));
+        assert(!View{}.Project({0,0},{1,1}));
+        assert(rect==world.Project({744,1872},{1256,2128}));
+    }
+    {
+        using namespace RuneSchema::RegionBridge::MapCanvas;
+        // Both storefronts' WBP_DominionMinimap limits and the Glade layer in cm.
+        const PanBounds mainland{{-12000,-118500},{408000,301400}};
+        const PanBounds glade{{837000,-2178812.5},{1323000,-1665512.5}};
+        const auto drag=[](PanBounds bounds, Point target, double width,double height){
+            Point center{std::clamp(target.X,bounds.Min.X,bounds.Max.X),
+                         std::clamp(target.Y,bounds.Min.Y,bounds.Max.Y)};
+            return View{center,{.5,.5},{.5+View::Step/width,.5},{.5,.5+View::Step/height}};
+        };
+        auto bounds=mainland;
+        bounds.Include({{1000,1000},{5000,5000}});
+        bounds.Include({{10,20},{-1,3}});
+        bounds.Include({{0,0},{std::numeric_limits<double>::infinity(),1}});
+        assert(bounds==mainland);
+        bounds.Include(glade);
+        assert(bounds.Min.X==mainland.Min.X && bounds.Max.Y==mainland.Max.Y);
+        assert(bounds.Min.Y==glade.Min.Y && bounds.Max.X==glade.Max.X);
+        // Absolute pin and art corners must share the same translation and
+        // scale, including non-square viewports and off-screen corners.
+        const Point gate{1076200,-1815100};
+        // Approximate frame-to-frame motion in a 553 px preview of the
+        // Sunspire recording. The crater travelled 196 px and the pin 97.
+        for(const double aspect:{1.,4./3.,16./9.,2.02,21./9.}){
+            const auto position=[&](double x,bool circular){
+                const double width=circular ? 400000./aspect : 400000.;
+                const double dx=View::Step/width,dy=View::Step*aspect/400000.;
+                const View camera{{x,gate.Y},{.5,.5},{.5+dx,.5},{.5,.5+dy}};
+                const auto tile=camera.Project(glade.Min,glade.Max);
+                assert(tile);
+                return std::lerp(tile->Min.X,tile->Max.X,(gate.X-glade.Min.X)/(glade.Max.X-glade.Min.X));
+            };
+            const double delta=400000.*97./553.;
+            const double full=553.*(position(gate.X,false)-position(gate.X+delta,false));
+            const double round=553.*(position(gate.X,true)-position(gate.X+delta,true));
+            assert(std::abs(full-97.)<1e-7 && std::abs(round-97.*aspect)<1e-7);
+            if(aspect==2.02)assert(std::abs(round-196.)<0.1);
+        }
+        for(const double zoom:{3.,7.5,20.}){
+            for(const Point center:{Point{1080000,-1800000},Point{1075000,-1814000}}){
+                const auto project=[&](Point p)->Point{
+                    return {.5+(p.X-center.X)*zoom/480000,.5+(p.Y-center.Y)*zoom/270000};
+                };
+                const auto tile=NativeRectangle(glade.Min,glade.Max,center,project(center),
+                                                project(glade.Min),project(glade.Max));
+                assert(tile);
+                const double u=(gate.X-glade.Min.X)/(glade.Max.X-glade.Min.X);
+                const double v=(gate.Y-glade.Min.Y)/(glade.Max.Y-glade.Min.Y);
+                assert(std::abs(std::lerp(tile->Min.X,tile->Max.X,u)-project(gate).X)<1e-10);
+                assert(std::abs(std::lerp(tile->Min.Y,tile->Max.Y,v)-project(gate).Y)<1e-10);
+                assert(!NativeRectangle(glade.Min,glade.Max,center,project(center),{0,0},{1,1}));
+            }
+        }
+        for(const Point size : {Point{1280,720},Point{1892,1065},Point{3440,1440}}){
+            const auto pan=[&](PanBounds b,Point p){return drag(b,p,size.X*100,size.Y*100);};
+            Point start{1080000,-1800000};
+            assert(!pan(mainland,start).Project(glade.Min,glade.Max));
+            auto before=pan(bounds,start).Project(glade.Min,glade.Max);
+            auto after=pan(bounds,{start.X+100,start.Y-100}).Project(glade.Min,glade.Max);
+            assert(before && after && after->Min.X<before->Min.X && after->Min.Y>before->Min.Y);
+            assert(pan(bounds,glade.Min).Project(glade.Min,glade.Max));
+            assert(pan(bounds,glade.Max).Project(glade.Min,glade.Max));
+            assert(!pan(bounds,{100000,200000}).Project(glade.Min,glade.Max));
+        }
+        bounds.Include({{-200000,350000},{-100000,500000}});
+        assert(bounds.Min.X==-200000 && bounds.Max.Y==500000 && bounds.Min.Y==glade.Min.Y);
+        auto current=bounds;
+        current.Restore(mainland,bounds);
+        assert(current==mainland);
+        current=bounds;
+        current.Max.X=1500000;
+        current.Restore(mainland,bounds);
+        assert(current.Max.X==1500000 && current.Min.Y==mainland.Min.Y && current.Max.Y==mainland.Max.Y);
+    }
     assert(runtimeSrc.find("SetPriority\")).Int32(TEXT(\"NewPriority\"), 0)") != std::string::npos);
+
+    // Distant terrain remains discoverable before mounting. A destination source
+    // or approach overrides deferral regardless of the mainland pawn's position.
+    {
+        using namespace RuneSchema::RegionBridge::Streaming;
+        auto island=PS::MapAreas::ParseArea({
+            {"Id","Island"}, {"Level","/Game/Mods/TestRegion/L_Island"},
+            {"Origin",{1080000,-1800000,0}},
+            {"Min",{999000,-1858000}}, {"Max",{1161000,-1772450}}
+        },"TestRegion");
+        const auto w=DistantWindow(island);
+        assert(w && WaitForVisit(*w,true,false,16087,185300));
+        assert(!WaitForVisit(*w,true,false,1076700,-1815100)); // saved island
+        assert(!WaitForVisit(*w,true,false,969000,-1815100)); // 300 m apron
+        assert(WaitForVisit(*w,true,false,968999,-1815100));
+        assert(!WaitForVisit(*w,true,true,16087,185300)); // anchor or overlap
+        assert(!WaitForVisit(*w,false,false,16087,185300)); // server
+        assert(!WaitForVisit(*w,true,false,NAN,0));
+        assert(w->Near(1076200,-1815100) && !w->Near(16087,185300));
+        {
+            // Saved position and both travel anchors are outside the declaring island.
+            using namespace PS::CustomEntry;
+            auto root=island;
+            root.Group="Archipelago";
+            root.Mainland->Layer=PS::MapAreas::MapLayer{
+                "/Game/Mods/TestRegion/T_Islands.T_Islands",{837000,-2178812.5},{1323000,-1665512.5},1};
+            auto north=root;
+            north.Id="North";
+            north.Mainland.reset();
+            north.Min={929780,-2175480}; north.Max={1229345,-2033540};
+            north.MinZ=-11500; north.MaxZ=46500;
+            north.Polygon={{930000,-2175000},{1229000,-2175000},{1054000,-2034000}};
+            auto middle=north;
+            middle.Id="Middle";
+            middle.Min={1111822,-2052946}; middle.Max={1200415,-1913443};
+            middle.Polygon.clear();
+            std::vector<PS::MapAreas::Area> rows{north,root,middle};
+            const auto group=DistantWindow(root,rows);
+            assert(group && !w->Near(1054112,-2105494) && !w->Near(1156503,-1984733));
+            assert(!WaitForVisit(*group,true,false,1054112,-2105494));
+            assert(group->Near(1156503,-1984733) && group->Near(1166388,-1971325));
+            assert(WaitForVisit(*group,true,false,16087,185300));
+            assert(!WaitForVisit(*group,false,false,16087,185300));
+            // Joining on the mainland, then instant authority travel without a
+            // client anchor or overlap. The shared terrain must already be queued.
+            for (const bool solo : {false,true}) {
+                const bool queuedOnJoin=!WaitForVisit(*group,solo,false,17504,183386);
+                assert(queuedOnJoin==!solo);
+                assert(!WaitForVisit(*group,solo,true,17504,183386));
+            }
+            const auto saved=[&](){return Covers(root,root.World,{1054112,-2105494},26484,rows);};
+            assert(saved() && !Covers(root,root.World,{1054112,-2105494},26484));
+            assert(!Covers(root,root.World,{930000,-2034000},26484,rows)); // water inside bounding box
+            assert(!Covers(root,root.World,{1054112,-2105494},50000,rows));
+            assert(!Covers(root,"/Game/Other",{1054112,-2105494},26484,rows));
+            for(int i=0;i<6;++i){
+                auto& member=rows.front();
+                if(i==0)member.Owner="Other";
+                if(i==1)member.World="/Game/Other";
+                if(i==2)member.Group.clear();
+                if(i==3)member.Mainland=root.Mainland;
+                if(i==4)member.Layer=root.Mainland->Layer;
+                if(i==5)member.Min.X=800000;
+                assert(!saved());
+                member=north;
+            }
+            rows.push_back(root);
+            rows.back().Id="Ambiguous";
+            assert(!saved());
+            rows.pop_back();
+            std::reverse(rows.begin(),rows.end());
+            assert(saved() && DistantWindow(root,rows)==group);
+        }
+        auto mixed=island;
+        mixed.Mainland->Levels.push_back({});
+        mixed.Mainland->Levels.back().Level="/Game/Mods/TestRegion/L_Mainland";
+        assert(!DistantWindow(mixed));
+        auto east=island;
+        east.Min={390000,150000};
+        east.Max={430000,200000};
+        east.Mainland->Origin={410000,180000,0};
+        assert(!DistantWindow(east)); // overlaps the stock atlas
+        island.Mainland.reset();
+        assert(!DistantWindow(island));
+        Retry retry;
+        assert(retry.Next(true)==0);
+        assert(retry.Next(false)==1 && retry.Next(true)==0);
+        assert(retry.Next(false)==1 && retry.Next(false)==2 && retry.Next(false)==4);
+        assert(retry.Next(false)==0 && retry.Next(false)==0);
+        assert(retry.Next(true)==0 && retry.failures==0);
+    }
+    assert(!runtimeSrc.contains("m_syncRetryRemaining"));
+    assert(runtimeSrc.contains("solo=standalone.RetBool();") &&
+           runtimeSrc.contains("WaitForVisit(*window,solo,requested,"));
+    assert(runtimeSrc.contains("sameMountWorld=ResolveWeak(m_mountedWorld)==world") &&
+           runtimeSrc.contains("!sameMountWorld ||"));
+    assert(runtimeSrc.contains("LevelStreaming:IsLevelVisible") &&
+           runtimeSrc.contains("m_reportedVisible.clear()"));
+    assert(runtimeSrc.contains("m_oneShotResyncPending.exchange(false"));
+    assert(runtimeSrc.contains("RS_OnRegionEntered") && runtimeSrc.contains("WorldPartitionStreamingSourceComponent:EnableStreamingSource"));
+    assert(runtimeSrc.contains("ReceiveActorBeginOverlap") && runtimeSrc.contains("InWorld(ResolveWeak(source.anchor),world)"));
+    const auto early=runtimeSrc.find("if (earlyTarget(area,candidates)");
+    const auto mounting=runtimeSrc.find("MountPakLevels(world,nearby)",early);
+    assert(early!=runtimeSrc.npos && mounting!=runtimeSrc.npos && runtimeSrc.find("if (loading)",mounting)!=runtimeSrc.npos);
+    assert(runtimeSrc.contains("ClearWatches();") && runtimeSrc.contains("WatchApproach(world,key"));
+    assert(runtimeSrc.contains("SyncMapLayers(world, areas)") && runtimeSrc.contains("MountPakLevels(world, immediate)"));
 
     // 3. NativePak + top-level Level/Origin shorthand contract in MapAreas.h
     {
@@ -77,6 +293,7 @@ int main(int argc, char** argv) {
         };
         const auto area = PS::MapAreas::ParseArea(nativePakDoc, "MyRegionMod");
         assert(area.NativePak);
+        assert(!RuneSchema::RegionBridge::Streaming::DistantWindow(area));
         assert(!area.SpawnNativeRegion);
         assert(area.Mainland.has_value());
         assert(area.Mainland->Level == "/Game/Mods/MyRegionMod/L_ScorchedIsle");
@@ -100,6 +317,11 @@ int main(int argc, char** argv) {
         if (pkg == "/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator") hasCoord = true;
     }
     assert(hasVol && hasCoord);
+    const auto signals = receipt.at("Callbacks").get<std::vector<std::string>>();
+    assert(std::find(signals.begin(),signals.end(),"RS_RequestLocalReadiness")!=signals.end());
+    const auto cooked = ReadAllText(pakDirPath / "RuneSchemaRegionBridge_P.ucas");
+    assert(cooked.find("RS_RequestLocalReadiness") != std::string::npos);
+    assert(cooked.find("K2_SetTimer") != std::string::npos);
 
     for (const auto& container : receipt.at("Containers")) {
         const auto file = pakDirPath / container.at("Name").get<std::string>();

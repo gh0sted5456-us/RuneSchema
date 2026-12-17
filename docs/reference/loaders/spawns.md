@@ -1,5 +1,9 @@
 # Spawns loader
 
+## AI spawn point compatibility
+
+Keep `AIClass` in `AISpawnPoint` JSON. RuneSchema selects the spawn point Blueprint first, then writes the character path to its soft `AIClassPtr` field when available. Older point classes use `AIClass`. If neither is available, registration reports the incompatible point class. Existing placement IDs and nested variant records keep their original format.
+
 ## Step-by-step workflow
 
 Start with the example closest to your idea. Replace its sample paths and IDs

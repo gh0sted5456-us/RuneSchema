@@ -8,6 +8,7 @@
 #include <cstdio>
 #include "Core/HelpyPersonalization.h"
 #include "Core/ItemName.h"
+#include "Core/HelpyCacheSources.h"
 namespace PS::ItemPresentation {
 using Json=nlohmann::json;
 struct Fact {std::string Label,Value;};
@@ -39,7 +40,13 @@ inline std::string Label(const std::string& name) {
 }
 inline std::string CleanName(std::string value){return ItemName::Clean(std::move(value));}
 inline std::string OriginalName(const Json& row) {
-    for(const auto* field:{"DisplayName","Name"})if(auto name=CleanName(Text(row,field));!name.empty())return name;
+    if(auto display=CleanName(Text(row,"DisplayName"));!display.empty())return display;
+    auto name=CleanName(Text(row,"Name"));
+    if(name.empty()||name.starts_with("Resources Wood ")){
+        const auto label=ItemName::WoodLogLabel(HelpyCacheSources::Lower(Text(row,"Path")));
+        if(!label.empty())return std::string(label);
+    }
+    if(!name.empty())return name;
     // Blank/missing cooked localization must not make a row invisible. This
     // is a presentation fallback only; identity remains the canonical Path.
     auto leaf=Text(row,"Path");if(const auto split=leaf.find_last_of("/.");split!=leaf.npos)leaf.erase(0,split+1);

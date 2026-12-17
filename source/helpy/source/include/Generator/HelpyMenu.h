@@ -15,9 +15,11 @@ inline bool BeginContextItem(const char* id){
     if(ImGui::IsItemFocused()&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft,false))ImGui::OpenPopup(id);
     return ImGui::BeginPopupContextItem(id);
 }
-inline bool BeginMore(const char* id,const char* label="More"){
+inline bool BeginMore(const char* id,const char* label="More",float minWidth=210.f){
     const auto button=std::string(label)+"##"+id,popup=std::string("Actions##")+id;if(HelpyImGuiTheme::SoftButton(button.c_str()))ImGui::OpenPopup(popup.c_str());
-    const auto area=ImGui::GetMainViewport()->WorkSize;ImGui::SetNextWindowSizeConstraints({0,0},{std::max(1.f,area.x-24),std::max(1.f,area.y-24)});
+    const auto area=ImGui::GetMainViewport()->WorkSize;
+    const float maxWidth=std::max(1.f,area.x-24);
+    ImGui::SetNextWindowSizeConstraints({std::min(HelpyImGuiTheme::Current.X(minWidth),maxWidth),0},{maxWidth,std::max(1.f,area.y-24)});
     return ImGui::BeginPopup(popup.c_str());
 }
 inline void NextControl(const char* label){ImGui::SameLine();if(ImGui::GetContentRegionAvail().x<ImGui::CalcTextSize(label).x+ImGui::GetStyle().FramePadding.x*2)ImGui::NewLine();}

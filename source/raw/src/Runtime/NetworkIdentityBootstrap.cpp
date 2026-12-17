@@ -13,6 +13,8 @@
 #include <Unreal/Hooks.hpp>
 #include <Unreal/UObjectGlobals.hpp>
 #include <Unreal/World.hpp>
+#include <future>
+#include "Runtime/Storefront.h"
 #include <Helpers/Casting.hpp>
 
 using namespace RC;
@@ -22,6 +24,38 @@ namespace {
     Snapshot Read;
     NetworkIdentityWelcome::OfferCache Offer;
     Apply Align;
+    Witness Inspect;
+    std::string Prepared;
+    std::future<NetworkIdentityWelcome::OfferCache> Encoding;
+    Hook::GlobalCallbackId ReadyHook=Hook::ERROR_ID;
+
+    void ResetOffer() {
+        Encoding={}; // join the pure-data worker before dropping a world
+        Offer={};
+        Prepared.clear();
+    }
+    std::string LiveWitness() {
+        if (!Inspect || !Storefront::IsDedicatedServer()) return {};
+        try { return Inspect(); } catch (...) { return {}; }
+    }
+    void PrepareDedicated(AGameModeBase* mode) {
+        if (!Storefront::IsDedicatedServer() || !Read || !mode || !mode->GetWorld() ||
+            mode->GetWorld()->GetName()!=TEXT("L_World")) return;
+        const auto start=std::chrono::steady_clock::now();
+        auto document=Read();
+        document["runeSchemaBuild"]=PS::BuildInfo::Version;
+        auto check=LiveWitness();
+        if(check.empty())return;
+        // No UObjects, references into the game, or host callbacks on the worker.
+        Encoding=std::async(std::launch::async,[copy=std::move(document)]() mutable {
+            NetworkIdentityWelcome::OfferCache ready;
+            ready.Refresh(std::move(copy));
+            return ready;
+        });
+        Prepared=std::move(check);
+        ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][WELCOME-PREPARE] snapshot_ms={} encoding=background\n"),
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());
+    }
     Hook::GlobalCallbackId WorldHook = Hook::ERROR_ID, MapHook = Hook::ERROR_ID;
     using WelcomeFunction = void(*)(AGameModeBase*, void*, FString&);
     WelcomeFunction Original = nullptr;
@@ -42,16 +76,27 @@ namespace {
         const auto native=Clock::now();
         if (Mode.Get() != mode || !Read || redirect.GetCharArray().Num() > 1) return;
         try {
-            auto document = Read();
-            document["runeSchemaBuild"] = PS::BuildInfo::Version;
+            auto current=LiveWitness();
+            if(Encoding.valid()) {
+                try { Offer=Encoding.get(); }
+                catch(...) { Prepared.clear(); Offer={}; }
+            }
+            const bool reuse=NetworkIdentityWelcome::Reusable(Prepared,current,!Offer.Token.empty());
+            nlohmann::json document;
+            if(!reuse) {
+                Prepared.clear();
+                document=Read();
+                document["runeSchemaBuild"]=PS::BuildInfo::Version;
+            }
             const auto snapshot=Clock::now();
-            const bool rebuilt=Offer.Refresh(std::move(document));
+            const bool rebuilt=!reuse && Offer.Refresh(std::move(document));
+            if(!reuse) Prepared=std::move(current);
             const auto encoded=Clock::now();
             PublishAuthority(Offer.Document,&Offer.Proof);
             redirect = FString(ToWideSafe(std::string_view(Offer.Token)));
             const auto ms=[](auto d){return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();};
-            try { ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][OFFER] [PERF][WELCOME] native_ms={} snapshot_ms={} encode_proof_ms={} publish_ms={} cache_hit={} chars={}\n"),
-                ms(native-start),ms(snapshot-native),ms(encoded-snapshot),ms(Clock::now()-encoded),!rebuilt,Offer.Token.size()); } catch(...) {}
+            try { ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][OFFER] [PERF][WELCOME] native_ms={} snapshot_ms={} encode_proof_ms={} publish_ms={} cache_hit={} chars={} live_roster_match={}\n"),
+                ms(native-start),ms(snapshot-native),ms(encoded-snapshot),ms(Clock::now()-encoded),!rebuilt,Offer.Token.size(),reuse); } catch(...) {}
         } catch (const std::exception& error) {
             redirect = FString(ToWideSafe((std::string(FailurePrefix) + "Registry synchronization is unavailable; see the server log.").c_str()));
             Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][OFFER-REJECTED] {}\n"), ToWideSafe(error.what()));
@@ -111,19 +156,37 @@ namespace {
         return field->GetObjectPropertyValue(field->ContainerPtrToValuePtr<void>(world)) == nullptr;
     }
 }
-void Start(Snapshot snapshot, Apply apply) {
+void Start(Snapshot snapshot, Apply apply, Witness witness) {
     Stop();
     wchar_t enabled[4]{};
     // Every executable must pass call-site verification before any native hook is installed.
     if (GetEnvironmentVariableW(L"RUNESCHEMA_NETWORK_ID_SYNC", enabled, 4) == 1 && enabled[0] == L'0') return;
     WelcomeOffset = VerifiedWelcomeOffset();
-    Read = std::move(snapshot); Align = std::move(apply);
-    // The authority snapshot is read at welcome, after its world registries exist.
+    Read = std::move(snapshot); Align = std::move(apply); Inspect=std::move(witness);
+    // Warm a dedicated gameplay world once, then validate it at each welcome.
     Hook::FCallbackOptions options{}; options.OwnerModName = TEXT("RuneSchema"); options.HookName = TEXT("RegistryNativeWelcome");
     WorldHook = Hook::RegisterInitGameStatePostCallback([](auto&, AGameModeBase* mode) {
-        Offer = {};
+        ResetOffer();
+        if (Storefront::IsDedicatedServer()) NetworkIdentityState::SetAuthorityOrderProof({});
         try { Install(mode); } catch (const std::exception& error) { Log<LogLevel::Warning>(STR("[NETWORK-ID-SYNC][HOOK-UNAVAILABLE] {}\n"), ToWideSafe(error.what())); }
+        try { if(mode && Mode.Get()==mode) PrepareDedicated(mode); }
+        catch(const std::exception& e) {
+            ResetOffer();
+            Log<LogLevel::Normal>(STR("[NETWORK-ID-SYNC] Preparation deferred to welcome: {}\n"),ToWideSafe(e.what()));
+        }
     }, options);
+    // If an early InitGameState preceded registry readiness, retry once
+    // at map completion. No game-thread polling and no UObject work in async.
+    if(Storefront::IsDedicatedServer()) {
+        options.HookName=TEXT("RegistryWelcomeMapReady");
+        ReadyHook=Hook::RegisterLoadMapPostCallback([](auto& iteration,auto*,FWorldContext& context,auto&&...) {
+            if(!iteration.GetOriginalFunctionCallResult() || Encoding.valid() || !Offer.Token.empty()) return;
+            try {
+                auto* mode=static_cast<AGameModeBase*>(Mode.Get());
+                if(mode && mode->GetWorld()==context.GetThisCurrentWorld().Get()) PrepareDedicated(mode);
+            } catch(...) { ResetOffer(); }
+        },options);
+    }
     options.HookName = TEXT("RegistryPreJoinIds");
     MapHook = Hook::RegisterLoadMapPreCallback([](auto& info, UEngine*, FWorldContext& context, FURL url, UPendingNetGame* pending, FString& error) {
         if (!pending || !Read || !Align) return;
@@ -190,8 +253,8 @@ void Start(Snapshot snapshot, Apply apply) {
 void Stop() noexcept {
     NetworkIdentityState::SetAuthorityOrderProof({});
     Unpatch();
-    for (auto* hook : {&WorldHook, &MapHook}) if (*hook != Hook::ERROR_ID) { Hook::UnregisterCallback(*hook); *hook = Hook::ERROR_ID; }
-    Offer = {};
-    Read = {}; Align = {};
+    for (auto* hook : {&WorldHook, &MapHook, &ReadyHook}) if (*hook != Hook::ERROR_ID) { Hook::UnregisterCallback(*hook); *hook = Hook::ERROR_ID; }
+    ResetOffer();
+    Read = {}; Align = {}; Inspect={};
 }
 }

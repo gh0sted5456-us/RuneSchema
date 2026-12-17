@@ -41,7 +41,8 @@ struct Session {
 // Reads the character's kept records and puts registered items, skills, and progress back into document.
 // When holdItemsInVault is true (GE-style Recovery Vault mode), kept items remain in RSSaves for manual claim.
 inline Session Begin(const Call& call, const std::string& character, Json& document,
-                     const SaveCleanup::RegistrySnapshot& registry, bool holdItemsInVault = false) {
+                     const SaveCleanup::RegistrySnapshot& registry, bool holdItemsInVault = false,
+                     const std::filesystem::path& attemptsPath = {}, bool countMisses = true) {
     Session session;
     session.Character = character;
     if (character.empty()) return session;
@@ -58,12 +59,14 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
         // Proactively snapshot any unregistered building unlocks before Dragonwilds drops them on save.
         session.ObservedProgress = SaveCleanup::UnregisteredBuildingUnlocksFrom(document, registry);
 
+        RestoreAttempts::Load attempts{RestoreAttempts::Read(attemptsPath),countMisses};
+        auto* policy=attemptsPath.empty()?nullptr:&attempts;
         bool docChanged = false;
         Json working = document;
         if (holdItemsInVault) {
             session.Remaining = session.Items;
         } else {
-            auto restoredItems = SaveCleanup::RestoreKeptItems(working, session.Items, registry);
+            auto restoredItems = SaveCleanup::RestoreKeptItems(working, session.Items, registry, policy);
             session.Remaining = std::move(restoredItems.Remaining);
             for (auto& row : restoredItems.Restored) {
                 if (!row.contains("Retired")) docChanged = true;
@@ -72,7 +75,7 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
             if (docChanged) working = std::move(restoredItems.Save);
         }
 
-        auto restoredProgress = SaveCleanup::RestoreKeptProgress(working, session.Progress, registry);
+        auto restoredProgress = SaveCleanup::RestoreKeptProgress(working, session.Progress, registry, policy);
         session.RemainingProgress = std::move(restoredProgress.Remaining);
         bool progressChanged = false;
         for (auto& row : restoredProgress.Restored) {
@@ -85,7 +88,7 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
         }
 
         if (reply.contains("Skills") && reply["Skills"].is_object() && !reply["Skills"].empty()) {
-            auto restoredSkills = SaveCleanup::RestoreKeptSkills(working, reply["Skills"], registry);
+            auto restoredSkills = SaveCleanup::RestoreKeptSkills(working, reply["Skills"], registry, policy);
             session.RetiredSkills = std::move(restoredSkills.Retired);
             bool skillsChanged = false;
             for (auto& row : restoredSkills.Restored) {
@@ -99,6 +102,8 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
         }
 
         if (docChanged) document = std::move(working);
+        if (attempts.Changed && !RestoreAttempts::Write(attemptsPath,attempts.Values))
+            session.Problem="Could not update restore attempts";
     } catch (const std::exception& error) {
         session.Available = false;
         session.Problem = error.what();

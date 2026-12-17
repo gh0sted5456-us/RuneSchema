@@ -164,6 +164,15 @@ HelpyNavigation::ToolSection CurrentTool=HelpyNavigation::ToolSection::CacheBuil
 std::optional<Page> CacheReturnPage;
 bool FocusAuthoringTools=false;
 std::array<std::string,HelpyNavigation::Pages.size()> PageErrors;
+std::chrono::steady_clock::time_point MapRetryAt{};
+void ReportMapError(const std::string& detail){
+    static std::chrono::steady_clock::time_point nextLog{};
+    const auto now=std::chrono::steady_clock::now();
+    if(now<nextLog)return;
+    nextLog=now+std::chrono::seconds(30);
+    if(auto* host=PluginRuntimeServices::Host;host&&host->Log)
+        host->Log(RS_LOG_ERROR,"RuneSchema.Helpy",("[RS-UI-001] World map: "+detail).c_str());
+}
 ID3D11ShaderResourceView* BrandTexture=nullptr;
 ID3D11ShaderResourceView* BrandAccentTexture=nullptr;
 ID3D11ShaderResourceView* BrandWordmarkStackedTexture=nullptr;
@@ -300,7 +309,7 @@ std::atomic<bool> FontRescanRequested{false};
 struct Toast {std::string Text;std::chrono::steady_clock::time_point Until;};
 std::vector<Toast> Toasts;
 DiagnosticToastFeed::Feed DiagnosticFeed;
-RuntimeHealth::Settings HealthSettings(){const auto& t=HelpyImGuiTheme::Current;return {t.resourceDiagnostics,t.gpuResourceDiagnostics,t.ue4ssDiagnostics,t.playTimeReminders,double(t.resourceCpuThreshold),double(t.resourceMemoryThreshold),double(t.resourceGpuThreshold),unsigned(t.ue4ssLogBudget),unsigned(t.ue4ssOverlapSeconds),t.startupResourceAlerts};}
+RuntimeHealth::Settings HealthSettings(){const auto& t=HelpyImGuiTheme::Current;return {t.resourceDiagnostics,t.gpuResourceDiagnostics,t.ue4ssDiagnostics,t.playTimeReminders,unsigned(t.ue4ssLogBudget),unsigned(t.ue4ssOverlapSeconds),t.startupResourceAlerts};}
 DiagnosticCenterModel::Store DiagnosticStore;
 DiagnosticCenterHistory::Service DiagnosticHistory;
 DiagnosticCenterMutes::Manager DiagnosticMutes;
@@ -1061,6 +1070,7 @@ void DeliverPluginNotices(bool panelVisible){
         if(panelVisible)PushToast(notice.Detail.empty()?notice.Title:notice.Title+": "+notice.Detail,5.0);
     }
 }
+void OpenVaultWorkspace(int section);
 struct HomeDestination { Page Target; const char* Label; const char* Description; };
 void DrawRuneExit(ImDrawList* draw,ImVec2 a,ImVec2 b,const HelpyImGuiTheme::Theme& theme,const HelpySplash::ExitFrame& exit,float opacity=1){
     if(!SplashSprites[0].Texture||!SplashSprites[1].Texture||!SplashSprites[2].Texture){DrawThemedLogo(draw,a,b,theme,opacity*exit.Fade);return;}
@@ -1302,7 +1312,10 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     ImGui::Spacing();ImGui::Separator();ImGui::Spacing();
     // Secondary tools stay below the main choices; explanatory controls are on demand.
     const float buttonWidth=std::min(width,std::max(theme.X(128),ImGui::CalcTextSize("Quick Actions").x+ImGui::GetStyle().FramePadding.x*2+theme.X(16)));
-    const float profileWidth=theme.X(92),actionsWidth=buttonWidth+gap+profileWidth;
+    const float profileWidth=theme.X(92),cleanupWidth=ImGui::CalcTextSize("Saves & Cleanup").x+theme.X(28);
+    const bool showCleanup=!HelpyEnvironment::Server()&&HelpyNavigation::Available(Page::Items,theme.workspaces,false);
+    const bool sameRow=width>=buttonWidth+profileWidth+cleanupWidth+2*gap;
+    const float actionsWidth=buttonWidth+gap+profileWidth+(showCleanup&&sameRow?gap+cleanupWidth:0.f);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-actionsWidth)*.5f));
     if(HelpyImGuiTheme::SoftButton("Quick Actions",{buttonWidth,theme.Y(36)})){RuneSchemaSettingsPanel::QuickSection=-1;ImGui::OpenPopup("Home quick settings");}
 #if defined(HELPY_PREVIEW)
@@ -1321,6 +1334,14 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     HelpyPreviewHooks::Navigation["Profile"]=HelpyPreviewHooks::LastRect();
 #endif
     if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Your account, characters and loadouts");
+    if(showCleanup){
+        if(sameRow)ImGui::SameLine(0,gap);
+        else ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-cleanupWidth)*.5f));
+        if(HelpyImGuiTheme::SoftButton("Saves & Cleanup",{cleanupWidth,theme.Y(36)}))OpenVaultWorkspace(6);
+#if defined(HELPY_PREVIEW)
+        HelpyPreviewHooks::Navigation["Cleanup"]=HelpyPreviewHooks::LastRect();
+#endif
+    }
     ImGui::SetNextWindowSize({std::min(theme.X(600),ImGui::GetIO().DisplaySize.x-theme.X(24)),std::min(theme.Y(650),ImGui::GetIO().DisplaySize.y-theme.Y(24))},ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints({0,0},{ImGui::GetIO().DisplaySize.x-theme.X(24),ImGui::GetIO().DisplaySize.y-theme.Y(24)});
     HelpyImGuiTheme::CenterNextWindow();
@@ -2240,13 +2261,9 @@ void RenderDiagnosticsSettings(const HelpyImGuiTheme::Theme& t) {
         ImGui::BeginDisabled(!theme.resourceDiagnostics);
         changed|=HelpyImGuiTheme::Toggle("Resource alerts during startup",&theme.startupResourceAlerts);
         ImGui::EndDisabled();
-        ImGui::TextWrapped("Off by default: resource measurements continue, but activity and memory-growth notices wait two minutes after monitoring starts or a new game attaches. Enable this to include startup activity. Later alerts use the thresholds below.");
+        ImGui::TextWrapped("By default, the first two minutes of each process are excluded from warnings. Enable startup alerts to include that time.");
         changed|=HelpyImGuiTheme::Toggle("Sample GPU engines",&theme.gpuResourceDiagnostics);
-        ImGui::TextWrapped("One worker samples every five seconds while a game is attached or Helpy is visible. Three high samples are required before an activity alert; repeated alerts are limited. CPU uses total machine CPU-time capacity. GPU uses the busiest measured engine.");
-        ImGui::BeginDisabled(!theme.resourceDiagnostics);
-        threshold("CPU activity threshold (%)","##resource-cpu",theme.resourceCpuThreshold,10,100);
-        threshold("Physical RAM threshold (%)","##resource-ram",theme.resourceMemoryThreshold,50,100);
-        threshold("GPU engine threshold (%)","##resource-gpu",theme.resourceGpuThreshold,10,100);ImGui::EndDisabled();
+        ImGui::TextWrapped("Helpy checks every five seconds. Only private memory growth above 1.5 GB in 60 seconds triggers a performance warning. Helpy and Dragonwilds each have a ten-minute cooldown.");
         if(const auto& sample=HelpyRuntimeMonitor::Latest;sample){
             const auto percent=[](const auto& value){if(!value)return std::string("Unavailable");char text[32];std::snprintf(text,sizeof(text),"%.1f%%",*value);return std::string(text);};
             const auto memory=[](const auto& value){return value?std::to_string(*value/1048576)+" MiB":std::string("Unavailable");};
@@ -2794,18 +2811,24 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
 #if defined(HELPY_PREVIEW)
     PreviewSidebarVisible=showSidebar;
 #endif
+    const auto playerRefreshFailed=[](const std::string& error){
+        if(CurrentPage==Page::Map){
+            ReportMapError(error);
+            MapPanel::Data.Error=error;
+        }else PageErrors[static_cast<size_t>(CurrentPage)]=error;
+        if(!SpawnToolsPanel::UiSnapshot.is_object())SpawnToolsPanel::UiSnapshot=nlohmann::json::object();
+        SpawnToolsPanel::UiSnapshot.erase("Players");
+        SpawnToolsPanel::ReconcileCartRecipients(SpawnToolsPanel::UiSnapshot);
+    };
     try{SpawnToolsPanel::RefreshSnapshot(SpawnToolsPanel::UiCategory==-99?0:SpawnToolsPanel::UiCategory);
         if(const auto* local=PlayerStatus::LocalCharacter(SpawnToolsPanel::UiSnapshot))RuneSchemaProfile::Observe(*local);}
     catch(const std::exception& error){
-        PageErrors[static_cast<size_t>(CurrentPage)]=error.what();
-        SpawnToolsPanel::UiSnapshot.erase("Players");SpawnToolsPanel::ReconcileCartRecipients(SpawnToolsPanel::UiSnapshot);
-    }catch(...){
-        PageErrors[static_cast<size_t>(CurrentPage)]="The player snapshot could not be refreshed.";
-        SpawnToolsPanel::UiSnapshot.erase("Players");SpawnToolsPanel::ReconcileCartRecipients(SpawnToolsPanel::UiSnapshot);
-    }
+        playerRefreshFailed(error.what());
+    }catch(...){playerRefreshFailed("The player snapshot could not be refreshed.");}
     SpawnToolsPanel::PollCartDelivery();
     if(RecoveryVaultPanel::LiveTransfer.Active)RecoveryVaultPanel::AdvanceLiveTransfer();
-    if(MapPanel::Data.PartyDetached)MapPanel::Poll();
+    if(MapPanel::Data.PartyDetached)try{MapPanel::Poll();}
+    catch(const std::exception& error){MapPanel::MapRefreshFailed(error.what());ReportMapError(error.what());}
     PlayerInventoryPanel::Poll();ItemDetails::Poll();
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::SplashVisible=!SplashEntered;
@@ -3053,6 +3076,10 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
     if(scrollVisible&&!(dockBay&&ItemGridPicker::Bay.Expanded)) {
         ImGui::Dummy(ImVec2(1,t.Y(4.0f)));
         auto& pageError=PageErrors[static_cast<size_t>(CurrentPage)];
+        if(CurrentPage==Page::Map&&!pageError.empty()&&std::chrono::steady_clock::now()>=MapRetryAt){
+            pageError.clear();
+            MapPanel::Data.Next={};
+        }
         if(!pageError.empty()) {
             ImGui::TextColored(t.error,"This page could not finish loading.");ImGui::TextWrapped("%s",pageError.c_str());
             if(HelpyImGuiTheme::SoftButton("Retry page"))pageError.clear();
@@ -3175,6 +3202,10 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
             if(!pageError.empty()) {
                 auto& io=ImGui::GetIO();const bool previousAssert=io.ConfigErrorRecoveryEnableAssert;io.ConfigErrorRecoveryEnableAssert=false;
                 ImGui::ErrorRecoveryTryToRecoverState(&recovery);io.ConfigErrorRecoveryEnableAssert=previousAssert;
+                if(CurrentPage==Page::Map){
+                    ReportMapError(pageError);
+                    MapRetryAt=std::chrono::steady_clock::now()+std::chrono::milliseconds(1500);
+                }
             }
         }
     }

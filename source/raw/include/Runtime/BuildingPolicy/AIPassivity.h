@@ -46,7 +46,7 @@ class AIPassivity {
   if(!HasWorldPolicy(actor->GetWorld(),L"RuneSchemaAIPassivity"))return result;
   const auto position=ActorPosition(actor);
   if(!std::isfinite(position.x)||!std::isfinite(position.y)||!std::isfinite(position.z))throw std::runtime_error("AI policy position is not finite");
-  for(auto* owner:Providers(actor->GetWorld()))if(owner->GetFunctionByNameInChain(L"RuneSchemaAIPassivity"))try{
+  for(auto* owner:Providers(actor->GetWorld(),L"RuneSchemaAIPassivity"))if(owner->GetFunctionByNameInChain(L"RuneSchemaAIPassivity"))try{
    Call call(owner,L"RuneSchemaAIPassivity");call.Copy(L"Position",&position);call.Invoke();
    result=PS::AIPassivityPolicy::Merge(result,PS::AIPassivityPolicy::Read(*static_cast<int*>(call.Data(L"ReturnValue"))));
   }catch(const std::exception& error){Note(std::string("AI_PASSIVITY_PROVIDER_FAILED ")+RC::to_string(owner->GetPathName())+": "+error.what());}
@@ -120,7 +120,7 @@ class AIPassivity {
  }
 public:
  void CaptureGameThread()noexcept{if(!gameThread.load(std::memory_order_relaxed))gameThread.store(GetCurrentThreadId(),std::memory_order_release);}
- bool NeedsTick()const noexcept{return !actors.empty()||effectsRescan||!effectsCatchup;}
+ bool NeedsTick()const noexcept{return !actors.empty()||effects.HasState()||effectsRescan||!effectsCatchup;}
  void SetLogger(std::function<void(const std::string&)> logger){report=std::move(logger);effects.SetLogger([this](const std::string& text){Note(text);});}
  void EffectEvent(UObject* owner,UFunction* function,void* frame){
   if(stopping||GetCurrentThreadId()!=gameThread.load(std::memory_order_acquire))return;

@@ -662,6 +662,13 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
     if (!enabled) return RS_PLUGIN_OK;
     Decide();
     if (standingDown) return RS_PLUGIN_OK;
+    // Server profiles have no local storefront. The core owns incoming
+    // character loads. RSSaves supplies profile-local kept-record services.
+    if (!PS::ServerPaths::Runtime().empty()) {
+        if (DatabasePath(true).empty()) return RS_PLUGIN_INVALID_ARGUMENT;
+        HostLog(RS_LOG_INFO, "Dedicated server kept-record services ready in RuneSchema/server/RSSaves.");
+        return RS_PLUGIN_OK;
+    }
     // Both lanes report the same capabilities (LaneStatus.h), so an update that breaks one hook shows here, in
     // RuneSchema.log, instead of only in a lane's private log.
     j4s::LaneStatus status;
@@ -683,7 +690,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
 // rootLua and mainLua are that mod's RC::LuaMadeSimple::Lua root and main-thread states.
 extern "C" __declspec(dllexport) void RS_PLUGIN_CALL RuneSchemaPlugin_OnLuaStart(void*, const wchar_t* modName,
                                                                                  void* rootLua, void* mainLua) {
-    if (!enabled || !modName || !rootLua || !mainLua) return;
+    if (!enabled || !modName || !rootLua || !mainLua || !PS::ServerPaths::Runtime().empty()) return;
     Decide();
     if (standingDown) return;
     try {

@@ -67,7 +67,7 @@ int main(int argc, char** argv)
         const auto start=recovery.find(name),allow=recovery.find("if(!MayBypass())return;",start),change=recovery.find("context.rax=",start);
         Need(start!=recovery.npos&&allow<change,"every rejection override must check fallback permission before changing its return");
         const auto body=recovery.substr(start,recovery.find("\n}",start)-start);
-        Need(body.find("ConsolidatedLog<LogLevel::Normal>")!=body.npos&&body.find("[info]")!=body.npos&&body.find("Save Bypass initiated")!=body.npos,
+        Need(body.find("ConsoleNotice(")!=body.npos&&body.find("[info]")!=body.npos&&body.find("Save Bypass initiated")!=body.npos,
             "actual bypass must emit a brief, always-visible informational summary");
         Need(body.find("DiagnosticLog::Formatted")!=body.npos&&body.find("DiagnosticLog::Write")!=body.npos&&body.find("LogLevel::Warning")==body.npos,
             "attributed and unattributed bypass details belong only in RuneSchema.log, without a yellow warning");

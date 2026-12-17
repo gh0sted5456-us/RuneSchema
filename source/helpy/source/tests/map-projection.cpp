@@ -1,5 +1,6 @@
 #include "Core/MapProjection.h"
 #include "Core/MapAtlas.h"
+#include "CookedWorldConfig.h"
 #include "Core/MapSpawnRequest.h"
 #include "Core/BuildingMenu.h"
 #include "Core/MapParty.h"
@@ -143,7 +144,103 @@ static void CheckLiveRegions() {
     Registered.clear();
 }
 
+static void CheckCookedIslands() {
+    using namespace PS::MapAtlas;
+    using Json=nlohmann::json;
+    const std::string texture="/Game/Mods/Isles/RuneSchema/Cook/T_RegionMap.T_RegionMap";
+    const Json parent={{"Group","Chain"},{"Title","Western isle"},
+        {"Min",{600000,400000}},{"Max",{650000,450000}},
+        {"$MainlandAttachment",{{"Level","/Game/Mods/Isles/World/L_Isles"},
+            {"Origin",{700000,450000,0}},
+            {"Layer",{{"Texture",texture},{"Min",{600000,400000}},{"Max",{800000,500000}},{"Order",1}}}}}};
+    const Json member={{"Group","Chain"},{"Title","Eastern isle"},
+        {"Min",{750000,450000}},{"Max",{800000,500000}},
+        {"LandingLocation",{775000,475000,200}}};
+    const auto data=PS::CookedWorldConfig::ParseRows({
+        {"Region_East","RuneSchema.Config.Region.East",member.dump()},
+        {"Region_West","RuneSchema.Config.Region.West",parent.dump()}},"Isles");
+    assert(data.Warnings.empty() && data.RegionCount==2);
+    const auto doc=PS::RegionDefinitions::ParseDocument(data.RegionsDocument,"Isles");
+    const auto layers=PS::MapAreas::CollectMapLayers(doc.Areas,PS::MapAreas::DefaultWorld);
+    assert(layers.size()==1 && layers[0].Layer.Texture==texture);
+    Registered.clear();
+    for (const auto& area:doc.Areas)
+        Registered.push_back(PS::MapAreas::AreaFrom(PS::MapAreas::ToJson(area)));
+    const auto tab=ModTabAt({775000,475000});
+    assert(IsModTab(tab) && ModArea(tab).Id=="East" && ModArea(tab).LandingLocation);
+    const auto& art=ArtworkFor(ModArea(tab));
+    assert(art.Id=="West" && art.Image.empty() && art.ActiveLayer() && art.ActiveLayer()->Texture==texture);
+    const auto uv=ImageBounds(art).Project(-1000,1000).ToUV({775000,475000});
+    assert(uv.X==.875 && uv.Y==.75);
+    Registered.clear();
+}
+
+static void CheckSharedArtwork() {
+    using namespace PS::MapAtlas;
+    PS::MapAreas::Area root,member;
+    root.Owner=member.Owner="Isles"; root.Group=member.Group="Chain";
+    root.Id="Overview";root.Min={-5000,-5000};root.Max={-1000,-1000};
+    root.Image="Isles/map/chain.png";
+    root.Layer=PS::MapAreas::MapLayer{"texture",{-10000,-10000},{10000,10000},1};
+    member.Id="East";member.Title="Eastern Isle";
+    member.Min={1000,2000};member.Max={5000,6000};
+    member.Polygon={{1000,2000},{5000,2000},{5000,6000}};
+    member.LandingLocation=std::array<double,3>{4000,3000,-10};
+    Registered={root,member};
+    const auto tab=FirstModTab+1;
+    const auto& art=ArtworkFor(ModArea(tab));
+    assert(art.Key()==root.Key() && art.Image==root.Image);
+    assert(ModTabAt({4000,3000})==tab && ModTabAt({1200,5000})==OverviewTab);
+    assert(ModTabAt({4000,3000},tab,"/Game/Other")==OverviewTab);
+    assert(RegisteredMirror({member.Title,member.Polygon,0}));
+    assert(!RegisteredMirror({"Official",member.Polygon,0}));
+    assert(!RegisteredMirror({member.Title,ScornedHub,0}));
+    auto p=Frame(tab).Project(-100,100);
+    assert(p.HalfWidth==2000 && p.HalfHeight==2000);
+    PS::MapProjection::Viewport view{720,720,1};
+    RasterClip clip;
+    assert(ClipRaster(p,view,ImageBounds(art),clip));
+    assert(std::abs(clip.RasterMin.X-.55)<1e-9 && std::abs(clip.RasterMax.Y-.8)<1e-9);
+    const Point target{4000,3000};
+    view.ZoomAt(3,view.ToPixel(p.ToUV(target)));view.Pan({18,25});
+    const auto clicked=view.WorldAt(p,view.ToPixel(p.ToUV(target)));
+    assert(clicked);
+    const auto req=PS::MapSpawnRequest::Target(p,*clicked,"MapTeleport","player",5);
+    assert(std::abs(req["TargetLocation"]["X"].get<double>()-4000)<1e-6 &&
+           std::abs(req["TargetLocation"]["Y"].get<double>()-3000)<1e-6);
+    std::reverse(Registered.begin(),Registered.end());
+    assert(RestoreModTab(tab,member.Key())==FirstModTab);
+    assert(RestoreModTab(tab,"Gone/Removed")==OverviewTab);
+    Registered.push_back(root);
+    Registered.back().Id="Second";
+    assert(ArtworkFor(Registered.front()).Id==member.Id); // ambiguous
+    Registered.back().World="/Game/Other";
+    assert(ArtworkFor(Registered.front()).Id==root.Id);
+    Registered[1].Owner="Other";
+    assert(ArtworkFor(Registered.front()).Id==member.Id);
+    Registered[1]=root;Registered[1].Group="Other group";
+    assert(ArtworkFor(Registered.front()).Id==member.Id);
+    Registered[1]=root;Registered[1].Layer->Max.X=4000;
+    assert(ArtworkFor(Registered.front()).Id==member.Id);
+    Registered[1]=root;
+    std::vector<Point> sampled;
+    auto& polygon=Registered.front().Polygon;
+    polygon.clear();
+    for(int i=0;i<201;++i){
+        polygon.push_back({1000.0+i*10,i==1?5999.0:2500.0+(i%7)*10});
+        if(i%3==0)sampled.push_back(polygon.back());
+    }
+    assert(RegisteredMirror({member.Title,sampled,0}));
+    sampled[5].Y+=100;
+    assert(!RegisteredMirror({member.Title,sampled,0}));
+    Registered[0].Image="Isles/map/east.png";
+    assert(ArtworkFor(Registered.front()).Id==member.Id);
+    Registered.clear();
+}
+
 int main(){
+    CheckCookedIslands();
+    CheckSharedArtwork();
     CheckLiveRegions();
     CheckAtlas();
     using Json=nlohmann::json;

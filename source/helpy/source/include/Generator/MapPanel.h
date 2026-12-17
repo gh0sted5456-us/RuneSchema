@@ -86,6 +86,7 @@ inline State Data;
 // overlays are watched live on disk so newly added, enabled, disabled, or re-exported
 // mod overlays update Helpy's map automatically without restarting.
 inline uint64_t RegisteredRevision=0;
+inline bool RegisteredFromLive=false;
 inline uint64_t SyncedDiskRevision=0;
 inline std::string RegisteredWorld;
 inline std::vector<MapAreas::Marker> RegisteredMarkers;
@@ -576,9 +577,13 @@ inline void SyncRegistered(bool forceDiskReload=false){
     const auto registered=Data.Snapshot.find("Registered");
     const uint64_t liveRevision=registered!=Data.Snapshot.end()&&registered->is_object()?registered->value("Revision",uint64_t{}):0;
     const uint64_t effectiveRevision=liveRevision?liveRevision:(DiskAreas.empty()&&DiskMarkers.empty()?0ull:1ull);
-    if(!forceDiskReload&&effectiveRevision==RegisteredRevision&&DiskOverlayRevision==SyncedDiskRevision&&world==RegisteredWorld)return;
+    if(!forceDiskReload&&RegisteredFromLive==(liveRevision!=0)&&effectiveRevision==RegisteredRevision&&DiskOverlayRevision==SyncedDiskRevision&&world==RegisteredWorld)return;
     const bool hadAreas=!MapAtlas::Registered.empty();
-    const bool liveRevisionChanged=(liveRevision!=0&&liveRevision!=RegisteredRevision);
+    const bool liveRevisionChanged=liveRevision!=0&&(!RegisteredFromLive||liveRevision!=RegisteredRevision);
+    RegisteredFromLive=liveRevision!=0;
+    auto& tabs=Data.AtlasTabs;
+    const auto oldKey=[](size_t tab){return MapAtlas::IsModTab(tab)?MapAtlas::ModArea(tab).Key():std::string{};};
+    const auto activeKey=oldKey(tabs.Active), requestedKey=oldKey(tabs.Requested);
     RegisteredRevision=effectiveRevision;SyncedDiskRevision=DiskOverlayRevision;RegisteredWorld=world;
     MapAtlas::Registered.clear();RegisteredMarkers.clear();
 #if !defined(HELPY_PREVIEW)
@@ -638,9 +643,8 @@ inline void SyncRegistered(bool forceDiskReload=false){
     }
     // Only re-fit when registered areas change the overview, not on every world name change.
     if(hadAreas||!MapAtlas::Registered.empty())Data.FitRequested=true;
-    auto& tabs=Data.AtlasTabs;
-    if(tabs.Active>=MapAtlas::FirstModTab&&!MapAtlas::IsModTab(tabs.Active))tabs.Active=MapAtlas::OverviewTab;
-    if(tabs.Requested>=MapAtlas::FirstModTab&&!MapAtlas::IsModTab(tabs.Requested))tabs.Requested=MapAtlas::OverviewTab;
+    tabs.Active=MapAtlas::RestoreModTab(tabs.Active,activeKey);
+    tabs.Requested=MapAtlas::RestoreModTab(tabs.Requested,requestedKey);
 }
 // Area images are PNGs inside the Mods folder or Mod Map Cache, decoded off the UI thread and hot-reloaded when modified on disk.
 struct AreaImageState{
@@ -738,11 +742,19 @@ inline ImTextureRef LiveLayerImage(const std::string& file){
     if(!state.Texture)state.Error="Could not upload cooked map layer.";
     return state.Texture?ImTextureRef(state.Texture):ImTextureRef{};
 }
+inline std::string CookedLayerFile(const MapAreas::Area& area){
+    const auto* layer=area.ActiveLayer();
+    const auto rows=Data.Snapshot.find("MapLayers");
+    if(!layer||rows==Data.Snapshot.end()||!rows->is_array())return {};
+    for(const auto& row:*rows)if(ItemPresentation::Text(row,"Texture")==layer->Texture)
+        return ItemPresentation::Text(row,"File");
+    return {};
+}
 inline void ReleaseAreaImages(bool keepOverviewLayers=false){
     std::set<std::string> keep;
     if(keepOverviewLayers){
         for(const auto& area:MapAtlas::Registered){
-            if(!area.Overview)continue;
+            if(const auto file=CookedLayerFile(area);!file.empty())keep.insert("rsi3:"+file);
             if(!area.Image.empty())keep.insert(area.Image);
 #if !defined(HELPY_PREVIEW)
             else if(ModMapCacheStore::HasCachedImage(HostServices::CacheDirectory(),area.Owner,area.Id))
@@ -761,8 +773,8 @@ inline void ReleaseAreaImages(bool keepOverviewLayers=false){
     }
 }
 inline const MapAreas::Area* RegisteredAreaAt(MapProjection::Point point){
-    for(const auto& area:MapAtlas::Registered)if(area.Contains(point))return &area;
-    return nullptr;
+    const auto tab=MapAtlas::ModTabAt(point,Data.AtlasTabs.Active,RegisteredWorld);
+    return MapAtlas::IsModTab(tab)?&MapAtlas::ModArea(tab):nullptr;
 }
 inline std::function<ImTextureRef()> LoadScornedArtwork;
 
@@ -907,6 +919,68 @@ inline void LoadImage(const Json& image,bool remember=true){
     (void)remember;
 #endif
 }
+// A refresh may arrive while assets are streaming. Keep the last presentation
+// together, but never retain permissions, players or actionable markers on failure.
+inline void MapRefreshFailed(std::string message){
+    for(const auto key:{"Players","Markers","MarkersScanning","CanBuildAndTeleport","RemoteSelfTeleport","ScornedTravel","PartyTravelVersion"})
+        Data.Snapshot.erase(key);
+    Data.Error=std::move(message);
+}
+inline void ApplyMapSnapshot(Json next){
+    const auto world=ItemPresentation::Text(next,"World");
+    const auto prior=ItemPresentation::Text(Data.Snapshot,"World");
+    if(!world.empty()&&!MapAreas::SameWorld(world,prior.empty()?MapAreas::DefaultWorld:prior)){
+        Data.Snapshot=Json{{"World",world}};
+        Data.NativeProjection=Data.Projection={};
+        Data.HasPoint=Data.ProbeWanted=false;
+        Data.Ground=Json::object();
+        Data.FitRequested=true;
+        MapAtlas::SyncLiveRegions(Json::array(),Data.AtlasTabs,true);
+    }
+    const auto error=ItemPresentation::Text(next,"Error");
+    if(!error.empty())return MapRefreshFailed(error);
+    const auto alignment=MapProjection::Projection::From(next.value("Projection",Json::object()));
+    if(!alignment.Valid())return MapRefreshFailed("The game did not provide valid map alignment");
+    const auto image=next.find("Image");
+    if(image==next.end()||ItemPresentation::Text(*image,"Status")!="Ready"||ItemPresentation::Text(*image,"File").empty()){
+        // Pending pixels need not suspend live player/marker updates on the same map.
+        if(!Data.Texture||!Data.NativeProjection.Valid()||Data.NativeProjection.ToJson()!=alignment.ToJson()||!Data.Snapshot.contains("Image"))
+            return MapRefreshFailed("Waiting for the game to finish loading map artwork.");
+        next["Image"]=Data.Snapshot.at("Image");
+    }
+    for(const auto key:{"MarkersScanning","ScornedTravel","CachedMapReference","CanBuildAndTeleport","NativeFloorActive","RemoteSelfTeleport"})
+        if(next.contains(key)&&!next[key].is_boolean())next.erase(key);
+    if(next.contains("PartyTravelVersion")&&!next["PartyTravelVersion"].is_number_integer())next.erase("PartyTravelVersion");
+    if(auto reg=next.find("Registered");reg!=next.end()&&(!reg->is_object()||!reg->contains("Revision")||!(*reg)["Revision"].is_number_integer()))
+        next.erase(reg);
+    for(const auto key:{"Markers","Players","MapLayers"}){
+        auto rows=next.find(key);
+        if(rows==next.end())continue;
+        if(!rows->is_array()){next.erase(rows);continue;}
+        auto& list=rows->get_ref<Json::array_t&>();
+        std::erase_if(list,[key](const Json& row){
+            if(!row.is_object())return true;
+            for(const auto field:{"Managed","IsLocal","NativeFloorActive"})
+                if(row.contains(field)&&!row[field].is_boolean())return true;
+            for(const auto field:{"Priority","ZOrder"})
+                if(row.contains(field)&&!row[field].is_number_integer())return true;
+            if(std::string_view(key)!="Markers")return false;
+            const auto loc=row.find("Location");
+            return loc==row.end()||!loc->is_array()||loc->size()<2||!(*loc)[0].is_number()||!(*loc)[1].is_number();
+        });
+    }
+    // LoadImage captures the world and projection for the background cache writer.
+    // Move the prior values back if the new file cannot be read.
+    Data.Snapshot.swap(next);
+    const auto oldAlignment=Data.NativeProjection;
+    Data.NativeProjection=alignment;
+    try{LoadImage(Data.Snapshot.at("Image"));Data.Error.clear();}
+    catch(const std::exception& failure){
+        Data.Snapshot.swap(next);
+        Data.NativeProjection=oldAlignment;
+        MapRefreshFailed(failure.what());
+    }
+}
 inline void Poll(){
     if(MapCacheWriter.valid()&&MapCacheWriter.wait_for(std::chrono::seconds(0))==std::future_status::ready)try{MapCacheWriter.get();}catch(const std::exception& error){Data.Error=error.what();}
     Reap();if(Data.Texture&&Data.Texture->Status==ImTextureStatus_OK&&Data.Texture->Pixels)Data.Texture->DestroyPixels();
@@ -924,10 +998,16 @@ inline void Poll(){
             if(!cachedMap.empty()&&cachedMap.value("Bytes",uint64_t{0})<16ull+64ull*64ull*4ull)cachedMap=Json::object();
         }catch(const std::exception& error){cachedMap=Json::object();Data.Error=error.what();}
     }
-    const auto useCachedMap=[&]{if(!cachedMap.empty()&&(!Data.NativeProjection.Valid()||Data.Snapshot.value("CachedMapReference",false))){
-        Data.NativeProjection=MapProjection::Projection::From(cachedMap["Projection"]);Data.Snapshot["Projection"]=cachedMap["Projection"];Data.Snapshot["Image"]=cachedMap["Image"];Data.Snapshot["CachedMapReference"]=true;LoadImage(cachedMap["Image"],false);
+    const auto useCachedMap=[&]{
+        const auto world=ItemPresentation::Text(Data.Snapshot,"World");
+        if(!cachedMap.empty()&&(!Data.NativeProjection.Valid()||!Data.Texture)&&
+           (world.empty()||MapAreas::SameWorld(world,MapAreas::DefaultWorld))){
+        LoadImage(cachedMap["Image"],false);
+        Data.NativeProjection=MapProjection::Projection::From(cachedMap["Projection"]);Data.Snapshot["Projection"]=cachedMap["Projection"];Data.Snapshot["Image"]=cachedMap["Image"];Data.Snapshot["CachedMapReference"]=true;
     }};
-    try{useCachedMap();}catch(const std::exception& error){Data.Error=error.what();}
+    static Clock::time_point cacheRetry{};
+    if(now>=cacheRetry)try{useCachedMap();}
+    catch(const std::exception& error){Data.Error=error.what();cacheRetry=now+std::chrono::seconds(2);}
     Json receipt;
     const auto& live=SpawnToolsPanel::UiSnapshot;
     if(Data.Snapshot.contains("Players")&&live.contains("Players"))PartyStatWire::Merge(Data.Snapshot["Players"],live["Players"],PartyMemberView::Now());
@@ -957,13 +1037,10 @@ inline void Poll(){
     if(Data.Pending&&SpawnToolRequests::TakeCompleted(Data.Pending,receipt)){
         Data.Pending=0;
         if(receipt.contains("MapSnapshot")&&receipt["MapSnapshot"].is_object()){
-            Data.Snapshot=receipt["MapSnapshot"];
-            Data.NativeProjection=MapProjection::Projection::From(Data.Snapshot.value("Projection",Json::object()));
-            try{const auto error=ItemPresentation::Text(Data.Snapshot,"Error");if(!error.empty())throw std::runtime_error(error);if(!Data.NativeProjection.Valid())throw std::runtime_error("The game did not provide valid map alignment");LoadImage(Data.Snapshot.value("Image",Json::object()));Data.Error.clear();}
-            catch(const std::exception& error){Data.Error=error.what();try{useCachedMap();}catch(...) {}}
-        }else Data.Error="Map data is unavailable. Install the matching RuneSchema Map bridge and load a world.";
+            ApplyMapSnapshot(std::move(receipt["MapSnapshot"]));
+        }else MapRefreshFailed("Map data is unavailable. Install the matching RuneSchema Map bridge and load a world.");
     }
-    if(Data.Pending&&now-Data.Requested>std::chrono::seconds(15)){Data.Pending=0;Data.Error="Map refresh timed out. Use Refresh to try again.";}
+    if(Data.Pending&&now-Data.Requested>std::chrono::seconds(15)){Data.Pending=0;MapRefreshFailed("Map refresh timed out. Retrying automatically.");}
     if(Data.ProbePending&&now-Data.ProbeRequested>std::chrono::seconds(15)){Data.ProbePending=0;Data.Error="Coordinate lookup timed out. Select the point again.";}
     if(Data.BuildingsPending&&now-Data.BuildingsRequested>std::chrono::seconds(15)){Data.BuildingsPending=0;Data.Error="Building menu lookup timed out. Search again to retry.";}
     if(Data.SpawnPending&&now-Data.ActionRequested>std::chrono::seconds(100)){Data.SpawnPending=0;Data.Status="The action has not confirmed completion. Check the game before retrying.";if(Data.BuildingAction)Data.PlacementResult={{"Active",false},{"Error",Data.Status}};}
@@ -1751,7 +1828,8 @@ inline void ApplyAtlasView(){
                 if(std::none_of(MapAtlas::SurfaceAreas.begin(),MapAtlas::SurfaceAreas.end(),[&](const auto& area){return area.Group==group;}))continue;
                 ImGui::SeparatorText(MapAtlas::Groups[group]);
                 for(size_t i=MapAtlas::FirstRegionTab;i<MapAtlas::TabCount;++i)
-                    if(MapAtlas::SurfaceAreas[i-MapAtlas::FirstRegionTab].Group==group)option(i);
+                    if(const auto& row=MapAtlas::SurfaceAreas[i-MapAtlas::FirstRegionTab];
+                       row.Group==group&&(MapAtlas::LiveAreas.empty()||!MapAtlas::RegisteredMirror(row)))option(i);
             }
             if(!MapAtlas::Registered.empty()){
                 std::vector<std::string> modGroups;
@@ -1853,6 +1931,7 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
     // Draw live cooked MapLayer artwork reported by the game (native or modded MapBackground actors) at their live world bounds.
     struct LiveLayerDraw{std::string File;MapAtlas::Bounds Bounds;int32_t ZOrder=0;int32_t Priority=0;MapProjection::Projection Projection;};
     std::vector<LiveLayerDraw> liveLayers;
+    std::set<std::string> drawnLayers;
     if(!onCustomWorldModTab&&Data.Snapshot.contains("MapLayers")&&Data.Snapshot["MapLayers"].is_array()){
         for(const auto& row:Data.Snapshot["MapLayers"]){
             if(!row.is_object())continue;
@@ -1868,6 +1947,7 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
         });
         for(const auto& layer:liveLayers){
             if(const auto img=LiveLayerImage(layer.File);img.GetTexID()) {
+                drawnLayers.insert(layer.File);
                 if(layer.Projection.Valid())draw->AddImageQuad(img,screen(layer.Projection.ToWorld({0,0})),
                     screen(layer.Projection.ToWorld({1,0})),screen(layer.Projection.ToWorld({1,1})),
                     screen(layer.Projection.ToWorld({0,1})),{0,0},{1,0},{1,1},{0,1});
@@ -1877,7 +1957,7 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
     }
     const auto hasOverlappingLiveLayer=[&](const MapAtlas::Bounds& b){
         for(const auto& l:liveLayers){
-            if(l.Bounds.Max.X>b.Min.X&&l.Bounds.Min.X<b.Max.X&&l.Bounds.Max.Y>b.Min.Y&&l.Bounds.Min.Y<b.Max.Y)return true;
+            if(drawnLayers.contains(l.File)&&l.Bounds.Max.X>b.Min.X&&l.Bounds.Min.X<b.Max.X&&l.Bounds.Max.Y>b.Min.Y&&l.Bounds.Min.Y<b.Max.Y)return true;
         }
         return false;
     };
@@ -1918,9 +1998,12 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
         ? MapAtlas::RegionAt(*hoveredWorld) : MapAtlas::OverviewTab;
     for(const size_t i:drawOrder){
         const auto& area=MapAtlas::Registered[i];
-        const auto image=AreaImage(area);
-        const bool drewImage=image.GetTexID()&&tile(image,MapAtlas::ImageBounds(area),IM_COL32_WHITE);
-        const bool coveredByLive=hasOverlappingLiveLayer(MapAtlas::ImageBounds(area));
+        const auto& art=MapAtlas::IsModTab(active)?MapAtlas::ArtworkFor(area):area;
+        const auto file=CookedLayerFile(art);
+        const bool cookedReady=!file.empty()&&drawnLayers.contains(file);
+        const auto image=cookedReady?ImTextureRef{}:AreaImage(art);
+        const bool drewImage=image.GetTexID()&&tile(image,MapAtlas::ImageBounds(art),IM_COL32_WHITE);
+        const bool coveredByLive=cookedReady||hasOverlappingLiveLayer(MapAtlas::ImageBounds(area));
         if(!drewImage&&!coveredByLive){
             const auto a=screen({area.Min.X,area.Max.Y}),b=screen({area.Max.X,area.Min.Y});
             draw->AddRectFilled({std::min(a.x,b.x),std::min(a.y,b.y)},{std::max(a.x,b.x),std::max(a.y,b.y)},IM_COL32(40,52,66,120));
@@ -1991,6 +2074,7 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
     };
     if(active==MapAtlas::OverviewTab){
         for(const auto& area:MapAtlas::SurfaceAreas)outline(area.Shape,screen);
+        if(!Data.NativeProjection.Valid())return;
         const auto insetScreen=[&](MapProjection::Point uv){return screen(Data.NativeProjection.ToWorld(uv));};
         outline(MapAtlas::ScornedDisplayRaid,insetScreen);
         outline(MapAtlas::ScornedDisplayHub,insetScreen);
@@ -2039,7 +2123,10 @@ inline void DrawAtlasLandmarks(ImDrawList* draw,ImVec2 origin){
 
 inline void Render(){
     if(!Data.NativeFiltersRestored&&HelpyMapCache::Current().Ready){const auto& filters=HelpyMapCache::Current().Filters;Data.ShowPlayers=filters.Players;Data.ShowLodestones=filters.Lodestones;Data.ShowPlaced=filters.Placements;Data.ShowResources=filters.Resources;Data.ShowAI=filters.AI;Data.ShowChests=filters.Chests;Data.NativeFiltersRestored=true;}
-    Poll();ApplyAtlasView();SpawnToolsPanel::RefreshSnapshot(-1);const auto& t=HelpyImGuiTheme::Current;
+    Poll();ApplyAtlasView();
+    try{SpawnToolsPanel::RefreshSnapshot(-1);}
+    catch(const std::exception& error){Data.Error=error.what();}
+    const auto& t=HelpyImGuiTheme::Current;
     const auto inlineIfRoom=[](float needed){const auto right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
         if(right-ImGui::GetItemRectMax().x>needed+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();};
     const bool scorned=Data.AtlasVisible&&Data.AtlasTabs.Active==MapAtlas::ScornedTab;
@@ -2112,10 +2199,20 @@ inline void Render(){
                 HelpyImGuiTheme::Tooltip("Load a world to travel to this modded region.");
         }
     }
-    inlineIfRoom(t.X(60));if(HelpyMenu::BeginMore("map-actions")){
+    inlineIfRoom(t.X(60));
+    const bool moreOpen=HelpyMenu::BeginMore("map-actions","More",340.f);
+#if defined(HELPY_PREVIEW)
+    if(!moreOpen)HelpyPreviewHooks::MapMore=HelpyPreviewHooks::LastRect();
+#endif
+    if(moreOpen){
+#if defined(HELPY_PREVIEW)
+        const auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
+        HelpyPreviewHooks::MapMorePopup={pos.x,pos.y,pos.x+size.x,pos.y+size.y};
+#endif
         HelpyImGuiTheme::Toggle("Party",&Data.ShowParty);
         if(HelpyImGuiTheme::Toggle("Players",&Data.ShowPlayers))SaveNativeFilters();
         if(HelpyImGuiTheme::Toggle("Chests",&Data.ShowChests)){SaveNativeFilters();Data.Next={};}
+        ImGui::Separator();
         ImGui::TextWrapped("Click a zone to open it. Drag to pan, scroll to zoom, or right-click for actions.");
         ImGui::EndPopup();
     }
@@ -2213,7 +2310,7 @@ inline void Render(){
     Data.Zoom=static_cast<float>(Data.View.Zoom);Data.Center=Data.View.Center;
     const auto span=Data.View.Span();const ImVec2 uvMin(static_cast<float>(Data.Center.X-span.X/2),static_cast<float>(Data.Center.Y-span.Y/2)),uvMax(static_cast<float>(Data.Center.X+span.X/2),static_cast<float>(Data.Center.Y+span.Y/2));
     auto* draw=ImGui::GetWindowDrawList();draw->AddRectFilled(min,max,ImGui::GetColorU32(t.panelAlt));
-    const bool imageReady=Data.Texture&&Data.Texture->Status==ImTextureStatus_OK&&Data.Projection.Valid();
+    const bool imageReady=Data.NativeProjection.Valid()&&Data.Texture&&Data.Texture->Status==ImTextureStatus_OK&&Data.Projection.Valid();
     draw->PushClipRect(min,max,true);
     const auto drawRaster=[&](ImTextureRef texture,ImU32 tint){
         const MapProjection::Point a{std::max(0.0f,uvMin.x),std::max(0.0f,uvMin.y)},b{std::min(1.0f,uvMax.x),std::min(1.0f,uvMax.y)};
@@ -2236,7 +2333,7 @@ inline void Render(){
         // Unchecked space is yellow. Colored points represent recent measured
         // footprints, not a fabricated whole-map safety classification.
         draw->AddRectFilled(min,max,IM_COL32(235,185,45,24));const auto [player,guid]=RiskIdentity();const auto now=PartyMemberView::Now();
-        if(imageReady)for(const auto& run:Data.Ocean.Runs){
+        if(imageReady&&Data.NativeProjection.Valid())for(const auto& run:Data.Ocean.Runs){
             const auto pixel=[&](MapProjection::Point uv){
                 return Data.View.ToPixel(Data.AtlasVisible?Data.Projection.ToUV(Data.NativeProjection.ToWorld(uv)):uv);
             };
@@ -2402,10 +2499,10 @@ inline void Render(){
         draw->AddRectFilled({min.x+4,min.y+4},{max.x-4,min.y+t.Y(30)},IM_COL32(0,0,0,225));
         draw->AddText({min.x+t.X(10),min.y+t.Y(8)},ImGui::GetColorU32(t.text),label.c_str());
     }else if(hoveredMarker){const auto label=ItemPresentation::Text(*hoveredMarker,"Name")+(ItemPresentation::Text(*hoveredMarker,"Kind")=="Lodestone"?" · RMB for travel options":"");draw->AddRectFilled({min.x+4,min.y+4},{max.x-4,min.y+t.Y(30)},IM_COL32(0,0,0,225));draw->AddText({min.x+t.X(10),min.y+t.Y(8)},ImGui::GetColorU32(t.text),label.c_str());
-        if(hoveredMarker->contains("ResourceObservation")&&!Data.Popup){const auto& node=hoveredMarker->at("ResourceObservation");const auto at=node.value("ObservedUnixMs",int64_t{}),now=PartyMemberView::Now();
+        if(hoveredMarker->contains("ResourceObservation")&&!Data.Popup){const auto& node=hoveredMarker->at("ResourceObservation");const auto at=node.contains("ObservedUnixMs")&&node["ObservedUnixMs"].is_number_integer()?node["ObservedUnixMs"].get<int64_t>():int64_t{},now=PartyMemberView::Now();
             const auto& location=hoveredMarker->at("Location");const auto markerAt=screen({location[0].get<double>(),location[1].get<double>()});const float radius=t.X(8);
             HelpyImGuiTheme::BeginDetailsTooltip({markerAt.x-radius,markerAt.y-radius},{markerAt.x+radius,markerAt.y+radius});PS::HelpyImGuiTheme::DetailsTextUnformatted(label.c_str());
-            if(at>0&&now>=at&&now-at<=10000){if(node.contains("Quantity"))PS::HelpyImGuiTheme::DetailsText("%s: %d / %d",ItemPresentation::Text(node,"State").c_str(),node.value("Quantity",0),node.value("Maximum",0));PS::HelpyImGuiTheme::DetailsText("%s",ItemPresentation::Text(node,"TimerReason").c_str());}
+            if(at>0&&now>=at&&now-at<=10000){if(node.contains("Quantity")&&node["Quantity"].is_number_integer()&&(!node.contains("Maximum")||node["Maximum"].is_number_integer()))PS::HelpyImGuiTheme::DetailsText("%s: %d / %d",ItemPresentation::Text(node,"State").c_str(),node.value("Quantity",0),node.value("Maximum",0));PS::HelpyImGuiTheme::DetailsText("%s",ItemPresentation::Text(node,"TimerReason").c_str());}
             else PS::HelpyImGuiTheme::DetailsText("Observation expired; waiting for a nearby loaded node check.");HelpyImGuiTheme::EndDetailsTooltip();}
     }
     else if(hoveredReference){const auto& category=mapCache.Data->Categories[hoveredReference->Category];const auto label=hoveredReference->Name+" · "+category.Name+" · cached reference"+(referenceCount>1?" ("+std::to_string(referenceCount)+" nearby; zoom in)":"");draw->AddRectFilled({min.x+4,min.y+4},{max.x-4,min.y+t.Y(30)},IM_COL32(0,0,0,225));draw->AddText({min.x+t.X(10),min.y+t.Y(8)},ImGui::GetColorU32(t.text),label.c_str());}

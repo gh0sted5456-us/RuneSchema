@@ -14,6 +14,27 @@ void RequireAt(bool b,int line){if(!b)throw std::runtime_error("Save cleanup reg
 template<class F>bool Rejects(F f){try{f();return false;}catch(const std::exception&){return true;}}
 Json WithoutRetiredJournalMetadata(Json source){source.at("GameProgress").at("Journal").erase(DragonWilds::JournalSave::Manifest);return source;}
 int Run() {
+    {
+        std::string frame="original", candidate="filtered";
+        Require(Rejects([&]{CommitArgument(frame,candidate,"filtered",[](auto&){return "stale";});}));
+        Require(frame=="original" && candidate=="filtered");
+        CommitArgument(frame,candidate,"filtered",[](const auto& actual){return actual;});
+        Require(frame=="filtered" && candidate=="original");
+        RegistrySnapshot reg;reg.MountsComplete=true;
+        reg.Mounts={"valid","other","horse","wolf","stag"};
+        Json current={{"GameProgress",{{"Character",{{"Mount",{
+            {"MountEquipped","legacy_white"},
+            {"MountsUnlockedList",Json::array({"valid","legacy","legacy_black","legacy_blue","legacy_red","legacy_white","other"})}
+        }}}}}}};
+        auto trial=PlanAvailable(current,reg);
+        Require(trial.Removed.size()==6);
+        auto input=current.dump(), clean=trial.Save.dump();
+        CommitArgument(input,clean,trial.Save.dump(),[](const auto& v){return v;});
+        Require(input.find("legacy")==std::string::npos);
+        Require(Json::parse(input)["GameProgress"]["Character"]["Mount"]["MountEquipped"]=="valid");
+        Require(PlanAvailable(Json::parse(input),reg).Removed.empty());
+        Require(clean==current.dump());
+    }
     const std::string id="xBicTfzWYkeOCtOLKtSRFQ";
     for(size_t at=0;at<id.size();++at)for(int character=0;character<128;++character){auto candidate=id;candidate[at]=static_cast<char>(character);
         Require(PS::ClonePresentation::ValidId(candidate,"AnyMod")==DragonWilds::IsCanonicalPersistenceId(candidate));}

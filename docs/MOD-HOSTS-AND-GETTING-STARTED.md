@@ -252,7 +252,7 @@ assets.
 5. Put the completed file in the matching folder under `MyMod/`. Keep released
    object paths, internal names, and persistence IDs stable. Add a PAK only
    when you need new cooked assets such as a mesh, sound, item, or station.
-6. Restart the game. Read the RuneSchema summary in `UE4SS.log`, then test on
+6. Restart the game. Read the loader summary in `RuneSchema.log`, then test on
    a backed-up character: first world entry, return to menu, re-entry, and a
    full game restart. Test host and client separately for multiplayer content.
 7. Package the **whole `MyMod` folder** and document its RuneSchema version,

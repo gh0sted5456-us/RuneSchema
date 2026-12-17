@@ -2,6 +2,7 @@
 #include "Loader/QuestSaveOwnership.h"
 #include "Loader/JournalSaveOwnership.h"
 #include "Core/SaveRegistrySnapshot.h"
+#include "RestoreAttempts.h"
 #include "Core/SavedLoadout.h"
 #include "../../../shared/SaveUnlockAnnotations.h"
 #include <algorithm>
@@ -15,6 +16,19 @@
 
 namespace PS::SaveCleanup {
 using Json=nlohmann::json;
+// The target must be the actual reflected argument. Keep its original storage
+// through readback and restore it if conversion or verification fails.
+template<class Text,class Read>
+inline void CommitArgument(Text& argument,Text& replacement,const std::string& expected,Read read) {
+    using std::swap;
+    swap(argument,replacement);
+    try {
+        if(read(argument)!=expected) throw std::runtime_error("Character argument readback mismatch");
+    } catch (...) {
+        swap(argument,replacement);
+        throw;
+    }
+}
 struct Preview {
     Json Save;
     Json Removed=Json::array();
@@ -365,12 +379,18 @@ inline Json KeptItemsFrom(const std::vector<Json>& removed){
     }
     return kept;
 }
+inline bool CanRestoreId(RestoreAttempts::Load* attempts,const char* prefix,const std::string& id,bool registered,
+                         std::optional<RegistryEnrollment::IdentityKind> kind={}){
+    const auto pending=[&]{return kind&&RegistryEnrollment::IsPending(*kind,id);};
+    return attempts?attempts->Available(prefix+id,registered,pending):registered||pending();
+}
+
 struct KeptItemsRestore{Json Save;Json Remaining=Json::array();Json Restored=Json::array();};
 // Puts kept items back when their ItemData is registered: into their own slot when it is free, else
 // (bag items, or equipment whose slot is taken) into a free bag slot at or below MaxSlotIndex, which
 // the character already had. Without room an item stays kept. A GUID already in the save retires
 // its record. Nothing changes while the item registry is not certified.
-inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,const RegistrySnapshot& registry){
+inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,const RegistrySnapshot& registry,RestoreAttempts::Load* attempts=nullptr){
     KeptItemsRestore result{source};
     if(!kept.is_array())return result;
     if(!registry.CanClean(RegistryEnrollment::IdentityKind::Item)||!result.Save.contains("GameProgress")||!result.Save["GameProgress"].is_object()){
@@ -398,7 +418,7 @@ inline KeptItemsRestore RestoreKeptItems(const Json& source,const Json& kept,con
         const auto id=record.value("ItemData",std::string{});
         const auto section=entry.value("Section",std::string{});
         if(id.empty()||(section!="Inventory"&&section!="PersonalInventory"&&section!="Loadout"))continue;
-        if(!registry.Items.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id)){result.Remaining.push_back(entry);continue;}
+        if(!CanRestoreId(attempts,"Item:",id,registry.Items.contains(id),RegistryEnrollment::IdentityKind::Item)){result.Remaining.push_back(entry);continue;}
         const auto guid=record.contains("GUID")&&record["GUID"].is_string()?record["GUID"].get<std::string>():std::string{};
         if(!guid.empty()&&guids.contains(guid)){result.Restored.push_back({{"Section",section},{"Id",id},{"Slot",nullptr},{"Retired","GUID already in the save"}});continue;}
         const auto preferred=entry.value("Slot",std::string{});
@@ -588,7 +608,7 @@ inline Json MergeKeptProgress(Json base,const Json& additions){
 }
 
 struct KeptProgressRestore{Json Save;Json Remaining=Json::object();Json Restored=Json::array();};
-inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& keptProgress,const RegistrySnapshot& registry){
+inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& keptProgress,const RegistrySnapshot& registry,RestoreAttempts::Load* attempts=nullptr){
     KeptProgressRestore result{source};
     if(!keptProgress.is_object()||keptProgress.empty())return result;
     if(!result.Save.contains("GameProgress")||!result.Save["GameProgress"].is_object()){
@@ -626,12 +646,12 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
         if(!rem.empty())result.Remaining[keptKey]=std::move(rem);
     };
 
-    const auto liveRecipe=[&](const std::string& id){return registry.Recipes.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Recipe,id);};
-    const auto liveItem=[&](const std::string& id){return registry.Items.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id);};
-    const auto liveSpell=[&](const std::string& id){return registry.Spells.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::UtilitySpell,id);};
-    const auto liveJournal=[&](const std::string& id){return registry.Journals.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Journal,id);};
-    const auto liveBuilding=[&](const std::string& id){return registry.Buildings.contains(id);};
-    const auto liveQuest=[&](const std::string& id){return registry.Quests.contains(id)||RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Quest,id);};
+    const auto liveRecipe=[&](const std::string& id){return CanRestoreId(attempts,"Recipe:",id,registry.Recipes.contains(id),RegistryEnrollment::IdentityKind::Recipe);};
+    const auto liveItem=[&](const std::string& id){return CanRestoreId(attempts,"Item:",id,registry.Items.contains(id),RegistryEnrollment::IdentityKind::Item);};
+    const auto liveSpell=[&](const std::string& id){return CanRestoreId(attempts,"Spell:",id,registry.Spells.contains(id),RegistryEnrollment::IdentityKind::UtilitySpell);};
+    const auto liveJournal=[&](const std::string& id){return CanRestoreId(attempts,"Journal:",id,registry.Journals.contains(id),RegistryEnrollment::IdentityKind::Journal);};
+    const auto liveBuilding=[&](const std::string& id){return CanRestoreId(attempts,"Building:",id,registry.Buildings.contains(id));};
+    const auto liveQuest=[&](const std::string& id){return CanRestoreId(attempts,"Quest:",id,registry.Quests.contains(id),RegistryEnrollment::IdentityKind::Quest);};
 
     restoreIdArray("RecipesUnlocked","Progress","RecipesUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::Recipe),liveRecipe);
     restoreIdArray("RecipesNew","Progress","RecipesNew",registry.CanClean(RegistryEnrollment::IdentityKind::Recipe),liveRecipe);
@@ -787,7 +807,7 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
                 if(!v.is_string())continue;
                 const auto id=v.get<std::string>();
                 if(id.empty())continue;
-                if(!registry.Mounts.contains(id)){rem.push_back(id);continue;}
+                if(!CanRestoreId(attempts,"Mount:",id,registry.Mounts.contains(id))){rem.push_back(id);continue;}
                 if(present.contains(id)){
                     result.Restored.push_back({{"Section","MountsUnlockedList"},{"Id",id},{"Retired","already present"}});
                 }else{
@@ -813,7 +833,7 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
                 if(id.empty())continue;
                 // Older cleanup incorrectly kept the native no-mount sentinel.
                 if(id=="None"){result.Restored.push_back({{"Section","MountEquipped"},{"Id",id},{"Retired","no mount equipped"}});continue;}
-                if(!registry.Mounts.contains(id)){rem.push_back(id);continue;}
+                if(!CanRestoreId(attempts,"Mount:",id,registry.Mounts.contains(id))){rem.push_back(id);continue;}
                 const auto cur=mount.value("MountEquipped",std::string{});
                 if(cur.empty()||cur=="None"||cur=="MountDataAsset:DA_Mount_Terrorbird_00_00"){
                     mount["MountEquipped"]=id;
@@ -829,7 +849,7 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
 }
 
 struct KeptSkillsRestore{Json Save;Json Retired=Json::array();Json Restored=Json::array();};
-inline KeptSkillsRestore RestoreKeptSkills(const Json& source,const Json& keptSkills,const RegistrySnapshot& registry){
+inline KeptSkillsRestore RestoreKeptSkills(const Json& source,const Json& keptSkills,const RegistrySnapshot& registry,RestoreAttempts::Load* attempts=nullptr){
     KeptSkillsRestore result{source};
     if(!keptSkills.is_object()||keptSkills.empty())return result;
     if(!registry.CanClean(RegistryEnrollment::IdentityKind::Skill)
@@ -840,7 +860,7 @@ inline KeptSkillsRestore RestoreKeptSkills(const Json& source,const Json& keptSk
     auto& list=game["Skills"]["Skills"];
     for(const auto& [id,xpVal]:keptSkills.items()){
         if(id.empty()||!xpVal.is_number())continue;
-        if(!registry.Skills.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Skill,id))continue;
+        if(!CanRestoreId(attempts,"Skill:",id,registry.Skills.contains(id),RegistryEnrollment::IdentityKind::Skill))continue;
         const auto keptXp=std::max<std::int64_t>(static_cast<std::int64_t>(xpVal.get<double>()),0);
         bool found=false;
         for(auto& row:list){

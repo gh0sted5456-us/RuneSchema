@@ -89,9 +89,7 @@ int main(int argc, char** argv)
         "dedicated server executable detection is explicit");
     Check(entrypoint.find("[SERVER][SAFE-MODE]") != std::string::npos
         && entrypoint.find("Desktop Helpy is allowed; other client plugins remain suppressed") != std::string::npos
-        // Dedicated servers load Helpy's desktop bridge, RSNetworking and plugins that declare ServerCompatible for a mod.
-        && host.find("if(Storefront::IsDedicatedServer()&&manifest.Id!=\"RuneSchema.Helpy\"&&manifest.Id!=\"RSNetworking\"") != std::string::npos
-        && host.find("&&!(manifest.ServerCompatible&&(!manifest.ModOwner.empty()||!manifest.GameEntryPoint.empty())))continue;") != std::string::npos
+        && host.find("!PluginCatalog::DedicatedEligible(manifest)") != std::string::npos
         && entrypoint.find("if (m_startupFailed.load(std::memory_order_acquire)) return;") != std::string::npos
         && entrypoint.find("if (!PS::Storefront::IsDedicatedServer())") != std::string::npos
         && entrypoint.find("m_pluginHost.OnUiInit();") != std::string::npos
@@ -194,8 +192,24 @@ int main(int argc, char** argv)
         "material waivers must preserve RPC index validation and restore shared recipes after native calls and cleanup");
     Check(has(phase,"Restore(it->second)")&&has(phase,"Collision(capsule,0);Mode(movement,5)")
         &&has(phase,"IsDead")&&has(policies,"phasing.clear()")
-        &&has(policies,"HasWorldPolicy(world,L\"RuneSchemaPlayerPhasing\")||phasing.contains(world)"),
-        "full phasing must restore native collision/movement and avoid enumeration without a provider");
+        &&has(policies,"!HasWorldPolicy(it->first,L\"RuneSchemaPlayerPhasing\")")
+        &&has(policies,"it->second->Clear();it=phasing.erase(it)")&&has(policies,"if(HasWorldPolicy(world,L\"RuneSchemaPlayerPhasing\"))"),
+        "disabled phasing must restore once and stop enumerating players");
+    const auto damage=Read(policyRoot/"Damage.h"),world=Read(policyRoot/"WorldEffects.h");
+    const auto support=Read(policyRoot/"Support.h"),ai=Read(policyRoot/"AIEffects.h"),passive=Read(policyRoot/"AIPassivity.h");
+    Check(has(policy,"RuneSchemaWorldPolicyEnabled")&&has(policy,"CheckParameters(fn,2,true)")&&has(policy,"allowNamedOutput&&result->HasAnyPropertyFlags(CPF_OutParm)")&&has(policy,"L\"Policy\",L\"NameProperty\",sizeof(FName)")
+        &&has(policy,"if(!fn)return {};")&&has(policy,"Providers(world,name)")&&has(world,"Providers(world,callback)")
+        &&has(policies,"RefreshPolicies(world);RefreshActivity(world);"),"capabilities are optional, provider-specific and sampled after refresh");
+    Check(has(damage,"!NeedsPolicyUpdate(enabled,Pending())")&&has(damage,"enabled&&PolicyBool(")
+        &&has(policies,"state.damage->Update(manager,world,false)")&&has(support,"!context.originals.empty()")
+        &&has(world,"if(resources)Resources(world);else if(!respawns.empty())RestoreResources();")
+        &&has(world,"if(effects||vitality)UObjectGlobals::FindAllOf")&&has(world,"!presentProviders.contains(it->first)")
+        &&has(world,"if(vitality||!rested.empty())Rest("),"disabling policies must drain damage, support, resource and player overrides");
+    Check(has(policies,"Providers(world,L\"RuneSchemaBuildingOverlayEnabled\")")&&has(policies,"!visible.contains(it->first)")
+        &&has(policies,"overlay.Clear();it=overlays.erase(it)")&&has(policies,"if(!farms.empty())")
+        &&has(ai,"Providers(world,L\"RuneSchemaAIEffectCount\")")&&has(ai,"!presentOwners.contains(it->first)")
+        &&has(passive,"Providers(actor->GetWorld(),L\"RuneSchemaAIPassivity\")")&&has(passive,"effects.HasState()"),
+        "overlay/farm scans must idle and AI effects and attack locks must drain");
     const auto crafting=Read(policyRoot/"CraftingCosts.h");
     Check(has(policy,"RuneSchemaFreeCraftingMaterials")&&has(crafting,"L\"ItemsConsumed\"")
         &&has(crafting,"InventoryController:CraftRecipe")&&has(crafting,"InventoryController:Server_CraftRecipe")

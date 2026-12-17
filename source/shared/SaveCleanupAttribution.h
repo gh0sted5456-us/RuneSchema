@@ -864,36 +864,29 @@ inline bool RemoveCleanupHistoryItem(std::size_t eventIndex, std::string_view it
     return SaveCleanupHistory(events, historyPath);
 }
 
-inline std::size_t RemoveCleanupHistoryItemEverywhere(std::string_view targetId, std::string_view itemId,
-                                                      const fs::path& historyPath = DefaultHistoryPath(true)) noexcept {
-    if (itemId.empty()) return 0;
-    auto events = LoadCleanupHistory(historyPath);
-    const std::string targetLow = LowerAscii(targetId);
-    std::size_t removedCount = 0;
-    std::vector<CleanupReceiptEvent> remainingEvents;
-    remainingEvents.reserve(events.size());
-    for (auto& ev : events) {
-        if (!targetLow.empty() && LowerAscii(ev.TargetId) != targetLow) {
-            remainingEvents.push_back(std::move(ev));
-            continue;
-        }
-        std::vector<AffectedItem> kept;
-        kept.reserve(ev.Items.size());
-        bool evChanged = false;
-        for (auto& it : ev.Items) {
-            if (it.Id == itemId) { ++removedCount; evChanged = true; continue; }
-            kept.push_back(std::move(it));
-        }
-        if (evChanged) {
-            ev.Items = std::move(kept);
-            ev.TotalRemoved = ev.Items.size();
-            ev.ModCounts.clear();
-            for (const auto& it : ev.Items) ev.ModCounts[it.Mod.empty() ? std::string(UnknownModLabel) : it.Mod] += 1;
-        }
-        if (!ev.Items.empty()) remainingEvents.push_back(std::move(ev));
-    }
-    if (removedCount > 0) SaveCleanupHistory(remainingEvents, historyPath);
-    return removedCount;
+inline bool RemoveCharacterHistoryItems(std::string_view targetId, const std::set<std::string>& ids,
+                                        const fs::path& historyPath = DefaultHistoryPath(true)) {
+    if (targetId.empty() || ids.empty() || ids.contains("")) return false;
+    std::lock_guard lock(FileMutex());
+    auto doc = Json::parse(ReadTextFileBounded(historyPath), nullptr, false);
+    if (!doc.contains("Events") || !doc["Events"].is_array()) return false;
+    const auto target = LowerAscii(targetId);
+    auto& events = doc["Events"].get_ref<Json::array_t&>();
+    bool changed = false;
+    std::erase_if(events, [&](Json& row) {
+        if (!row.is_object() || row.value("Scope", "") != "Character" || LowerAscii(row.value("TargetId", "")) != target)
+            return false;
+        auto ev = EventFromJson(row);
+        if (!std::erase_if(ev.Items, [&](const AffectedItem& item) { return ids.contains(item.Id); })) return false;
+        changed = true;
+        if (ev.Items.empty()) return true;
+        ev.TotalRemoved = ev.Items.size();
+        ev.ModCounts.clear();
+        for (const auto& item : ev.Items) ++ev.ModCounts[item.Mod.empty() ? UnknownModLabel : item.Mod];
+        row = EventToJson(ev);
+        return false;
+    });
+    return !changed || WriteTextFileAtomic(historyPath, doc.dump(2));
 }
 
 } // namespace PS::SaveCleanupAttribution

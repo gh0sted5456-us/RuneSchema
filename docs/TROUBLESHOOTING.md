@@ -193,8 +193,7 @@ mark an unverified bridge as enrolled simply to suppress the warning.
 
 ### RS-PERF-001 — Slow runtime work {#rs-perf-001}
 
-The measured phase exceeded its work budget; this message alone is not a
-network rejection. Record the phase, source, elapsed time and whether the
+Advanced logging records this timing for reference when a measured phase exceeds its work budget. Record the phase, source, elapsed time and whether the
 spike repeats. Native asset load or actor construction can be indivisible
 even when surrounding discovery is sliced across frames. Turn on advanced
 logging temporarily for detailed attribution in `RuneSchema.log`, then turn

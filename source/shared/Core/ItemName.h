@@ -1,9 +1,30 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
 namespace PS::ItemName {
 using Json=nlohmann::json;
 inline std::string Text(const Json& row,const char* key){if(!row.is_object())return {};const auto at=row.find(key);return at!=row.end()&&at->is_string()?at->get<std::string>():std::string{};}
+// Mounted wood assets omit "Logs" from both their package and internal names.
+// Only use known log packages. Blightwood, planks and mod roots have different names.
+inline std::string_view WoodLogLabel(std::string_view lowerPath){
+    const auto dot=lowerPath.rfind('.');
+    if(dot==lowerPath.npos)return {};
+    const auto package=lowerPath.substr(0,dot);
+    if(lowerPath.substr(dot+1)!=package.substr(package.rfind('/')+1))return {};
+    constexpr std::string_view wood="/game/gameplay/items/resources/wood/item_resources_wood_";
+    if(package.starts_with(wood)){
+        const auto species=package.substr(wood.size());
+        if(species=="ash")return "Ash Logs";
+        if(species=="maple")return "Maple Logs";
+        if(species=="oak")return "Oak Logs";
+        if(species=="willow")return "Willow Logs";
+    }
+    if(package=="/luminance/gameplay/items/resources/plant/item_resources_wood_evergreen")return "Evergreen Logs";
+    if(package=="/scornedwilderness/gameplay/items/resources/plant/item_resources_wood_magic")return "Magic Logs";
+    if(package=="/umbralsands/gameplay/items/resources/plant/item_resources_wood_yew")return "Yew Logs";
+    return {};
+}
 inline std::string Clean(std::string value){
     const auto first=value.find_first_not_of(" \t\r\n");if(first==value.npos)return {};
     value=value.substr(first,value.find_last_not_of(" \t\r\n")-first+1);

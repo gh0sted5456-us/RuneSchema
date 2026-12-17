@@ -81,6 +81,38 @@ int main() try {
     Need(rssaves.items[1]["Section"] == "Loadout" && rssaves.items[1]["Record"]["ItemData"] == "helm-from-mod", "equipped item kept");
     Need(rssaves.skills.at("skill-from-mod") == 4200, "skill XP kept in RSSaves' kept-skills record");
 
+    {
+        const auto path=RestoreAttempts::Path(std::filesystem::temp_directory_path()/"retry-test","0123456789abcdef0123456789abcdef");
+        Need(RestoreAttempts::Write(path,{}),"seed isolated attempt tracker");
+        auto copy=plan.Save;
+        auto attempt=[&](const auto& reg,bool count=true){
+            return RSSavesKept::Begin(call,"c0ffee",copy,reg,false,path,count);
+        };
+        attempt(registry,false);
+        Need(RestoreAttempts::Read(path).empty(),"startup preflight counted as a second load");
+        auto incomplete=registry;incomplete.ItemsComplete=false;incomplete.SkillsComplete=false;
+        attempt(incomplete);
+        Need(RestoreAttempts::Read(path).empty(),"incomplete registries counted as a miss");
+        for(int i=1;i<=3;++i){
+            auto result=attempt(registry);
+            auto counts=RestoreAttempts::Read(path);
+            Need(counts.at("Item:sword-from-mod")==std::min(i,2)&&counts.at("Skill:skill-from-mod")==std::min(i,2),"two-attempt limit");
+            Need(result.Remaining.size()==2&&result.Restored.empty()&&copy==plan.Save,"held data changed");
+        }
+        RegistryEnrollment::Await("test",RegistryEnrollment::IdentityKind::Item,"sword-from-mod");
+        Need(attempt(registry).Restored.empty(),"pending is not registration after two misses");
+        RegistryEnrollment::Complete("test");
+        auto returned=registry;returned.Items.insert("sword-from-mod");
+        Need(attempt(returned).Remaining.size()==1&&!RestoreAttempts::Read(path).contains("Item:sword-from-mod"),"registered item did not resume");
+        Need(RestoreAttempts::Read(path).at("Item:helm-from-mod")==2,"unrelated hold changed");
+        RestoreAttempts::Load batch{{},true};
+        auto pending=[](){return false;};
+        batch.Available("Item:a",false,pending);batch.Available("Item:a",false,pending);
+        Need(batch.Values.at("Item:a")==1,"duplicate IDs counted twice in one load");
+        batch.Values["Skill:a"]=RestoreAttempts::Hold;
+        Need(!batch.Available("Skill:a",true,pending)&&batch.Available("Item:a",true,pending),"manual holds respect record kind");
+    }
+
     // 2. The same removal again (RSSaves' own complete copy at load) does not keep a second copy.
     session = RSSavesKept::Begin(call, "c0ffee", document = character, registry);
     plan = SaveCleanup::PlanAvailable(document, registry);

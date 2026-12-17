@@ -165,8 +165,11 @@ namespace PS::NetworkIdentityWelcome {
         }
         return std::move(*token);
     }
-    // Authority game thread only. A fresh audited document is the entire key.
-    // Never reuse an offer based on counts, a timer, or a partial fingerprint.
+    // A prepared offer can only be reused in this world after checking the
+    // exact live roster. Empty or unavailable checks force a fresh audit.
+    inline bool Reusable(std::string_view prepared, std::string_view current, bool hasToken) {
+        return hasToken && !prepared.empty() && prepared==current;
+    }
     struct OfferCache {
         nlohmann::json Document;
         std::string Token, Proof;

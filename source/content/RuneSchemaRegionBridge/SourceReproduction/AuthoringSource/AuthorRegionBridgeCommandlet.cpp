@@ -8,6 +8,7 @@
 #include "Engine/LevelStreaming.h"
 #include "Engine/TriggerBox.h"
 #include "GameFramework/Actor.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "K2Node_AddDelegate.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CreateDelegate.h"
@@ -20,6 +21,38 @@
 #include "UObject/SavePackage.h"
 
 namespace {
+// A single deferred notification per actor. The timer dispatches through
+// ProcessEvent after the overlap/streaming callback has unwound. Repeated
+// events in the same frame replace the pending timer. No tick or polling.
+bool FinishCallback(UEdGraph* Graph, FName Name, UEdGraphPin* Out, UEdGraphPin* In)
+{
+    if (!Out || !In) return false;
+    const UEdGraphSchema* Schema = Graph->GetSchema();
+    if (Name == TEXT("RS_OnRegionEntered") || Name == TEXT("RS_OnStreamedLevelShown"))
+    {
+        UK2Node_CallFunction* Timer = NewObject<UK2Node_CallFunction>(Graph);
+        Timer->SetFromFunction(UKismetSystemLibrary::StaticClass()->FindFunctionByName(
+            GET_FUNCTION_NAME_CHECKED(UKismetSystemLibrary, K2_SetTimer)));
+        Graph->AddNode(Timer, false, false);
+        Timer->NodeGuid = FGuid::NewDeterministicGuid(Timer->GetPathName());
+        Timer->NodePosX = 260;
+        Timer->AllocateDefaultPins();
+        // Object is DefaultToSelf on K2_SetTimer.
+        UEdGraphPin* Function = Timer->FindPin(TEXT("FunctionName"));
+        UEdGraphPin* Delay = Timer->FindPin(TEXT("Time"));
+        UEdGraphPin* Loop = Timer->FindPin(TEXT("bLooping"));
+        if (!Function || !Delay || !Loop || !Timer->GetExecPin() || !Timer->GetThenPin()) return false;
+        Schema->TrySetDefaultValue(*Function, TEXT("RS_RequestLocalReadiness"));
+        Schema->TrySetDefaultValue(*Delay, TEXT("0.050000"));
+        Schema->TrySetDefaultValue(*Loop, TEXT("false"));
+        In->GetOwningNode()->NodePosX = 800;
+        if (Function->DefaultValue != TEXT("RS_RequestLocalReadiness") ||
+            !Schema->TryCreateConnection(Out, Timer->GetExecPin())) return false;
+        Out = Timer->GetThenPin();
+    }
+    return Schema->TryCreateConnection(Out, In);
+}
+
 bool AddVoidCallbackFunction(UBlueprint* Blueprint, const FName FunctionName)
 {
     UEdGraph* Graph = FBlueprintEditorUtils::CreateNewGraph(
@@ -48,13 +81,14 @@ bool AddVoidCallbackFunction(UBlueprint* Blueprint, const FName FunctionName)
 
     UK2Node_FunctionResult* ResultNode = NewObject<UK2Node_FunctionResult>(Graph);
     Graph->AddNode(ResultNode, false, false);
+    ResultNode->NodeGuid = FGuid::NewDeterministicGuid(ResultNode->GetPathName());
     ResultNode->NodePosX = 300;
     ResultNode->NodePosY = 0;
     ResultNode->AllocateDefaultPins();
 
     UEdGraphPin* ExecOut = EntryNode->FindPin(UEdGraphSchema_K2::PN_Then);
     UEdGraphPin* ExecIn = ResultNode->FindPin(UEdGraphSchema_K2::PN_Execute);
-    if (!ExecOut || !ExecIn || !Graph->GetSchema()->TryCreateConnection(ExecOut, ExecIn))
+    if (!FinishCallback(Graph, FunctionName, ExecOut, ExecIn))
     {
         return false;
     }
@@ -93,13 +127,14 @@ bool AddActorCallbackFunction(UBlueprint* Blueprint, const FName FunctionName)
 
     UK2Node_FunctionResult* ResultNode = NewObject<UK2Node_FunctionResult>(Graph);
     Graph->AddNode(ResultNode, false, false);
+    ResultNode->NodeGuid = FGuid::NewDeterministicGuid(ResultNode->GetPathName());
     ResultNode->NodePosX = 300;
     ResultNode->NodePosY = 0;
     ResultNode->AllocateDefaultPins();
 
     UEdGraphPin* ExecOut = EntryNode->FindPin(UEdGraphSchema_K2::PN_Then);
     UEdGraphPin* ExecIn = ResultNode->FindPin(UEdGraphSchema_K2::PN_Execute);
-    if (!ExecOut || !ExecIn || !Graph->GetSchema()->TryCreateConnection(ExecOut, ExecIn))
+    if (!FinishCallback(Graph, FunctionName, ExecOut, ExecIn))
     {
         return false;
     }
@@ -163,12 +198,14 @@ bool AddBindLevelStreamingFunction(UBlueprint* Blueprint)
         AddNode->NodePosX = Spec.PosX;
         AddNode->NodePosY = 0;
         Graph->AddNode(AddNode, false, false);
+        AddNode->NodeGuid = FGuid::NewDeterministicGuid(AddNode->GetPathName());
         AddNode->AllocateDefaultPins();
 
         UK2Node_CreateDelegate* CreateNode = NewObject<UK2Node_CreateDelegate>(Graph);
         CreateNode->NodePosX = Spec.PosX - 40;
         CreateNode->NodePosY = 180;
         Graph->AddNode(CreateNode, false, false);
+        CreateNode->NodeGuid = FGuid::NewDeterministicGuid(CreateNode->GetPathName());
         CreateNode->AllocateDefaultPins();
         CreateNode->SetFunction(Spec.CallbackFnName);
 
@@ -189,6 +226,7 @@ bool AddBindLevelStreamingFunction(UBlueprint* Blueprint)
 
     UK2Node_FunctionResult* ResultNode = NewObject<UK2Node_FunctionResult>(Graph);
     Graph->AddNode(ResultNode, false, false);
+    ResultNode->NodeGuid = FGuid::NewDeterministicGuid(ResultNode->GetPathName());
     ResultNode->NodePosX = 1400;
     ResultNode->NodePosY = 0;
     ResultNode->AllocateDefaultPins();
@@ -209,6 +247,7 @@ bool WireOverlapEventToCallback(UBlueprint* Blueprint, UEdGraph* EventGraph, con
     EventNode->NodePosX = 0;
     EventNode->NodePosY = PosY;
     EventGraph->AddNode(EventNode, false, false);
+    EventNode->NodeGuid = FGuid::NewDeterministicGuid(EventNode->GetPathName());
     EventNode->AllocateDefaultPins();
 
     UK2Node_CallFunction* CallNode = NewObject<UK2Node_CallFunction>(EventGraph);
@@ -216,6 +255,7 @@ bool WireOverlapEventToCallback(UBlueprint* Blueprint, UEdGraph* EventGraph, con
     CallNode->NodePosX = 360;
     CallNode->NodePosY = PosY;
     EventGraph->AddNode(CallNode, false, false);
+    CallNode->NodeGuid = FGuid::NewDeterministicGuid(CallNode->GetPathName());
     CallNode->AllocateDefaultPins();
 
     UEdGraphPin* EventExec = EventNode->FindPin(UEdGraphSchema_K2::PN_Then);
@@ -263,7 +303,8 @@ bool AuthorVolumeBlueprint()
     }
     FBlueprintEditorUtils::SetBlueprintOnlyEditableFlag(Blueprint, TEXT("RegionKey"), false);
 
-    if (!AddActorCallbackFunction(Blueprint, TEXT("RS_OnRegionEntered"))
+    if (!AddVoidCallbackFunction(Blueprint, TEXT("RS_RequestLocalReadiness"))
+        || !AddActorCallbackFunction(Blueprint, TEXT("RS_OnRegionEntered"))
         || !AddActorCallbackFunction(Blueprint, TEXT("RS_OnRegionExited")))
     {
         UE_LOG(LogTemp, Error, TEXT("Failed to create RS_OnRegionEntered / RS_OnRegionExited functions"));
@@ -315,7 +356,8 @@ bool AuthorVolumeBlueprint()
     UFunction* BeginOverlapFn = Blueprint->GeneratedClass->FindFunctionByName(TEXT("ReceiveActorBeginOverlap"));
     UFunction* EndOverlapFn = Blueprint->GeneratedClass->FindFunctionByName(TEXT("ReceiveActorEndOverlap"));
 
-    if (!EnterFn || EnterFn->NumParms != 1 || EnterFn->ParmsSize != sizeof(UObject*)
+    UFunction* Request = Blueprint->GeneratedClass->FindFunctionByName(TEXT("RS_RequestLocalReadiness"));
+    if (!Request || Request->NumParms || Request->ParmsSize || !EnterFn || EnterFn->NumParms != 1 || EnterFn->ParmsSize != sizeof(UObject*)
         || !ExitFn || ExitFn->NumParms != 1 || ExitFn->ParmsSize != sizeof(UObject*)
         || !BeginOverlapFn || BeginOverlapFn->GetOuter() != Blueprint->GeneratedClass
         || !EndOverlapFn || EndOverlapFn->GetOuter() != Blueprint->GeneratedClass)
@@ -377,6 +419,7 @@ bool AuthorCoordinatorBlueprint()
     FBlueprintEditorUtils::SetBlueprintOnlyEditableFlag(Blueprint, TEXT("ManagedObjects"), false);
 
     const TCHAR* VoidCallbacks[] = {
+        TEXT("RS_RequestLocalReadiness"),
         TEXT("RS_OnSyncTimer"),
         TEXT("RS_OnGroundSafetyTimer"),
         TEXT("RS_OnBannerTimer"),

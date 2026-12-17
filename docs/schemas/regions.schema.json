@@ -523,7 +523,7 @@
           "type": "object"
         },
         "RegionId": {
-          "description": "Optional native MapRegion.RegionID byte (0..31 maps to RevealedMapRegionsBitmap bits). Auto-allocated from unused bits if omitted.",
+          "description": "Requested discovery bit (1..63). Omit for automatic allocation. Native regions take priority. The bridge skips invalid or exhausted requests.",
           "maximum": 255,
           "minimum": 0,
           "type": "integer"

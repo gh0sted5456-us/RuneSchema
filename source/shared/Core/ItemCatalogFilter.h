@@ -1,19 +1,35 @@
 #pragma once
 #include "Core/ItemSource.h"
 #include "Core/ItemCategory.h"
+#include "Core/ItemName.h"
 #include "Core/ItemFamily.h"
 #include "Core/LoadoutEligibility.h"
 #include "Core/ItemSearchExpression.h"
 #include <sstream>
 #include <vector>
 namespace PS::ItemCatalogFilter {
+// Every index includes the path first. Add the same aliases before the mounted
+// prefilter, the loaded-object check and the cached trigram mask are evaluated.
+inline std::string FoldSearch(std::string text,std::size_t pathLength){
+    text=HelpyCacheSources::Lower(std::move(text));
+    const auto label=ItemName::WoodLogLabel(std::string_view(text).substr(0,pathLength));
+    if(!label.empty()){
+        auto alias=HelpyCacheSources::Lower(std::string(label));
+        text+=' ';text+=alias;
+        alias.erase(alias.find(' '),1);
+        text+=' ';text+=alias;
+    }
+    return text;
+}
 inline std::string Searchable(const nlohmann::json& row,const std::string& category){
     const auto p=ItemCategory::TextView(row,"Path"),n=ItemCategory::TextView(row,"Name"),in=ItemCategory::TextView(row,"InternalName"),
         pid=ItemCategory::TextView(row,"PersistenceID"),t=ItemCategory::TextView(row,"Tags"),cl=ItemCategory::TextView(row,"Class");
     std::string out;out.reserve(p.size()+n.size()+in.size()+pid.size()+t.size()+category.size()+cl.size()+6);
     auto add=[&](std::string_view s){if(!out.empty())out.push_back(' ');out.append(s);};
     add(p);add(n);add(in);add(pid);add(t);add(category);add(cl);
-    return HelpyCacheSources::Lower(std::move(out));
+    const auto display=ItemCategory::TextView(row,"DisplayName");
+    if(!display.empty()&&display!=n)add(display);
+    return FoldSearch(std::move(out),p.size());
 }
 struct Query {
     ItemSource::Kind Source=ItemSource::Kind::All;std::string Category,Family,Slot,Provider;

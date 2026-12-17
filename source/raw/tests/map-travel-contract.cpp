@@ -32,8 +32,12 @@ int main(int argc,char** argv){try{
         travel.contains("(!job.AuthoredFloor||streamingReady)&&!ToolMapTravelTeleporting(pawn)"),
         "Scorned travel must use the named Dragon Gate with loading and clearance at the authored capsule");
     Check(ui.contains("Data.ProbeWanted=Data.Operation!=2")&&ui.contains("previewReady=Data.Operation==2||"),"Repeated teleport selection still waits for a placement-only preview");
-    Check(ui.contains("const bool context=ImGui::IsMouseReleased(ImGuiMouseButton_Right)")
-        &&ui.contains("if(context||(ImGui::IsMouseReleased(ImGuiMouseButton_Left)&&!Data.Dragged)||(controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown,false)))")
+    Check(ui.contains("ImGui::IsMouseReleased(button)&&ImRect(min,max).Contains(io.MouseClickedPos[button])")
+        &&ui.contains("const bool context=released(ImGuiMouseButton_Right)||")
+        &&ui.contains("const bool select=(released(ImGuiMouseButton_Left)&&!Data.Dragged)||")
+        &&ui.contains("controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown,false)")
+        &&ui.contains("controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft,false)")
+        &&ui.contains("if(context||select)")
         &&ui.contains("if(context||Data.BuildingPick)")
         &&ui.contains("Data.MapPopupAnchor=pointer;Data.Popup=true;Data.BuildingPick=false;ImGui::OpenPopup")
         &&ui.contains("Teleport member to...")&&ui.contains("Confirm party travel"),
@@ -47,6 +51,8 @@ int main(int argc,char** argv){try{
     Check(ui.contains("SpawnToolRequests::SubmitMapGround")&&ui.contains("milliseconds(120)")&&tools.contains("milliseconds(150)")&&ui.contains("ground unavailable"),"Hover Z must be debounced, independently requested and honest about unloaded ground");
     Check(ui.contains("request[\"TargetLocation\"][\"Z\"]")&&travel.contains("groundHint.value_or(origin.Z())")&&travel.contains("job.GroundProbe.Resolve"),"Measured Z must guide streaming but never bypass runtime ground verification");
     Check(travel.contains("job.TerrainIgnored.push_back")&&travel.contains("LandingProbe::Yield")&&travel.contains("milliseconds(2)")&&travel.contains("job.GroundProbe={}"),"Terrain discovery and footprint checks must yield and discard samples when readiness changes");
+    Check(travel.contains("world_loaded_confirmed={}") && travel.contains("bWorldLoadedAroundCharacter"),
+        "Map arrival must report game readiness separately from reaching the target position");
     Check(travel.contains("if(groundContractFailed)throw;")&&travel.contains("[HELPY][MAP-TRAVEL]"),"Broken native contracts must stop with evidence");
     Check(travel.contains("{\"bShowLoadingScreen\",true}")&&!travel.contains("\"bShowLoadingScreen\",false")&&!travel.contains("\"bShowLoadingScreen\",job.")
         &&travel.contains("job.LongJump=named||PS::MapTravel::LongJump(")&&travel.find("job.LongJump=named")<travel.find("teleport.Invoke()"),

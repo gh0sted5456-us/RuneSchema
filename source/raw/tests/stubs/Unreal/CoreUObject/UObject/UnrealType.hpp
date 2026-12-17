@@ -64,6 +64,7 @@ struct FScriptMap {
     struct Slot {bool live;std::vector<uint8> bytes;};std::vector<Slot> slots;
     static FScriptMapLayout GetScriptLayout(int32 ks,int32,int32 vs,int32 va) {auto offset=(ks+va-1)&~(va-1);return {offset,{offset+vs+8}};}
     int32 Num() {return static_cast<int32>(std::count_if(slots.begin(),slots.end(),[](auto& s){return s.live;}));}
+    void Empty(int32 slack,FScriptMapLayout){slots.clear();slots.reserve(slack);}
     int32 GetMaxIndex(){return static_cast<int32>(slots.size());}
     bool IsValidIndex(int32 i){return i>=0 && i<GetMaxIndex() && slots[i].live;}
     void* GetData(int32 i,FScriptMapLayout){return slots.at(i).bytes.data();}

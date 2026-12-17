@@ -236,10 +236,12 @@ struct ToolCatalogIndex {
             const auto key=row.value("Key",std::string{});if(!key.empty())described[key]=row;
         }
     }
-    void RememberItems(const nlohmann::json& rows) {
+    void RememberItems(const nlohmann::json& rows,bool fromDisk=false) {
         for(auto row:rows) {
             const auto path=row.value("Path",std::string{});
             if(!PS::F2Catalog::ValidObjectPath(path))continue;
+            // Cached display metadata cannot authorize a larger retained stack.
+            if(fromDisk)row.erase("Loaded");
             row["Available"]=row.value("Available",true);itemRows[path]=std::move(row);
         }
     }
@@ -301,7 +303,7 @@ struct ToolCatalogIndex {
             LoadEntries(*doc,true);catalogCacheState=1;
             if(doc->value("MetadataVersion",0)==1&&doc->contains("Items")&&(*doc)["Items"].is_array()
                 &&doc->contains("Definitions")&&(*doc)["Definitions"].is_array()) {
-                RememberItems((*doc)["Items"]);Remember((*doc)["Definitions"]);catalogCacheState=2;
+                RememberItems((*doc)["Items"],true);Remember((*doc)["Definitions"]);catalogCacheState=2;
             }
         }}
         catch(const std::exception& e){cacheWritable=false;partial=true;Issue(cache.string(),e.what());}

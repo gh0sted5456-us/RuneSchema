@@ -44,6 +44,9 @@ int wmain(int argc,wchar_t** argv)try{
     Refuses([&]{S::Project(fixture/L"other-layout/RuneSchema");});
     for(const auto* unsafe:{L"../Other/Saved",L"D:relative",L"\\relative"})Refuses([&]{S::ResolveSaved(modA,unsafe);});
     Write(modA/L"settings/settings.ini","[serverPaths]\r\nsavedDirectory =\r\n");
+    Check(S::ConfiguredSaved(modA).empty(),"Legacy blank Saved setting must use profile default");
+    Write(modA/L"settings/settings.ini","[serverPaths]\r\nsavedDirectory = \"\"\r\n");
+    Check(S::ConfiguredSaved(modA).empty(),"Quoted empty Saved setting must use profile default");
     Write(modB/L"settings/settings.ini","\xef\xbb\xbf[serverPaths]\r\nsavedDirectory = \"Custom Saved\"\r\n");
     Check(S::ConfiguredSaved(modB)==L"Custom Saved","BOM/quoted Saved setting failed");
     Write(modB/L"settings/settings.ini","[serverPaths]\nsavedDirectory = \xe4\xb8\x96\xe7\x95\x8c/Saved\n");

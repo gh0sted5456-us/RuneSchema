@@ -1,14 +1,25 @@
 param(
     [string]$UnrealRoot = 'D:\Program Files\Epic Games\UE_5.6',
-    [string]$RetocExe = 'F:\Projects\AirBalloon-20261030\Dependencies\retoc\retoc.exe',
-    [string]$WorkRoot = 'F:\BuildCache\RegionBridgeCook'
+    [string]$RetocExe,
+    [Parameter(Mandatory)][string]$WorkRoot,
+    [Parameter(Mandatory)][string]$OutputRoot
 )
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
-$contentRoot = Join-Path $repoRoot 'source\content\RuneSchemaRegionBridge'
+if (!$RetocExe) { $RetocExe = Join-Path (Split-Path $repoRoot) '.work\gamepass-native-fix-20261208\tools\retoc\retoc.exe' }
+foreach ($target in @($OutputRoot,$WorkRoot)) {
+    if ($target -notmatch '^[DF]:[\\/]' -or (Test-Path -LiteralPath $target)) { throw "Use fresh D: or F: directories for cook and candidate." }
+}
+$env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $WorkRoot 'Temp') -Force).FullName
+$env:DOTNET_CLI_HOME = $WorkRoot
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+$env:UE_LocalDataCachePath = Join-Path $WorkRoot 'DerivedDataCache'
+${env:UE-LocalDataCachePath} = $env:UE_LocalDataCachePath
+$contentRoot = Join-Path $OutputRoot 'source\content\RuneSchemaRegionBridge'
 $authoringSrc = Join-Path $PSScriptRoot 'AuthoringSource'
-$pluginDest = Join-Path $repoRoot 'source\plugins\RuneSchema.RegionBridge\paks\RuneSchemaRegionBridge'
+$pluginDest = Join-Path $OutputRoot 'source\plugins\RuneSchema.RegionBridge\paks\RuneSchemaRegionBridge'
 $editorCmd = Join-Path $UnrealRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $buildBat = Join-Path $UnrealRoot 'Engine\Build\BatchFiles\Build.bat'
 $unrealPak = Join-Path $UnrealRoot 'Engine\Binaries\Win64\UnrealPak.exe'
@@ -19,6 +30,10 @@ foreach ($req in @($editorCmd, $buildBat, $unrealPak, $RetocExe)) {
     }
 }
 
+Copy-Item -Path (Join-Path $PSScriptRoot 'CookProject\*') -Destination $WorkRoot -Recurse
+$pluginRoot = Join-Path $WorkRoot 'Plugins\RuneSchemaRegionBridge'
+New-Item -ItemType Directory -Path $pluginRoot -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoRoot 'source\content\RuneSchemaRegionBridge\EditablePlugin\RuneSchemaRegionBridge\RuneSchemaRegionBridge.uplugin') -Destination $pluginRoot
 $uproject = Join-Path $WorkRoot 'RegionBridgeCook.uproject'
 if (-not (Test-Path -LiteralPath $uproject -PathType Leaf)) {
     throw "Cook project missing at $uproject"
@@ -32,19 +47,16 @@ Get-ChildItem -LiteralPath $authoringSrc -File | ForEach-Object {
 }
 
 Write-Host '=== 1. Build RegionBridgeCookEditor commandlet ===' -ForegroundColor Cyan
-& $buildBat RegionBridgeCookEditor Win64 Development "-Project=$uproject" -WaitMutex -FromMsBuild
+& $buildBat RegionBridgeCookEditor Win64 Development "-Project=$uproject" -WaitMutex -FromMsBuild "-Log=$WorkRoot\UBT.log" -NoUBA -MaxParallelActions=3
 if ($LASTEXITCODE -ne 0) { throw "Build.bat failed with exit code $LASTEXITCODE" }
 
 Write-Host '=== 2. Author BP_RegionBridgeVolume & BP_RegionBridgeCoordinator ===' -ForegroundColor Cyan
 $workBpDir = Join-Path $WorkRoot 'Plugins\RuneSchemaRegionBridge\Content\Blueprints'
-if (Test-Path -LiteralPath $workBpDir) {
-    Remove-Item -LiteralPath $workBpDir -Recurse -Force
-}
 New-Item -ItemType Directory -Path $workBpDir -Force | Out-Null
-& $editorCmd $uproject -run=AuthorRegionBridge -unattended -nop4 -nosplash -nullrhi -nosound -stdout -FullStdOutLogOutput
+& $editorCmd $uproject -run=AuthorRegionBridge -ddc=InstalledNoZenLocalFallback "-UserDir=$WorkRoot\User" -unattended -nop4 -nosplash -nullrhi -nosound -stdout -FullStdOutLogOutput
 if ($LASTEXITCODE -ne 0) { throw "AuthorRegionBridge commandlet failed with exit code $LASTEXITCODE" }
 
-# Preserve editable .uasset files inside repo
+# Stage the editable assets beside the candidate receipt for verification.
 $editableDest = Join-Path $contentRoot 'EditablePlugin\RuneSchemaRegionBridge\Content\Blueprints'
 New-Item -ItemType Directory -Path $editableDest -Force | Out-Null
 foreach ($bpName in @('BP_RegionBridgeVolume', 'BP_RegionBridgeCoordinator')) {
@@ -57,7 +69,6 @@ foreach ($bpName in @('BP_RegionBridgeVolume', 'BP_RegionBridgeCoordinator')) {
 
 Write-Host '=== 3. Cook /RuneSchemaRegionBridge/Blueprints/* ===' -ForegroundColor Cyan
 $cookOut = Join-Path $WorkRoot 'Cooked'
-if (Test-Path $cookOut) { Remove-Item -Recurse -Force $cookOut }
 $packages = @(
     '/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume',
     '/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator'
@@ -66,12 +77,11 @@ $packages = @(
     "-PACKAGE=$($packages -join '+')" `
     -cooksinglepackagenorefs -CookSkipRequests -SkipHardReferences -SkipSoftReferences `
     "-OutputDir=$cookOut\[Platform]" `
-    -ddc=InstalledNoZenLocalFallback -unattended -nop4 -nosplash -nullrhi -nosound -stdout -FullStdOutLogOutput
+    -ddc=InstalledNoZenLocalFallback "-UserDir=$WorkRoot\User" -unattended -nop4 -nosplash -nullrhi -nosound -stdout -FullStdOutLogOutput
 if ($LASTEXITCODE -ne 0) { throw "Cook failed with exit code $LASTEXITCODE" }
 
 Write-Host '=== 4. Pack legacy pak and convert to UE 5.6 Zen IoStore ===' -ForegroundColor Cyan
 $stage = Join-Path $WorkRoot 'Stage'
-if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 $cookedPluginRoot = Join-Path $cookOut 'Windows\RegionBridgeCook\Plugins\RuneSchemaRegionBridge\Content\Blueprints'
@@ -131,6 +141,7 @@ $receipt = [ordered]@{
     ParentClass = '/Script/Engine.TriggerBox'
     CoordinatorClass = '/Script/Engine.Actor'
     Callbacks = @(
+        'RS_RequestLocalReadiness',
         'RS_OnRegionEntered',
         'RS_OnRegionExited',
         'RS_BindLevelStreaming',

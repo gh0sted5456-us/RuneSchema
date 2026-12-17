@@ -40,6 +40,12 @@ class Bridge {
  float elapsed=0;
  bool discovered=false;
  float farmElapsed=0;
+ void RestoreDamage(WorldState& state,UWorld* world)noexcept{
+  try{
+   if(state.damage&&state.damage->Pending())
+    if(auto* manager=state.manager.Get();Live(manager)&&manager->GetWorld()==world)state.damage->Update(manager,world,false);
+  }catch(...){}
+ }
  void Note(const std::string& message){
   if(message.find("FAILED")!=std::string::npos){
    if(reported.size()>=128||!reported.insert(message).second)return;
@@ -103,6 +109,7 @@ public:
    }
    if(name==harvestName&&fn->GetPathName()==L"/Script/Dominion.FarmCommandComponent:Server_TryHarvestPlot"){
     try{
+     if(!Live(object)||!HasWorldPolicy(object->GetWorld(),L"RuneSchemaFarmHarvestMultiplier"))return;
      Call owner(object,L"GetOwner");owner.Invoke();if(!Live(owner.Result()))return;
      Call authority(owner.Result(),L"HasAuthority");authority.Invoke();if(!authority.Bool())return;
      RefreshPolicies(object->GetWorld());double multiplier=Farming::Harvest(object,fn,params);
@@ -136,7 +143,6 @@ public:
    menus.Frame();
    for(auto& [_,state]:phasing)try{state->Input();}catch(const std::exception& e){Note(std::string("PLAYER_PHASE_INPUT_FAILED ")+e.what());}
    elapsed+=delta;if(elapsed<.1f)return;float step=elapsed;elapsed=0;
-   menus.Update([this](const std::string& message){Note(message);});
    try{
     farmElapsed+=step;
     if(!discovered){
@@ -145,19 +151,38 @@ public:
     }
     std::unordered_set<UWorld*> activeWorlds;
     std::unordered_set<UWorld*> authorityWorlds;
-    std::vector<UObject*> owners;
-    for(auto& p:providers)if(auto* owner=p.owner.Get();Live(owner)){activeWorlds.insert(owner->GetWorld());owners.push_back(owner);}
-    for(auto it=phasing.begin();it!=phasing.end();)if(!activeWorlds.contains(it->first))it=phasing.erase(it);else ++it;
-    for(auto* world:activeWorlds)try{if(HasWorldPolicy(world,L"RuneSchemaPlayerPhasing")||phasing.contains(world)){auto& state=phasing[world];if(!state)state=std::make_unique<PlayerPhasing>();state->Update(world,step);}}catch(const std::exception& e){Note(std::string("PLAYER_PHASE_UPDATE_FAILED ")+e.what());}
-    for(auto it=worlds.begin();it!=worlds.end();)if(!activeWorlds.contains(it->first))it=worlds.erase(it);else ++it;
-    for(auto it=overlays.begin();it!=overlays.end();)if(!Live(it->second.provider.Get())){it->second.overlay.Clear();it=overlays.erase(it);}else ++it;
+    for(auto& p:providers)if(auto* owner=p.owner.Get();Live(owner)&&owner->GetWorld())activeWorlds.insert(owner->GetWorld());
+    for(auto* world:activeWorlds){RefreshPolicies(world);RefreshActivity(world);}
+    menus.Update([this](const std::string& message){Note(message);});
+    for(auto it=phasing.begin();it!=phasing.end();){
+     if(!activeWorlds.contains(it->first)||!HasWorldPolicy(it->first,L"RuneSchemaPlayerPhasing")){
+      it->second->Clear();it=phasing.erase(it);
+     }else ++it;
+    }
+    for(auto* world:activeWorlds)try{
+     if(HasWorldPolicy(world,L"RuneSchemaPlayerPhasing")){
+      auto& state=phasing[world];if(!state)state=std::make_unique<PlayerPhasing>();state->Update(world,step);
+     }
+    }catch(const std::exception& e){Note(std::string("PLAYER_PHASE_UPDATE_FAILED ")+e.what());}
+    for(auto it=worlds.begin();it!=worlds.end();)if(!activeWorlds.contains(it->first)){
+     RestoreDamage(it->second,it->first);it=worlds.erase(it);
+    }else ++it;
+    std::unordered_set<UObject*> visible;
+    for(auto* world:activeWorlds)for(auto* owner:Providers(world,L"RuneSchemaBuildingOverlayEnabled"))
+     if(owner->GetFunctionByNameInChain(L"RuneSchemaBuildingOverlayMaterial")&&owner->GetFunctionByNameInChain(L"RuneSchemaBuildingOverlayEnabled"))visible.insert(owner);
+    for(auto it=overlays.begin();it!=overlays.end();)if(!visible.contains(it->first)||it->second.provider.Get()!=it->first){
+     it->second.overlay.Clear();it=overlays.erase(it);
+    }else ++it;
     for(auto* world:activeWorlds){
-     RefreshPolicies(world);auto& state=worlds[world];
+     auto& state=worlds[world];
      Call server(Find<UObject>(L"/Script/Engine.Default__KismetSystemLibrary"),L"IsServer");server.Object(L"WorldContextObject",world);server.Invoke();
      if(server.Bool()){
       authorityWorlds.insert(world);
       try{if(!state.effects)state.effects=std::make_unique<WorldEffects>();state.effects->Update(world,step);}catch(const std::exception& e){Note(std::string("PLAYER_EFFECTS_UPDATE_FAILED ")+e.what());}
      }
+     const bool damage=HasWorldPolicy(world,L"RuneSchemaBlocksBuildingDamage");
+     const bool support=HasWorldPolicy(world,L"RuneSchemaForceBuildingSupport");
+     if(!support&&!NeedsPolicyUpdate(damage,state.damage&&state.damage->Pending()))continue;
      auto* manager=state.manager.Get();
      if(!Live(manager)||manager->GetWorld()!=world){
       std::vector<UObject*> list;UObjectGlobals::FindAllOf(L"GlobalBuildingManager",list);
@@ -168,21 +193,32 @@ public:
      Call authority(manager,L"HasAuthority");authority.Invoke();
      if(authority.Bool()){
       authorityWorlds.insert(world);
-      try{if(!state.damage)state.damage=std::make_unique<PieceEffects>();state.damage->Update(manager,world);}catch(const std::exception& e){Note(std::string("BUILDING_DAMAGE_UPDATE_FAILED ")+e.what());}
-      state.support.Update([&]{SupportTick::Update(manager);},[this](const char* error){Note(std::string("SUPPORT_UPDATE_FAILED ")+error+"; optional support override is unavailable for this manager. Native stability and other policies continue.");});
+      try{
+       if(damage&&!state.damage)state.damage=std::make_unique<PieceEffects>();
+       if(state.damage)state.damage->Update(manager,world,damage);
+      }catch(const std::exception& e){Note(std::string("BUILDING_DAMAGE_UPDATE_FAILED ")+e.what());}
+      if(support)state.support.Update([&]{SupportTick::Update(manager);},[this](const char* error){Note(std::string("SUPPORT_UPDATE_FAILED ")+error+"; optional support override is unavailable for this manager. Native stability and other policies continue.");});
      }
     }
-    for(auto* owner:owners)if(owner->GetFunctionByNameInChain(L"RuneSchemaBuildingOverlayMaterial")){
+    for(auto* owner:visible)if(Live(owner)){
      auto& state=overlays[owner];if(state.provider.Get()!=owner){state.overlay.Clear();state.provider=owner;}state.overlay.Update(owner,step);
     }
-    if(farmElapsed>=1.f){farmElapsed=0;if(Farming::Installed()&&!authorityWorlds.empty()){std::vector<UObject*> list;UObjectGlobals::FindAllOf(L"FarmingSubsystem",list);for(auto* subsystem:list)if(Live(subsystem)&&authorityWorlds.contains(subsystem->GetWorld()))Farming::Update(subsystem);}}
+    if(farmElapsed>=1.f){
+     farmElapsed=0;
+     std::unordered_set<UWorld*> farms;
+     if(Farming::Installed())for(auto* world:authorityWorlds)if(HasWorldPolicy(world,L"RuneSchemaFarmProtection"))farms.insert(world);
+     if(!farms.empty()){
+      std::vector<UObject*> list;UObjectGlobals::FindAllOf(L"FarmingSubsystem",list);
+      for(auto* subsystem:list)if(Live(subsystem)&&farms.contains(subsystem->GetWorld()))Farming::Update(subsystem);
+     }
+    }
     enemies.Update();
     try{aiPassivity.Update(authorityWorlds,step);}catch(const std::exception& e){Note(std::string("AI_PASSIVITY_UPDATE_FAILED ")+e.what());}if(discovered&&activeWorlds.empty()&&overlays.empty()&&phasing.empty()&&menus.Empty()&&enemies.Empty()&&!aiPassivity.NeedsTick()&&(!Farming::Installed()||authorityWorlds.empty())){tick=Hook::ERROR_ID;callback.RemoveSelf();}
    }catch(const std::exception& e){Note(std::string("TICK_FAILED ")+e.what());}
  }
  void Stop()noexcept{
   for(auto id:{begin,tick,event,afterEvent})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);begin=tick=event=afterEvent=Hook::ERROR_ID;
-  for(auto& [_,state]:worlds)try{if(state.effects)state.effects->Stop();}catch(...){}
+  for(auto& [world,state]:worlds){RestoreDamage(state,world);try{if(state.effects)state.effects->Stop();}catch(...){}}
   aiPassivity.Stop();
   try{enemies.Stop();ResourceYield::Stop();Farming::Stop();DestructionGuard::Clear();Placement::Clear();SupportTick::Clear();for(auto& [_,state]:overlays)state.overlay.Clear();}catch(...){}
    menus.Clear();crafting.Clear();materials.Clear();phasing.clear();providers.clear();overlays.clear();worlds.clear();harvestFrames.clear();bound=placementBound=discovered=false;elapsed=farmElapsed=0;

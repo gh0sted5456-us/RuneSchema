@@ -213,10 +213,10 @@ For a server whose native Saved directory is redirected, edit that profile's
 
 ```ini
 [serverPaths]
-savedDirectory =
+savedDirectory = ""
 ```
 
-Empty selects its own `RSDragonwilds/Saved`. Set a complete absolute Saved path
+The empty string selects the profile's `RSDragonwilds/Saved`. Set a complete absolute Saved path
 or a relative path within that profile's `RSDragonwilds` directory, for example
 `savedDirectory = ProfileSaved`. Use the Saved directory itself, not its SaveGames
 child. UTF-8 and quoted paths with spaces are supported. Relative traversal,

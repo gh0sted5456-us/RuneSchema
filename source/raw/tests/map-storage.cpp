@@ -27,6 +27,14 @@ int main() try {
     Check(static_cast<uint8*>(map.GetData(3,layout))[16]==0x33,"stored value did not survive temporary destruction");
     Check(helper.Remove(map.GetData(3,layout)) && map.Num()==0,"sparse tail not removed");
     Check(key.live==0 && value.live==0,"stored map properties leaked");
+    {
+        UECustom::FManagedValue row;
+        helper.InitializePair(row);
+        helper.Add(row);
+    }
+    helper.Empty();
+    helper.Empty();
+    Check(map.GetMaxIndex()==0 && key.live==0 && value.live==0,"sparse map clear leaked properties");
 
     UECustom::FManagedValue pair;
     for(auto invalid:{FScriptMapLayout{2,{40}},FScriptMapLayout{16,{20}}}){

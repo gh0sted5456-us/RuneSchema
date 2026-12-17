@@ -143,8 +143,8 @@ panel by verifying the commit recorded in the loaded `UE4SS.dll`.
 4. Replace `dlls/`, `Helpy/`, and `scripts/` from the matching `1.0`
    pre-release package — never mix program files from two versions.
 5. Start the game and wait at the main menu while startup completes.
-6. Inspect `UE4SS.log` for the RuneSchema startup summary, then verify world
-   entry, menu return, and world re-entry.
+6. Check the version and platform in `UE4SS.log` and the loader summary in
+   `RuneSchema.log`. Verify world entry, menu return and world re-entry.
 
 ## Confirm a successful start
 

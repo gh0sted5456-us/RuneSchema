@@ -10,6 +10,7 @@
 #include "CrossPlatformSaveConverter.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -699,40 +700,106 @@ inline void ScrubNativeCharacterRecord(sqlite3* rawDb, const std::string& guid,
     sqlite3_stmt* tblRaw = nullptr;
     if (sqlite3_prepare_v2(rawDb,
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_characters'", -1, &tblRaw, nullptr) != SQLITE_OK || !tblRaw)
-        return;
+        throw std::runtime_error("Cannot prepare native character query");
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> tblStmt(tblRaw, sqlite3_finalize);
-    if (sqlite3_step(tblRaw) != SQLITE_ROW || sqlite3_column_int(tblRaw, 0) == 0) return;
+    if (sqlite3_step(tblRaw) != SQLITE_ROW) throw std::runtime_error("Cannot inspect native character data");
+    if (sqlite3_column_int(tblRaw, 0) == 0) return;
     tblStmt.reset();
 
     sqlite3_stmt* readRaw = nullptr;
     if (sqlite3_prepare_v2(rawDb, "SELECT payload FROM native_characters WHERE character=?1", -1, &readRaw, nullptr) != SQLITE_OK || !readRaw)
-        return;
+        throw std::runtime_error("Cannot prepare native character query");
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> readStmt(readRaw, sqlite3_finalize);
     sqlite3_bind_text(readRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
-    if (sqlite3_step(readRaw) != SQLITE_ROW) return;
+    const int step = sqlite3_step(readRaw);
+    if (step == SQLITE_DONE) return;
+    if (step != SQLITE_ROW) throw std::runtime_error("Cannot read native character");
     const auto* pPtr = reinterpret_cast<const char*>(sqlite3_column_blob(readRaw, 0));
     const int pLen = sqlite3_column_bytes(readRaw, 0);
-    if (!pPtr || pLen <= 0) return;
+    if (!pPtr || pLen <= 0) throw std::runtime_error("Empty native character");
 
     auto doc = nlohmann::ordered_json::parse(pPtr, pPtr + pLen, nullptr, false);
     readStmt.reset();
+    if (!doc.is_object() || !doc.contains("GameProgress") || !doc["GameProgress"].is_object())
+        throw std::runtime_error("Unreadable native character");
     if (!ScrubCharacterDocument(doc, removedProgress, removedSkills, removedAnyIds)) return;
     const std::string updated = doc.dump();
     sqlite3_stmt* updRaw = nullptr;
     if (sqlite3_prepare_v2(rawDb,
         "UPDATE native_characters SET payload=?2, revision=revision+1 WHERE character=?1", -1, &updRaw, nullptr) != SQLITE_OK || !updRaw)
-        return;
+        throw std::runtime_error("Cannot prepare native character query");
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> updStmt(updRaw, sqlite3_finalize);
     sqlite3_bind_text(updRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
     sqlite3_bind_blob(updRaw, 2, updated.data(), static_cast<int>(updated.size()), SQLITE_STATIC);
-    sqlite3_step(updRaw);
+    if (sqlite3_step(updRaw) != SQLITE_DONE) throw std::runtime_error("Cannot update native character");
 }
 
-inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& rawGuid, std::string_view owner,
-    const std::function<bool(Json& doc, bool& isEmpty)>& mutator,
-    const std::function<void(sqlite3* rawDb, const std::string& guid)>& postCommitHook = {}) {
+inline void MutateSection(sqlite3* rawDb, const std::string& guid, std::string_view owner,
+    const std::function<bool(Json&,bool&)>& mutator) {
+    sqlite3_stmt* readRaw = nullptr;
+    if (sqlite3_prepare_v2(rawDb, "SELECT revision, payload FROM sections WHERE character=?1 AND owner=?2", -1, &readRaw, nullptr) != SQLITE_OK)
+        throw std::runtime_error("SQLite prepare failed");
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> readStmt(readRaw, sqlite3_finalize);
+    sqlite3_bind_text(readRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+    sqlite3_bind_text(readRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+    const int step = sqlite3_step(readRaw);
+    if (step != SQLITE_ROW && step != SQLITE_DONE) throw std::runtime_error("RSSaves read failed");
+    if (step == SQLITE_ROW) {
+        const auto curRev = sqlite3_column_int64(readRaw, 0);
+        const auto* pPtr = reinterpret_cast<const char*>(sqlite3_column_blob(readRaw, 1));
+        const int pLen = sqlite3_column_bytes(readRaw, 1);
+        if (!pPtr || pLen <= 0) throw std::runtime_error("RSSaves record is empty");
+        auto doc = Json::parse(pPtr, pPtr + pLen, nullptr, false);
+        if (!doc.is_object()) throw std::runtime_error("RSSaves record is unreadable");
+        bool isEmpty = false;
+        const bool changed = mutator(doc, isEmpty);
+        readStmt.reset();
+        if (changed) {
+            if (isEmpty) {
+                sqlite3_exec(rawDb,
+                    "CREATE TABLE IF NOT EXISTS deleted_sections("
+                    "character TEXT NOT NULL, owner TEXT NOT NULL,"
+                    "revision INTEGER NOT NULL CHECK(revision > 0),"
+                    "PRIMARY KEY(character, owner)) WITHOUT ROWID", nullptr, nullptr, nullptr);
+                sqlite3_stmt* delRaw = nullptr;
+                if (sqlite3_prepare_v2(rawDb, "DELETE FROM sections WHERE character=?1 AND owner=?2", -1, &delRaw, nullptr) != SQLITE_OK)
+                    throw std::runtime_error("RSSaves delete failed");
+                std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> delStmt(delRaw, sqlite3_finalize);
+                sqlite3_bind_text(delRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+                sqlite3_bind_text(delRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+                if (sqlite3_step(delRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves delete step failed");
+
+                sqlite3_stmt* tombRaw = nullptr;
+                if (sqlite3_prepare_v2(rawDb,
+                    "INSERT INTO deleted_sections(character, owner, revision) VALUES(?1, ?2, ?3) "
+                    "ON CONFLICT(character, owner) DO UPDATE SET revision = excluded.revision", -1, &tombRaw, nullptr) == SQLITE_OK) {
+                    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> tombStmt(tombRaw, sqlite3_finalize);
+                    sqlite3_bind_text(tombRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+                    sqlite3_bind_text(tombRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+                    sqlite3_bind_int64(tombRaw, 3, curRev);
+                    if (sqlite3_step(tombRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves deletion marker failed");
+                } else throw std::runtime_error("RSSaves deletion marker unavailable");
+            } else {
+                const std::string payload = doc.dump();
+                sqlite3_stmt* updRaw = nullptr;
+                if (sqlite3_prepare_v2(rawDb,
+                    "UPDATE sections SET revision=?3, payload=?4 WHERE character=?1 AND owner=?2", -1, &updRaw, nullptr) != SQLITE_OK)
+                    throw std::runtime_error("RSSaves update prepare failed");
+                std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> updStmt(updRaw, sqlite3_finalize);
+                sqlite3_bind_text(updRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
+                sqlite3_bind_text(updRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
+                sqlite3_bind_int64(updRaw, 3, curRev + 1);
+                sqlite3_bind_blob(updRaw, 4, payload.data(), static_cast<int>(payload.size()), SQLITE_STATIC);
+                if (sqlite3_step(updRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves update step failed");
+            }
+        }
+    }
+}
+
+template<class Action>
+inline void WithSections(const fs::path& j4sRoot, const std::string& rawGuid, Action action) {
     const auto guid = NormalizeGuid(rawGuid);
-    if (guid.empty()) throw std::runtime_error("Invalid character GUID");
+    if (j4sRoot.empty() || guid.empty()) throw std::runtime_error("Invalid RSSaves character or folder");
     const auto dbPath = PS::RSSavesRoot::DatabaseFile(j4sRoot);
     const auto utf8Path = RSSavesWorldStore::WideToUtf8(dbPath.wstring());
     sqlite3* rawDb = nullptr;
@@ -747,62 +814,7 @@ inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& ra
     bool committed = false;
     auto rollback = [&] { if (!committed) sqlite3_exec(rawDb, "ROLLBACK", nullptr, nullptr, nullptr); };
     try {
-        sqlite3_stmt* readRaw = nullptr;
-        if (sqlite3_prepare_v2(rawDb, "SELECT revision, payload FROM sections WHERE character=?1 AND owner=?2", -1, &readRaw, nullptr) != SQLITE_OK)
-            throw std::runtime_error("SQLite prepare failed");
-        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> readStmt(readRaw, sqlite3_finalize);
-        sqlite3_bind_text(readRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
-        sqlite3_bind_text(readRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
-        if (sqlite3_step(readRaw) == SQLITE_ROW) {
-            const auto curRev = sqlite3_column_int64(readRaw, 0);
-            const auto* pPtr = reinterpret_cast<const char*>(sqlite3_column_blob(readRaw, 1));
-            const int pLen = sqlite3_column_bytes(readRaw, 1);
-            auto doc = Json::parse(pPtr, pPtr + pLen, nullptr, false);
-            if (!doc.is_object()) throw std::runtime_error("RSSaves record is unreadable");
-            bool isEmpty = false;
-            const bool changed = mutator(doc, isEmpty);
-            readStmt.reset();
-            if (changed) {
-                if (isEmpty) {
-                    sqlite3_exec(rawDb,
-                        "CREATE TABLE IF NOT EXISTS deleted_sections("
-                        "character TEXT NOT NULL, owner TEXT NOT NULL,"
-                        "revision INTEGER NOT NULL CHECK(revision > 0),"
-                        "PRIMARY KEY(character, owner)) WITHOUT ROWID", nullptr, nullptr, nullptr);
-                    sqlite3_stmt* delRaw = nullptr;
-                    if (sqlite3_prepare_v2(rawDb, "DELETE FROM sections WHERE character=?1 AND owner=?2", -1, &delRaw, nullptr) != SQLITE_OK)
-                        throw std::runtime_error("RSSaves delete failed");
-                    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> delStmt(delRaw, sqlite3_finalize);
-                    sqlite3_bind_text(delRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
-                    sqlite3_bind_text(delRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
-                    if (sqlite3_step(delRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves delete step failed");
-
-                    sqlite3_stmt* tombRaw = nullptr;
-                    if (sqlite3_prepare_v2(rawDb,
-                        "INSERT INTO deleted_sections(character, owner, revision) VALUES(?1, ?2, ?3) "
-                        "ON CONFLICT(character, owner) DO UPDATE SET revision = excluded.revision", -1, &tombRaw, nullptr) == SQLITE_OK) {
-                        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> tombStmt(tombRaw, sqlite3_finalize);
-                        sqlite3_bind_text(tombRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
-                        sqlite3_bind_text(tombRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
-                        sqlite3_bind_int64(tombRaw, 3, curRev);
-                        sqlite3_step(tombRaw);
-                    }
-                } else {
-                    const std::string payload = doc.dump();
-                    sqlite3_stmt* updRaw = nullptr;
-                    if (sqlite3_prepare_v2(rawDb,
-                        "UPDATE sections SET revision=?3, payload=?4 WHERE character=?1 AND owner=?2", -1, &updRaw, nullptr) != SQLITE_OK)
-                        throw std::runtime_error("RSSaves update prepare failed");
-                    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> updStmt(updRaw, sqlite3_finalize);
-                    sqlite3_bind_text(updRaw, 1, guid.data(), static_cast<int>(guid.size()), SQLITE_STATIC);
-                    sqlite3_bind_text(updRaw, 2, owner.data(), static_cast<int>(owner.size()), SQLITE_STATIC);
-                    sqlite3_bind_int64(updRaw, 3, curRev + 1);
-                    sqlite3_bind_blob(updRaw, 4, payload.data(), static_cast<int>(payload.size()), SQLITE_STATIC);
-                    if (sqlite3_step(updRaw) != SQLITE_DONE) throw std::runtime_error("RSSaves update step failed");
-                }
-            }
-        }
-        if (postCommitHook) postCommitHook(rawDb, guid);
+        action(rawDb,guid);
         if (sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK)
             throw std::runtime_error("RSSaves commit failed");
         committed = true;
@@ -810,6 +822,14 @@ inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& ra
         rollback();
         throw;
     }
+}
+inline void UpdateOrDeleteSection(const fs::path& j4sRoot, const std::string& rawGuid, std::string_view owner,
+    const std::function<bool(Json& doc, bool& isEmpty)>& mutator,
+    const std::function<void(sqlite3* rawDb, const std::string& guid)>& postCommitHook = {}) {
+    WithSections(j4sRoot,rawGuid,[&](sqlite3* db,const std::string& guid) {
+        MutateSection(db,guid,owner,mutator);
+        if (postCommitHook) postCommitHook(db,guid);
+    });
 }
 inline void ScrubNativeDatabases(const fs::path& j4sRoot, const std::string& rawGuid,
     const std::map<std::string, std::set<std::string>>& removedProgress,
@@ -822,24 +842,26 @@ inline void ScrubNativeDatabases(const fs::path& j4sRoot, const std::string& raw
     const auto mainDb = PS::RSSavesRoot::DatabaseFile(j4sRoot);
     if (!mainDb.empty()) dbPaths.push_back(mainDb);
     const auto winGdkDb = j4sRoot / L"WinGdkNative.sqlite3";
-    std::error_code ec;
-    if (fs::is_regular_file(winGdkDb, ec)) dbPaths.push_back(winGdkDb);
+    if (fs::exists(winGdkDb)) dbPaths.push_back(winGdkDb);
     for (const auto& dbPath : dbPaths) {
-        if (!fs::is_regular_file(dbPath, ec)) continue;
+        if (!fs::exists(dbPath)) continue;
         const auto utf8Path = RSSavesWorldStore::WideToUtf8(dbPath.wstring());
         sqlite3* rawDb = nullptr;
         if (sqlite3_open_v2(utf8Path.c_str(), &rawDb, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK || !rawDb) {
             if (rawDb) sqlite3_close(rawDb);
-            continue;
+            throw std::runtime_error("Cannot open native character database");
         }
         std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(rawDb, sqlite3_close);
         sqlite3_busy_timeout(rawDb, 250);
-        if (sqlite3_exec(rawDb, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) continue;
+        if (sqlite3_exec(rawDb, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK)
+            throw std::runtime_error("Native character database busy. Retry shortly.");
         try {
             ScrubNativeCharacterRecord(rawDb, guid, removedProgress, removedSkills, removedAnyIds);
-            sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr);
+            if (sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK)
+                throw std::runtime_error("Native character update failed");
         } catch (...) {
             sqlite3_exec(rawDb, "ROLLBACK", nullptr, nullptr, nullptr);
+            throw;
         }
     }
 }
@@ -869,7 +891,7 @@ inline DiskScrubOutcome ScrubCharacterSaveOnDisk(const fs::path& j4sRoot, const 
     const auto chars = PS::CrossPlatformSaveConverter::DiscoverCharacters(j4sRoot);
     for (const auto& entry : chars) {
         if (NormalizeGuid(entry.CharacterGuid) != guid) continue;
-        try {
+        {
             const bool isGp = (entry.SourcePlatform == PS::CrossPlatformSaveConverter::Platform::GamePass);
             const std::string raw = isGp
                 ? (entry.QueuedPending
@@ -877,21 +899,26 @@ inline DiskScrubOutcome ScrubCharacterSaveOnDisk(const fs::path& j4sRoot, const 
                     : PS::GamePassXavCodec::ReadWgsBlobShared(entry.SourceFile, 16 * 1024 * 1024))
                 : PS::RSSavesWorldStore::ReadBinary(entry.SourceFile, 16 * 1024 * 1024);
             auto doc = nlohmann::ordered_json::parse(raw.begin(), raw.end(), nullptr, false);
+            if (!doc.contains("meta_data") || NormalizeGuid(doc["meta_data"].value("char_guid", std::string{})) != guid
+                || !doc.contains("GameProgress") || !doc["GameProgress"].is_object())
+                throw std::runtime_error("Character changed during cleanup. Refresh and retry.");
             if (!Detail::ScrubCharacterDocument(doc, removedProgress, removedSkills, removedAnyIds)) continue;
 
-            PS::CrossPlatformSaveConverter::detail::BackupJson(j4sRoot, "cleanup-scrub-" + guid, raw);
+            const auto qPath = PS::RSSavesVaultSettings::GamePassQueuePath(guid, j4sRoot);
+            if (isGp && (qPath.empty() || (entry.SourceFile != qPath && fs::exists(qPath))))
+                throw std::runtime_error("Game Pass queue changed. Refresh and retry.");
+            // The timestamp has one-second precision. Never overwrite an earlier pre-purge copy.
+            const auto prefix = "cleanup-scrub-" + guid + (isGp ? "-gp-" : "-steam-");
+            PS::CrossPlatformSaveConverter::detail::BackupJson(j4sRoot, prefix + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()), raw);
             if (isGp) {
                 doc["__rs_full_character_replace"] = true;
-                const auto qPath = PS::RSSavesVaultSettings::GamePassQueuePath(guid, j4sRoot);
-                if (!qPath.empty()) {
-                    PS::RSSavesWorldStore::WriteAtomicVerified(qPath, doc.dump());
-                    ++out.GamePassQueued;
-                }
+                PS::RSSavesWorldStore::WriteAtomicVerified(qPath, doc.dump());
+                ++out.GamePassQueued;
             } else {
                 PS::RSSavesWorldStore::WriteAtomicVerified(entry.SourceFile, doc.dump(1, '\t'));
                 ++out.SteamFilesUpdated;
             }
-        } catch (...) {}
+        }
     }
 
     if (out.SteamFilesUpdated > 0 && out.GamePassQueued > 0) {
@@ -996,96 +1023,113 @@ inline std::size_t DeleteKeptSkill(const fs::path& j4sRoot, const std::string& r
     return removed;
 }
 
-// Purges an orphaned Persistence ID (item, skill, spell, recipe, quest, journal, mount) everywhere:
-// RSSaves kept-progress, kept-skills, kept-items, native_characters, Steam/Epic .json, and Game Pass WGS queue.
-inline DiskScrubOutcome PurgeOrphanedRecordEverywhere(const fs::path& j4sRoot, const std::string& rawGuid,
-    const std::string& recordId) {
-    DiskScrubOutcome out;
+struct KeptEdits {
+    std::set<std::string> Items, Skills;
+    std::map<std::string,int> StackLimits;
+    int Quantity = 0;
+    std::int64_t Xp = -1;
+};
+
+// The log is historical. Only change records still held by RSSaves, in a single transaction.
+inline std::size_t EditKeptValues(const fs::path& root, const std::string& character, const KeptEdits& edit) {
+    if (edit.Items.contains("") || edit.Skills.contains("") || (edit.Items.empty() && edit.Skills.empty())
+        || (!edit.Items.empty() && (edit.Quantity < 1 || edit.Quantity > 10000))
+        || (!edit.Skills.empty() && edit.Xp < 0))
+        throw std::runtime_error("Check the selected quantity and skill XP.");
+    std::size_t changed = 0;
+    Detail::WithSections(root,character,[&](sqlite3* db,const std::string& guid) {
+        Json backup = {{"character",guid}};
+        auto items = edit.Items, skills = edit.Skills;
+        if (!items.empty()) Detail::MutateSection(db,guid,KeptItemsOwner,[&](Json& doc,bool&) {
+            backup["items"] = doc;
+            for (auto& row : doc.at("items").get_ref<Json::array_t&>()) {
+                if (!row.contains("Record")) continue;
+                auto& record = row.at("Record");
+                const auto id = record.value("ItemData",std::string{});
+                if (!edit.Items.contains(id)) continue;
+                items.erase(id);
+                if (!record.contains("Count") || !record["Count"].is_number_integer()
+                    || record["Count"] < 1 || record["Count"] > 10000)
+                    throw std::runtime_error("The selection includes a non-stackable item.");
+                auto& count = record["Count"];
+                const auto limit = edit.StackLimits.find(id);
+                if (edit.Quantity > count.get<int>() && (limit == edit.StackLimits.end()
+                    || limit->second > 10000 || edit.Quantity > limit->second))
+                    throw std::runtime_error("Increasing a stack requires a verified live stack limit.");
+                if (count != edit.Quantity) { count = edit.Quantity; ++changed; }
+            }
+            return changed != 0;
+        });
+        if (!skills.empty()) Detail::MutateSection(db,guid,KeptSkillsOwner,[&](Json& doc,bool&) {
+            backup["skills"] = doc;
+            const auto before = changed;
+            for (auto& [id,xp] : doc.at("skills").get_ref<Json::object_t&>()) {
+                if (!skills.erase(id)) continue;
+                if (!xp.is_number_integer()) throw std::runtime_error("Unreadable retained skill XP.");
+                if (xp != edit.Xp) { xp = edit.Xp; ++changed; }
+            }
+            return changed != before;
+        });
+        if (!items.empty() || !skills.empty())
+            throw std::runtime_error("Some selected records are no longer held. No edits applied.");
+        if (changed) PS::CrossPlatformSaveConverter::detail::BackupJson(root,
+            "kept-edit-"+guid+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()),backup.dump());
+    });
+    return changed;
+}
+
+// Apply one confirmed selection per character. Never rescan every save for each ID.
+inline DiskScrubOutcome PurgeOrphanedRecords(const fs::path& root, const std::string& rawGuid,
+    const std::set<std::string>& ids) {
     const auto guid = NormalizeGuid(rawGuid);
-    if (guid.empty() || recordId.empty()) return out;
-    const std::set<std::string> anyIds{recordId};
+    if (root.empty() || guid.empty() || ids.empty() || ids.contains(""))
+        throw std::runtime_error("Invalid cleanup target or selection");
 
-    // 1. Scrub kept-progress
-    try {
-        Detail::UpdateOrDeleteSection(j4sRoot, guid, KeptProgressOwner, [&](Json& doc, bool& isEmpty) -> bool {
-            if (!doc.contains("progress") || !doc["progress"].is_object()) return false;
-            auto& prog = doc["progress"];
-            std::size_t localRemoved = 0;
-            std::vector<std::string> emptyKeys;
-            for (auto& [k, v] : prog.items()) {
-                if (!v.is_array()) continue;
-                Json rem = Json::array();
-                for (const auto& el : v) {
-                    const std::string val = el.is_string() ? el.get<std::string>() : el.dump();
-                    bool match = (val == recordId);
-                    if (!match && el.is_object()) {
-                        for (const char* fk : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"}) {
-                            if (el.contains(fk) && el[fk].is_string() && el[fk].get<std::string>() == recordId) {
-                                match = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (match) { ++localRemoved; continue; }
-                    rem.push_back(el);
+    std::size_t removed = 0;
+    if (fs::exists(PS::RSSavesRoot::DatabaseFile(root))) {
+        Detail::WithSections(root,guid,[&](sqlite3* db,const std::string& key) {
+            Detail::MutateSection(db, key, KeptProgressOwner, [&](Json& doc, bool& empty) {
+                auto& progress = doc.at("progress").get_ref<Json::object_t&>();
+                const auto before = removed;
+                for (auto& [_, values] : progress) {
+                    if (!values.is_array()) continue;
+                    removed += std::erase_if(values.get_ref<Json::array_t&>(), [&](const Json& el) {
+                        if (el.is_string()) return ids.contains(el.get_ref<const std::string&>());
+                        if (ids.contains(el.dump())) return true;
+                        for (const char* key : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"})
+                            if (el.contains(key) && el[key].is_string() && ids.contains(el[key].get_ref<const std::string&>())) return true;
+                        return false;
+                    });
                 }
-                if (rem.empty()) emptyKeys.push_back(k);
-                else v = std::move(rem);
-            }
-            for (const auto& k : emptyKeys) prog.erase(k);
-            out.KeptDbRemoved += localRemoved;
-            isEmpty = prog.empty();
-            return localRemoved > 0;
-        }, [&](sqlite3* rawDb, const std::string& g) {
-            Detail::ScrubNativeCharacterRecord(rawDb, g, {}, {}, anyIds);
+                if (before == removed) return false;
+                std::erase_if(progress, [](const auto& pair) { return pair.second.is_array() && pair.second.empty(); });
+                empty = progress.empty();
+                return true;
+            });
+            Detail::MutateSection(db, key, KeptSkillsOwner, [&](Json& doc, bool& empty) {
+                auto& skills = doc.at("skills").get_ref<Json::object_t&>();
+                const auto count = std::erase_if(skills, [&](const auto& pair) { return ids.contains(pair.first); });
+                removed += count;
+                empty = skills.empty();
+                return count != 0;
+            });
+            Detail::MutateSection(db, key, KeptItemsOwner, [&](Json& doc, bool& empty) {
+                auto& items = doc.at("items").get_ref<Json::array_t&>();
+                const auto count = std::erase_if(items, [&](const Json& el) {
+                    const auto& record = el.contains("Record") ? el["Record"] : el;
+                    return record.contains("ItemData") && record["ItemData"].is_string()
+                        && ids.contains(record["ItemData"].get_ref<const std::string&>());
+                });
+                removed += count;
+                empty = items.empty();
+                return count != 0;
+            });
         });
-    } catch (...) {}
-
-    // 2. Scrub kept-skills
-    try {
-        Detail::UpdateOrDeleteSection(j4sRoot, guid, KeptSkillsOwner, [&](Json& doc, bool& isEmpty) -> bool {
-            if (!doc.contains("skills") || !doc["skills"].is_object()) return false;
-            auto& skills = doc["skills"];
-            if (!skills.contains(recordId)) return false;
-            skills.erase(recordId);
-            ++out.KeptDbRemoved;
-            isEmpty = skills.empty();
-            return true;
-        });
-    } catch (...) {}
-
-    // 3. Scrub kept-items
-    try {
-        Detail::UpdateOrDeleteSection(j4sRoot, guid, KeptItemsOwner, [&](Json& doc, bool& isEmpty) -> bool {
-            if (!doc.contains("items") || !doc["items"].is_array()) return false;
-            Json rem = Json::array();
-            std::size_t localRemoved = 0;
-            for (const auto& el : doc["items"]) {
-                if (el.is_object() && el.value("ItemData", std::string{}) == recordId) {
-                    ++localRemoved;
-                    continue;
-                }
-                rem.push_back(el);
-            }
-            if (localRemoved == 0) return false;
-            out.KeptDbRemoved += localRemoved;
-            doc["items"] = std::move(rem);
-            isEmpty = doc["items"].empty();
-            return true;
-        });
-    } catch (...) {}
-
-    // 4. Scrub on-disk Steam/Epic .json and Game Pass WGS queue
-    const auto disk = ScrubCharacterSaveOnDisk(j4sRoot, guid, {}, {}, anyIds);
-    out.SteamFilesUpdated = disk.SteamFilesUpdated;
-    out.GamePassQueued = disk.GamePassQueued;
-    if (!disk.Summary.empty()) {
-        out.Summary = "Purged '" + recordId + "' (" + std::to_string(out.KeptDbRemoved) + " RSSaves record(s)). " + disk.Summary;
-    } else if (out.KeptDbRemoved > 0) {
-        out.Summary = "Purged '" + recordId + "' from RSSaves (" + std::to_string(out.KeptDbRemoved) + " record(s)).";
-    } else {
-        out.Summary = "Removed '" + recordId + "' from Cleanup Log (no remaining copies found in RSSaves or character save).";
     }
+    auto out = ScrubCharacterSaveOnDisk(root, guid, {}, {}, ids);
+    out.KeptDbRemoved = removed;
+    out.Summary = "Processed " + std::to_string(ids.size()) + " ID(s), removed "
+        + std::to_string(removed) + " kept record(s). " + out.Summary;
     return out;
 }
 

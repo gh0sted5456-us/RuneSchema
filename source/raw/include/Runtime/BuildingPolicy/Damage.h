@@ -21,7 +21,10 @@ class PieceEffects {
   }
  }
 public:
- void Update(UObject* manager,UWorld* world){
+ bool Pending()const noexcept{return !damage.empty()||!health.empty();}
+ void Update(UObject* manager,UWorld* world,bool enabled){
+  // Restore only through re-resolved live pieces, never through a saved raw pointer.
+  if(!NeedsPolicyUpdate(enabled,Pending()))return;
   std::unordered_set<void*> present;
   if(Live(manager)){
    auto* stateMap=CastField<FMapProperty>(Field(manager->GetClassPrivate(),L"BuildingPieces"));
@@ -42,7 +45,7 @@ public:
      auto actualId=*static_cast<unsigned*>(Value(lightweight,piece,L"PieceID"));
      if(actualId!=id)throw std::runtime_error("Lightweight piece resolver identity differs");
      if(!Boolean(lightweight,piece,L"bIsPreview")&&!Boolean(lightweight,piece,L"bIsGhosted")){
-      bool covered=PolicyBool(world,L"RuneSchemaBlocksBuildingDamage",position,false);
+      bool covered=enabled&&PolicyBool(world,L"RuneSchemaBlocksBuildingDamage",position,false);
       UpdateFlag(ComponentInHost(lightweight,piece,damageType),covered,L"bCanTakeDamage",damage,present);
       UpdateFlag(ComponentInHost(lightweight,piece,healthType),covered,L"bCanDie",health,present);
      }
@@ -54,7 +57,7 @@ public:
    Call location(actor,L"K2_GetActorLocation");location.Invoke();
    if(location.Prop(L"ReturnValue")->GetSize()!=sizeof(Vec3))throw std::runtime_error("Actor position ABI differs");
    auto* component=Object(actor,L"BaseBuildingDamageComponent");
-   bool covered=PolicyBool(world,L"RuneSchemaBlocksBuildingDamage",*static_cast<Vec3*>(location.Data(L"ReturnValue")),false);
+   bool covered=enabled&&PolicyBool(world,L"RuneSchemaBlocksBuildingDamage",*static_cast<Vec3*>(location.Data(L"ReturnValue")),false);
    if(Live(component))UpdateFlag(SingleComponent(component),covered,L"bCanTakeDamage",damage,present);
    auto* hp=Object(actor,L"HealthComponent");if(Live(hp))UpdateFlag(SingleComponent(hp),covered,L"bCanDie",health,present);
   }

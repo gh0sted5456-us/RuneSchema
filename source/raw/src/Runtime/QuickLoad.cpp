@@ -215,6 +215,7 @@ void Initialize(){
         }}catch(const std::exception& e){Finish(std::string("Native load stopped: ")+e.what(),controller);}
     },options);
     RegionRevealGuard::Start();
+    PlayerControlRecovery::Start(); // Also protect authoritative custom-zone spawns.
     if(Storefront::IsDedicatedServer()){
         if(mapHook==Hook::ERROR_ID)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][SESSION-POLICY][HOOK-UNAVAILABLE] Server world startup is unchanged; tolerant policy will be retried at character loading.\n"));
         return;
@@ -229,7 +230,6 @@ void Initialize(){
             PlayerControlRecovery::OnPossessionObserved(controller,pawn);
         }catch(const std::exception& e){Finish(std::string("Possession handoff failed: ")+e.what());}
     });
-    PlayerControlRecovery::Start();
     const bool needInitialTick=(loadingHook&&!finished&&config.Enabled);
     const bool tickOk=!needInitialTick||EnsureStatusTick();
     if(mapHook==Hook::ERROR_ID||!tickOk||!possessHook)Finish("Native lifecycle callbacks unavailable; automatic loading disabled.");

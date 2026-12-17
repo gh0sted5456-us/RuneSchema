@@ -128,6 +128,14 @@ void DiscoverModGameplayTags(const fs::path& runeSchemaRoot, std::map<std::strin
     }
 }
 
+// This plugin shares the host's log through the plugin API.
+std::size_t EnrollTags(const RegistryBridgePluginInstance* state, const std::map<std::string, std::string>& tags) {
+    return PS::GameplayTagAutoEnroll::EnsureRegistered(tags, [state](const std::string& message) {
+        if (state && state->Host && state->Host->Log)
+            state->Host->Log(RS_LOG_INFO, Descriptor.Id, message.c_str());
+    });
+}
+
 int32_t RS_PLUGIN_CALL GameplayTagsService(
     void* context, const char* requestJson, char* response, uint32_t capacity, uint32_t* size) noexcept {
     auto* state = static_cast<RegistryBridgePluginInstance*>(context);
@@ -142,7 +150,7 @@ int32_t RS_PLUGIN_CALL GameplayTagsService(
                 }
                 std::size_t newlyEnrolled = 0;
                 if (!extra.empty() && PS::GameplayTagAutoEnroll::IsOnGameThread()) {
-                    newlyEnrolled = PS::GameplayTagAutoEnroll::EnsureRegistered(extra);
+                    newlyEnrolled = EnrollTags(state, extra);
                     if (state) {
                         for (const auto& [k, v] : extra) state->DiscoveredTags.try_emplace(k, v);
                         state->RuntimeEnrolled += newlyEnrolled;
@@ -247,7 +255,7 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
             DiscoverModGameplayTags(state->RuneSchemaRoot, state->DiscoveredTags);
         }
         if (!state->DiscoveredTags.empty()) {
-            state->RuntimeEnrolled += PS::GameplayTagAutoEnroll::EnsureRegistered(state->DiscoveredTags);
+            state->RuntimeEnrolled += EnrollTags(state, state->DiscoveredTags);
         }
         return RS_PLUGIN_OK;
     } catch (...) {

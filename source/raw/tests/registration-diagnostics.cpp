@@ -33,6 +33,7 @@ int main(int argc,char** argv){
     assert(registrar.find("data registrar cleanup complete")==std::string::npos);
     assert(registrar.find("[PERF][REGISTRY] discovery_ms={}")!=std::string::npos);
     const auto roster=catalogue.substr(catalogue.find("json ItemRoster()"),catalogue.find("json Capture(")-catalogue.find("json ItemRoster()"));
+    assert(roster.find(R"(entry["Loaded"]=true)")!=std::string::npos&&roster.find(R"(entry["MaxStackSize"]=HelpyMaxStack(object))")!=std::string::npos);
     assert(roster.find("objects.Num()>32768")==std::string::npos&&catalogue.find("AssetProvenance::LivePaths()")!=std::string::npos);
     assert(catalogue.find("segment==1&&prioritySet.contains(path)")!=std::string::npos);
     assert(catalogue.find("ItemCategory::Classify(path,name,internal,tags,classes)")!=std::string::npos);

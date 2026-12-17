@@ -102,8 +102,13 @@ namespace {
     void ToolMapTravelFinish(const std::string& status,bool arrived=false){
         auto result=PS::SpawnToolRequests::Read();result["Status"]=status;
         if(g_mapTravel){
-            if(arrived)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [HELPY][MAP-TRAVEL] arrived=true elapsed_ms={} status={}\n"),
-                ToolMapTravelTime()-g_mapTravel->Gate.Began,PS::ToWideSafe(status));
+            if(arrived){
+                auto* pawn=g_mapTravel->Pawn.Get();
+                const bool loaded=ToolMapTravelAlive(pawn) && PS::PlayerControlRecovery::Detail::ReadBool(
+                    pawn,TEXT("bWorldLoadedAroundCharacter"),false);
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [HELPY][MAP-TRAVEL] arrived=true elapsed_ms={} world_loaded_confirmed={} status={}\n"),
+                    ToolMapTravelTime()-g_mapTravel->Gate.Began,loaded,PS::ToWideSafe(status));
+            }
             else PS::Log<LogLevel::Warning>(STR("[HELPY][MAP-TRAVEL] stopped committed={} elapsed_ms={} status={}\n"),
                 g_mapTravel->Gate.Committed,ToolMapTravelTime()-g_mapTravel->Gate.Began,PS::ToWideSafe(status));
         }

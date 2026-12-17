@@ -31,6 +31,15 @@ namespace UECustom {
             bool TraceComplex = false,
             RC::Unreal::FVector* ImpactNormal = nullptr,
             bool* StartPenetrating = nullptr);
+        // Simple collision sweep using the Pawn profile for world-entry recovery.
+        static bool SweepPlayerFloor(RC::Unreal::UObject* world,
+            const RC::Unreal::FVector& start,const RC::Unreal::FVector& end,
+            const std::vector<RC::Unreal::AActor*>& ignored,double radius,double halfHeight,
+            RC::Unreal::FVector& hit,RC::Unreal::FVector& normal,bool& penetrating) {
+            std::string error;
+            return TraceCollision(world,start,end,ignored,hit,error,nullptr,false,
+                &normal,&penetrating,radius,halfHeight,true);
+        }
         // Vertical placement query shared by NPC, spawn, event and authoring
         // loaders. Inspection rays retain the visibility-only helper above.
         static bool FindGroundSurface(
@@ -51,7 +60,7 @@ namespace UECustom {
             RC::Unreal::FVector& ImpactPoint,std::string& Error,
             RC::Unreal::UObject** HitComponent,bool TraceComplex,
             RC::Unreal::FVector* ImpactNormal,bool* StartPenetrating,
-            double Radius=0,double HalfHeight=0);
+            double Radius=0,double HalfHeight=0,bool pawnProfile=false);
 		static UKismetSystemLibrary* GetDefaultObj();
 	};
 }

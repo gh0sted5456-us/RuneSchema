@@ -239,6 +239,11 @@ int Checks() {
         auto trailing=frame;trailing.push_back(0);Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(trailing));});
         auto corrupt=frame;corrupt.back()^=1;Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(corrupt));});
         frame.pop_back();Refuses([&]{DecodeWire(std::string(WelcomePrefix)+Base64(frame));});}
+    assert(Reusable("roster","roster",true));
+    assert(!Reusable("roster","roster",false));
+    assert(!Reusable("","",true));
+    assert(!Reusable("AB","BA",true));
+    assert(!Reusable(std::string("A\0B",3),std::string("A\0C",3),true));
     OfferCache cache;
     assert(cache.Refresh(server) && !cache.Refresh(server));
     assert(cache.Proof == OrderProof(server) && Decode(cache.Token,local)==server);

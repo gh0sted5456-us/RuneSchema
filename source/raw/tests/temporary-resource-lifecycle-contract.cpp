@@ -66,7 +66,8 @@ int main(int argc,char** argv) {
         && ground.find("GroundedPlacement::CapsuleSite(")!=std::string::npos
         && spawn.find("catch (const PS::Grounding::SurfacePending&)")!=std::string::npos
         && spawn.find("ReconcileGroundingRetries(deltaSeconds)")!=std::string::npos
-        && spawn.find("if(groundRetriesOnly&&!spawn.bCellActivated)continue;")!=std::string::npos
+        && spawn.find("const bool visitingAI=spawn.Type==ESpawnEntryType::AISpawnPoint && spawn.bRegionVisitor;")!=std::string::npos
+        && spawn.find("if(groundRetriesOnly&&!spawn.bCellActivated&&!visitingAI)continue;")!=std::string::npos
         && spawn.find("spawn.bExistsInWorld || spawn.bSpawnFailed || spawn.bDeconstructed")!=std::string::npos
         && spawn.find("|| (spawn.bTemporaryResource && spawn.bTemporaryResourceSpawned)")!=std::string::npos,
         "ground misses are permanently failed, retried outside activated cells, or lose their bounded tick pump");

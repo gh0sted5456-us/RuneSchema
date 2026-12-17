@@ -13,7 +13,7 @@ inline unsigned ModifiedItemBadges=0;
 inline unsigned HideRequests=0;
 inline unsigned DiagnosticRowsDrawn=0;
 inline ImVec4 ItemSearchButton{};
-inline ImVec4 AtlasOverview{},AtlasZones{},AtlasFollow{},AtlasTransportOutlines{},AtlasScornedTravel{},AtlasFindPlayer{},AtlasContextTravel{};
+inline ImVec4 MapMore{},MapMorePopup{},AtlasOverview{},AtlasZones{},AtlasFollow{},AtlasTransportOutlines{},AtlasScornedTravel{},AtlasFindPlayer{},AtlasContextTravel{};
 inline std::map<std::string,ImVec4> AtlasZoneChoices;
 inline bool AtlasOutlinesDrawn=false;
 inline std::map<std::string,std::string> AtlasPartyRegions;

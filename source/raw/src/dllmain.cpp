@@ -380,7 +380,8 @@ public:
         MainLoader.PreInitialize(m_pluginHost.HasCapability("ue4ss.sister-content"));
         PS::StartupTrace::Mark("early hooks complete");
 
-        PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] v{} loaded | UE4SS | network role determined by game state.\n"), ModVersion);
+        PS::ConsoleNotice(STR("[RuneSchema] v{} loaded | {} | Details in RuneSchema.log\n"),
+            ModVersion, PS::ToWideSafe(PS::Storefront::Name(storefront.Value)));
     }
 
     ~RuneSchema() override

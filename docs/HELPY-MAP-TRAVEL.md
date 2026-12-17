@@ -1,5 +1,7 @@
 # Helpy map travel
 
+For shared island artwork, native background calibration and named teleport destinations, see [WorldBuilder map export](experimental/modders/worldbuilder-map-export.md).
+
 In the October 27 maintenance refresh, map action panels open in the center of Helpy. Their headings, coordinates
 and mode controls are centered; search fields and player selectors fill the
 available form width. Long content scrolls inside the panel, with the action

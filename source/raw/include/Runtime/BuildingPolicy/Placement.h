@@ -1,6 +1,9 @@
 #pragma once
 #include "Policy.h"
 #include "MaterialCosts.h"
+#include "PlacementTrace.h"
+#include "Runtime/Storefront.h"
+#include "Utility/DiagnosticLog.h"
 
 #include <polyhook2/Detour/x64Detour.hpp>
 #include <Windows.h>
@@ -14,6 +17,14 @@ class Placement {
  static inline uint64_t trampoline=0;
  static inline std::unique_ptr<PLH::x64Detour> detour;
  static inline std::function<void(const std::string&)> report;
+ static inline bool dedicatedTrace=false;
+ static void TraceResult(Vec3 position,unsigned native,unsigned own,unsigned result,bool ghost,bool waiver) noexcept {
+  if(!dedicatedTrace)return;
+  static thread_local PlacementTrace::Budget valid,invalid;
+  if(!(native||own||result?invalid:valid).Take(GetTickCount64()))return;
+  PS::DiagnosticLog::Formatted(L"[RuneSchema] [PLACEMENT][CHECK] xyz=({:.1f},{:.1f},{:.1f}) native={}({}) piece={}({}) final={}({}) ghost={} material_scope={}\n",false,
+    position.x,position.y,position.z,PlacementTrace::Reason(native),native,PlacementTrace::Reason(own),own,PlacementTrace::Reason(result),result,ghost,waiver);
+ }
  static Vec3 Position(void* facade){
   return FacadeTransform(facade).location;
  }
@@ -83,8 +94,10 @@ private:
   try{
   if(!piece||!Live(validator))return state;
   auto position=Position(piece);
-  auto result=ValidatePlacement(validator->GetWorld(),position,OwnState(piece,state));
+  auto own=OwnState(piece,state);
+  auto result=ValidatePlacement(validator->GetWorld(),position,own);
   if(result==0&&stability&&PolicyBool(validator->GetWorld(),L"RuneSchemaForceBuildingSupport",position))*stability=1;
+  TraceResult(position,state,own,result,ghost,waiver!=nullptr);
   return result;
   }catch(const std::exception& error){if(report)report(std::string("DEVELOPMENT_PLACEMENT_FAILED ")+error.what());return state;}
  }
@@ -110,12 +123,22 @@ public:
   auto* type=Find<UClass>(L"/Script/Dominion.BuildValidationComponent");if(type->GetPropertiesSize()!=232)throw std::runtime_error("Native placement validator type differs");
   detour=std::make_unique<PLH::x64Detour>(reinterpret_cast<uint64_t>(matches[0]),reinterpret_cast<uint64_t>(&Filter),&trampoline);
   if(!detour->hook())throw std::runtime_error("Could not bind native placement validator");
+  dedicatedTrace=PS::Storefront::IsDedicatedServer();
+  if(dedicatedTrace)PS::DiagnosticLog::Formatted(L"[RuneSchema] [PLACEMENT][READY] Dedicated placement diagnostics active. Up to 12 rows per category per 10 seconds.\n",false);
   if(report)report("PLACEMENT_CALLBACK_BOUND version=1");
  }
  static bool BlockPlacement(UObject* object,UFunction* function,void* params){
   if(function->GetPathName()!=L"/Script/Dominion.BuildModeComponent:Server_SpawnBuilding")return false;
   auto* p=CastField<FStructProperty>(Field(function,L"SpawnTransform"));if(!p||p->GetSize()!=sizeof(Transform))throw std::runtime_error("Native spawn transform ABI differs");
-  return PolicyBool(object->GetWorld(),L"RuneSchemaBlocksBuildingPlacement",p->ContainerPtrToValuePtr<Transform>(params)->location);
+  const auto position=p->ContainerPtrToValuePtr<Transform>(params)->location;
+  const bool blocked=PolicyBool(object->GetWorld(),L"RuneSchemaBlocksBuildingPlacement",position);
+  if(dedicatedTrace){
+   static thread_local PlacementTrace::Budget requests;
+   if(requests.Take(GetTickCount64()))
+    PS::DiagnosticLog::Formatted(L"[RuneSchema] [PLACEMENT][REQUEST] xyz=({:.1f},{:.1f},{:.1f}) blocked_by_policy={}\n",false,
+      position.x,position.y,position.z,blocked);
+  }
+  return blocked;
  }
  static void Clear(){if(detour)detour->unHook();detour.reset();}
 };

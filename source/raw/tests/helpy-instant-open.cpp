@@ -30,7 +30,7 @@ int main(int argc,char** argv){
     Check(!Has(open,"IndexQuickCatalog")&&!Has(open,"Reindex")&&!Has(open,"LazyCatalog::Refresh("),"open never starts a full scan or catalogue reset");
     Check(Has(lazy,"FirstOpen(")&&Has(lazy,"RestoreCache("),"lazy catalogue retains cache-first startup");
     Check(Has(host,"plugin.Manifest.Version")&&Has(host,"plugin.Manifest.ConsoleMessage"),"plugin announcement is manifest driven");
-    Check(Has(entry,"PS::ConsolidatedLog<RC::LogLevel::Normal>")&&Has(entry,"Runtime storefront:"),"storefront is visible in standard logs and mirrored to RuneSchema.log");
+    Check(Has(entry,"PS::ConsoleNotice(STR(\"[RuneSchema] v{} loaded | {}")&&Has(entry,"Runtime storefront:"),"keep a short version and storefront notice with details in RuneSchema.log");
     Check(Has(entry,"RSNetworking is not active. Local loaders remain enabled."),"plugins are optional to RuneSchema core");
     Check(Has(storefront,"GetCurrentPackageFullName")&&Has(storefront,"UE4SS_Signatures")&&Has(storefront,"WinGDK/Windows package executable path"),"storefront pivot combines package, path, and signature evidence");
     Check(Has(catalog,"A missing DLL does not hide the manifest or its PAKs.")&&Has(catalog,"loading without it"),"plugin DLL and dependency mismatches do not suppress PAK discovery");

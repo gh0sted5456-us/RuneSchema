@@ -36,6 +36,7 @@ namespace DragonWilds {
         bool IsInitialized() const { return m_initialized; }
         void CleanLocalCharacterSaves(std::wstring_view selectedName={},std::string_view expectedGuid={});
         nlohmann::json NetworkIdentityManifest() const;
+        std::string NetworkIdentityWitness() const;
         void ApplyNetworkIdentityOrder(const PS::NetworkIdentitySync::Permutations& order);
         void SetCharacterRegistryPreparation(std::function<void(RC::Unreal::UObject*)> prepare)
         { m_prepareCharacterRegistries=std::move(prepare); }
@@ -73,6 +74,8 @@ namespace DragonWilds {
         std::vector<RegistryBinding> m_bindings;
         RC::Unreal::Hook::GlobalCallbackId m_characterJsonHook = RC::Unreal::Hook::ERROR_ID;
         RC::Unreal::Hook::GlobalCallbackId m_characterJsonPostHook = RC::Unreal::Hook::ERROR_ID;
+        PS::WeakObjectHandle m_remoteLoadController;
+        uint64_t m_remoteLoadDeadline=0;
         RC::Unreal::UFunction* m_nativePlayerLoadFunction = nullptr;
         int32_t m_nativePlayerLoadPreHookId = 0;
         int32_t m_nativePlayerLoadPostHookId = 0;
@@ -156,6 +159,7 @@ namespace DragonWilds {
         void ScrubCharacterJsonBeforeLoad(RC::Unreal::UObject* context,
             RC::Unreal::UFunction* function, void* parameters);
         void InstallHooks();
+        void InstallCharacterHooks();
         void AttachNativeLoadBoundary(const RC::Unreal::TCHAR* fullPath, const RC::Unreal::TCHAR* label,
             RC::Unreal::UFunction*& outFn, int32_t& outPreId, int32_t& outPostId);
         void RegisterAll();

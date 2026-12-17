@@ -283,10 +283,15 @@ before sharing, particularly when either path option is enabled.
 
 ## Continuous logs and optional archives
 
-`RuneSchema.log` continuously records the current run in the mod root, including
-normal RuneSchema messages. `advancedLogging=true` adds detailed RuneSchema-only
-diagnostics without adding that verbosity to UE4SS's console. The log is not
-split or replaced at an 8 MiB boundary.
+Open `RuneSchema.log` in the mod root for loader tables, plugin startup, registry
+sync and performance timings. These records are available with advanced logging
+off. The file covers the whole run, even beyond 8 MiB. Set `advancedLogging=true`
+to add detailed diagnostics to this file.
+
+UE4SS shows the version and platform at startup, warnings and errors, save
+bypass and cleanup notices, and a short notice for server frame gaps of one
+second or longer. If RuneSchema cannot write its file, ordinary messages fall
+back to UE4SS. UE4SS also writes its own hook registration messages.
 
 Set `[RuneSchema] archiveLogs = true` to preserve the previous nonempty run at
 the next launch as `logs/RuneSchema-YYYYMMDD-HHMMSS-mmmZ.log` (UTC archival time).

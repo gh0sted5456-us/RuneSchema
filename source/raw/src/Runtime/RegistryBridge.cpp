@@ -104,8 +104,7 @@ struct BridgeProfile {
                 const auto row=std::format(STR("[RuneSchema] [PERF][BRIDGE] window_ms={} frames={} gaps_250ms={} peak_gap_us={} tick_calls={} tick_total_us={} tick_peak_us={} requests={} request_total_us={} request_peak_us={} relay_peak_us={} queue_peak_bytes={} relay_sent={}\n"),
                     std::chrono::duration_cast<std::chrono::milliseconds>(now-Since).count(),Frames,LongFrames,PeakGapUs,
                     Tick.Calls,Tick.TotalUs,Tick.PeakUs,Requests.Calls,Requests.TotalUs,Requests.PeakUs,Relay.PeakUs,PeakQueue,Packets);
-                PS::DiagnosticLog::Write(row);
-                if(LongFrames || PS::PSConfig::Get()->IsDebugLoggingEnabled())
+                if(!PS::DiagnosticLog::Write(row))
                     RC::Output::send<LogLevel::Normal>(STR("{}"),row);
             }
         } catch(...) {}

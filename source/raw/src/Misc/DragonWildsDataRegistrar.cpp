@@ -92,6 +92,7 @@
 #include "Unreal/UAssetRegistryHelpers.hpp"
 #include "Unreal/UAssetRegistry.hpp"
 #include "Unreal/FAssetData.hpp"
+#include "Runtime/NetworkContext.h"
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -701,7 +702,7 @@ namespace DragonWilds {
     {
         if(PS::Storefront::IsDedicatedServer()) {
             PS::Log<LogLevel::Normal>(STR(
-                "[SAVE-CLEANUP][PROVIDER-DEFERRED] Server character cleanup uses incoming player payloads, not local client character files.\n"));
+                "[SAVE-CLEANUP][PROVIDER-DEFERRED] Dedicated servers leave character saves to the game.\n"));
             return;
         }
         if (PS::Storefront::CurrentNativeLane()
@@ -777,7 +778,8 @@ namespace DragonWilds {
                 const auto runtimeName=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
                 bool restoredUnlocksChanged=false;
                 try{restoredUnlocksChanged=PS::SaveBackups::ConsumeRestoredUnlocks(PS::SavePruneBackup::Directory(runtimeName),characterGuid,source);}catch(...){}
-                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry,PS::RSSavesVaultSettings::HoldItemsInVault());
+                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry,PS::RSSavesVaultSettings::HoldItemsInVault(),
+                    PS::RestoreAttempts::Path(PS::RSSavesVaultSettings::RSSavesRoot(),characterGuid),false);
                 const auto commitKept=[&](const std::vector<nlohmann::json>& rows){
                     if(!kept.Available)return;
                     const auto problem=PS::RSSavesKept::Commit(keptCall,kept,rows);
@@ -1372,6 +1374,8 @@ namespace DragonWilds {
         m_networkSyncLanes.clear();
         (void)PS::CharacterLoadAudit::End(m_nativePolicyAttempt);
         m_nativePolicyContext=nullptr;m_nativePolicyFunction=nullptr;m_nativePolicyParameters=nullptr;
+        m_remoteLoadController.Reset();
+        m_remoteLoadDeadline=0;
         if(m_nativePlayerLoadFunction){
             if(m_nativePlayerLoadPreHookId)m_nativePlayerLoadFunction->UnregisterHook(m_nativePlayerLoadPreHookId);
             if(m_nativePlayerLoadPostHookId)m_nativePlayerLoadFunction->UnregisterHook(m_nativePlayerLoadPostHookId);
@@ -1414,7 +1418,7 @@ namespace DragonWilds {
         PS::SaveCleanup::PublishRegistry({});
     }
 
-    void DragonWildsDataRegistrar::InstallHooks()
+    void DragonWildsDataRegistrar::InstallCharacterHooks()
     {
         // Register the filtered UE4SS ProcessEvent callback directly. Do not
         // refresh registries here: this hook consumes the immutable startup
@@ -1438,11 +1442,30 @@ namespace DragonWilds {
         m_characterJsonHook = Hook::RegisterProcessEventPreCallback(
             [this](Hook::TCallbackIterationData<void>&, UObject* source,
                 UFunction* function, void* parameters) {
-                if (!parameters || m_preflightingCharacterJson
-                    || !IsCharacterJsonLoadFunction(function)
+                if (!parameters || m_preflightingCharacterJson || !function) return;
+                static const FName remoteRead(TEXT("Client_LoadFromDisk"),FNAME_Add);
+                if (function->GetFName()==remoteRead && GetCurrentThreadId()==m_registrationThread &&
+                    function->GetPathName()==TEXT("/Script/Dominion.DominionPlayerControllerBase:Client_LoadFromDisk")) {
+                    // A chunked upload can bypass the server disk-result RPC.
+                    // Only a request from the active network world arms the
+                    // client store callback. Never arm on roster/preview loads.
+                    m_remoteLoadController.Reset();m_remoteLoadDeadline=0;
+                    try {
+                        if(IsGameplayCharacterLoadContext(source) &&
+                           PS::Network::Detect(source).Mode==PS::Network::Role::Client) {
+                            m_remoteLoadController.Assign(source);
+                            m_remoteLoadDeadline=GetTickCount64()+60000;
+                        }
+                    } catch (...) {}
+                    return;
+                }
+                if (!IsCharacterJsonLoadFunction(function)
                     || !function->GetPathName().starts_with(
                         TEXT("/Script/Dominion.")))
                     return;
+                // RSSaves can supply a new primary document in its native
+                // pre-hook. Use the final native frame when that hook exists.
+                if (function==m_nativeLoadingCompleteFunction && m_nativeLoadingCompletePreHookId) return;
                 m_preflightingCharacterJson = true;
                 try
                 {
@@ -1477,6 +1500,17 @@ namespace DragonWilds {
             TEXT("/Script/Dominion.PersistentStoreLocalPlayer:OnLoadingComplete"),
             TEXT("PersistentStoreLocalPlayer:OnLoadingComplete"),
             m_nativeLoadingCompleteFunction, m_nativeLoadingCompletePreHookId, m_nativeLoadingCompletePostHookId);
+
+    }
+
+    void DragonWildsDataRegistrar::InstallHooks()
+    {
+        // A dedicated host receives borrowed player documents, including through
+        // PersistentStoreLocalPlayer. The class name does not imply ownership.
+        if (!PS::Storefront::IsDedicatedServer())
+            InstallCharacterHooks();
+        else
+            PS::Log<LogLevel::Normal>(STR("[SAVE-ENTRY][SERVER] Native character loading. RuneSchema character backups, cleanup and entry bypass are off. World cleanup remains independent.\n"));
 
         // The verified melee attack collection is component state, not a
         // persistence registry. Apply its already-resolved ordered classes
@@ -1528,10 +1562,24 @@ namespace DragonWilds {
     void DragonWildsDataRegistrar::ScrubCharacterJsonBeforeLoad(
         UObject* context, UFunction* function, void* parameters)
     {
+        if (PS::Storefront::IsDedicatedServer()) return;
         if(GetCurrentThreadId()==m_registrationThread)PS::NativePersistenceRecovery::EnsureSessionPolicy(context);
         if(GetCurrentThreadId()==m_registrationThread)PS::NativePersistenceRecovery::EnsureSkipIntroPolicy(context);
+        // Some local-store objects have no World. Resolve only a pending
+        // multiplayer disk read through its still-live requesting controller.
+        if(GetCurrentThreadId()!=m_registrationThread)return;
+        bool remote=false;
+        if(m_remoteLoadDeadline && GetTickCount64()<=m_remoteLoadDeadline &&
+           function==m_nativeLoadingCompleteFunction && context) {
+            auto* controller=m_remoteLoadController.Get();
+            if(controller && IsGameplayCharacterLoadContext(controller) &&
+               (!context->GetWorld() || context->GetWorld()==controller->GetWorld()) &&
+               PS::Network::Detect(controller).Mode==PS::Network::Role::Client) {
+                remote=true;
+            }
+        }
         // Preview hydration can carry full gameplay JSON; payload shape alone is not an entry permission.
-        if(GetCurrentThreadId()!=m_registrationThread||!IsGameplayCharacterLoadContext(context)) {
+        if(!remote && !IsGameplayCharacterLoadContext(context)) {
             if(GetCurrentThreadId()==m_registrationThread&&PS::PSConfig::Get()->GetSettings().advancedLogging) {
                 static unsigned reports=0;
                 if(reports<16) {
@@ -1554,6 +1602,10 @@ namespace DragonWilds {
         bool gameplayPayload=false;
         try{gameplayPayload=m_pruner.PruneBeforeCharacterLoad(context,function,parameters);}
         catch(...){if(auditToken)(void)PS::CharacterLoadAudit::End(auditToken);throw;}
+        if(remote && gameplayPayload) {
+            m_remoteLoadController.Reset();m_remoteLoadDeadline=0;
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [CHARACTER-LOAD][REMOTE] Local store argument checked before profile upload.\n"));
+        }
         if(!gameplayPayload){if(auditToken)(void)PS::CharacterLoadAudit::End(auditToken);return;}
         if(!auditToken)return;
         m_nativePolicyAttempt=auditToken;
@@ -3395,6 +3447,78 @@ namespace DragonWilds {
             }
         }
         return complete;
+    }
+
+    // Exact, process-local comparison data, never persisted or transmitted.
+    // Recheck the live roster, not just counts or a registration revision.
+    std::string DragonWildsDataRegistrar::NetworkIdentityWitness() const {
+        using namespace PS::NetworkIdentitySync;
+        Require(m_initialized && GetCurrentThreadId()==m_registrationThread,"Identity check requires game thread");
+        std::string out;
+        const auto append=[&](const auto& value) {
+            out.append(reinterpret_cast<const char*>(&value),sizeof(value));
+        };
+        const auto path=[&](UObject* node) {
+            for (int depth=0; node; ++depth,node=node->GetOuterPrivate()) {
+                Require(depth<128,"Invalid registry outer chain");
+                append(node);
+                append(node->GetFName());
+            }
+            append(node);
+        };
+        append(m_networkSyncLanes.size());
+        for(const auto& [key,lane]:m_networkSyncLanes) {
+            append(key.size()); out+=key;
+            append(lane.PrefixCount);append(lane.PrefixFingerprint.size());out+=lane.PrefixFingerprint;
+            auto* subsystem=lane.Subsystem.Get();
+            Require(subsystem!=nullptr,"Registry unavailable");
+            append(subsystem);
+            auto* type=subsystem->GetClassPrivate();
+            auto* array=CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(type,TEXT("NetIdToData")));
+            auto* map=CastField<FMapProperty>(PropertyHelper::GetPropertyByName(type,TEXT("DataToNetIdMap")));
+            auto* element=array?CastField<FObjectPropertyBase>(array->GetInner()):nullptr;
+            auto* reverseKey=map?CastField<FObjectPropertyBase>(map->GetKeyProp()):nullptr;
+            Require(element&&reverseKey&&element->GetElementSize()==sizeof(UObject*)&&
+                    reverseKey->GetElementSize()==sizeof(UObject*)&&map->GetValueProp()->GetElementSize()==sizeof(std::uint16_t),
+                    "Unknown registry layout");
+            append(element->GetPropertyClass().Get());append(reverseKey->GetPropertyClass().Get());
+            auto* data=array->ContainerPtrToValuePtr<FScriptArray>(subsystem);
+            Require(data && data->Num()>=0 && static_cast<size_t>(data->Num())<=PS::NetworkIdentityPlan::Capacity,"Invalid registry count");
+            append(data->Num());
+            FScriptArrayHelper entries(array,data);
+            std::unordered_map<UClass*,FStrProperty*> fields;
+            for(int32 i=0;i<entries.Num();++i){
+                UObject* object=nullptr;
+                std::memcpy(&object,entries.GetRawPtr(i),sizeof(object));
+                Require(object && !object->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)),"Invalid registry object");
+                path(object);
+                auto* cls=object->GetClassPrivate();Require(cls!=nullptr,"Invalid registry class");
+                append(cls);
+                auto [field,added]=fields.try_emplace(cls);
+                if(added) {
+                    path(cls);
+                    field->second=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls,TEXT("PersistenceID")));
+                    Require(field->second!=nullptr,"Missing registry identity");
+                }
+                const auto* value=field->second->ContainerPtrToValuePtr<FString>(object);
+                const auto& chars=value->GetCharArray();
+                Require(chars.Num()>=0 && chars.Num()<=chars.Max() && chars.Num()<=65536,"Invalid registry identity");
+                append(chars.Num());
+                if(chars.Num()) {
+                    Require(chars.GetData()!=nullptr,"Missing registry text");
+                    out.append(reinterpret_cast<const char*>(chars.GetData()),chars.Num()*sizeof(TCHAR));
+                }
+            }
+            UECustom::FScriptMapHelper reverse(map,map->ContainerPtrToValuePtr<void>(subsystem));
+            int32 count=0;
+            reverse.ForEachPair([&](void* keyPtr,void* valuePtr){
+                std::uint16_t id;std::memcpy(&id,valuePtr,sizeof(id));
+                Require(id<entries.Num() && std::memcmp(entries.GetRawPtr(id),keyPtr,sizeof(UObject*))==0,"Registry reverse IDs changed");
+                append(id);++count;
+            });
+            Require(count==entries.Num(),"Incomplete reverse registry");
+        }
+        return out;
     }
 
     nlohmann::json DragonWildsDataRegistrar::NetworkIdentityManifest() const {

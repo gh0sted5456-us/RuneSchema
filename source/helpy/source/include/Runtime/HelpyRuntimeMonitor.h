@@ -47,7 +47,7 @@ inline void SlowWork(){Lua.Slow(WindowsResourceSample::Now());}
 inline void Poll(const RuntimeHealth::Settings& settings,uint32_t pid,bool gameplay,bool visible){
     try{
     const auto now=WindowsResourceSample::Now();
-    if(pid!=CurrentPid){CurrentPid=pid;InventoryPid=~uint32_t{};InventoryReady=false;Lua={};ResourcePolicy={};Latest.reset();Next=0;}
+    if(pid!=CurrentPid){CurrentPid=pid;InventoryPid=~uint32_t{};InventoryReady=false;Lua={};Latest.reset();Next=0;}
     if(auto hour=Play.Tick(pid,gameplay,settings.Breaks,now))Emit({Diagnostics::Id::PlayTimeReminder,RuntimeHealth::Reminder(*hour)},now);
     if(Worker.valid()&&Worker.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
         try{auto result=Worker.get();Status=result.Error;if(!result.Error.empty()&&!InventoryReady){InventoryPid=~uint32_t{};Next=now+30;}if(result.Pid==pid){

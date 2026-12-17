@@ -365,7 +365,7 @@
   ],
   "RS-PERF-002": [
     "CPU is normalized to total logical-processor capacity; this is not per-mod attribution.",
-    "Compare the named process, current workload and resource panel; adjust the threshold if expected."
+    "CPU activity is now shown in the resource panel for reference only."
   ],
   "RS-PERF-003": [
     "Helpy and Dragonwilds working sets are shown when Windows permits access; other processes may account for remaining use.",
@@ -376,8 +376,8 @@
     "Compare frame rate, resolution and workload. The metric uses the busiest measured engine and does not blame a mod."
   ],
   "RS-PERF-005": [
-    "Asset loading and retained caches can explain growth; one increase does not establish a memory leak.",
-    "Compare repeated samples during steady gameplay, after changing pages and after delivery; include the timestamps when reporting."
+    "Loading assets or filling caches can cause temporary growth. A single warning does not establish a leak.",
+    "Compare private bytes for the named process during steady gameplay. Include timestamps and recent travel or loading activity when reporting repeated growth."
   ],
   "RS-LUA-001": [
     "This identifies reported failure evidence, not proof that every function in the companion stopped. External native UE4SS mods remain managed by stock UE4SS.",

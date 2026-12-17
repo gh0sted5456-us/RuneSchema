@@ -83,11 +83,12 @@ public:
    break;
   }});return result;
  }
+ bool HasState()const noexcept{return !states.empty();}
  void SetLogger(std::function<void(const std::string&)> logger){report=std::move(logger);}
  void Update(const std::unordered_set<UWorld*>& worlds,const std::vector<UObject*>& actors,float step){
   elapsed+=step;if(elapsed<.5f)return;elapsed=0;
   std::unordered_set<UObject*> presentOwners;
-  for(auto* world:worlds)for(auto* owner:Providers(world))if(owner->GetFunctionByNameInChain(L"RuneSchemaAIEffectCount")){
+  for(auto* world:worlds)for(auto* owner:Providers(world,L"RuneSchemaAIEffectCount"))if(owner->GetFunctionByNameInChain(L"RuneSchemaAIEffectCount")){
    presentOwners.insert(owner);
    try{
     auto& state=states[owner];if(state.owner.Get()!=owner){for(auto& [_,target]:state.targets)Clear(target);state.targets.clear();state.owner=owner;}

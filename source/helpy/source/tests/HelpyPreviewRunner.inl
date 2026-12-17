@@ -220,7 +220,26 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 HelpyPreviewHooks::Mouse={(rect.x+rect.z)*.5f,(rect.y+rect.w)*.5f};
                 HelpyPreviewHooks::MouseDown=false;RenderFrame();HelpyPreviewHooks::MouseDown=true;RenderFrame();HelpyPreviewHooks::MouseDown=false;frames();HelpyPreviewHooks::Mouse={-100,-100};
             };
-            frames();PreviewCapture=output/"home.png";RenderFrame();PreviewCapture.clear();click(PreviewHomeQuick);
+            frames();PreviewCapture=output/"home.png";RenderFrame();PreviewCapture.clear();
+            namespace recovery=SaveRecoveryPanel;
+            recovery::Initialized=true;recovery::Platform="steam";recovery::Current={};
+            SaveCleanupAttribution::CleanupReceiptEvent receipt;
+            receipt.Scope="Character";receipt.TargetId="0123456789abcdef0123456789abcdef";
+            receipt.TargetName="Preview character";receipt.TotalRemoved=2;receipt.KeptByRSSaves=true;
+            receipt.Items={{"Inventory","Item_A","Example staff","Example mod"},{"Skill","Skill_B","Example skill","Example mod"}};
+            recovery::Current.CleanupHistory={receipt};recovery::NarrowSection=1;
+            click(HelpyPreviewHooks::Navigation.at("Cleanup"));
+            if(CurrentPage!=Page::Items||ItemsWorkspaceSubTab!=2||RecoveryVaultPanel::SaveManagementTab!=0)
+                throw std::runtime_error("Home cleanup shortcut opened the wrong workspace");
+            click(HelpyPreviewHooks::Navigation.at("CleanupSelect"));
+            if(recovery::CleanupSelection.size()!=2)throw std::runtime_error("Cleanup multi-selection failed");
+            PreviewCapture=output/"cleanup.png";RenderFrame();PreviewCapture.clear();
+            click(HelpyPreviewHooks::Navigation.at("CleanupActions"));
+            click(HelpyPreviewHooks::Navigation.at("CleanupEdit"));
+            PreviewCapture=output/"cleanup-edit.png";RenderFrame();PreviewCapture.clear();
+            click(HelpyPreviewHooks::Navigation.at("CleanupCancel"));
+            if(recovery::Busy())throw std::runtime_error("Cancelling an edit started a save operation");
+            CurrentPage=Page::Home;frames();click(PreviewHomeQuick);
             if(!ImGui::IsPopupOpen("Home quick settings",ImGuiPopupFlags_AnyPopupId)||RuneSchemaSettingsPanel::QuickSection!=-1)throw std::runtime_error("Home must open Quick Actions first");
             for(const auto* label:{"Save Bypass by default","Advanced logging","Archive session logs","Automatic reflection mappings","Authoring tools"})if(!HelpyPreviewHooks::AuthoringButtons.contains(label))throw std::runtime_error(std::string("Quick action missing: ")+label);
             PreviewCapture=output/"quick-actions-bounds.png";RenderFrame();PreviewCapture.clear();
@@ -269,6 +288,64 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                !MapAtlas::MatchesMainland(MapPanel::Data.Projection)||!HelpyPreviewHooks::AtlasOutlinesDrawn||
                !MapPanel::Data.Texture||MapPanel::Data.Texture->Status!=ImTextureStatus_OK)
                 throw std::runtime_error("Native mainland atlas did not render");
+            const auto good=MapPanel::Data.Snapshot;
+            const auto texture=MapPanel::Data.Texture;
+            const auto checkMap=[&]{
+                frames();
+                const auto& error=PageErrors[static_cast<size_t>(Page::Map)];
+                if(!error.empty())throw std::runtime_error(error);
+                if(MapPanel::Data.Texture!=texture||!MapPanel::Data.NativeProjection.Valid()||!MapPanel::Data.AtlasVisible)
+                    throw std::runtime_error("Lost mainland during refresh");
+            };
+            MapPanel::Data.Next=MapPanel::Clock::now()+std::chrono::minutes(1);
+            MapPanel::ApplyMapSnapshot({{"Error","World still loading"}});
+            checkMap();
+            if(MapPanel::Data.Error.empty()||MapPanel::Data.Snapshot.contains("CanBuildAndTeleport"))
+                throw std::runtime_error("Failed map refresh retained stale travel permissions");
+            auto bad=good;bad["Image"]["File"]="missing-map-fixture.rsmap";
+            MapPanel::ApplyMapSnapshot(bad);checkMap();
+            if(MapPanel::Data.Snapshot.at("Image")!=good.at("Image"))throw std::runtime_error("Bad image replaced valid map");
+            bad=good;bad["Projection"]=nullptr;
+            MapPanel::ApplyMapSnapshot(bad);checkMap();
+            bad=good;bad["MarkersScanning"]=nullptr;
+            bad["Markers"]=nlohmann::json::array({nullptr,{{"Location",{0,nullptr}}},{{"Kind","Chest"},{"Location",{120000,82000,0}}}});
+            bad["MapLayers"]=nlohmann::json::array({nullptr,{{"ZOrder",nullptr}}});
+            MapPanel::ApplyMapSnapshot(bad);checkMap();
+            if(MapPanel::Data.Snapshot.at("Markers").size()!=1||!MapPanel::Data.Error.empty())
+                throw std::runtime_error("Map did not recover with valid markers");
+            bad=good;bad["Image"]={{"Status","Pending"}};
+            MapPanel::ApplyMapSnapshot(bad);checkMap();
+            if(MapPanel::Data.Snapshot.at("Image")!=good.at("Image")||!MapPanel::Data.Snapshot.contains("Players"))
+                throw std::runtime_error("Pending image lost current map or roster");
+            auto island=MapAreas::ParseArea({
+                {"Id","Offshore"},{"Title","Offshore island"},{"Overview",false},
+                {"Min",{999000,-1858000}},{"Max",{1161000,-1772450}},
+                {"MapLayer",{{"Texture","/Game/Mods/Island/T_RegionMap.T_RegionMap"}}}
+            },"Island");
+            if(!HelpyMiniMap::IncludeArea(island,true,{1076700,-1815100})||
+               HelpyMiniMap::IncludeArea(island,false,{1076700,-1815100})||
+               HelpyMiniMap::IncludeArea(island,true,{198000,91450}))
+                throw std::runtime_error("Offshore minimap layer leaked into mainland overview or did not follow player");
+            bad=good;
+            bad["Registered"]={{"Revision",28},{"Areas",nlohmann::json::array({MapAreas::ToJson(island)})}};
+            bad["MapLayers"]=nlohmann::json::array({{{"Texture",island.ActiveLayer()->Texture},{"File",mapFixture.string()},
+                {"Min",{999000,-1858000}},{"Max",{1161000,-1772450}}}});
+            MapPanel::ApplyMapSnapshot(bad);checkMap();
+            if(MapPanel::CookedLayerFile(island)!=mapFixture.string()||MapAtlas::Registered.empty())
+                throw std::runtime_error("Missing registered island artwork");
+            MapPanel::Data.AtlasTabs.Requested=MapAtlas::FirstModTab;
+            checkMap();
+            if(MapAtlas::Title(MapPanel::Data.AtlasTabs.Active)!="Offshore island")throw std::runtime_error("Wrong offshore area selected");
+            if(!MapPanel::Data.Projection.Contains({1076700,-1815100}))throw std::runtime_error("Offshore canvas lost landing point");
+            click(HelpyPreviewHooks::AtlasOverview);
+            MapPanel::Data.Next={};checkMap();
+            if(!MapPanel::Data.Snapshot.value("CanBuildAndTeleport",false))throw std::runtime_error("Good refresh did not restore map actions");
+            click(HelpyPreviewHooks::MapMore);
+            const auto more=HelpyPreviewHooks::MapMorePopup;
+            if(more.z-more.x<std::min(HelpyImGuiTheme::Current.X(310),ImGui::GetIO().DisplaySize.x-24)||more.x<0||more.z>ImGui::GetIO().DisplaySize.x)
+                throw std::runtime_error("Map More menu width is outside its usable range");
+            PreviewCapture=output/"atlas-more.png";RenderFrame();PreviewCapture.clear();
+            click(HelpyPreviewHooks::MapMore);
             const auto atlasCanvas=HelpyPreviewHooks::Map;
             const auto atlasParty=HelpyPreviewHooks::MapPartyWindow;
             if(atlasParty.x>=atlasCanvas.z){

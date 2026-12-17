@@ -22,28 +22,70 @@ int main(int argc,char** argv){
         assert(Reminder(3)=="You have been playing for three hours, consider taking a 10 minute break.");
         DiagnosticToastFeed::Feed feed;feed.Accept(LiveLog::Parse("[RuneSchema] [info] [RS-PLAY-001] "+Reminder(3)),{});assert(feed.Visible().size()==1&&feed.Visible()[0].Severity==LiveLog::Level::Info);
     }
-    {Resources policy;Settings settings;settings.StartupAlerts=true;Sample sample;sample.Helpy.Pid=1;sample.Game.Pid=2;sample.Helpy.Cpu=95;
-        assert(policy.Review(sample,settings).empty());sample.At=5;assert(policy.Review(sample,settings).empty());sample.At=10;assert(Has(policy.Review(sample,settings),Diagnostics::Id::ProcessCpuHigh));
-        sample.At=15;assert(policy.Review(sample,settings).empty());sample.Helpy.Cpu.reset();sample.At=20;assert(policy.Review(sample,settings).empty());
-        sample.Game.Gpu=99;sample.At=25;policy.Review(sample,settings);sample.At=30;policy.Review(sample,settings);sample.At=35;assert(Has(policy.Review(sample,settings),Diagnostics::Id::ProcessGpuHigh));
-        settings.Gpu=false;sample.At=40;assert(!Has(policy.Review(sample,settings),Diagnostics::Id::ProcessGpuHigh));settings.Resources=false;assert(policy.Review(sample,settings).empty());
-        Resources growth;Settings growthSettings;growthSettings.StartupAlerts=true;sample={};sample.Helpy.Pid=1;sample.Helpy.Created=123;sample.Helpy.PrivateBytes=1024;
-        for(unsigned second=0;second<=60;second+=5){sample.At=second;if(second==60)sample.Helpy.PrivateBytes=300ULL*1048576;const auto events=growth.Review(sample,growthSettings);assert(Has(events,Diagnostics::Id::ProcessMemoryGrowth)==(second==60));}
-        sample.At=65;sample.Helpy.Created=124;sample.Helpy.PrivateBytes=900ULL*1048576;assert(!Has(growth.Review(sample,growthSettings),Diagnostics::Id::ProcessMemoryGrowth));
+    constexpr uint64_t limit=1'500'000'000ULL;
+    const auto sampleAt=[](double at,uint64_t helpy,uint64_t game){
+        Sample sample;sample.At=at;sample.Memory=sample.Cpu=sample.Gpu=100;
+        sample.Helpy.Pid=1;sample.Game.Pid=2;
+        for(auto* process:{&sample.Helpy,&sample.Game}){
+            process->Created=7;process->Cpu=process->Gpu=100;process->WorkingSet=20'000'000'000ULL;
+        }
+        sample.Helpy.PrivateBytes=helpy;sample.Game.PrivateBytes=game;
+        return sample;
+    };
+    Settings early;early.StartupAlerts=true;
+    constexpr auto growth=Diagnostics::Id::ProcessMemoryGrowth;
+    assert(Diagnostics::Get(growth).Severity=="warning");
+    {Resources policy;
+        // High flat readings, combined growth and exactly 1.5 GB per process stay quiet.
+        for(int t=0;t<=60;t+=5){
+            const auto delta=t==60?limit:0;
+            assert(policy.Review(sampleAt(t,10*limit+delta,12*limit+delta),early).empty());
+        }
+        const auto first=policy.Review(sampleAt(65,11*limit+1,13*limit),early);
+        assert(first.size()==1&&Has(first,growth)&&first[0].Message.starts_with("Helpy"));
+        const auto second=policy.Review(sampleAt(70,12*limit,13*limit+1),early);
+        assert(second.size()==1&&Has(second,growth)&&second[0].Message.starts_with("Dragonwilds"));
+        for(int t=75;t<665;t+=5)assert(policy.Review(sampleAt(t,t*limit,t*limit),early).empty());
+        const auto again=policy.Review(sampleAt(665,665*limit,665*limit),early);
+        assert(again.size()==1&&again[0].Message.starts_with("Helpy"));
     }
-    {Resources policy;Settings settings;Sample sample;sample.Helpy.Pid=1;sample.Game.Pid=2;sample.Game.Created=100;sample.Helpy.Cpu=95;sample.Game.Gpu=99;sample.Memory=95;
-        assert(!settings.StartupAlerts);
-        for(unsigned second=0;second<120;second+=5){sample.At=second;sample.Game.PrivateBytes=(1ULL+second)*1048576;assert(policy.Review(sample,settings).empty());}
-        sample.At=120;assert(policy.Review(sample,settings).empty());sample.At=125;assert(policy.Review(sample,settings).empty());sample.At=130;
-        const auto events=policy.Review(sample,settings);assert(Has(events,Diagnostics::Id::ProcessCpuHigh)&&Has(events,Diagnostics::Id::ProcessGpuHigh)&&Has(events,Diagnostics::Id::SystemMemoryPressure));
-        assert(!Has(events,Diagnostics::Id::ProcessMemoryGrowth));
-        sample.At=300;assert(policy.Review(sample,settings).empty());sample.At=305;assert(policy.Review(sample,settings).empty());sample.At=310;
-        assert(Has(policy.Review(sample,settings),Diagnostics::Id::SystemMemoryPressure)); // A sampling pause must not restart the startup quiet period.
-        sample.Game.Created=101;sample.At=315;assert(policy.Review(sample,settings).empty());sample.At=320;assert(policy.Review(sample,settings).empty());
-        settings.StartupAlerts=true;sample.At=325;assert(policy.Review(sample,settings).empty());sample.At=330;assert(policy.Review(sample,settings).empty());sample.At=335;
-        assert(Has(policy.Review(sample,settings),Diagnostics::Id::SystemMemoryPressure));
-        settings.StartupAlerts=false;sample.At=340;assert(policy.Review(sample,settings).empty());
-        settings.Resources=false;sample.At=345;assert(policy.Review(sample,settings).empty());settings.Resources=true;sample.At=350;assert(policy.Review(sample,settings).empty());
+    {Resources policy;DiagnosticToastFeed::Feed feed;
+        for(auto code:{"RS-PERF-001","RS-PERF-002","RS-PERF-003","RS-PERF-004"})
+            feed.Accept(LiveLog::Parse(std::string("[RuneSchema] [warning] [")+code+"] old entry"),{});
+        feed.Accept(LiveLog::Parse("[RuneSchema] [info] [RS-PERF-005] old growth"),{});
+        assert(feed.Visible().empty());
+        for(int t=0;t<60;t+=5)assert(policy.Review(sampleAt(t,1,1),early).empty());
+        const auto both=policy.Review(sampleAt(60,limit+2,limit+2),early);
+        assert(both.size()==2);
+        for(const auto& event:both)feed.Accept(LiveLog::Parse("[RuneSchema] [warning] [RS-PERF-005] "+event.Message),{});
+        assert(feed.Visible().size()==2&&feed.Visible()[0].Severity==LiveLog::Level::Warning);
+    }
+    {Resources policy;
+        // Sample jitter must not inflate a minute with extra seconds of growth.
+        for(int t=0;t<=55;t+=5)assert(policy.Review(sampleAt(t,t*25'000'000ULL,0),early).empty());
+        assert(policy.Review(sampleAt(61,61*25'000'000ULL,0),early).empty());
+        assert(Has(policy.Review(sampleAt(66,66*25'000'000ULL+1,0),early),growth));
+    }
+    {Resources policy;Settings defaults;
+        for(int t=0;t<180;t+=5)assert(policy.Review(sampleAt(t,t<115?1:2*limit,1),defaults).empty());
+        assert(Has(policy.Review(sampleAt(180,4*limit,1),defaults),growth));
+        assert(policy.Review(sampleAt(205,1,3*limit),defaults).empty());
+        for(int t=210;t<265;t+=5)assert(policy.Review(sampleAt(t,1,3*limit),defaults).empty());
+        assert(Has(policy.Review(sampleAt(265,1,5*limit),defaults),growth));
+    }
+    for(int reset=0;reset<5;++reset){
+        Resources policy;Settings settings=early;
+        for(int t=0;t<60;t+=5)assert(policy.Review(sampleAt(t,1,1),settings).empty());
+        auto sample=sampleAt(60,2*limit,2*limit);
+        if(reset==0)sample.Game.Created++;
+        if(reset==1)sample.Game.Pid++;
+        if(reset==2)sample.Game.PrivateBytes.reset();
+        if(reset==3)settings.Resources=false;
+        if(reset==4)sample.At=10;
+        const auto events=policy.Review(sample,settings);
+        if(reset<3)assert(events.size()==1&&events[0].Message.starts_with("Helpy"));
+        else assert(events.empty());
+        assert(policy.Review(sampleAt(65,1,3*limit),early).empty());
     }
     {LuaActivity lua;lua.Add("External",false,"External label");lua.Add("Companion",true);Settings settings;settings.LuaMessages=10;lua.Review(0,settings);
         for(unsigned i=0;i<12;++i)assert(!lua.Observe("[Lua] [External label] sample",1));lua.Slow(4);

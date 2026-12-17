@@ -741,7 +741,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
             // Name and search text depend only on the path; the source decision on the plan/manifest epoch.
             if(!cachedHint){
                 auto name=QuickDecorations::ReadableAssetName(record.path);
-                auto searchable=HelpyCacheSources::Lower(record.path+" "+name+" "+record.type);
+                auto searchable=ItemCatalogFilter::FoldSearch(record.path+" "+name+" "+record.type,record.path.size());
                 cachedHint.emplace();cachedHint->Name=std::move(name);cachedHint->Search=std::move(searchable);
             }
             const auto mountedSource=[&]()->const ItemSource::Info&{
@@ -796,7 +796,7 @@ json ItemWindow(const std::string& query,std::size_t offset,std::size_t limit,st
         const auto describe=[&](LoadedHint& hint){
             hint.Object.Assign(object);hint.Path=path;hint.Internal=CheapText(object,"InternalName");hint.Name=CachedItemName(object);hint.Tags=ItemTags(object);
             hint.Category=HelpyBroadItemCategory(object,path,hint.Name,hint.Internal,hint.Tags);hint.FoldedCategory=HelpyCacheSources::Lower(hint.Category);
-            hint.Search=HelpyCacheSources::Lower(path+" "+hint.Internal+" "+hint.Name+" "+CheapText(object,"PersistenceID")+" "+hint.Tags+" "+hint.Category+" "+to_string(object->GetClassPrivate()->GetName()));
+            hint.Search=ItemCatalogFilter::FoldSearch(path+" "+hint.Internal+" "+hint.Name+" "+CheapText(object,"PersistenceID")+" "+hint.Tags+" "+hint.Category+" "+to_string(object->GetClassPrivate()->GetName()),path.size());
             const auto provenance=AssetProvenance::Lookup(object);const auto declared=AssetMetadata::Lookup(object);
             const bool runtimeClone=provenance.is_object()&&provenance.value("Confirmed",false);
             hint.Source=ItemSource::Describe(path,sourcePlan,nativePlugins,
@@ -1060,7 +1060,13 @@ json ItemRoster() {
         if(!Usable(object))continue;
         const auto path=to_string(object->GetPathName());
         if(!paths.insert(path).second)continue;
-        auto entry=DescribeItem(object);if(entry.is_object())rows.push_back(std::move(entry));
+        auto entry=DescribeItem(object);
+        if(!entry.is_object())continue;
+        if(entry.value("Available",false)&&!entry.value("bSoftDeleted",false)){
+            entry["Loaded"]=true;
+            entry["MaxStackSize"]=HelpyMaxStack(object);
+        }
+        rows.push_back(std::move(entry));
     }
     std::sort(rows.begin(),rows.end(),[](const json& left,const json& right){
         return left.value("Name",std::string{})<right.value("Name",std::string{});

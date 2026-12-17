@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -13,7 +14,7 @@ namespace PS::RuntimeHealth {
 struct Event {Diagnostics::Id Code;std::string Message;};
 struct Process {uint32_t Pid=0;uint64_t Created=0;std::optional<double> Cpu,Gpu;std::optional<uint64_t> WorkingSet,PrivateBytes;};
 struct Sample {double At=0;std::optional<double> Cpu,Gpu,Memory;Process Helpy,Game;std::string GpuStatus;};
-struct Settings {bool Resources=true,Gpu=true,UE4SS=true,Breaks=true;double CpuLimit=90,MemoryLimit=90,GpuLimit=98;unsigned LuaMessages=100,OverlapSeconds=5;bool StartupAlerts=false;};
+struct Settings {bool Resources=true,Gpu=true,UE4SS=true,Breaks=true;unsigned LuaMessages=100,OverlapSeconds=5;bool StartupAlerts=false;};
 class PlayTime {
     uint32_t Pid=0;double Last=-1,Elapsed=0;bool Active=false;unsigned NextHour=3;
 public:
@@ -28,32 +29,50 @@ public:
 };
 inline std::string Reminder(unsigned hour){return "You have been playing for "+(hour==3?std::string("three"):std::to_string(hour))+" hours, consider taking a 10 minute break.";}
 class Resources {
-    struct Gate{unsigned High=0;bool Reported=false;double Last=-1e9;};std::array<Gate,6> Gates{};
-    uint32_t GamePid=0;uint64_t GameCreated=0;std::array<Process,2> Baseline{};double BaselineAt=-1,LastSample=-1,BeganAt=-1;
+    static constexpr uint64_t LimitBytes=1'500'000'000ULL;
+    struct Point {double At;uint64_t Bytes;};
+    struct Window {
+        uint32_t Pid=0;
+        uint64_t Created=0;
+        double Began=-1,LastWarning=-1e9;
+        std::deque<Point> Points;
+
+        void Review(const Process& process,const char* name,double now,bool startup,std::vector<Event>& events){
+            if(!process.Pid){*this={};return;}
+            if(Pid!=process.Pid||Created!=process.Created||now<Began||(!Points.empty()&&now<Points.back().At)){
+                *this={};Pid=process.Pid;Created=process.Created;Began=now;
+            }
+            if(!process.PrivateBytes||(!startup&&now-Began<120)){Points.clear();return;}
+            if(!Points.empty()&&now-Points.back().At>20)Points.clear();
+            if(!Points.empty()&&now==Points.back().At)return;
+            const auto bytes=*process.PrivateBytes;
+            Points.push_back({now,bytes});
+            const double cutoff=now-60;
+            while(Points.size()>1&&Points[1].At<=cutoff)Points.pop_front();
+            // Normally 13-14 points at the five-second cadence. Bound unexpected faster polling too.
+            if(Points.size()>128)Points.pop_front();
+            if(Points.front().At>cutoff||now-LastWarning<600)return;
+
+            // Worker completion can drift. Interpolate only between real readings
+            // bracketing the cutoff, never count a longer interval as one minute.
+            const auto& a=Points[0];
+            const auto& b=Points[1];
+            const double baseline=std::lerp(double(a.Bytes),double(b.Bytes),(cutoff-a.At)/(b.At-a.At));
+            const double growth=double(bytes)-baseline;
+            if(growth<=LimitBytes)return;
+            LastWarning=now;
+            events.push_back({Diagnostics::Id::ProcessMemoryGrowth,std::string(name)+
+                " private memory grew by more than 1.5 GB in 60 seconds (about "+
+                std::to_string(std::llround(growth/1'000'000))+" MB). Loading assets or filling caches can cause temporary growth."});
+        }
+    };
+    Window Helpy,Game;
 public:
     std::vector<Event> Review(const Sample& sample,const Settings& settings){
-        if(!settings.Resources){*this={};return {};}
-        if(GamePid!=sample.Game.Pid||GameCreated!=sample.Game.Created){*this={};GamePid=sample.Game.Pid;GameCreated=sample.Game.Created;}
-        if(LastSample>=0&&sample.At-LastSample>20){Gates={};Baseline={};BaselineAt=-1;}
-        LastSample=sample.At;if(BeganAt<0)BeganAt=sample.At;
-        if(!settings.StartupAlerts&&sample.At-BeganAt<120){Gates={};Baseline={sample.Helpy,sample.Game};BaselineAt=sample.At;return {};}
+        if(!settings.Resources||!std::isfinite(sample.At)){*this={};return {};}
         std::vector<Event> events;
-        const auto check=[&](size_t key,bool high,Diagnostics::Id code,std::string text){auto& gate=Gates[key];
-            if(!high){gate.High=0;gate.Reported=false;return;}
-            gate.High=std::min(gate.High+1,3u);if(gate.High==3&&!gate.Reported&&sample.At-gate.Last>=600){gate.Reported=true;gate.Last=sample.At;events.push_back({code,std::move(text)});}};
-        const auto percent=[](const std::optional<double>& value,double threshold){return value&&std::isfinite(*value)&&*value>=threshold;};
-        for(size_t i=0;i<2;++i){const auto& process=i?sample.Game:sample.Helpy;const auto name=i?"Dragonwilds":"Helpy";
-            check(i,process.Pid&&percent(process.Cpu,settings.CpuLimit),Diagnostics::Id::ProcessCpuHigh,std::string(name)+" used "+std::to_string(process.Cpu.value_or(0))+"% of total CPU capacity across three samples. This is measured process load, not attribution to a mod.");
-            check(i+2,settings.Gpu&&process.Pid&&percent(process.Gpu,settings.GpuLimit),Diagnostics::Id::ProcessGpuHigh,std::string(name)+" busiest GPU engine reached "+std::to_string(process.Gpu.value_or(0))+"% across three samples. High GPU use can be normal; compare frame rate and workload before changing mods.");
-        }
-        const auto memory=[](const auto& value){return value?std::to_string(*value/1048576)+" MiB":std::string("unavailable");};
-        check(4,percent(sample.Memory,settings.MemoryLimit),Diagnostics::Id::SystemMemoryPressure,"System physical memory use is "+std::to_string(sample.Memory.value_or(0))+"%. Helpy working set="+memory(sample.Helpy.WorkingSet)+"; Dragonwilds="+memory(sample.Game.WorkingSet)+". Other processes may account for the remaining pressure.");
-        if(BaselineAt<0||sample.At-BaselineAt>=60){
-            if(BaselineAt>=0)for(size_t i=0;i<2;++i){const auto& current=i?sample.Game:sample.Helpy;const auto& old=Baseline[i];
-                if(current.Pid&&current.Pid==old.Pid&&current.Created==old.Created&&current.PrivateBytes&&old.PrivateBytes&&*current.PrivateBytes>*old.PrivateBytes+256ULL*1048576&&sample.At-Gates[5].Last>=600){
-                    Gates[5].Last=sample.At;events.push_back({Diagnostics::Id::ProcessMemoryGrowth,std::string(i?"Dragonwilds":"Helpy")+" private memory grew by "+std::to_string((*current.PrivateBytes-*old.PrivateBytes)/1048576)+" MiB over at least one minute. Loading and caches can explain growth; this alone does not establish a leak."});}}
-            Baseline={sample.Helpy,sample.Game};BaselineAt=sample.At;
-        }
+        Helpy.Review(sample.Helpy,"Helpy",sample.At,settings.StartupAlerts,events);
+        Game.Review(sample.Game,"Dragonwilds",sample.At,settings.StartupAlerts,events);
         return events;
     }
 };

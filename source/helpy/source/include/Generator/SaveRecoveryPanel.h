@@ -5,10 +5,12 @@
 #include "RSSavesWorldSettings.h"
 #include "GamePassXavCodec.h"
 #include "SaveCleanupAttribution.h"
+#include "RestoreAttempts.h"
 #include "Core/ProcessExitFuture.h"
 #include "Core/HelpyEnvironment.h"
 #include "Core/RuneSchemaDataRoot.h"
 #include "Generator/HelpyMenu.h"
+#include "Generator/ToolRequest.h"
 #include "Core/HelpyGameProcess.h"
 #include "Runtime/PluginRuntimeServices.h"
 #include "../../plugins/recoveryvault/RecoveryVaultStore.h"
@@ -20,7 +22,10 @@ using HelpyGameProcess::GameStopped;
 namespace fs=std::filesystem;using Json=nlohmann::json;
 struct Row {SaveBackups::Entry Backup;bool World=false;std::string Slot;fs::path Target;std::string RequestState;bool ModeLoaded=false;std::uint32_t SurvivalDifficulty=0,HardcoreState=0;};
 struct KeptBuildingGroup {std::string Mod,Name,PersistenceId;std::size_t Count=0;};
-struct Data {std::vector<Row> Rows;std::vector<RSSavesWorldStore::WorldSummary> PortableWorlds;std::map<std::string,fs::path> SteamWorldFiles,ActiveWorldFiles;std::map<std::string,RSSavesWorldSettings::WorldConfig> WorldConfigs;std::map<std::string,std::vector<KeptBuildingGroup>> KeptWorldGroups;std::vector<SaveCleanupAttribution::CleanupReceiptEvent> CleanupHistory;bool Stopped=false,Automatic=false,WorldRecovery=false;std::string Runtime,Status;};
+struct Data {std::vector<Row> Rows;std::vector<RSSavesWorldStore::WorldSummary> PortableWorlds;std::map<std::string,fs::path> SteamWorldFiles,ActiveWorldFiles;std::map<std::string,RSSavesWorldSettings::WorldConfig> WorldConfigs;std::map<std::string,std::vector<KeptBuildingGroup>> KeptWorldGroups;std::vector<SaveCleanupAttribution::CleanupReceiptEvent> CleanupHistory;bool Stopped=false,Automatic=false,WorldRecovery=false,CleanupOnly=false;std::string Runtime,Status;};
+inline std::set<std::string> CleanupSelection;
+inline std::string CleanupEventKey;
+inline RestoreAttempts::Counts CleanupAttempts;
 inline Data Current;inline ProcessExitFuture<Data> Work;inline bool Initialized=false,Confirm=false;
 inline int Section=0; // 0=Portable Worlds, 1=Character Snapshots, 2=World Snapshots, 3=Cleanup Log, 4=Backup Settings
 inline std::chrono::steady_clock::time_point NextStopCheck{};
@@ -188,7 +193,27 @@ inline Data Scan(const fs::path& root,const std::string& runtime){
 inline bool Busy(){return Work.valid();}
 template<class F> inline void Start(F action){if(Busy())return;Work=std::async(std::launch::async,std::move(action));}
 inline void Refresh(){if(Platform.empty())return;const auto root=Root();const auto runtime=Platform;Initialized=true;Confirm=false;Status="Reading backup metadata...";Start([root,runtime]{return Scan(root,runtime);});}
-inline void Poll(){if(!Work.valid()||Work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;try{Current=Work.get();Status=Current.Status;WorldEditSlot.clear();if(!PendingSelectPortable.empty()){for(const auto& w:Current.PortableWorlds)if(w.Slot==PendingSelectPortable){SelectedPortable=PendingSelectPortable;break;}PendingSelectPortable.clear();}}catch(const std::exception& error){Status=error.what();PendingSelectPortable.clear();}}
+inline void Poll(){
+    if(!Work.valid()||Work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
+    try{
+        auto result=Work.get();
+        CleanupConfirmKey.clear();CleanupEventKey.clear();
+        if(result.CleanupOnly){
+            Current.CleanupHistory=std::move(result.CleanupHistory);
+            if(SelectedCleanupIdx>=static_cast<int>(Current.CleanupHistory.size()))SelectedCleanupIdx=0;
+            Status=std::move(result.Status);
+            try{if(OnCleanupPurged)OnCleanupPurged();}
+            catch(...){Status+=" Refresh the vault to see the changes.";}
+            return;
+        }
+        Current=std::move(result);Status=Current.Status;WorldEditSlot.clear();
+        if(!PendingSelectPortable.empty()){
+            for(const auto& w:Current.PortableWorlds)if(w.Slot==PendingSelectPortable){SelectedPortable=PendingSelectPortable;break;}
+            PendingSelectPortable.clear();
+        }
+    }catch(const std::exception& error){Status=error.what();PendingSelectPortable.clear();}
+    catch(...){Status="Save operation failed. Refresh and retry.";PendingSelectPortable.clear();}
+}
 inline std::string Key(const Row& row){return std::string(row.World?"world/":"character/")+row.Backup.Guid+"/"+row.Backup.Hash;}
 inline const Row* Chosen(){for(const auto& row:Current.Rows)if(Key(row)==Selected)return &row;return nullptr;}
 inline std::string Reasons(const SaveBackups::Entry& entry){std::string text;if(entry.Reasons.is_array())for(const auto& value:entry.Reasons)if(value.is_string()){if(!text.empty())text+=", ";text+=value.get<std::string>();}return text.empty()?"Legacy backup; reason not recorded":text;}
@@ -1214,6 +1239,43 @@ inline void RenderSnapshotsPane(bool worldsOnly){
     }
     if(table)ImGui::EndTable();
 }
+inline void StartCleanup(std::string target,std::set<std::string> ids,RecoveryVault::KeptEdits edits={}){
+    if(Busy())return;
+    CleanupConfirmKey.clear();
+    try{
+        const auto root=RSSavesVaultSettings::RSSavesRoot();
+        const auto history=SaveCleanupAttribution::DefaultHistoryPath(false);
+        if(!edits.Items.empty()&&SpawnToolRequests::IsAvailable()){
+            uint64_t revision=0;Json catalog;
+            if(SpawnToolRequests::ReadQuickIfChanged(revision,0,catalog)&&catalog.contains("Items")&&catalog["Items"].is_array()){
+                for(const auto& row:catalog["Items"]){
+                    if(!row.is_object()||!row.value("Loaded",false)||!row.contains("MaxStackSize")||!row["MaxStackSize"].is_number_integer())continue;
+                    const auto id=row.value("PersistenceID",std::string{});
+                    if(!edits.Items.contains(id))continue;
+                    if(!edits.StackLimits.emplace(id,row["MaxStackSize"].get<int>()).second)edits.StackLimits[id]=0;
+                }
+            }
+        }
+        Status=ids.empty()?"Updating kept records...":"Purging "+std::to_string(ids.size())+" ID(s)...";
+        Start([root,history,target=std::move(target),ids=std::move(ids),edits=std::move(edits)]{
+            Data result;
+            result.CleanupOnly=true;
+            if(ids.empty()){
+                const auto changed=RecoveryVault::EditKeptValues(root,target,edits);
+                result.Status="Updated "+std::to_string(changed)+" kept record(s). The log shows original values.";
+            }else try{
+                const auto outcome=RecoveryVault::PurgeOrphanedRecords(root,target,ids);
+                result.Status=outcome.Summary;
+                if(!SaveCleanupAttribution::RemoveCharacterHistoryItems(target,ids,history))
+                    result.Status+="Could not update the Cleanup Log. Refresh and retry.";
+            }catch(const std::exception& error){
+                result.Status=std::string("Purge incomplete. The log was kept for retry. ")+error.what();
+            }
+            result.CleanupHistory=SaveCleanupAttribution::LoadCleanupHistory(history);
+            return result;
+        });
+    }catch(const std::exception& error){Status=error.what();}
+}
 inline void RenderCleanupLogPane(){
     const auto& theme=HelpyImGuiTheme::Current;
     ImGui::BeginDisabled(Busy());
@@ -1226,7 +1288,7 @@ inline void RenderCleanupLogPane(){
         }catch(...){}
     }
     ImGui::EndDisabled();
-    ImGui::TextDisabled("Inspect which items, skills, unlocks, quests, and world buildings were affected or removed during Save & World Cleanup and which mod owned each one.");
+    if(!Status.empty())ImGui::TextWrapped("%s",Status.c_str());
     ImGui::SetNextItemWidth(-1);
     HelpyTextInput::InputTextWithHint("##cleanup-log-search","Filter by mod name, item/building name, Persistence ID, character, or world...",CleanupQuery,sizeof(CleanupQuery));
 
@@ -1285,26 +1347,27 @@ inline void RenderCleanupLogPane(){
     if(wide||NarrowSection==1){
         if(HelpyImGuiTheme::BeginPanel("##cleanup-event-details",{0,0},true,0,true)){
             if(!filtered.empty()&&SelectedCleanupIdx>=0&&static_cast<std::size_t>(SelectedCleanupIdx)<Current.CleanupHistory.size()){
-                const auto ev=Current.CleanupHistory[static_cast<std::size_t>(SelectedCleanupIdx)];
+                const auto& ev=Current.CleanupHistory[static_cast<std::size_t>(SelectedCleanupIdx)];
+                const auto eventKey=std::to_string(SelectedCleanupIdx)+":"+ev.TargetId+":"+ev.TimestampUtc;
+                const bool isCharScope=ev.Scope=="Character";
+                if(eventKey!=CleanupEventKey){
+                    CleanupEventKey=eventKey;CleanupSelection.clear();CleanupConfirmKey.clear();
+                    CleanupAttempts=isCharScope?RestoreAttempts::Read(RestoreAttempts::Path(RSSavesVaultSettings::RSSavesRoot(),ev.TargetId)):RestoreAttempts::Counts{};
+                }
+                bool deleteLog=false,confirmPurge=false,openEditor=false;
+                const auto nextButton=[&](const char* label){
+                    if(ImGui::GetContentRegionAvail().x>ImGui::CalcTextSize(label).x+ImGui::GetStyle().FramePadding.x*2+ImGui::GetStyle().ItemSpacing.x
+                        +ImGui::GetItemRectMax().x-ImGui::GetCursorScreenPos().x)ImGui::SameLine();
+                };
                 ImGui::Text("%s Cleanup · %s",ev.Scope.c_str(),ev.TargetName.c_str());
                 ImGui::TextDisabled("Time: %s%s%s",
                     ev.TimestampUtc.empty()?"Unknown":ev.TimestampUtc.c_str(),
                     ev.Runtime.empty()?"":("  ·  Runtime: "+ev.Runtime).c_str(),
                     ev.BackupRef.empty()?"":("  ·  Backup: "+ev.BackupRef).c_str());
-                const bool vaultHold = RSSavesVaultSettings::HoldItemsInVault();
-                if(ev.KeptByRSSaves){
-                    ImGui::PushStyleColor(ImGuiCol_Text,theme.accentHover);
-                    if(vaultHold)
-                        ImGui::TextWrapped("Protected by RSSaves (Recovery Vault Hold): removed items are held in HELPY > Items > Item Vault > Recovery for manual claim (equipped Loadout items restore into their original slots when free).");
-                    else
-                        ImGui::TextWrapped("Protected by RSSaves: removed items (including equipped Loadout gear), skills, unlocks, and world buildings were kept safely and restore automatically when you re-enable their mod.");
-                    ImGui::PopStyleColor();
-                } else {
-                    ImGui::PushStyleColor(ImGuiCol_Text,theme.warning);
-                    ImGui::TextWrapped("Snapshot backup only: RSSaves was inactive during this cleanup. Re-enable the missing mod and restore a Character/World Snapshot to recover removed records.");
-                    ImGui::PopStyleColor();
-                }
-                if(HelpyImGuiTheme::SoftButton("Copy Diagnostic Report")){
+                if(ev.KeptByRSSaves)
+                    ImGui::TextColored(theme.accentHover,"Protected by RSSaves");
+                else ImGui::TextWrapped("Snapshot backup only. Use a character or world snapshot to recover these records.");
+                if(HelpyImGuiTheme::SoftButton("Copy report")){
                     std::string report=ev.Scope+" Cleanup — "+ev.TargetName+" ("+ev.TimestampUtc+")\n";
                     report+="Total affected: "+std::to_string(ev.TotalRemoved)+(ev.KeptByRSSaves?" (Kept safely by RSSaves)\n":"\n");
                     report+="Mods involved:\n";
@@ -1323,40 +1386,17 @@ inline void RenderCleanupLogPane(){
                     ImGui::SetClipboardText(report.c_str());
                     Status="Copied cleanup diagnostic report to clipboard.";
                 }
-                const auto j4sRoot=PS::RSSavesVaultSettings::RSSavesRoot();
+                ImGui::BeginDisabled(Busy());
                 const std::size_t evIndex=static_cast<std::size_t>(SelectedCleanupIdx);
-                const bool isCharScope=(ev.Scope=="Character"&&!ev.TargetId.empty());
                 if(isCharScope&&!ev.Items.empty()){
-                    ImGui::SameLine();
-                    const std::string purgeAllKey="purge-all:"+std::to_string(evIndex)+":"+ev.TimestampUtc;
-                    const bool armed=(CleanupConfirmKey==purgeAllKey);
-                    ImGui::PushStyleColor(ImGuiCol_Button,armed?ImVec4(0.68f,0.18f,0.18f,1.0f):theme.button);
-                    if(ImGui::Button(armed?"Confirm Purge All?":"Purge All From Save")){
-                        if(armed){
-                            CleanupConfirmKey.clear();
-                            std::size_t dbRemoved=0,steamUpdated=0,gpQueued=0;
-                            std::set<std::string> seenIds;
-                            for(const auto& it:ev.Items){
-                                if(it.Id.empty()||!seenIds.insert(it.Id).second)continue;
-                                const auto res=RecoveryVault::PurgeOrphanedRecordEverywhere(j4sRoot,ev.TargetId,it.Id);
-                                dbRemoved+=res.KeptDbRemoved;
-                                steamUpdated=std::max(steamUpdated,res.SteamFilesUpdated);
-                                gpQueued=std::max(gpQueued,res.GamePassQueued);
-                                SaveCleanupAttribution::RemoveCleanupHistoryItemEverywhere(ev.TargetId,it.Id);
-                            }
-                            Current.CleanupHistory=SaveCleanupAttribution::LoadCleanupHistory();
-                            if(SelectedCleanupIdx>=static_cast<int>(Current.CleanupHistory.size()))SelectedCleanupIdx=0;
-                            if(OnCleanupPurged)OnCleanupPurged();
-                            Status="Purged "+std::to_string(seenIds.size())+" ID(s) from RSSaves & native DB ("+std::to_string(dbRemoved)+" kept record(s))"
-                                +(steamUpdated?(", updated "+std::to_string(steamUpdated)+" Steam/Epic save(s)"):"")
-                                +(gpQueued?(", queued "+std::to_string(gpQueued)+" Game Pass save(s) for next load"):"")+".";
-                        }else CleanupConfirmKey=purgeAllKey;
+                    nextButton("Purge All From Save");
+                    if(ImGui::Button("Purge All From Save")){
+                        CleanupSelection.clear();
+                        for(const auto& it:ev.Items)if(!it.Id.empty())CleanupSelection.insert(it.Id);
+                        confirmPurge=!CleanupSelection.empty();
                     }
-                    ImGui::PopStyleColor();
-                    if(ImGui::IsItemHovered())
-                        HelpyImGuiTheme::Tooltip("Permanently remove all listed IDs from RSSaves AND the character's Steam/Epic or Game Pass save (automatic backup created).");
                 }
-                ImGui::SameLine();
+                nextButton("Confirm Delete Log?");
                 {
                     const std::string delEvKey="del-ev:"+std::to_string(evIndex)+":"+ev.TimestampUtc;
                     const bool armed=(CleanupConfirmKey==delEvKey);
@@ -1364,24 +1404,16 @@ inline void RenderCleanupLogPane(){
                     if(ImGui::Button(armed?"Confirm Delete Log?":"Delete Log Entry")){
                         if(armed){
                             CleanupConfirmKey.clear();
-                            if(SaveCleanupAttribution::RemoveCleanupHistoryEvent(evIndex)){
-                                Current.CleanupHistory=SaveCleanupAttribution::LoadCleanupHistory();
-                                Status="Deleted cleanup log event from history.";
-                            }
+                            deleteLog=true;
                         }else CleanupConfirmKey=delEvKey;
                     }
                     ImGui::PopStyleColor();
                     if(ImGui::IsItemHovered())
                         HelpyImGuiTheme::Tooltip("Remove this entry from the Cleanup Log history only (does not modify saves).");
                 }
-                if(!Status.empty()){
-                    ImGui::PushStyleColor(ImGuiCol_Text,theme.accentHover);
-                    ImGui::TextWrapped("%s",Status.c_str());
-                    ImGui::PopStyleColor();
-                }
-
-                ImGui::SeparatorText("Mods Responsible");
-                if(ImGui::BeginTable("##cleanup-mods-summary",3,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)){
+                ImGui::EndDisabled();
+                if(!ev.ModCounts.empty()&&ImGui::CollapsingHeader("Mods responsible")&&ImGui::BeginTable("##cleanup-mods-summary",3,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)){
+                    const bool vaultHold=RSSavesVaultSettings::HoldItemsInVault();
                     ImGui::TableSetupColumn("Mod",ImGuiTableColumnFlags_WidthStretch,.45f);
                     ImGui::TableSetupColumn("Affected Records",ImGuiTableColumnFlags_WidthStretch,.22f);
                     ImGui::TableSetupColumn("Recovery Action",ImGuiTableColumnFlags_WidthStretch,.33f);
@@ -1408,68 +1440,174 @@ inline void RenderCleanupLogPane(){
                     ImGui::EndTable();
                 }
 
-                ImGui::SeparatorText("Affected / Removed Items & Records");
+                ImGui::SeparatorText("Records at cleanup");
+                ImGui::BeginDisabled(Busy());
+                const auto edit=[&](int mode){
+                    const auto path=RestoreAttempts::Path(RSSavesVaultSettings::RSSavesRoot(),ev.TargetId);
+                    auto updated=RestoreAttempts::Read(path);
+                    std::set<std::string> keys;
+                    for(const auto& item:ev.Items)if(CleanupSelection.contains(item.Id)){
+                        auto key=RestoreAttempts::Key(item.Kind,item.Id);
+                        if(!key.empty())keys.insert(key);
+                    }
+                    if(keys.empty()){Status="No supported restore settings in this selection.";return;}
+                    for(const auto& key:keys){
+                        if(mode==RestoreAttempts::Hold)updated[key]=mode;
+                        else updated.erase(key);
+                    }
+                    if(!RestoreAttempts::Write(path,updated)){Status="Could not save restore settings.";return;}
+                    CleanupAttempts=std::move(updated);
+                    Status="Updated "+std::to_string(keys.size())+" restore setting(s).";
+                };
+                RecoveryVault::KeptEdits values;
+                for(const auto& row:ev.Items)if(CleanupSelection.contains(row.Id)){
+                    if(row.Kind=="Inventory"||row.Kind=="PersonalInventory"||row.Kind=="Loadout")values.Items.insert(row.Id);
+                    if(row.Kind=="Skill")values.Skills.insert(row.Id);
+                }
+                const auto actions=[&]{
+                    if(ev.KeptByRSSaves){
+                        if(ImGui::MenuItem("Edit quantities and XP...",nullptr,false,!values.Items.empty()||!values.Skills.empty()))openEditor=true;
+#if defined(HELPY_PREVIEW)
+                        HelpyPreviewHooks::Navigation["CleanupEdit"]=HelpyPreviewHooks::LastRect();
+#endif
+                        if(ImGui::MenuItem("Restore automatically when available"))edit(0);
+                        if(ImGui::MenuItem("Hold in RSSaves"))edit(RestoreAttempts::Hold);
+                        ImGui::Separator();
+                    }
+                    if(ImGui::MenuItem("Delete selected from save..."))confirmPurge=true;
+                };
+                if(isCharScope){
+                    if(ImGui::SmallButton("Select all"))for(const auto& it:ev.Items)if(!it.Id.empty())CleanupSelection.insert(it.Id);
+#if defined(HELPY_PREVIEW)
+                    HelpyPreviewHooks::Navigation["CleanupSelect"]=HelpyPreviewHooks::LastRect();
+#endif
+                    ImGui::SameLine();
+                    if(ImGui::SmallButton("Clear"))CleanupSelection.clear();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(CleanupSelection.empty());
+                    if(ImGui::SmallButton(("Actions ("+std::to_string(CleanupSelection.size())+")###cleanup-actions").c_str()))ImGui::OpenPopup("selection-actions");
+#if defined(HELPY_PREVIEW)
+                    HelpyPreviewHooks::Navigation["CleanupActions"]=HelpyPreviewHooks::LastRect();
+#endif
+                    if(ImGui::BeginPopup("selection-actions")){actions();ImGui::EndPopup();}
+                    ImGui::EndDisabled();
+                    ImGui::TextDisabled("Right-click for actions. 2/2 waits for registration.");
+                }
                 std::string pendingDeleteId,pendingDeleteKind;
-                if(ImGui::BeginTable("##cleanup-items-detail",6,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp)){
-                    ImGui::TableSetupColumn("Owning Mod",ImGuiTableColumnFlags_WidthStretch,.19f);
-                    ImGui::TableSetupColumn("Type",ImGuiTableColumnFlags_WidthStretch,.15f);
-                    ImGui::TableSetupColumn("Item / Building / Skill",ImGuiTableColumnFlags_WidthStretch,.26f);
-                    ImGui::TableSetupColumn("Qty / XP",ImGuiTableColumnFlags_WidthStretch,.10f);
-                    ImGui::TableSetupColumn("Persistence ID",ImGuiTableColumnFlags_WidthStretch,.18f);
-                    ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthFixed,theme.X(76));
+                const bool compact=ImGui::GetContentRegionAvail().x<theme.X(520);
+                if(ImGui::BeginTable("##cleanup-items-detail",compact?2:4,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_Resizable)){
+                    ImGui::TableSetupColumn("Record",ImGuiTableColumnFlags_WidthStretch,2.f);
+                    if(!compact){
+                        ImGui::TableSetupColumn("Mod",ImGuiTableColumnFlags_WidthStretch,1.2f);
+                        ImGui::TableSetupColumn("Qty / XP",ImGuiTableColumnFlags_WidthFixed,theme.X(76));
+                    }
+                    ImGui::TableSetupColumn(isCharScope?"Restore":"Log",ImGuiTableColumnFlags_WidthFixed,theme.X(84));
                     ImGui::TableHeadersRow();
                     for(std::size_t rowIdx=0;rowIdx<ev.Items.size();++rowIdx){
                         const auto& it=ev.Items[rowIdx];
-                        ImGui::TableNextRow();
-                        ImGui::TableNextColumn();
-                        const bool unknown=(it.Mod==SaveCleanupAttribution::UnknownModLabel);
-                        ImGui::PushStyleColor(ImGuiCol_Text,unknown?theme.textDisabled:theme.warning);
-                        ImGui::TextUnformatted(it.Mod.c_str());
-                        ImGui::PopStyleColor();
-                        ImGui::TableNextColumn();
-                        if(!it.Slot.empty()){
-                            const auto slotLabel=SaveCleanupAttribution::FormatSlotLabel(it.Kind,it.Slot);
-                            ImGui::Text("%s %s",it.Kind.c_str(),slotLabel.c_str());
-                        }
-                        else ImGui::TextUnformatted(it.Kind.c_str());
-                        ImGui::TableNextColumn();
-                        ImGui::TextUnformatted(it.Name.empty()?it.Id.c_str():it.Name.c_str());
-                        ImGui::TableNextColumn();
+                        ImGui::PushID(static_cast<int>(rowIdx));
+                        ImGui::TableNextRow();ImGui::TableNextColumn();
+                        const auto name=it.Name.empty()?it.Id:it.Name;
+                        const bool selected=CleanupSelection.contains(it.Id);
+                        if(isCharScope&&!it.Id.empty()){
+                            if(ImGui::Selectable(((selected?"[x] ":"[ ] ")+name+"###record").c_str(),selected,ImGuiSelectableFlags_SpanAllColumns)){
+                                if(selected)CleanupSelection.erase(it.Id);else CleanupSelection.insert(it.Id);
+                            }
+                            if(!Busy()&&ImGui::BeginPopupContextItem("record-actions")){
+                                if(!selected)CleanupSelection={it.Id};
+                                ImGui::TextDisabled("%zu ID(s) selected",CleanupSelection.size());
+                                if(ImGui::MenuItem("Copy persistence ID"))ImGui::SetClipboardText(it.Id.c_str());
+                                actions();ImGui::EndPopup();
+                            }
+                        }else ImGui::TextUnformatted(name.c_str());
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\n%s\n%s",name.c_str(),it.Mod.c_str(),it.Id.c_str());
+                        const auto slot=it.Slot.empty()?std::string{}:SaveCleanupAttribution::FormatSlotLabel(it.Kind,it.Slot);
+                        ImGui::TextDisabled("%s %s",it.Kind.c_str(),slot.c_str());
+                        if(!compact){ImGui::TableNextColumn();ImGui::TextUnformatted(it.Mod.c_str());ImGui::TableNextColumn();}
                         if(it.Xp>=0)ImGui::Text("%lld XP",static_cast<long long>(it.Xp));
                         else ImGui::Text("x%lld",static_cast<long long>(it.Count));
                         ImGui::TableNextColumn();
-                        ImGui::TextDisabled("%s",it.Id.c_str());
-                        ImGui::TableNextColumn();
-                        ImGui::PushID(static_cast<int>(rowIdx));
-                        const std::string rowKey="del-item:"+std::to_string(evIndex)+":"+std::to_string(rowIdx)+":"+it.Id;
-                        const bool armed=(CleanupConfirmKey==rowKey);
-                        ImGui::PushStyleColor(ImGuiCol_Button,armed?ImVec4(0.68f,0.18f,0.18f,1.0f):theme.button);
-                        if(ImGui::SmallButton(armed?"Confirm?":"Delete")){
-                            if(armed){
-                                CleanupConfirmKey.clear();
-                                pendingDeleteId=it.Id;
-                                pendingDeleteKind=it.Kind;
-                            }else CleanupConfirmKey=rowKey;
+                        if(isCharScope){
+                            const auto key=RestoreAttempts::Key(it.Kind,it.Id);
+                            const auto state=CleanupAttempts.find(key);
+                            if(!ev.KeptByRSSaves||key.empty())ImGui::TextDisabled("—");
+                            else if(state==CleanupAttempts.end())ImGui::TextUnformatted("Auto");
+                            else if(state->second==RestoreAttempts::Hold)ImGui::TextUnformatted("Held");
+                            else ImGui::Text("%d/2",state->second);
+                        }else{
+                            const auto rowKey="del-item:"+std::to_string(rowIdx);
+                            const bool armed=CleanupConfirmKey==rowKey;
+                            if(ImGui::SmallButton(armed?"Confirm?":"Remove")){
+                                if(armed){pendingDeleteId=it.Id;pendingDeleteKind=it.Kind;}
+                                else CleanupConfirmKey=rowKey;
+                            }
                         }
-                        ImGui::PopStyleColor();
-                        if(ImGui::IsItemHovered())
-                            HelpyImGuiTheme::Tooltip("%s",isCharScope?"Permanently delete this ID from RSSaves AND the character's Steam/Epic or Game Pass save (backup created).":"Remove this entry from the Cleanup Log.");
                         ImGui::PopID();
                     }
                     ImGui::EndTable();
                 }
-                if(!pendingDeleteId.empty()){
-                    if(isCharScope){
-                        const auto res=RecoveryVault::PurgeOrphanedRecordEverywhere(j4sRoot,ev.TargetId,pendingDeleteId);
-                        Status=res.Summary;
-                        SaveCleanupAttribution::RemoveCleanupHistoryItemEverywhere(ev.TargetId,pendingDeleteId);
-                    }else{
-                        Status="Removed '"+pendingDeleteId+"' from Cleanup Log.";
-                        SaveCleanupAttribution::RemoveCleanupHistoryItem(evIndex,pendingDeleteId,pendingDeleteKind);
+                static int quantity=0;
+                static std::int64_t xp=-1;
+                static bool changeCount=false,changeXp=false;
+                if(openEditor){
+                    changeCount=!values.Items.empty();changeXp=!values.Skills.empty();
+                    quantity=0;xp=-1;
+                    ImGui::OpenPopup("Edit kept values");
+                }
+                if(HelpyImGuiTheme::BeginCenteredModal("Edit kept values",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+                    ImGui::PushTextWrapPos(theme.X(370));
+                    ImGui::Text("RSSaves only · %s",ev.TargetName.c_str());
+                    ImGui::Text("%zu item IDs, %zu skills",values.Items.size(),values.Skills.size());
+                    ImGui::Text("Sets the same value on every matching kept stack or skill. The original cleanup log stays unchanged.");
+                    if(!values.Items.empty()){
+                        ImGui::Checkbox("Set quantity per stack",&changeCount);
+                        ImGui::BeginDisabled(!changeCount);
+                        ImGui::SetNextItemWidth(theme.X(200));ImGui::InputInt("Quantity",&quantity,0,0);
+                        ImGui::Text("1–10,000. Without a live stack limit you can only reduce quantities.");
+                        ImGui::EndDisabled();
                     }
+                    if(!values.Skills.empty()){
+                        ImGui::Checkbox("Set XP per skill",&changeXp);
+                        ImGui::BeginDisabled(!changeXp);
+                        ImGui::SetNextItemWidth(theme.X(200));ImGui::InputScalar("Skill XP",ImGuiDataType_S64,&xp);
+                        ImGui::Text("Existing higher XP in a character save still takes precedence.");
+                        ImGui::EndDisabled();
+                    }
+                    ImGui::PopTextWrapPos();
+                    if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();
+#if defined(HELPY_PREVIEW)
+                    HelpyPreviewHooks::Navigation["CleanupCancel"]=HelpyPreviewHooks::LastRect();
+#endif
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled((!changeCount&&!changeXp)||(changeCount&&(quantity<1||quantity>10000))||(changeXp&&xp<0));
+                    if(ImGui::Button("Apply edits")){
+                        if(!changeCount)values.Items.clear();
+                        if(!changeXp)values.Skills.clear();
+                        values.Quantity=quantity;values.Xp=xp;
+                        StartCleanup(ev.TargetId,{},std::move(values));ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::EndPopup();
+                }
+                if(confirmPurge)ImGui::OpenPopup("Delete records from save?");
+                if(HelpyImGuiTheme::BeginCenteredModal("Delete records from save?",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+                    ImGui::PushTextWrapPos(theme.X(340));
+                    ImGui::Text("Delete %zu ID(s) for %s from RSSaves and matching Steam/Epic or Game Pass saves? This affects all copies of these IDs for this character.",CleanupSelection.size(),ev.TargetName.c_str());
+                    ImGui::TextDisabled("Character %s",ev.TargetId.c_str());
+                    ImGui::PopTextWrapPos();
+                    if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();
+                    ImGui::SameLine();
+                    if(ImGui::Button("Confirm deletion")){StartCleanup(ev.TargetId,CleanupSelection);ImGui::CloseCurrentPopup();}
+                    ImGui::EndPopup();
+                }
+                ImGui::EndDisabled();
+                if(deleteLog||!pendingDeleteId.empty()){
+                    const bool ok=deleteLog?SaveCleanupAttribution::RemoveCleanupHistoryEvent(evIndex)
+                        :SaveCleanupAttribution::RemoveCleanupHistoryItem(evIndex,pendingDeleteId,pendingDeleteKind);
+                    Status=ok?"Updated Cleanup Log only.":"Could not update the Cleanup Log.";
+                    CleanupEventKey.clear();
                     Current.CleanupHistory=SaveCleanupAttribution::LoadCleanupHistory();
                     if(SelectedCleanupIdx>=static_cast<int>(Current.CleanupHistory.size()))SelectedCleanupIdx=0;
-                    if(OnCleanupPurged)OnCleanupPurged();
                 }
             }else{
                 ImGui::TextWrapped("Select a cleanup event on the left to inspect every affected item, skill, recipe, quest, or world building and the mod that owned it.");

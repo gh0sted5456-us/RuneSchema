@@ -51,13 +51,43 @@ inline size_t FirstModTab = TabCount;
 inline bool IsModTab(size_t tab) { return tab >= FirstModTab && tab - FirstModTab < Registered.size(); }
 inline const MapAreas::Area& ModArea(size_t tab) { return Registered.at(tab - FirstModTab); }
 inline bool Contains(std::span<const Point> shape, Point point);
-inline size_t ModTabAt(Point point) {
+// Match the authored footprint, not the first overlapping atlas rectangle.
+inline size_t ModTabAt(Point point, size_t preferred=OverviewTab, std::string_view world={}) {
+    const auto eligible=[&](const MapAreas::Area& area) {
+        return MapAreas::SameWorld(area.World,world) && area.Contains(point) &&
+            (area.Polygon.size()<3 || Contains(area.Polygon,point));
+    };
+    if (IsModTab(preferred) && eligible(ModArea(preferred))) return preferred;
+    size_t rectangle=OverviewTab;
     for (size_t i = 0; i < Registered.size(); ++i) {
         const auto& area = Registered[i];
-        if (!area.Contains(point)) continue;
-        if (area.Polygon.size() >= 3 && !Contains(area.Polygon, point)) continue;
-        return FirstModTab + i;
+        if (!eligible(area)) continue;
+        if (area.Polygon.size()>=3) return FirstModTab+i;
+        if (rectangle==OverviewTab) rectangle=FirstModTab+i;
     }
+    return rectangle;
+}
+// Only borrow imagery. The member keeps its own frame, polygon, identity and
+// landing point. Reuse the parent texture with its original world calibration.
+inline const MapAreas::Area& ArtworkFor(const MapAreas::Area& member) {
+    if (member.ActiveLayer() || !member.Image.empty() || member.Owner.empty() ||
+        member.World.empty() || member.Group.empty()) return member;
+    const MapAreas::Area* match=nullptr;
+    for (const auto& source:Registered) {
+        const auto* layer=source.ActiveLayer();
+        if (!layer || source.Owner!=member.Owner || source.Group!=member.Group ||
+            !MapAreas::SameWorld(source.World,member.World)) continue;
+        if (member.Min.X<layer->Min.X || member.Min.Y<layer->Min.Y ||
+            member.Max.X>layer->Max.X || member.Max.Y>layer->Max.Y) continue;
+        if (match) return member;
+        match=&source;
+    }
+    return match?*match:member;
+}
+inline size_t RestoreModTab(size_t previous,std::string_view key) {
+    if (key.empty()) return previous<FirstModTab?previous:OverviewTab;
+    for (size_t i=0;i<Registered.size();++i)
+        if (Registered[i].Key()==key) return FirstModTab+i;
     return OverviewTab;
 }
 inline Bounds AreaBounds(const MapAreas::Area& area) { return {area.Min, area.Max}; }
@@ -80,6 +110,34 @@ inline Bounds Extent(std::span<const Point> shape) {
         bounds.Max = {std::max(bounds.Max.X, p.X), std::max(bounds.Max.Y, p.Y)};
     }
     return bounds;
+}
+
+// RegionBridge actors also appear in the native spline survey. Only merge
+// a matching name and footprint. An official homonym elsewhere stays visible.
+inline bool RegisteredMirror(const Area& live) {
+    if (live.Shape.size()<3) return false;
+    const auto b=Extent(live.Shape);
+    for (const auto& region:Registered) {
+        if (region.Title!=live.Name || !MapAreas::SameWorld(region.World,MapAreas::DefaultWorld)) continue;
+        if (region.Polygon.size()>=3) {
+            // HelpyMapRuntime::LiveRegions samples every ceil(N/96)th point.
+            // A skipped extremum can move the reported bounds by hundreds of metres.
+            const auto n=region.Polygon.size();
+            const size_t step=live.Shape.size()==n?1:(n+95)/96;
+            if (live.Shape.size()!=(n+step-1)/step) continue;
+            bool same=true;
+            for (size_t i=0;i<live.Shape.size();++i) {
+                const auto p=region.Polygon[i*step],q=live.Shape[i];
+                if (std::abs(p.X-q.X)>1 || std::abs(p.Y-q.Y)>1) { same=false; break; }
+            }
+            if (same) return true;
+            continue;
+        }
+        const auto r=AreaBounds(region);
+        if (std::abs(b.Min.X-r.Min.X)<=1 && std::abs(b.Min.Y-r.Min.Y)<=1 &&
+            std::abs(b.Max.X-r.Max.X)<=1 && std::abs(b.Max.Y-r.Max.Y)<=1) return true;
+    }
+    return false;
 }
 
 inline Bounds Frame(size_t tab) {

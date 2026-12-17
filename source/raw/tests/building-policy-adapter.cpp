@@ -1,9 +1,20 @@
 #include "Runtime/BuildingPolicy/AdapterState.h"
+#include "Runtime/BuildingPolicy/PlacementTrace.h"
 #include <cassert>
 #include <stdexcept>
 #include <string>
 
 int main(){
+    using namespace PS::Buildings::PlacementTrace;
+    static_assert(Reason(0)==L"Valid"&&Reason(1)==L"Overlapping"&&Reason(2)==L"Floating");
+    static_assert(Reason(7)==L"WrongPhysicalSurface"&&Reason(9)==L"InsideProtectedArea");
+    static_assert(Reason(12)==L"InsideBlockedRegion"&&Reason(13)==L"None");
+    static_assert(Reason(14)==L"Unknown"&&Reason(255)==L"Unknown");
+    Budget checks,successes;
+    for(unsigned i=0;i<12;++i)assert(checks.Take(i));
+    assert(!checks.Take(9999)&&successes.Take(9999)&&checks.Take(10000));
+    assert(checks.Take(10)); // Timer reset.
+
     PS::Buildings::AdapterState support,farm,otherWorld;
     unsigned supportCalls=0,farmCalls=0,reports=0,effects=0,otherCalls=0;
     const auto report=[&](const char* message){assert(std::string(message)=="unsupported native contract");++reports;};

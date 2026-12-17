@@ -11,7 +11,7 @@
 | Responsibility | Owner |
 |---|---|
 | Landscape, static meshes, collision, lighting, RVT, foliage, placed actors, baked `AMapRegion` actors, map overlay texture (`UTexture2D`) | **Your cooked `.umap` + `.pak`/`.utoc`** |
-| Mounting the `.umap` after `DIM_Gameplay` + 1.5s settle (`ULevelStreamingDynamic::LoadLevelInstance`, background priority `0`), auto-allocating non-colliding `RegionID` (`1..31`), registering `AMapRegion`s & `MapLayer` with `WorldMapSubsystem`, enrolling Weather / UtilityMagic tags, ensuring far-region building cell | **`RuneSchema.RegionBridge`** |
+| Mounting the `.umap` after `DIM_Gameplay` + 1.5s settle (`ULevelStreamingDynamic::LoadLevelInstance`, background priority `0`), auto-allocating non-colliding `RegionID` (`1..63`), registering `AMapRegion`s with `WorldMapSubsystem` and drawing `MapLayer` on client map canvases, enrolling Weather / UtilityMagic tags, ensuring far-region building cell | **`RuneSchema.RegionBridge`** |
 
 ---
 
@@ -39,9 +39,10 @@ RSDragonwilds' `L_World` is a **World Partition** map. Every player character ca
 
 ## 3. Native `AMapRegion` Actors & Region Bounds
 
-- **Preferred (Cooked `AMapRegion`):** Place your region's `AMapRegion` actor(s) directly inside the cooked `.umap` with proper volume/bounds and region metadata. `RegionBridge` will automatically adopt them on mount, assign non-colliding `RegionID`s (`1..31`), and register them with `WorldMapSubsystem`.
+- **Preferred (Cooked `AMapRegion`):** Place your region's `AMapRegion` actor(s) directly inside the cooked `.umap` with proper volume/bounds and region metadata. `RegionBridge` will automatically adopt them on mount, assign non-colliding `RegionID`s (`1..63`), and register them with `WorldMapSubsystem`.
 - **Fallback (JSON bounds):** If your `.umap` does not contain baked `AMapRegion` actors, declare the bounds in `regions/*.jsonc` and `RegionBridge` will register lightweight transient `AMapRegion` fallbacks.
-- **Never hardcode `RegionID = 0`** (reserved for wilderness/unassigned) and avoid hardcoding vanilla mainland IDs unless intentionally overriding; leave `RegionId` unset to let `RegionBridge` auto-allocate a free slot (`1..31`).
+- **Discovery identity.** ID 0 belongs to Ailddinas on the surveyed mainland. The current mainland uses IDs 0–33. Use the same unique pins on every client and server. RegionBridge reserves declared regions first, moves a displaced mod to a free bit if a native actor takes its ID, and logs skipped duplicate or exhausted requests. Saved discovery bits remain unchanged.
+- **Cooked reservations.** To reserve an actor's ID before streaming, provide a `NativePak` declaration with its attached level, a unique matching `RegionTag` in that level and a `RegionId` in 1–63. Use one registration path per region.
 - **Far Regions (Off-Mainland Islands):** If your region center lies outside the vanilla mainland envelope (`X < -450000 || X > 350000 || Y < -250000 || Y > 280000`), `RegionBridge` automatically ensures a global building cell so player-placed structures work normally.
 
 ---
@@ -105,13 +106,14 @@ After recooking and installing the region pak, verify in `RuneSchema.log`:
    ```text
    Plugin RuneSchema.RegionBridge: Mounted cooked pak level '/Game/Mods/.../L_YourRegion' at (...) in '/Game/Maps/World/L_World.L_World'.
    Plugin RuneSchema.RegionBridge: Registered ... MapRegion actor(s) in WorldMapSubsystem.
-   Plugin RuneSchema.RegionBridge: Registered cooked MapLayer '...' (zOrder=1).
+   Plugin RuneSchema.RegionBridge: Prepared 1 cooked MapLayer(s) for native map canvases.
    ```
 2. **Zero Zone-Crossing Freezes:**
    - Spawn inside an adjacent vanilla zone (e.g., Temple Woods) and walk/ride across the boundary into and out of your region.
-   - Confirm movement stays smooth with **zero** `[PLAYER-CONTROL][RESTORED] ... freeze_lock:WorldPartitionAwareComponent` entries in `RuneSchema.log`.
+   - Confirm movement resumes when World Partition releases its locks. Test a cold load and reconnect on mainland terrain as well as a region crossing. Check that the character stays on the intended floor without a fall or respawn.
 3. **Clean Re-Entry:**
    - Return to Main Menu (`L_FrontEnd`) and re-enter `L_World` in the same session.
-   - Confirm visuals, menus, map layer, and movement all work immediately with `errors=0`.
+   - Open the world map and move the view over the custom region. Check the log for `Attached MapLayer`. Pan and zoom across its edge. The mainland should stay visible through transparent pixels.
+   - Travel into the region with NativeMinimap enabled. Rotate the player and compare a known landmark on both maps. Close and reopen the map and check that each canvas has one copy per layer.
 4. **Cross-Platform Parity:**
    - The same cooked pak works identically on **Steam (`Win64`)**, **Game Pass (`WinGDK`)**, and **Dedicated Server (`Win64`)**.

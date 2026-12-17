@@ -33,16 +33,18 @@ void Initialize(bool archiveLogs,bool freshSession) noexcept {
         });
     }catch(...){ReportFailure();}
 }
-void Write(std::wstring_view text,bool urgent) noexcept {
-    if(!Ready.load())return;
+bool Write(std::wstring_view text,bool urgent) noexcept {
+    if(!Ready.load())return false;
     try {
-        if(text.size()>static_cast<size_t>((std::numeric_limits<int>::max)()))return;
+        if(text.size()>static_cast<size_t>((std::numeric_limits<int>::max)()))return false;
         const auto size=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-        if(!size&& !text.empty())return;
+        if(!size&& !text.empty())return false;
         std::string utf8(size,'\0');
         if(size)WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),utf8.data(),size,nullptr,nullptr);
-        if(!Sink().Write(utf8,urgent)&&Sink().TakeFailure())ReportFailure();
-    }catch(...){};
+        if(Sink().Write(utf8,urgent))return true;
+        if(Sink().TakeFailure())ReportFailure();
+    }catch(...){}
+    return false;
 }
 void WriteUtf8(std::string_view text,bool urgent) noexcept {
     if(!Ready.load())return;

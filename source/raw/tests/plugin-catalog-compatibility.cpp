@@ -39,6 +39,26 @@ static void AddPakTriplet(const fs::path& plugin)
 
 int main() try
 {
+    {
+        PS::PluginCatalog::Plugin p;
+        auto verify=[](bool b){if(!b)throw std::runtime_error("dedicated eligibility regression");};
+        for(const auto* name:{"RSSaves","RuneSchema.RegionBridge"}){
+            p.Id=name; p.ServerCompatible=false;
+            verify(!PS::PluginCatalog::DedicatedEligible(p));
+            p.ServerCompatible=true;
+            verify(PS::PluginCatalog::DedicatedEligible(p));
+            p.Enabled=false;verify(!PS::PluginCatalog::DedicatedEligible(p));p.Enabled=true;
+        }
+        p.ServerCompatible=false;
+        for(const auto* id:{"RuneSchema.Helpy","RSNetworking"}) {
+            p.Id=id;verify(PS::PluginCatalog::DedicatedEligible(p));
+        }
+        p.ServerCompatible=true;
+        p.Id="Unrelated";verify(!PS::PluginCatalog::DedicatedEligible(p));
+        p.ModOwner="Example";verify(PS::PluginCatalog::DedicatedEligible(p));
+        p.Host="helpy";verify(!PS::PluginCatalog::DedicatedEligible(p));
+    }
+
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto root = fs::temp_directory_path() / ("runeschema-plugin-contract-" + std::to_string(nonce));
     struct Cleanup {

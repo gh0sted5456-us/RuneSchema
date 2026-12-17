@@ -11,6 +11,29 @@ Current 1.0.2 instructions are now normal guides: [release notes](../RELEASE-1.0
 [installation](../INSTALLATION.md), [Vortex](../VORTEX-INSTALLATION.md), and
 [compatibility](../COMPATIBILITY.md).
 
+## 1.0.3 in testing
+
+[Cooked maps and Helpy](modders/worldbuilder-map-export.md) explains how to share
+one calibrated map across multiple islands. Helpy keeps the selected region
+when the registry changes order. Multiplayer clients request registered terrain
+on join. Solo games continue to load distant terrain on approach.
+
+Dedicated servers leave incoming characters to the game and retain world cleanup.
+Rate-limited placement diagnostics record the native result and any policy changes.
+Routine startup and registry details now go to RuneSchema.log. The memory growth
+warning checks each process separately over one minute.
+
+[Region discovery IDs](modders/region-pak-cooking-guide.md) now share one allocation
+plan for cooked and JSON regions. Official additions keep priority when IDs collide.
+
+[Creature spawns in custom regions](reference/loaders/spawns.md) now respond to
+player visits when a streamed level provides no World Partition cell.
+
+The full world map now includes active custom regions in its drag limits.
+Dragging over a distant island should keep the view on the island.
+RegionBridge also recognizes grouped islands that share one cooked level
+when loading a character, approaching an island or travelling with Helpy.
+
 Future development remains in this area. The [character-sheet preview](CHARACTER-SHEET.md)
 retains its explicit in-development and acceptance limits. Historical feature URLs
 continue to lead to their promoted guides.

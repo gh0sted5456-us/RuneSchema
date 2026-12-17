@@ -23,6 +23,11 @@ In **World → Map**, click a world map zone for its close-up, or choose a zone 
 
 ## Search and refresh Item Bay icons
 
+Search by display name, internal name or asset path. Try `ash logs`, `ash log`,
+`logs ash` or `ashlogs`. Helpy recognizes the log names for Ash, Oak, Maple,
+Willow, Evergreen, Magic and Yew even before the game supplies their display
+names. Your category and source filters still apply.
+
 Search uses cached items first and can also look up items in the running game. Type `source:` and a mod name, such as `source:JBM helmet`, to search one source; see [Search by source](experimental/CHARACTER-SHEET.md#search-by-source). Verified live discoveries are saved for later searches. Right-click an item to recapture its icon or refresh the item icons for its mod. Mod-wide refresh requires **Keep icons between launches**.
 
 ## Cache updates and notifications
@@ -200,6 +205,34 @@ Keep host settings private. PIN sessions are temporary; saved player grants
 persist independently. See [access setup](SERVER-ACCESS.md) and
 [server controls](servers/helpy-control.md) for revocation, persistence and role details.
 
+## Saves & Cleanup
+
+Open **Saves & Cleanup** on Home to go straight to the Cleanup Log. The same
+view is available under Items. Choose a character event and select one or more
+records. Right-click a row or open **Actions** to change the selection's
+restore settings, copy an ID from the row menu, or review a deletion.
+
+- **Auto** restores a kept record when its ID is available. After two load
+  attempts with a missing ID, **2/2** waits for confirmed registration.
+  Returning IDs resume automatically. Incomplete registries and startup
+  inspection do not count as attempts.
+- **Hold in RSSaves** keeps the selected records even if their IDs return.
+  Choose **Restore automatically when available** to clear the hold and reset
+  the counter. The global Recovery Vault item hold still applies.
+- **Edit quantities and XP** sets values on matching stacks and skills still
+  held by RSSaves. Clear either checkbox to leave those values alone. Stack
+  increases require a verified live limit. Higher XP already in the character
+  save takes precedence at restore. A backup is written before the edit
+  commits. The receipt still shows the original values.
+- **Delete selected from save** and **Purge All From Save** require confirmation.
+  A purge applies to the selected IDs across that character's kept records
+  and matching saves. Helpy backs up each changed character file, updates
+  Steam/Epic files and queues Game Pass changes for the next load.
+  Let the operation finish before closing Helpy. If an update fails, some
+  changes may already be saved. Refresh the log and retry.
+- **Delete Log Entry** removes the receipt only. World log actions never
+  delete world buildings.
+
 ## Registry notification preferences
 
 Routine registry synchronization is quiet by default but remains in history/logs.
@@ -271,6 +304,8 @@ and remaining platform/hardware limits are listed in [candidate status](RELEASE-
 Helpy opens the normal world map using the game's map alignment. Discovering a new native region updates its name and boundaries in the zone dropdown without expanding, refitting or replacing the world overview. Temporarily unloaded actors, empty snapshots and enumeration changes retain discovered regions for the current game session. A new game generation clears that discovery state.
 
 Use **Choose a zone** for Scorned Wilderness, native region close-ups and installed mod maps. **World map** returns to the normal overview. **Follow player** pans within the selected map and never switches zones when a player leaves its bounds. **Find player** remains an explicit action that can open the player's zone.
+
+Use **More** to control the party panel, player pins and chest markers. If a refresh fails, Helpy keeps the last readable map and its alignment while it retries. Live markers and travel permissions return with fresh data. The map discards its previous session data on a world change.
 
 Player, location and marker filters remain available. Choosing or viewing a map does not stream distant zones, edit saves, or remove valid mod locations.
 

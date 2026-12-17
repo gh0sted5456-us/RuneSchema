@@ -547,7 +547,7 @@ namespace {
             const auto backupLabel = !backup.empty() ? backup.filename().wstring()
                 : (rssavesBackedUp ? L"RSSaves rolling backup" : L"not created");
             if (restoredCount > 0) {
-                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                PS::ConsoleNotice(STR(
                     "[RuneSchema] [summary] Save restore | world='{}' | restored kept buildings={} | remaining={} | backup='{}'.\n"),
                     target.filename().wstring(), restoredCount, remainingKept.size(), backupLabel);
             }
@@ -566,7 +566,7 @@ namespace {
                     PS::SaveCleanupAttribution::RecordCleanupEvent(worldEv);
                 } catch (...) {}
                 WorldCleanupReceipt.Record(slotName, removedIds.size(), primaryMod, compactWorldAttr);
-                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                PS::ConsoleNotice(STR(
                     "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | kept={} | {} | backup='{}'.\n"),
                     target.filename().wstring(), removedIds.size(), removedPieces.size(),
                     PS::ToWideSafe(compactWorldAttr.empty() ? "mods=unknown" : compactWorldAttr), backupLabel);
@@ -1018,7 +1018,7 @@ namespace {
                                                         replaceNativeBuffer(restored.bytes);
                                                         RSSavesWorldWriteKeptBuildings(ActiveSpudLoadSlot, restored.remaining);
                                                         parsed = PS::WorldBuildingSavePreflight::Parse(original);
-                                                        PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                                                        PS::ConsoleNotice(STR(
                                                             "[RuneSchema] [summary] Save restore | world='{}' | restored kept buildings={} | remaining={}.\n"),
                                                             ActiveSpudLoadSlot, restored.restoredIds.size(), restored.remaining.size());
                                                     } else if (restored.remaining.size() != kept.size()) {
@@ -1130,7 +1130,7 @@ namespace {
                                                     PS::SaveCleanupAttribution::RecordCleanupEvent(worldEv);
                                                 } catch (...) {}
                                                 WorldCleanupReceipt.Record(ActiveSpudLoadSlot, removed.size(), primaryMod, compactWorldAttr);
-                                                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                                                PS::ConsoleNotice(STR(
                                                     "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | kept={} | {} | backup='{}'.\n"),
                                                     ActiveSpudLoadSlot, removed.size(),
                                                     verified.pieces.size(), repair.removedPieces.size(),
@@ -1705,7 +1705,7 @@ namespace DragonWilds {
                 if(PS::WorldBackups::ApplyQueued(worldBackupDir,slotKey,prev,[&](const std::string& restored){
                     PS::CacheBundleIO::Publish(target,restored);
                 })){
-                    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [RS-SAVE-004] Applied queued world restore for world='{}'. Prior payload was backed up.\n"),slot);
+                    PS::ConsoleNotice(STR("[RuneSchema] [RS-SAVE-004] Applied queued world restore for world='{}'. Prior payload was backed up.\n"),slot);
                 }
             }
             if(PS::WorldBackups::Enabled(worldBackupDir)&&PS::SaveBackups::Automatic(PS::SaveBackups::Directory(root,runtime))){
@@ -1847,6 +1847,15 @@ namespace DragonWilds {
                 dataOrder.erase(building);
                 m_dataRegistrar.ApplyNetworkIdentityOrder(dataOrder);
                 m_buildingLoader->SetNetworkOrder(std::move(buildings));
+            }, [this] {
+                PS::NetworkIdentitySync::Require(m_buildingLoader!=nullptr,"Building registry unavailable");
+                auto data=m_dataRegistrar.NetworkIdentityWitness();
+                // Independently include building order, protected prefixes, fixed
+                // lanes, owner fingerprints and version-only metadata changes.
+                data+=nlohmann::json::array({m_buildingLoader->NetworkIdentityManifest(),
+                    PS::NetworkIdentityState::Snapshot(),m_registryBridge.RegistryOwnerFingerprints(),
+                    PS::HelpyCacheSources::Versions()}).dump();
+                return data;
             });
         } catch (const std::exception& error) {
             PS::NetworkIdentityBootstrap::Stop();

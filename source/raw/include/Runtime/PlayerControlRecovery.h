@@ -1,9 +1,15 @@
 #pragma once
-// Event-driven player actor control recovery for delayed spawns, entry-video skips, and
-// post-possession input/camera lockouts. Runs ZERO idle timers or perpetual ticks: arms a
-// bounded two-step settle check (+300ms, +1200ms) only when a local player possesses a pawn
-// in a gameplay world, and restores control only when an actual lockout is detected while no
-// interactive player UI (inventory, map, build, chat, dialogue, death) is open.
+// Possession and stuck-movement recovery. Never manufacture completion events.
+// An orphaned World Partition freeze needs independent cell activation and
+// sustained collision at this character before attempting a targeted repair.
+#include "Core/CustomZoneEntry.h"
+#include <ranges>
+#include "Core/LocalWorldReadiness.h"
+#include "Runtime/NetworkContext.h"
+#include "Loader/NpcCollisionArguments.h"
+#include "Runtime/MapRegistry.h"
+#include "SDK/Helper/ReflectedContract.h"
+#include "Unreal/UnrealInitializer.hpp"
 #include "Core/CharacterLoadAudit.h"
 #include "Runtime/ProcessEventDispatch.h"
 #include "Runtime/Storefront.h"
@@ -49,7 +55,11 @@ inline WeakObjectHandle g_watchedPawn;
 inline uint64_t g_armedAtMs = 0;
 inline uint64_t g_lastFreezeCheckMs = 0;
 inline uint64_t g_frozenSinceMs = 0;
-inline int g_checksDone = 0;
+inline uint64_t g_nextSampleMs = 0;
+inline uint64_t g_generation = 0;
+inline bool g_watchdogOnly = false;
+inline EntryGround::RecoveryGate g_ground;
+inline WeakObjectHandle g_pendingWorld;
 
 inline bool Usable(UObject* obj) noexcept {
     return obj && !obj->HasAnyFlags(static_cast<EObjectFlags>(
@@ -109,16 +119,16 @@ inline std::string ReadInputModeTag(UObject* controller) noexcept {
     return {};
 }
 
-inline bool IsPlayerReady(UObject* controller) noexcept {
-    if (!Usable(controller)) return false;
+inline std::optional<bool> IsPlayerReady(UObject* controller) noexcept {
+    if (!Usable(controller)) return {};
     try {
         auto* fn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
             nullptr, nullptr, TEXT("/Script/Dominion.DominionPlayerController:IsPlayerReady"), false);
-        if (!fn) return true; // If contract unavailable, do not block recovery.
+        if (!fn) return {};
         AH::FunctionCall call(controller, fn);
         call.Invoke();
         return call.Result<bool>();
-    } catch (...) { return true; }
+    } catch (...) { return {}; }
 }
 
 inline bool IsLegitimateUiInputMode(const std::string& modeLower) noexcept {
@@ -184,7 +194,7 @@ inline bool HasStalledNarrativeIntroWidget(UWorld* world, std::vector<UObject*>&
     return !outWidgets.empty();
 }
 
-inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) noexcept {
+inline void DismissStuckLoadingOverlays(UWorld* world, std::vector<std::string>* clearedOut) noexcept {
     try {
         if (auto* alsLib = FindObj(TEXT("/Script/AsyncLoadingScreen.Default__AsyncLoadingScreenLibrary"))) {
             AH::FunctionCall stopScreen(alsLib, TEXT("/Script/AsyncLoadingScreen.AsyncLoadingScreenLibrary:StopLoadingScreen"));
@@ -198,7 +208,7 @@ inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) no
             UECustom::UObjectGlobals::GetObjectsOfClass(fadeClass, fadeSubsystems, true);
             bool clearedFadeSub = false;
             for (auto* sub : fadeSubsystems) {
-                if (!Usable(sub)) continue;
+                if (!Usable(sub) || sub->GetWorld() != world) continue;
                 bool needsFadeIn = false;
                 try {
                     AH::FunctionCall statusCall(sub, TEXT("/Script/Dominion.FadeSubsystem:GetFadeStatus"));
@@ -225,7 +235,7 @@ inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) no
             UECustom::UObjectGlobals::GetObjectsOfClass(blockerClass, blockers, true);
             bool removedBlocker = false;
             for (auto* w : blockers) {
-                if (!Usable(w)) continue;
+                if (!Usable(w) || w->GetWorld() != world) continue;
                 try {
                     AH::FunctionCall inVp(w, TEXT("/Script/UMG.UserWidget:IsInViewport"));
                     inVp.Invoke();
@@ -238,43 +248,6 @@ inline void DismissStuckLoadingOverlays(std::vector<std::string>* clearedOut) no
             if (removedBlocker && clearedOut) clearedOut->push_back("loading_blocker_widget");
         }
     } catch (...) {}
-}
-
-inline bool ProbeGroundBelowPawn(UWorld* world, UObject* pawn, double& outGroundZ, double& outHalfHeight) noexcept {
-    outGroundZ = 0.0;
-    outHalfHeight = 96.0;
-    if (!Usable(world) || !Usable(pawn) || !pawn->IsA<AActor>()) return false;
-    try {
-        if (auto* capsule = AH::GetObjectRef(pawn, TEXT("CapsuleComponent")); Usable(capsule)) {
-            AH::FunctionCall hh(capsule, TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleHalfHeight"));
-            hh.Invoke();
-            const float h = hh.Result<float>();
-            if (std::isfinite(h) && h >= 10.0f && h <= 500.0f) outHalfHeight = static_cast<double>(h);
-        }
-    } catch (...) {}
-    try {
-        auto* actor = static_cast<AActor*>(pawn);
-        const auto loc = AH::GetActorLocation(actor);
-        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return false;
-        const FVector start(loc.X(), loc.Y(), loc.Z() + 200.0);
-        const FVector end(loc.X(), loc.Y(), loc.Z() - 4000.0);
-        FVector hit{};
-        std::string err;
-        if (UECustom::UKismetSystemLibrary::LineTraceGround(world, start, end, {actor}, hit, err, nullptr, false)
-            && std::isfinite(hit.Z())) {
-            outGroundZ = hit.Z();
-            return true;
-        }
-        err.clear();
-        if (UECustom::UKismetSystemLibrary::LineTraceGround(world, start, end, {actor}, hit, err, nullptr, true)
-            && std::isfinite(hit.Z())) {
-            outGroundZ = hit.Z();
-            return true;
-        }
-        return false;
-    } catch (...) {
-        return false; // An unavailable trace cannot establish safe terrain collision.
-    }
 }
 
 inline std::int64_t ReadMovementMode(UObject* charMove) noexcept {
@@ -291,66 +264,568 @@ inline std::int64_t ReadMovementMode(UObject* charMove) noexcept {
     return -1;
 }
 
-// Releases every FreezeCharacter lock the native game may hold on this pawn. Works on the
-// local client and on the authority (dedicated/listen server) alike.
-inline void ReleaseFreezeLocks(UWorld* world, UObject* controller, UObject* pawn, UObject* charMove,
-    std::vector<std::string>& cleared) noexcept {
-    if (!Usable(charMove) || !Usable(pawn)) return;
+using EntryGround::Path;
+using EntryGround::Readiness;
+
+// The authority may have no UI tag during death or respawn. Use the same
+// native fatal-damage marker as PlayerRules rather than inferring life from a floor hit.
+inline bool FatalDamagePending(UObject* pawn) {
+    auto* damage = AH::GetObjectRef(pawn, TEXT("BP_Components_PlayerDamage"));
+    if (!Usable(damage)) return false;
+    auto* fatal = CastField<FStructProperty>(DragonWilds::PropertyHelper::GetPropertyByName(
+        damage->GetClassPrivate(), TEXT("FatalDamageInfo")));
+    if (!fatal || !fatal->GetStruct()) return false;
+    auto* flag = CastField<FBoolProperty>(DragonWilds::PropertyHelper::GetPropertyByName(
+        fatal->GetStruct().Get(), TEXT("bIsSet")));
+    return flag && flag->GetPropertyValueInContainer(fatal->ContainerPtrToValuePtr<void>(damage));
+}
+
+// Collect only transitions from existing local observations. No new hooks,
+// traces or world scans. An unavailable observation is not a false ready bit.
+inline EntryGround::BorderTrace g_borderTrace;
+inline void TraceBorder(UObject* pawn, uint64_t now, EntryGround::Block reason,
+                        const std::string& input, int ready = -1, int frozen = -1) noexcept {
+    if (!now || !g_borderTrace.Record(now,reason)) return;
     try {
-        auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"));
-        auto* unfreezeFn = charMove->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
-        const auto checkFrozen = [&]() noexcept -> bool {
-            if (!isFrozenFn) return false;
-            try {
-                AH::FunctionCall call(charMove, isFrozenFn);
-                call.Invoke();
-                return call.Result<bool>();
-            } catch (...) { return false; }
-        };
-        if (!isFrozenFn || !unfreezeFn || !checkFrozen()) return;
-        std::vector<UObject*> candidates;
-        const auto pushUnique = [&](UObject* obj) {
-            if (Usable(obj) && std::find(candidates.begin(), candidates.end(), obj) == candidates.end()) {
-                candidates.push_back(obj);
-            }
-        };
-        pushUnique(AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent")));
-        pushUnique(pawn);
-        pushUnique(controller);
-        pushUnique(charMove);
-        pushUnique(world);
-        if (auto* compClass = static_cast<UClass*>(FindObj(TEXT("/Script/Engine.ActorComponent")))) {
-            if (pawn->IsA<AActor>()) {
-                for (auto* c : static_cast<AActor*>(pawn)->GetComponentsByClass(compClass)) pushUnique(c);
-            }
-            if (Usable(controller) && controller->IsA<AActor>()) {
-                for (auto* c : static_cast<AActor*>(controller)->GetComponentsByClass(compClass)) pushUnique(c);
-            }
+        auto* component = AH::GetObjectRef(pawn,TEXT("WorldPartitionAwareComponent"));
+        double timeout = -1;
+        int restored = -1;
+        if (Usable(component)) {
+            if (auto* prop = CastField<FNumericProperty>(DragonWilds::PropertyHelper::GetPropertyByName(
+                    component->GetClassPrivate(),TEXT("TeleportQueryTimeout")));
+                    prop && prop->GetArrayDim()==1 && prop->IsFloatingPoint())
+                timeout = prop->GetFloatingPointPropertyValue(prop->ContainerPtrToValuePtr<void>(component));
+            const auto check = TEXT("bCheckForRestoredCells");
+            if (CastField<FBoolProperty>(DragonWilds::PropertyHelper::GetPropertyByName(component->GetClassPrivate(),check)))
+                restored = ReadBool(component,check) ? 1 : 0;
         }
-        for (const TCHAR* subClassPath : {
-            TEXT("/Script/Dominion.TeleportationSubsystem"),
-            TEXT("/Script/Dominion.TeleportSubsystem"),
-            TEXT("/Script/Dominion.FadeSubsystem"),
-            TEXT("/Script/Dominion.PersistenceSubsystem")
-        }) {
-            if (auto* cls = static_cast<UClass*>(FindObj(subClassPath))) {
-                TArray<UObject*> subs;
-                UECustom::UObjectGlobals::GetObjectsOfClass(cls, subs, true);
-                for (auto* s : subs) pushUnique(s);
-            }
-        }
-        for (auto* locker : candidates) {
-            try {
-                AH::FunctionCall unfreeze(charMove, unfreezeFn);
-                unfreeze.Arg(TEXT("LockerObject"), locker).Invoke();
-            } catch (...) {}
-            if (!checkFrozen()) {
-                cleared.push_back("freeze_lock:" + RC::to_string(locker->GetClassPrivate()->GetName()));
-                break;
-            }
-        }
-        if (checkFrozen()) cleared.push_back("freeze_lock_still_active");
+        const auto loc = AH::GetActorLocation(static_cast<AActor*>(pawn));
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][BORDER] elapsed_ms={} reason={} input={} player_ready={} frozen={} world_loaded={} pos=({:.0f},{:.0f},{:.0f}) restored_check={} query_timeout={}\n"),
+            now-g_borderTrace.since, PS::ToWideSafe(EntryGround::BlockName(reason)), PS::ToWideSafe(input),
+            ready, frozen, ReadBool(pawn,TEXT("bWorldLoadedAroundCharacter"),false),
+            loc.X(),loc.Y(),loc.Z(),restored,timeout);
     } catch (...) {}
+}
+
+inline std::optional<Readiness> ObservePlayer(UObject* controller, UObject* pawn, UWorld* world, bool local,
+                                               uint64_t traceNow = 0) noexcept {
+    try {
+        if (!Usable(controller) || !Usable(pawn) || !IsGameplayWorld(world) || !pawn->IsA<AActor>() ||
+            controller->GetWorld() != world || pawn->GetWorld() != world ||
+            AH::GetObjectRef(controller, TEXT("Pawn")) != pawn ||
+            AH::GetObjectRef(pawn, TEXT("Controller")) != controller ||
+            !Usable(AH::GetObjectRef(controller, TEXT("PlayerState")))) return {};
+        if ((local && !IsLocalGameplayController(controller)) || FatalDamagePending(pawn)) return {};
+        const auto input = ToLower(ReadInputModeTag(controller));
+        const bool missing = input.empty() || input == "none";
+        const bool ui = !missing && (IsLegitimateUiInputMode(input) ||
+            (input.find("gameplay") == std::string::npos && input.find("narrativeintro") == std::string::npos));
+        if (ui && !traceNow) return {};
+        auto* movement = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
+        const auto mode = ReadMovementMode(movement);
+        using EntryGround::Block;
+        if (mode != 0) {
+            if (traceNow) g_borderTrace.Record(traceNow,Block::None);
+            traceNow = 0;
+        }
+        if (ui) {
+            if (traceNow) TraceBorder(pawn,traceNow,Block::Input,input);
+            return {};
+        }
+        if (mode != 0 && mode != 1 && mode != 2) return {};
+        auto* frozen = movement->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"));
+        auto* teleporting = pawn->GetFunctionByNameInChain(TEXT("IsTeleporting"));
+        const auto player = IsPlayerReady(controller);
+        auto* loaded = CastField<FBoolProperty>(DragonWilds::PropertyHelper::GetPropertyByName(
+            pawn->GetClassPrivate(), TEXT("bWorldLoadedAroundCharacter")));
+        if (!player || !frozen || !teleporting || !loaded || loaded->GetArrayDim() != 1) {
+            if (traceNow) TraceBorder(pawn,traceNow,Block::Unavailable,input);
+            return {};
+        }
+        AH::FunctionCall travel(pawn, teleporting);
+        travel.Invoke();
+        if (travel.Result<bool>()) {
+            if (traceNow) TraceBorder(pawn,traceNow,Block::Travel,input,*player);
+            return {};
+        }
+        AH::FunctionCall freezeQuery(movement, frozen);
+        freezeQuery.Invoke();
+        const Readiness state{*player, loaded->GetPropertyValueInContainer(pawn), freezeQuery.Result<bool>(),
+                              mode == 0, local && missing, input.find("gameplay") != std::string::npos};
+        if (traceNow) TraceBorder(pawn,traceNow,state.PartitionWait() ? Block::Partition :
+            (!state.player ? Block::Player : Block::Movement),input,state.player,state.frozen);
+        return state;
+    } catch (...) { return {}; }
+}
+
+inline std::optional<EntryGround::Sample> ProbeGroundBelowPawn(UObject* pawn, UWorld* world, double drop = EntryGround::MaxDrop,
+                                                        double lift = 10.0) noexcept {
+    try {
+        auto* capsule = AH::GetObjectRef(pawn, TEXT("CapsuleComponent"));
+        if (!Usable(capsule)) return {};
+        AH::FunctionCall hh(capsule, TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleHalfHeight"));
+        hh.Invoke();
+        const double h = hh.Result<float>();
+        AH::FunctionCall rr(capsule, TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleRadius"));
+        rr.Invoke();
+        const double radius = rr.Result<float>();
+        if (!(h >= 10 && h <= 500 && radius >= 1 && radius <= h)) return {};
+
+        auto* actor = static_cast<AActor*>(pawn);
+        const auto loc = AH::GetActorLocation(actor);
+        if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return {};
+        const FVector start(loc.X(), loc.Y(), loc.Z() + lift);
+        const FVector end(loc.X(), loc.Y(), loc.Z() - drop);
+        FVector hit{}, normal{};
+        bool penetrating = true;
+        if (!UECustom::UKismetSystemLibrary::SweepPlayerFloor(
+                world, start, end, {actor}, radius, h, hit, normal, penetrating)) return {};
+        // On slopes the contact point is above the bottom of the capsule hemisphere.
+        const double floor = hit.Z() - radius * (1.0 - normal.Z());
+        return EntryGround::Sample{loc.X(), loc.Y(), loc.Z() - h, floor, normal.Z(), penetrating};
+    } catch (...) { return {}; }
+}
+
+// A full capsule at the saved pose can start inside nearby props. Query
+// the same cooked surface as map travel, then check its Pawn response.
+// Require a real blocker in this world directly underneath the player.
+inline std::optional<EntryGround::Sample> ProbeIslandFloor(UObject* pawn, UWorld* world,
+                                                           UObject** surface = nullptr) noexcept {
+    try {
+        auto* capsule = AH::GetObjectRef(pawn,TEXT("CapsuleComponent"));
+        if (!Usable(capsule)) return {};
+        AH::FunctionCall half(capsule,TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleHalfHeight"));
+        half.Invoke();
+        const double h = half.Result<float>();
+        if (!(h >= 10 && h <= 500)) return {};
+        auto* actor = static_cast<AActor*>(pawn);
+        const auto p = AH::GetActorLocation(actor);
+        const double feet = p.Z()-h;
+        FVector hit{}, normal{};
+        bool penetrating = true;
+        UObject* component = nullptr;
+        std::string error;
+        if (!UECustom::UKismetSystemLibrary::LineTraceGround(world,p,
+                FVector(p.X(),p.Y(),feet-CustomEntry::LandingDrop),{actor},hit,error,
+                &component,true,&normal,&penetrating) || !Usable(component) || component->GetWorld()!=world) return {};
+        const auto pawnResponse = DragonWilds::NpcCollision::PawnResponse(true);
+        AH::FunctionCall response(component,TEXT("/Script/Engine.PrimitiveComponent:GetCollisionResponseToChannel"));
+        response.Arg(TEXT("Channel"),pawnResponse.Channel).Invoke();
+        if (response.Result<uint8_t>() != pawnResponse.NewResponse) return {};
+        if (surface) *surface = component;
+        return EntryGround::Sample{p.X(),p.Y(),feet,hit.Z(),normal.Z(),penetrating};
+    } catch (...) { return {}; }
+}
+
+// Ask the movement component for a fresh floor using the character's own
+// collision channel, edge tolerance and walkability rules. Never use CurrentFloor
+// from a previous level or move the real capsule to make the query.
+inline std::optional<EntryGround::Sample> ProbeWalkingFloor(UObject* actor,UObject* move,
+                                                          const FVector& loc) noexcept {
+    namespace Contract = DragonWilds::ReflectedContract;
+    try {
+        auto* capsule=AH::GetObjectRef(actor,TEXT("CapsuleComponent"));
+        if (!Usable(capsule) || AH::GetObjectRef(move,TEXT("UpdatedComponent"))!=capsule) return {};
+        auto* fn=move->GetFunctionByNameInChain(TEXT("K2_FindFloor"));
+        if (!fn || fn->GetPathName()!=TEXT("/Script/Engine.CharacterMovementComponent:K2_FindFloor") ||
+            fn->GetParmsSize()>1024 || Contract::Count(fn)!=2) return {};
+        auto* pos=CastField<FStructProperty>(fn->FindProperty(FName(TEXT("CapsuleLocation"),FNAME_Find)));
+        auto* result=CastField<FStructProperty>(fn->FindProperty(FName(TEXT("FloorResult"),FNAME_Find)));
+        if (!Contract::Input(pos,fn) || !pos->GetStruct() || pos->GetSize()!=sizeof(FVector) ||
+            pos->GetStruct()->GetFName()!=FName(TEXT("Vector"),FNAME_Find) ||
+            !Contract::Fits(result,fn->GetParmsSize()) || !result->HasAnyPropertyFlags(CPF_OutParm) ||
+            !result->GetStruct() || result->GetStruct()->GetFName()!=FName(TEXT("FindFloorResult"),FNAME_Find)) return {};
+        auto* type=result->GetStruct().Get();
+        auto* block=CastField<FBoolProperty>(type->FindProperty(FName(TEXT("bBlockingHit"),FNAME_Find)));
+        auto* walk=CastField<FBoolProperty>(type->FindProperty(FName(TEXT("bWalkableFloor"),FNAME_Find)));
+        auto* line=CastField<FBoolProperty>(type->FindProperty(FName(TEXT("bLineTrace"),FNAME_Find)));
+        auto* hit=CastField<FStructProperty>(type->FindProperty(FName(TEXT("HitResult"),FNAME_Find)));
+        const auto size=result->GetSize();
+        if (!Contract::Fits(block,size) || !Contract::Fits(walk,size) || !Contract::Fits(line,size) ||
+            !Contract::Fits(hit,size) || !hit->GetStruct()) return {};
+        auto* overlap=CastField<FBoolProperty>(hit->GetStruct()->FindProperty(FName(TEXT("bStartPenetrating"),FNAME_Find)));
+        auto* normal=CastField<FStructProperty>(hit->GetStruct()->FindProperty(FName(TEXT("ImpactNormal"),FNAME_Find)));
+        if (!Contract::Fits(overlap,hit->GetSize()) || !Contract::Fits(normal,hit->GetSize()) ||
+            normal->GetSize()!=sizeof(FVector)) return {};
+        AH::FunctionCall half(capsule,TEXT("/Script/Engine.CapsuleComponent:GetScaledCapsuleHalfHeight"));
+        half.Invoke();
+        const double h=half.Result<float>();
+        if (!(h>=10 && h<=500)) return {};
+        alignas(16) std::array<uint8_t,1024> frame{};
+        const FVector start(loc.X(),loc.Y(),loc.Z()+CustomEntry::LandingRise);
+        std::memcpy(pos->ContainerPtrToValuePtr<void>(frame.data()),&start,sizeof(start));
+        result->InitializeValue_InContainer(frame.data());
+        struct Cleanup {
+            FStructProperty* property;
+            void* buffer;
+            ~Cleanup(){ property->DestroyValue_InContainer(buffer); }
+        } cleanup{result,frame.data()};
+        move->ProcessEvent(fn,frame.data());
+        auto* floor=result->ContainerPtrToValuePtr<void>(frame.data());
+        auto* contact=hit->ContainerPtrToValuePtr<void>(floor);
+        auto* dist=CastField<FFloatProperty>(type->FindProperty(FName(
+            line->GetPropertyValueInContainer(floor)?TEXT("LineDist"):TEXT("FloorDist"),FNAME_Find)));
+        if (!Contract::Fits(dist,size)) return {};
+        return CustomEntry::WalkingFloor(loc.X(),loc.Y(),loc.Z()-h,
+            dist->GetFloatingPointPropertyValue(dist->ContainerPtrToValuePtr<void>(floor)),
+            normal->ContainerPtrToValuePtr<FVector>(contact)->Z(),
+            block->GetPropertyValueInContainer(floor),walk->GetPropertyValueInContainer(floor),
+            overlap->GetPropertyValueInContainer(contact));
+    } catch (...) { return {}; }
+}
+
+namespace LocalReady {
+inline std::vector<std::string> LocalLevels(UObject* pawn, const std::string& path);
+inline bool Visible(UWorld* world, std::vector<std::string> required, UObject* surface = nullptr);
+}
+
+// Transient per-pawn entry protection. Game thread only. No persistent
+// world scan and no changes to gravity, damage, teleport or readiness flags.
+struct CustomArrival {
+    WeakObjectHandle controller, pawn, world, movement, locker;
+    uint64_t armed = 0, next = 0, acquired = 0;
+    CustomEntry::Support support{};
+    bool reported = false, releasing = false;
+    CustomEntry::Support terrain{};
+    CustomEntry::Support walking{};
+    CustomEntry::StreamedSupport raised{};
+    WeakObjectHandle floorComponent;
+    uint64_t nextVisibility = 0;
+
+    // RegionBridge owns streaming. Only hand back our token when the actual
+    // blocking surface belongs to a currently visible registered attachment.
+    bool StreamedFloor(uint64_t now, UWorld* level, UObject* actor, const std::string& path,
+                       UObject* surface, const std::optional<EntryGround::Sample>& line) noexcept {
+        try {
+            if (!Usable(surface) || !line || !CustomEntry::RaisedContact(*line)) {
+                raised = {};
+                floorComponent.Reset();
+                return false;
+            }
+            if (floorComponent.Get() != surface) {
+                raised = {};
+                floorComponent.Assign(surface);
+                if (floorComponent.Get() != surface) return false;
+            }
+            const auto retry = ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift);
+            if (!raised.Ready(now,line,retry) || now < nextVisibility) return false;
+            nextVisibility = now + 1000;
+            return floorComponent.Get() == surface &&
+                   LocalReady::Visible(level,LocalReady::LocalLevels(actor,path),surface);
+        } catch (...) { raised = {}; return false; }
+    }
+
+    bool Release() noexcept {
+        auto* token = locker.Get();
+        if (!Usable(token)) return true;
+        try {
+            if (auto* move = movement.Get(); Usable(move)) {
+                auto* fn = move->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
+                if (!fn) return false;
+                AH::FunctionCall(move, fn).Arg(TEXT("LockerObject"), token).Invoke();
+            }
+            locker = {};
+            AH::DestroyActor(static_cast<AActor*>(token));
+            return true;
+        } catch (...) { return false; }
+    }
+
+    bool Acquire(UObject* move, UWorld* level, const FVector& loc, uint64_t now) {
+        auto* freeze = move->GetFunctionByNameInChain(TEXT("FreezeCharacter"));
+        auto* thaw = move->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
+        auto* type = AH::ResolveClass(TEXT("/Script/Engine.TargetPoint"));
+        if (!freeze || !thaw || !type) return false;
+        for (auto* fn : {freeze, thaw}) {
+            auto* param = CastField<FObjectPropertyBase>(fn->FindProperty(FName(TEXT("LockerObject"), FNAME_Find)));
+            if (!DragonWilds::ReflectedContract::Input(param,fn) || param->GetSize() != sizeof(UObject*)) return false;
+        }
+        auto* token = AH::SpawnActor(level, type, loc, FRotator{}, [](AActor* actor) {
+            actor->SetFlags(RF_Transient);
+            AH::FunctionCall(actor, TEXT("/Script/Engine.Actor:SetReplicates")).Arg(TEXT("bInReplicates"), false).Invoke();
+        });
+        if (!Usable(token)) return false;
+        locker = WeakObject(token);
+        movement = WeakObject(move);
+        if (locker.Get() != token || movement.Get() != move) {
+            locker = {};
+            AH::DestroyActor(token);
+            return false;
+        }
+        acquired = now;
+        AH::FunctionCall(move, freeze).Arg(TEXT("LockerObject"), static_cast<UObject*>(token)).Invoke();
+        AH::FunctionCall(move, TEXT("/Script/Engine.MovementComponent:StopMovementImmediately")).Invoke();
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Holding for streamed terrain.\n"));
+        return true;
+    }
+
+    bool Pending(uint64_t now) {
+        if (releasing) return false;
+        if (now < next) return true;
+        auto* ctrl = controller.Get();
+        auto* actor = pawn.Get();
+        auto* level = static_cast<UWorld*>(world.Get());
+        if (!Usable(ctrl) || !Usable(actor) || !Usable(level) ||
+            ctrl->GetWorld() != level || actor->GetWorld() != level ||
+            AH::GetObjectRef(ctrl, TEXT("Pawn")) != actor ||
+            AH::GetObjectRef(actor, TEXT("Controller")) != ctrl) return false;
+        auto* move = AH::GetObjectRef(actor, TEXT("CharacterMovement"));
+        if (!Usable(move) || (acquired && (movement.Get() != move || !Usable(locker.Get())))) return false;
+        const auto mode = ReadMovementMode(move);
+        if (mode < 0 || mode > 3 || FatalDamagePending(actor)) return false;
+        const auto loc = AH::GetActorLocation(static_cast<AActor*>(actor));
+        const auto path = RC::to_string(level->GetPathName());
+        bool inside = false;
+        {
+            std::lock_guard lock(MapRegistry::Lock);
+            for (const auto& [key,area] : MapRegistry::Areas) {
+                if (CustomEntry::Covers(area, path, {loc.X(), loc.Y()}, loc.Z(),std::views::values(MapRegistry::Areas))) { inside = true; break; }
+            }
+        }
+        if (!inside) {
+            // Possession may precede placement at the saved coordinates.
+            return !acquired && now - armed < CustomEntry::SearchMs &&
+                (mode == 0 || !ReadBool(actor, TEXT("bWorldLoadedAroundCharacter"), true));
+        }
+        auto* teleport = actor->GetFunctionByNameInChain(TEXT("IsTeleporting"));
+        if (!teleport) return false;
+        AH::FunctionCall travel(actor, teleport);
+        travel.Invoke();
+        if (travel.Result<bool>()) return false;
+        auto sample = ProbeGroundBelowPawn(actor, level, CustomEntry::LandingDrop);
+        if (!acquired) {
+            if (sample && sample->Supported(EntryGround::MaxDrop, CustomEntry::LandingRise) && mode == 1) return false;
+            if (!Acquire(move, level, loc, now)) {
+                PS::Log<LogLevel::Warning>(STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Cannot acquire native entry lock.\n"));
+                return false;
+            }
+        }
+        const bool loaded = ReadBool(actor,TEXT("bWorldLoadedAroundCharacter"),false);
+        UObject* surface = nullptr;
+        const auto line = ProbeIslandFloor(actor,level,&surface);
+        const auto elapsed = now-acquired;
+        const bool swept = support.Ready(now,sample);
+        const bool traced = terrain.Ready(now,line);
+        const auto native = loaded && !swept && !traced && elapsed>=1000 &&
+            !sample.value_or(EntryGround::Sample{}).penetrating && !line.value_or(EntryGround::Sample{}).penetrating
+            ? ProbeWalkingFloor(actor,move,loc) : std::optional<EntryGround::Sample>{};
+        const bool walkable = walking.Ready(now,native);
+        if (swept || traced || walkable) {
+            const auto& hit = swept ? *sample : traced ? *line : *native;
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Stable terrain after {} ms (capsule={}, terrain={}, walking_floor={}, loaded={}, rise_cm={}).\n"),
+                elapsed,swept,traced,walkable,loaded,hit.floor-hit.feet);
+            return false;
+        }
+        if (StreamedFloor(now,level,actor,path,surface,line)) {
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Visible RegionBridge floor confirmed after {} ms (rise_cm={}, loaded={}). Releasing entry hold.\n"),
+                elapsed,line->floor-line->feet,loaded);
+            return false;
+        }
+        if (!reported && elapsed >= 6000) {
+            reported = true;
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Waiting. loaded={} mode={} capsule={} drop_cm={} normal={} overlap={} terrain={} terrain_drop_cm={} walking_floor={}.\n"),
+                loaded,mode,bool(sample),sample ? sample->feet-sample->floor : 0.0,
+                sample ? sample->normalZ : 0.0,sample && sample->penetrating,bool(line),line ? line->feet-line->floor : 0.0,bool(native));
+        }
+        if (elapsed >= EntryGround::TimeoutMs) {
+            PS::Log<LogLevel::Warning>(STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Terrain check expired. Returning movement to the game without changing its locks.\n"));
+            return false;
+        }
+        next = now + EntryGround::IntervalMs;
+        return true;
+    }
+};
+inline std::vector<CustomArrival> g_arrivals;
+inline Hook::GlobalCallbackId g_arrivalTick = Hook::ERROR_ID;
+inline bool g_processingArrival = false;
+
+inline bool HoldingArrival(UObject* pawn) noexcept {
+    return std::any_of(g_arrivals.begin(),g_arrivals.end(),[&](const auto& a) {
+        return a.pawn.Get() == pawn && Usable(a.locker.Get());
+    });
+}
+
+inline void WatchArrival(UObject* controller, UObject* pawn) {
+    if (!IsInGameThreadRaw() || g_processingArrival || !Usable(controller) || !Usable(pawn) ||
+        !pawn->IsA<AActor>() || !IsGameplayWorld(pawn->GetWorld())) return;
+    {
+        std::lock_guard lock(MapRegistry::Lock);
+        if (MapRegistry::Areas.empty()) return;
+    }
+    for (const auto& entry : g_arrivals)
+        if (entry.pawn.Get() == pawn && entry.controller.Get() == controller) return;
+    if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller)) {
+        AH::FunctionCall authority(pawn, TEXT("/Script/Engine.Actor:HasAuthority"));
+        authority.Invoke();
+        if (!authority.Result<bool>()) return;
+    }
+    if (g_arrivalTick == Hook::ERROR_ID) {
+        Hook::FCallbackOptions opt{};
+        opt.OwnerModName = TEXT("RuneSchema");
+        opt.HookName = TEXT("CustomRegionEntry");
+        g_arrivalTick = Hook::RegisterEngineTickPreCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+            if (!IsInGameThreadRaw() || g_processingArrival) return;
+            g_processingArrival = true;
+            const auto now = GetTickCount64();
+            std::erase_if(g_arrivals,[now](CustomArrival& entry) {
+                try { if (entry.Pending(now)) return false; }
+                catch (...) {
+                    PS::Log<LogLevel::Warning>(STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Entry check unavailable. Restoring native handling.\n"));
+                }
+                entry.releasing = true;
+                return entry.Release();
+            });
+            g_processingArrival = false;
+            if (g_arrivals.empty()) {
+                g_arrivalTick = Hook::ERROR_ID;
+                iteration.RemoveSelf();
+            }
+        }, opt);
+    }
+    if (g_arrivalTick == Hook::ERROR_ID) return;
+    CustomArrival entry{};
+    entry.controller = WeakObject(controller);
+    entry.pawn = WeakObject(pawn);
+    entry.world = WeakObject(pawn->GetWorld());
+    entry.armed = GetTickCount64();
+    g_arrivals.push_back(entry);
+}
+
+// A temporary non-replicated source asks World Partition about the current
+// location, independently of the potentially stuck character flags. Same
+// activation contract as Helpy map travel, but never move the player.
+struct CellProbe {
+    WeakObjectHandle anchor, source;
+    bool attempted = false;
+    bool reportedWait = false;
+
+    bool Activated(UWorld* world, UObject* pawn,
+                   float lifespan = static_cast<float>(EntryGround::TimeoutMs) / 1000.f + 2.f) noexcept {
+        try {
+            const auto loc = AH::GetActorLocation(static_cast<AActor*>(pawn));
+            if (!std::isfinite(loc.X()) || !std::isfinite(loc.Y()) || !std::isfinite(loc.Z())) return false;
+            if (!attempted) {
+                attempted = true;
+                auto* type = AH::ResolveClass(TEXT("/Script/Engine.TargetPoint"));
+                auto* component = AH::ResolveClass(TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent"));
+                if (!type || !component) return false;
+                auto* point = AH::SpawnActor(world, type, loc, FRotator{}, [](AActor* actor) {
+                    actor->SetFlags(RF_Transient);
+                    AH::FunctionCall(actor, TEXT("/Script/Engine.Actor:SetReplicates")).Arg(TEXT("bInReplicates"), false).Invoke();
+                });
+                if (!Usable(point)) return false;
+                // Also retire on cancellation/rearm, including a lost weak handle.
+                try {
+                    AH::FunctionCall(point, TEXT("/Script/Engine.Actor:SetLifeSpan")).Arg(TEXT("InLifespan"), lifespan).Invoke();
+                } catch (...) { AH::DestroyActor(point); return false; }
+                anchor = WeakObject(point);
+                AH::FunctionCall add(point, TEXT("/Script/Engine.Actor:AddComponentByClass"));
+                add.Arg(TEXT("Class"), component).Arg(TEXT("bManualAttachment"), true)
+                   .Arg(TEXT("RelativeTransform"), FTransform{}).Arg(TEXT("bDeferredFinish"), true).Invoke();
+                auto* src = add.Result<UObject*>();
+                if (!Usable(src) || !src->IsA(component) || src->GetOuterPrivate() != point) return false;
+                src->SetFlags(RF_Transient);
+                auto* state = DragonWilds::PropertyHelper::GetPropertyByName(src->GetClassPrivate(), TEXT("TargetState"));
+                if (!CastField<FEnumProperty>(state)) return false;
+                DragonWilds::PropertyHelper::CopyJsonValueToContainer(src, state, "Activated");
+                AH::FunctionCall finish(point, TEXT("/Script/Engine.Actor:FinishAddComponent"));
+                finish.Arg(TEXT("Component"), src).Arg(TEXT("bManualAttachment"), true)
+                      .Arg(TEXT("RelativeTransform"), FTransform{}).Invoke();
+                AH::FunctionCall(src, TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:EnableStreamingSource")).Invoke();
+                source = WeakObject(src);
+                return false; // allow a streaming update before the first query
+            }
+            auto* point = anchor.Get();
+            auto* src = source.Get();
+            if (!Usable(point) || !Usable(src) || point->GetWorld() != world || src->GetOuterPrivate() != point) return false;
+            AH::FunctionCall owner(src, TEXT("/Script/Engine.ActorComponent:GetOwner"));
+            owner.Invoke();
+            if (owner.Result<UObject*>() != point) return false;
+            const auto at = AH::GetActorLocation(static_cast<AActor*>(point));
+            if (!(std::abs(at.X()-loc.X()) <= 8 && std::abs(at.Y()-loc.Y()) <= 8 && std::abs(at.Z()-loc.Z()) <= 4)) {
+                // Early sampling can precede final placement. A previous cell cannot
+                // attest to the new location. Discard it and recheck next sample.
+                const bool reported = reportedWait;
+                Retire();
+                reportedWait = reported;
+                return false;
+            }
+            AH::FunctionCall enabled(src, TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:IsStreamingSourceEnabled"));
+            enabled.Invoke();
+            if (!enabled.Result<bool>()) return false;
+            AH::FunctionCall completed(src, TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:IsStreamingCompleted"));
+            completed.Invoke();
+            return completed.Result<bool>();
+        } catch (...) { return false; }
+    }
+
+    void Retire() noexcept {
+        try {
+            if (auto* point = anchor.Get(); Usable(point)) AH::DestroyActor(static_cast<AActor*>(point));
+        } catch (...) {}
+        *this = {};
+    }
+};
+inline CellProbe g_cells;
+
+inline Path PollRecovery(EntryGround::RecoveryGate& gate, CellProbe& cells, uint64_t now, uint64_t elapsed,
+                         UObject* controller, UObject* pawn, UWorld* world, bool local, Readiness& observed, uint64_t normalDelay = 0) noexcept {
+    if (HoldingArrival(pawn)) { gate = {}; return Path::Wait; }
+    const auto state = ObservePlayer(controller, pawn, world, local, local ? now : 0);
+    // One snapshot per slow local check. Do not start extra traces, streaming
+    // queries or any input repair merely to collect diagnostic information.
+    const bool report = local && !cells.reportedWait && elapsed >= 18000;
+    if (report) cells.reportedWait = true;
+    if (report && (!state || state->Route() == Path::Wait)) {
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][WAIT] elapsed_ms={} state_valid={} player_ready={} world_loaded={} input_mode='{}' movement_mode={}\n"),
+            elapsed,bool(state),state ? int(state->player) : -1,ReadBool(pawn,TEXT("bWorldLoadedAroundCharacter"),false),
+            PS::ToWideSafe(ReadInputModeTag(controller)),ReadMovementMode(AH::GetObjectRef(pawn,TEXT("CharacterMovement"))));
+    }
+    if (!state || state->Route() == Path::Wait ||
+        (state->Route() == Path::Normal && elapsed < normalDelay) ||
+        (state->Route() == Path::Stalled && !state->CanProbe(elapsed)) ||
+        (state->PartitionWait() && (ReadBool(controller,TEXT("bCinematicMode"),false) ||
+            (local && ToLower(ReadInputModeTag(controller)).find("gameplay") == std::string::npos)))) {
+        gate = {};
+        return Path::Wait;
+    }
+    observed = *state;
+    // A request can outlive the server-side lock. Do not start a new streaming
+    // source for a player who has already regained control.
+    if (!local && !state->movementNone && !state->frozen) return Path::Wait;
+    const auto floor = ProbeGroundBelowPawn(pawn, world);
+    const bool activated = state->Route() == Path::Stalled && floor && floor->Supported() && cells.Activated(world, pawn);
+    const auto decision = gate.Observe(now, elapsed, observed, floor, activated);
+    if (report && decision == Path::Wait) {
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][WAIT] elapsed_ms={} player_ready={} world_loaded={} frozen={} movement_none={} no_input={} hit={} supported={} rise_cm={} normal={} overlap={} probe_attempted={} cells_activated={}\n"),
+            elapsed,state->player,state->world,state->frozen,state->movementNone,state->noInput,bool(floor),
+            floor && floor->Supported(),floor ? floor->floor-floor->feet : 0.0,
+            floor ? floor->normalZ : 0.0,floor && floor->penetrating,cells.attempted,activated);
+    }
+    return decision;
+}
+
+// A stale freeze can coexist with other gameplay locks. Never enumerate
+// candidates or clear a teleport, cutscene, death or other mod's locker.
+inline bool RepairPartitionFreeze(UObject* controller, UObject* pawn, UWorld* world, bool local) noexcept {
+    try {
+        auto* locker = AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent"));
+        auto* movement = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
+        if (!Usable(locker) || !Usable(movement) || locker->GetWorld() != world) return false;
+        AH::FunctionCall owner(locker, TEXT("/Script/Engine.ActorComponent:GetOwner"));
+        owner.Invoke();
+        if (owner.Result<UObject*>() != pawn) return false;
+        auto* fn = movement->GetFunctionByNameInChain(TEXT("UnFreezeCharacter"));
+        if (!fn) return false;
+        AH::FunctionCall(movement, fn).Arg(TEXT("LockerObject"), locker).Invoke();
+        const auto after = ObservePlayer(controller, pawn, world, local);
+        return after && !after->frozen && after->Route() != Path::Wait;
+    } catch (...) { return false; }
 }
 
 // Client -> server movement unlock. The transport is the owning-player RuneSchema bridge
@@ -410,7 +885,8 @@ inline void RequestServerUnlock(UObject* pawn, const std::vector<std::string>& c
     }
 }
 
-inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore = false, bool* outDeferredForGround = nullptr) noexcept {
+inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLateMovementRestore,
+                              Path path, const Readiness& observed, bool& released) noexcept {
     if (!IsLocalGameplayController(controller) || !Usable(pawn)) return;
     auto* world = controller->GetWorld();
     if (!world || pawn->GetWorld() != world) return;
@@ -423,14 +899,19 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     std::vector<UObject*> introWidgets;
     const bool hasIntroWidget = HasStalledNarrativeIntroWidget(world, introWidgets);
     const bool stuckIntroMode = modeLower.find("narrativeintro") != std::string::npos;
-    // While Dominion is still in its initial load/spawn transition (inputMode == "None" or empty,
-    // or IsPlayerReady() == false), the engine intentionally holds the pawn in MOVE_None behind
-    // the loading screen while World Partition cells stream in. Forcing MOVE_Walking or
-    // SetInputMode_GameOnly here drops/wedges the pawn before terrain collision loads.
-    const bool inInitialTransition = modeLower.empty() || modeLower == "none";
-    if ((inInitialTransition || !IsPlayerReady(controller)) && !hasIntroWidget && !stuckIntroMode) {
-        return;
+    const bool stalled = path == Path::Stalled;
+    if (path == Path::Wait || observed.Route() != path || ObservePlayer(controller, pawn, world, true) != observed) return;
+    const bool partitionOnly = observed.PartitionWait();
+    if (partitionOnly && (hasIntroWidget || modeLower.find("gameplay") == std::string::npos ||
+                          ReadBool(controller,TEXT("bCinematicMode"),false))) return;
+    if (observed.frozen && (!stalled || !RepairPartitionFreeze(controller, pawn, world, true))) return;
+    released = partitionOnly;
+    if (stalled) {
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][STALLED-ENTRY] cells=activated floor=stable player_ready={} world_loaded={} frozen={} movement_none={} no_input={}\n"),
+            observed.player, observed.world, observed.frozen, observed.movementNone, observed.noInput);
     }
+    const bool stuckInput = stalled && observed.noInput;
     const bool stuckCinematic = ReadBool(controller, TEXT("bCinematicMode"), false);
     const bool stuckMove = IsMoveOrLookIgnored(controller, TEXT("/Script/Engine.Controller:IsMoveInputIgnored"));
     const bool stuckLook = IsMoveOrLookIgnored(controller, TEXT("/Script/Engine.Controller:IsLookInputIgnored"));
@@ -447,22 +928,8 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
     }
 
-    bool stuckMovementNone = false;
     auto* charMove = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
-    if (Usable(charMove)) {
-        try {
-            if (auto* mp = DragonWilds::PropertyHelper::GetPropertyByName(charMove->GetClassPrivate(), TEXT("MovementMode"))) {
-                std::int64_t modeVal = -1;
-                void* ptr = mp->ContainerPtrToValuePtr<void>(charMove);
-                if (auto* ep = CastField<FEnumProperty>(mp); ep && ep->GetUnderlyingProperty()) {
-                    modeVal = ep->GetUnderlyingProperty()->GetSignedIntPropertyValue(ptr);
-                } else if (auto* np = CastField<FNumericProperty>(mp)) {
-                    modeVal = np->GetSignedIntPropertyValue(ptr);
-                }
-                stuckMovementNone = (modeVal == 0); // MOVE_None
-            }
-        } catch (...) {}
-    }
+    const bool stuckMovementNone = ReadMovementMode(charMove) == 0;
 
     bool stuckViewTarget = false;
     const bool mountedMode = modeLower.find("mounted") != std::string::npos
@@ -479,26 +946,14 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
     }
 
-    bool stuckFrozen = false;
-    if (allowLateMovementRestore && Usable(charMove)) {
-        try {
-            if (auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
-                AH::FunctionCall call(charMove, isFrozenFn);
-                call.Invoke();
-                stuckFrozen = call.Result<bool>();
-            }
-        } catch (...) {}
-    }
+    const bool hasExplicitLockout = stuckInput || observed.frozen || hasIntroWidget || stuckIntroMode || stuckCinematic || stuckMove || stuckLook || stuckViewTarget;
+    const bool inGameplayMode = stuckInput || modeLower.find("gameplay") != std::string::npos;
+    const bool actionableMovementNone = stuckMovementNone && allowLateMovementRestore && inGameplayMode;
 
-    const bool hasExplicitLockout = hasIntroWidget || stuckIntroMode || stuckCinematic || stuckMove || stuckLook || stuckViewTarget;
-    const bool inGameplayMode = modeLower.find("gameplay") != std::string::npos;
-    const bool actionableMovementNone = stuckMovementNone && (hasExplicitLockout || (allowLateMovementRestore && inGameplayMode));
-    const bool actionableFrozen = stuckFrozen && allowLateMovementRestore && inGameplayMode;
-
-    if (!hasExplicitLockout && !stuckFade && !actionableMovementNone && !actionableFrozen) {
+    if (!hasExplicitLockout && !stuckFade && !actionableMovementNone) {
         if (allowLateMovementRestore && inGameplayMode) {
             std::vector<std::string> lateCleared;
-            DismissStuckLoadingOverlays(&lateCleared);
+            DismissStuckLoadingOverlays(world, &lateCleared);
             const bool clearedRealOverlay = std::any_of(lateCleared.begin(), lateCleared.end(),
                 [](const std::string& s) { return s != "async_loading_screen"; });
             if (clearedRealOverlay) {
@@ -514,31 +969,9 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         return;
     }
 
-    double groundZ = 0.0, capsuleHalfHeight = 96.0;
-    bool hasGround = true;
-    if (actionableMovementNone || actionableFrozen) {
-        hasGround = ProbeGroundBelowPawn(world, pawn, groundZ, capsuleHalfHeight);
-        if (!hasGround) {
-            if(outDeferredForGround)*outDeferredForGround = true;
-            return;
-        }
-    }
-
     std::vector<std::string> cleared;
-    if (hasGround && (actionableMovementNone || actionableFrozen) && pawn->IsA<AActor>()) {
-        try {
-            auto* actor = static_cast<AActor*>(pawn);
-            const auto loc = AH::GetActorLocation(actor);
-            if (std::isfinite(loc.Z()) && (loc.Z() - capsuleHalfHeight) < (groundZ - 12.0)) {
-                AH::FunctionCall move(actor, TEXT("/Script/Engine.Actor:K2_SetActorLocation"));
-                move.Arg(TEXT("NewLocation"), FVector(loc.X(), loc.Y(), groundZ + capsuleHalfHeight + 10.0))
-                    .Arg(TEXT("bSweep"), false)
-                    .Arg(TEXT("bTeleport"), true)
-                    .Invoke();
-                cleared.push_back("ground_lifted");
-            }
-        } catch (...) {}
-    }
+    if (observed.frozen) cleared.push_back("partition_freeze");
+    if (stuckInput) cleared.push_back("entry_input");
     if (hasIntroWidget) {
         for (auto* w : introWidgets) {
             try {
@@ -567,7 +1000,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
         cleared.push_back("cinematic_mode");
     }
-    if (stuckMove || stuckLook || stuckIntroMode || stuckCinematic || hasIntroWidget || actionableMovementNone) {
+    if (!partitionOnly && (stuckMove || stuckLook)) {
         try {
             AH::FunctionCall resetAll(controller, TEXT("/Script/Engine.Controller:ResetIgnoreInputFlags"));
             resetAll.Invoke();
@@ -583,65 +1016,38 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         if (stuckMove) cleared.push_back("ignore_move_input");
         if (stuckLook) cleared.push_back("ignore_look_input");
     }
-    try {
-        if (auto* wbl = FindObj(TEXT("/Script/UMG.Default__WidgetBlueprintLibrary"))) {
-            AH::FunctionCall gameOnly(wbl, TEXT("/Script/UMG.WidgetBlueprintLibrary:SetInputMode_GameOnly"));
-            gameOnly.Arg(TEXT("PlayerController"), controller).Arg(TEXT("bInFlushInput"), false).Invoke();
-            AH::FunctionCall focus(wbl, TEXT("/Script/UMG.WidgetBlueprintLibrary:SetFocusToGameViewport"));
-            focus.Invoke();
-        }
-    } catch (...) {}
-    WriteBool(controller, TEXT("bShowMouseCursor"), false);
-    try {
-        AH::FunctionCall flush(controller, TEXT("/Script/Engine.PlayerController:FlushPressedKeys"));
-        flush.Invoke();
-    } catch (...) {}
-    if (allowLateMovementRestore && inGameplayMode && actionableMovementNone) {
-        const bool worldLoaded = ReadBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
-        if (!worldLoaded) {
-            WriteBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
-            cleared.push_back("world_loaded_flag");
-        }
+    // Recover only a missing input context. Pushing the pawn onto the
+    // controller's input stack again can consume the controller's menu binds.
+    if (stuckInput || stuckIntroMode || hasIntroWidget) {
         try {
-            if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("Client_OnEveryCellsLoadedForTheFirstTime"))) {
-                AH::FunctionCall cellsLoaded(pawn, fn);
-                cellsLoaded.Invoke();
-                cleared.push_back("cells_loaded_gate");
+            if (auto* wbl = FindObj(TEXT("/Script/UMG.Default__WidgetBlueprintLibrary"))) {
+                AH::FunctionCall gameOnly(wbl, TEXT("/Script/UMG.WidgetBlueprintLibrary:SetInputMode_GameOnly"));
+                gameOnly.Arg(TEXT("PlayerController"), controller).Arg(TEXT("bInFlushInput"), false).Invoke();
+                AH::FunctionCall focus(wbl, TEXT("/Script/UMG.WidgetBlueprintLibrary:SetFocusToGameViewport"));
+                focus.Invoke();
             }
         } catch (...) {}
+        WriteBool(controller, TEXT("bShowMouseCursor"), false);
         try {
-            if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("Client_NotifyTeleportWithDelayComplete"))) {
-                AH::FunctionCall tpDone(pawn, fn);
-                tpDone.Arg(TEXT("bDisplayLoadingScreen"), false).Invoke();
-                cleared.push_back("teleport_complete_gate");
+            AH::FunctionCall flush(controller, TEXT("/Script/Engine.PlayerController:FlushPressedKeys"));
+            flush.Invoke();
+        } catch (...) {}
+        try {
+            AH::FunctionCall enable(pawn, TEXT("/Script/Engine.Actor:EnableInput"));
+            enable.Arg(TEXT("PlayerController"), controller).Invoke();
+        } catch (...) {}
+        try {
+            if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("EnablePlayerInput"))) {
+                AH::FunctionCall enableDom(pawn, fn);
+                enableDom.Invoke();
+                cleared.push_back("dom_player_input");
             }
         } catch (...) {}
     }
-    try {
-        AH::FunctionCall enable(pawn, TEXT("/Script/Engine.Actor:EnableInput"));
-        enable.Arg(TEXT("PlayerController"), controller).Invoke();
-    } catch (...) {}
-    try {
-        if (auto* fn = pawn->GetFunctionByNameInChain(TEXT("EnablePlayerInput"))) {
-            AH::FunctionCall enableDom(pawn, fn);
-            enableDom.Invoke();
-            cleared.push_back("dom_player_input");
-        }
-    } catch (...) {}
-    try {
-        if (auto* fn = controller->GetFunctionByNameInChain(TEXT("RefreshInputMode"))) {
-            AH::FunctionCall refresh(controller, fn);
-            refresh.Invoke();
-        }
-    } catch (...) {}
-    try {
-        if (auto* fn = controller->GetFunctionByNameInChain(TEXT("UpdateInputMode"))) {
-            AH::FunctionCall update(controller, fn);
-            update.Invoke();
-        }
-    } catch (...) {}
-
-    if (actionableMovementNone && Usable(charMove)) {
+    const auto current = ObservePlayer(controller, pawn, world, true);
+    if (actionableMovementNone && current && !current->frozen && current->Route() != Path::Wait &&
+        (stalled || current->Route() == Path::Normal) &&
+        AH::GetObjectRef(pawn, TEXT("CharacterMovement")) == charMove && ReadMovementMode(charMove) == 0) {
         try {
             const uint8 walking = 1; // EMovementMode::MOVE_Walking
             const uint8 custom = 0;
@@ -650,21 +1056,26 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
             cleared.push_back("movement_none");
         } catch (...) {}
     }
-    if (allowLateMovementRestore && inGameplayMode && Usable(charMove)) {
-        ReleaseFreezeLocks(world, controller, pawn, charMove, cleared);
+    if (allowLateMovementRestore && inGameplayMode) DismissStuckLoadingOverlays(world, &cleared);
+    // Give Dominion the last word after a loading overlay releases focus.
+    // Do not take focus away from a menu opened during the handoff.
+    if ((!partitionOnly || ReadBool(pawn,TEXT("bWorldLoadedAroundCharacter"),false)) &&
+        !IsLegitimateUiInputMode(ToLower(ReadInputModeTag(controller)))) {
+        try {
+            if (auto* fn = controller->GetFunctionByNameInChain(TEXT("RefreshInputMode"))) {
+                AH::FunctionCall refresh(controller, fn);
+                refresh.Invoke();
+            }
+        } catch (...) {}
+        try {
+            if (auto* fn = controller->GetFunctionByNameInChain(TEXT("UpdateInputMode"))) {
+                AH::FunctionCall update(controller, fn);
+                update.Invoke();
+            }
+        } catch (...) {}
     }
-    if (allowLateMovementRestore && inGameplayMode) {
-        DismissStuckLoadingOverlays(&cleared);
-    }
-    // A network client cannot clear server-owned gates: the server keeps the pawn in
-    // MOVE_None / frozen until it believes every cell loaded, and corrects the client
-    // back every few seconds. Ask the server to release this player's own pawn.
-    if (std::any_of(cleared.begin(), cleared.end(), [](const std::string& item) {
-            return item == "movement_none" || item == "cells_loaded_gate" || item == "teleport_complete_gate"
-                || item.starts_with("freeze_lock");
-        })) {
+    if (observed.frozen || std::find(cleared.begin(), cleared.end(), "movement_none") != cleared.end())
         RequestServerUnlock(pawn, cleared);
-    }
     if (stuckFade && Usable(camera)) {
         try {
             AH::FunctionCall fade(camera, TEXT("/Script/Engine.PlayerCameraManager:SetManualCameraFade"));
@@ -675,7 +1086,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
             cleared.push_back("camera_fade");
         } catch (...) {}
     }
-    if (stuckViewTarget) {
+    if (!partitionOnly && stuckViewTarget) {
         try {
             AH::FunctionCall vt(controller, TEXT("/Script/Engine.PlayerController:SetViewTargetWithBlend"));
             vt.Arg(TEXT("NewViewTarget"), pawn)
@@ -697,9 +1108,296 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         PS::ToWideSafe(who), PS::ToWideSafe(summary), PS::ToWideSafe(inputMode.empty() ? "None" : inputMode));
 }
 
+// Local game thread only. Streaming sources have a native three-second
+// lifespan, even if this pawn is replaced or the game enters another map.
+inline EntryGround::WorldReadiness g_worldReadiness;
+inline WeakObjectHandle g_readinessWorld;
+
+// A local controller may miss the mainland ready transition even after
+// streaming and support have been verified. Never change the GameState,
+// dispatch a restore/replication callback, or grant another pawn readiness.
+namespace LocalReady {
+namespace Contract = DragonWilds::ReflectedContract;
+inline EntryGround::LocalLanding landing;
+inline CellProbe retrySource;
+
+inline FBoolProperty* Bit(UObject* object, const TCHAR* key) {
+    if (!Usable(object)) return nullptr;
+    auto* type = object->GetClassPrivate();
+    auto* field = CastField<FBoolProperty>(type->GetPropertyByNameInChain(key));
+    return Contract::Fits(field,type->GetPropertiesSize()) ? field : nullptr;
+}
+
+inline bool SaveIdle(UObject* pawn, Network::Role role) {
+    auto* library = FindObj(TEXT("/Script/Engine.Default__SubsystemBlueprintLibrary"));
+    auto* type = AH::ResolveClass(TEXT("/Script/SPUD.SpudSubsystem"));
+    if (!library || !type) return false;
+    AH::FunctionCall get(library,TEXT("/Script/Engine.SubsystemBlueprintLibrary:GetGameInstanceSubsystem"));
+    get.Arg(TEXT("ContextObject"),pawn).Arg(TEXT("Class"),type).Invoke();
+    auto* spud = get.Result<UObject*>();
+    // Remote clients can lack a local world save. Do not require the server's
+    // ActiveState on a client, but never write during a known restore/teardown.
+    if (!spud) return role == Network::Role::Client;
+    if (!Usable(spud) || !spud->IsA(type) || spud->GetWorld()!=pawn->GetWorld()) return false;
+    auto* restoring = Bit(spud,TEXT("IsRestoringState"));
+    auto* teardown = Bit(spud,TEXT("bIsTearingDown"));
+    return restoring && teardown && !restoring->GetPropertyValueInContainer(spud) &&
+        !teardown->GetPropertyValueInContainer(spud) &&
+        (role==Network::Role::Client || Usable(AH::GetObjectRef(spud,TEXT("ActiveState"))));
+}
+
+inline bool Completed(UObject* pawn, UWorld* world) {
+    auto* aware = AH::GetObjectRef(pawn,TEXT("WorldPartitionAwareComponent"));
+    if (!Usable(aware) || aware->GetWorld()!=world) return false;
+    AH::FunctionCall owner(aware,TEXT("/Script/Engine.ActorComponent:GetOwner"));
+    owner.Invoke();
+    if (owner.Result<UObject*>()!=pawn) return false;
+    auto* subsystem = AH::GetObjectRef(aware,TEXT("WorldPartitionSubsystem"));
+    if (!Usable(subsystem) || subsystem->GetWorld()!=world) return false;
+    auto* query = subsystem->GetFunctionByNameInChain(TEXT("IsAllStreamingCompleted"));
+    auto* result = query ? CastField<FBoolProperty>(query->GetReturnProperty()) : nullptr;
+    if (!result || query->GetPathName()!=TEXT("/Script/Engine.WorldPartitionSubsystem:IsAllStreamingCompleted") ||
+        Contract::Count(query)!=1 || !Contract::Output(result,query) || !result->IsNativeBool() ||
+        result->GetSize()!=sizeof(bool)) return false;
+    AH::FunctionCall complete(subsystem,query);
+    complete.Invoke();
+    return complete.Result<bool>();
+}
+
+// Work on a value snapshot. Never call engine functions under the registry lock.
+inline std::vector<std::string> LocalLevels(UObject* pawn, const std::string& path) {
+    const auto pos = AH::GetActorLocation(static_cast<AActor*>(pawn));
+    std::vector<std::string> packages;
+    std::lock_guard lock(MapRegistry::Lock);
+    for (const auto& [key,area] : MapRegistry::Areas) {
+        if (!CustomEntry::Covers(area,path,{pos.X(),pos.Y()},pos.Z(),std::views::values(MapRegistry::Areas))) continue;
+        const auto& region = *area.Mainland;
+        if (!region.Level.empty()) packages.push_back(ToLower(MapAreas::NormalizeMainlandLevelPackage(region.Level)));
+        for (const auto& item : region.Levels)
+            packages.push_back(ToLower(MapAreas::NormalizeMainlandLevelPackage(item.Level)));
+    }
+    return packages;
+}
+
+// World Partition completion by itself says nothing about explicitly mounted
+// sublevels. Require every declared local package to be loaded and visible.
+// Run only at a potential handoff, never per tick or on the normal walking path.
+inline bool Visible(UWorld* world, std::vector<std::string> required, UObject* surface) {
+    bool matched = !surface;
+    if (required.empty() || required.size()>128) return false;
+    auto* type = world->GetClassPrivate();
+    auto* field = CastField<FArrayProperty>(type->GetPropertyByNameInChain(TEXT("StreamingLevels")));
+    if (!Contract::Fits(field,type->GetPropertiesSize())) return false;
+    auto* inner = CastField<FObjectProperty>(field->GetInner());
+    if (!inner || inner->GetElementSize()!=sizeof(UObject*) || !inner->GetPropertyClass() ||
+        inner->GetPropertyClass()->GetPathName()!=TEXT("/Script/Engine.LevelStreaming")) return false;
+    FScriptArrayHelper levels(field,field->ContainerPtrToValuePtr<void>(world));
+    if (levels.Num()<1 || levels.Num()>4096) return false;
+    for (int i=0; i<levels.Num(); ++i) {
+        auto* stream = inner->GetObjectPropertyValue(levels.GetRawPtr(i));
+        if (!Usable(stream) || !stream->IsA(inner->GetPropertyClass().Get())) continue;
+        auto* cls = stream->GetClassPrivate();
+        auto* pkg = CastField<FNameProperty>(cls->GetPropertyByNameInChain(TEXT("PackageNameToLoad")));
+        if (!Contract::Fits(pkg,cls->GetPropertiesSize()) || pkg->GetElementSize()!=sizeof(FName)) continue;
+        const auto name = ToLower(RC::to_string(pkg->ContainerPtrToValuePtr<FName>(stream)->ToString()));
+        if (std::find(required.begin(),required.end(),name)==required.end()) continue;
+        auto* level = AH::GetObjectRef(stream,TEXT("LoadedLevel"));
+        auto* visible = Bit(level,TEXT("bIsVisible"));
+        auto* wanted = Bit(stream,TEXT("bShouldBeVisible"));
+        if (!visible || !wanted || !visible->GetPropertyValueInContainer(level) ||
+            !wanted->GetPropertyValueInContainer(stream)) return false;
+        // An unrelated island or a persistent-world prop is not evidence for
+        // this entry. Follow the hit component through its owner to the level.
+        if (surface && !matched) {
+            auto* owner = surface;
+            for (int depth=0; depth<8 && Usable(owner); ++depth) {
+                if (owner==level) { matched=true; break; }
+                owner=owner->GetOuterPrivate();
+            }
+        }
+        std::erase(required,name);
+        if (required.empty()) return matched;
+    }
+    return false;
+}
+
+inline const char* Commit(UObject* ctrl, UObject* pawn, UWorld* world, uint64_t serial) {
+    if (!IsInGameThreadRaw() || Storefront::IsDedicatedServer() || serial!=g_generation ||
+        !IsGameplayWorld(world) || !Usable(ctrl) || !Usable(pawn) || HoldingArrival(pawn) ||
+        pawn->GetWorld()!=world || ctrl->GetWorld()!=world || !IsLocalGameplayController(ctrl))
+        return "context";
+    const auto path = RC::to_string(world->GetPathName());
+    if (path!="/Game/Maps/World/L_World.L_World") return "other-map";
+    const auto local = LocalLevels(pawn,path);
+    if (!local.empty()) {
+        if (!Visible(world,local)) return "region-streaming";
+        const auto terrain = ProbeIslandFloor(pawn,world);
+        if (!terrain || !terrain->Supported(10.0)) return "region-ground";
+    }
+    const auto net = Network::Detect(ctrl);
+    if (net.World!=world || !Network::HasLocalPresentation(net.Mode)) return "network";
+    if (ReadBool(ctrl,TEXT("bCinematicMode"),false)) return "cinematic";
+    for (auto* name : {TEXT("/Script/Engine.Controller:IsMoveInputIgnored"),
+                       TEXT("/Script/Engine.Controller:IsLookInputIgnored")}) {
+        AH::FunctionCall ignored(ctrl,name);
+        ignored.Invoke();
+        if (ignored.Result<bool>()) return "input-held";
+    }
+    const bool complete = Completed(pawn,world);
+    if (!complete) return "streaming";
+    const bool idle = SaveIdle(pawn,net.Mode);
+    if (!idle) return "save-busy";
+    const auto current = ObservePlayer(ctrl,pawn,world,true);
+    const bool same = serial==g_generation && g_watchedPawn.Get()==pawn &&
+        g_watchedController.Get()==ctrl && g_readinessWorld.Get()==world;
+    if (!current || !EntryGround::LocalLanding::Allows(net.Mode,complete,idle,same,*current))
+        return "changed";
+    auto* ready = Bit(pawn,TEXT("bWorldLoadedAroundCharacter"));
+    if (!ready || ready->HasAnyPropertyFlags(CPF_Net) || ready->GetPropertyValueInContainer(pawn))
+        return "field";
+    ready->SetPropertyValueInContainer(pawn,true);
+    return ready->GetPropertyValueInContainer(pawn) ? "confirmed" : "readback-failed";
+}
+
+inline void Apply(UObject* ctrl,UObject* pawn,UWorld* world,uint64_t serial,const TCHAR* via) noexcept {
+    try {
+        const auto result = Commit(ctrl,pawn,world,serial);
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][LOCAL-READY] via={} result={} first_player_unchanged=true\n"),
+            via,PS::ToWideSafe(result));
+    } catch (...) {
+        PS::ConsolidatedLog<LogLevel::Warning>(
+            STR("[RuneSchema] [PLAYER-CONTROL][LOCAL-READY] Readiness checks unavailable. Native handling retained.\n"));
+    }
+}
+
+inline void Arm(const CellProbe& request,UObject* pawn,UWorld* world,uint64_t now,uint64_t serial) noexcept {
+    if (serial!=g_generation || !Usable(request.source.Get()) || !Usable(pawn) || pawn->GetWorld()!=world) return;
+    retrySource = request;
+    landing.Begin(now,serial,ProbeGroundBelowPawn(pawn,world));
+}
+
+// Reuse only the two streaming requests already budgeted by WorldReadiness.
+// A UI, travel, rearm, changed ground or an expired source discards the proof.
+inline void CheckRetry(UObject* ctrl,UObject* pawn,UWorld* world,
+                       const std::optional<Readiness>& state,uint64_t now) noexcept {
+    if (!landing.active) return;
+    if (!state || !EntryGround::LocalLanding::Walking(*state) || landing.generation!=g_generation ||
+        HoldingArrival(pawn) || g_readinessWorld.Get()!=world || now-landing.started>=3000) {
+        landing = {};
+        return;
+    }
+    const auto serial = landing.generation;
+    const auto floor = ProbeGroundBelowPawn(pawn,world);
+    const bool activated = retrySource.attempted && retrySource.Activated(world,pawn);
+    if (landing.Confirm(now,g_generation,*state,floor,activated))
+        Apply(ctrl,pawn,world,serial,TEXT("stream-recheck"));
+}
+} // namespace LocalReady
+
+inline void FollowWorldReadiness(UObject* ctrl, UObject* pawn, UWorld* world,
+                                 const Readiness& state, uint64_t now) noexcept {
+    using EntryGround::FollowUp;
+    if (!g_worldReadiness.pending && state.world) return;
+    if (!Usable(world) || g_readinessWorld.Get() != world || Storefront::IsDedicatedServer()) return;
+    const auto started = g_worldReadiness.started;
+    const auto attempts = g_worldReadiness.attempts;
+    const auto action = g_worldReadiness.Observe(now, state);
+    if (action == FollowUp::None) return;
+    if (action == FollowUp::Exhausted) {
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][WORLD-WAIT] stream attempts={} stopped after {} ms. Awaiting native readiness.\n"),
+            attempts, now - started);
+        return;
+    }
+    // Do not replace a cinematic, an open UI, a travel or an island hold.
+    if (HoldingArrival(pawn) || ReadBool(ctrl,TEXT("bCinematicMode"),false) ||
+        IsMoveOrLookIgnored(ctrl,TEXT("/Script/Engine.Controller:IsMoveInputIgnored")) ||
+        IsMoveOrLookIgnored(ctrl,TEXT("/Script/Engine.Controller:IsLookInputIgnored"))) return;
+    try {
+        if (action == FollowUp::Stream) {
+            const auto attempt = g_worldReadiness.attempts;
+            CellProbe request;
+            const auto serial = g_generation;
+            request.Activated(world,pawn,3.f);
+            const bool queued = Usable(request.source.Get());
+            if (!queued) request.Retire();
+            else LocalReady::Arm(request,pawn,world,now,serial);
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][WORLD-STREAM] attempt={} queued={} duration_s=3\n"),
+                attempt, queued);
+            return;
+        }
+        bool refreshed = false;
+        auto* fn = ctrl->GetFunctionByNameInChain(TEXT("RefreshInputMode"));
+        if (fn && DragonWilds::ReflectedContract::Count(fn) == 0) {
+            AH::FunctionCall(ctrl,fn).Invoke();
+            refreshed = true;
+        }
+        if (action == FollowUp::RefreshAfterLanding) {
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][LANDING-INPUT] elapsed_ms={} world_loaded=false input_refreshed={}\n"),
+                now - started, refreshed);
+            return;
+        }
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][WORLD-READY] elapsed_ms={} attempts={} input_refreshed={}\n"),
+            now - started, attempts, refreshed);
+    } catch (...) {
+        PS::ConsolidatedLog<LogLevel::Warning>(
+            STR("[RuneSchema] [PLAYER-CONTROL][WORLD-WAIT] Native follow-up unavailable. Retaining game handling.\n"));
+    }
+}
+
+inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchdogOnly = false) noexcept;
+
+// Both cooked actors send a deferred notification. Its only effect is to
+// bring forward a check for this client's current pawn. Old paks, a missed
+// overlap or an unloaded coordinator still have the normal native watchdog.
+inline void OnRegionReadiness(UObject* source, UFunction* fn) {
+    if (Storefront::IsDedicatedServer() || !Usable(source) ||
+        fn->GetOuterPrivate()!=source->GetClassPrivate()) return;
+    const auto cls = source->GetClassPrivate()->GetPathName();
+    const bool volume = cls==TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume.BP_RegionBridgeVolume_C");
+    if (!volume && cls!=TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator.BP_RegionBridgeCoordinator_C")) return;
+    auto* world = source->GetWorld();
+    auto* ctrl = g_watchedController.Get();
+    auto* pawn = g_watchedPawn.Get();
+    if (!Usable(ctrl) || !Usable(pawn) || !pawn->IsA<AActor>() || world!=g_readinessWorld.Get() ||
+        ctrl->GetWorld()!=world || pawn->GetWorld()!=world || HoldingArrival(pawn) ||
+        ReadBool(pawn,TEXT("bWorldLoadedAroundCharacter"),true) ||
+        DragonWilds::ReflectedContract::Count(fn)!=0) return;
+    const auto serial = g_generation;
+    if (volume) {
+        AH::FunctionCall overlap(source,TEXT("/Script/Engine.Actor:IsOverlappingActor"));
+        overlap.Arg(TEXT("Other"),pawn).Invoke();
+        if (!overlap.Result<bool>()) return;
+    } else {
+        const auto path = RC::to_string(world->GetPathName());
+        if (LocalReady::LocalLevels(pawn,path).empty()) return;
+    }
+    const auto state = ObservePlayer(ctrl,pawn,world,true);
+    if (!state || state->world || !state->gameplay || serial!=g_generation ||
+        ctrl!=g_watchedController.Get() || pawn!=g_watchedPawn.Get() || world!=g_readinessWorld.Get()) return;
+    // Never restart a running settle pass or replenish a consumed retry.
+    if (g_tick!=Hook::ERROR_ID) return;
+    if (state->PartitionWait()) ArmSettleCheck(ctrl,pawn,true);
+    else if (!g_worldReadiness.RequestRegionCheck(GetTickCount64(),*state)) return;
+    PS::ConsolidatedLog<LogLevel::Normal>(
+        STR("[RuneSchema] [PLAYER-CONTROL][REGION-CHECK] event={} queued local verification.\n"),
+        volume ? TEXT("overlap") : TEXT("shown"));
+}
+
 inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noexcept {
     if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller) || !Usable(pawn)) return;
+    auto* world = controller->GetWorld();
     std::lock_guard lock(g_mutex);
+    if (g_watchedController.Get() != controller || g_watchedPawn.Get() != pawn || g_readinessWorld.Get() != world) {
+        g_borderTrace = {};
+        g_worldReadiness = {};
+        LocalReady::landing = {};
+        g_readinessWorld = WeakObject(world);
+    }
     g_watchedController = WeakObject(controller);
     g_watchedPawn = WeakObject(pawn);
     g_frozenSinceMs = 0;
@@ -730,38 +1428,11 @@ inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noex
         }
         if (!IsLocalGameplayController(ctrl)) return;
         if (AH::GetObjectRef(ctrl, TEXT("Pawn")) != pwn) return;
-        const auto modeLower = ToLower(ReadInputModeTag(ctrl));
-        if (modeLower.find("gameplay") == std::string::npos || IsLegitimateUiInputMode(modeLower)) {
-            std::lock_guard lk(g_mutex);
-            g_frozenSinceMs = 0;
-            return;
-        }
-        auto* charMove = AH::GetObjectRef(pwn, TEXT("CharacterMovement"));
-        if (!Usable(charMove)) return;
-        bool isFrozen = false;
-        try {
-            if (auto* isFrozenFn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
-                AH::FunctionCall call(charMove, isFrozenFn);
-                call.Invoke();
-                isFrozen = call.Result<bool>();
-            }
-        } catch (...) {}
-        bool isMoveNone = false;
-        if (!isFrozen) {
-            try {
-                if (auto* mp = DragonWilds::PropertyHelper::GetPropertyByName(charMove->GetClassPrivate(), TEXT("MovementMode"))) {
-                    std::int64_t modeVal = -1;
-                    void* ptr = mp->ContainerPtrToValuePtr<void>(charMove);
-                    if (auto* ep = CastField<FEnumProperty>(mp); ep && ep->GetUnderlyingProperty()) {
-                        modeVal = ep->GetUnderlyingProperty()->GetSignedIntPropertyValue(ptr);
-                    } else if (auto* np = CastField<FNumericProperty>(mp)) {
-                        modeVal = np->GetSignedIntPropertyValue(ptr);
-                    }
-                    isMoveNone = (modeVal == 0); // MOVE_None
-                }
-            } catch (...) {}
-        }
-        if (!isFrozen && !isMoveNone) {
+        auto* world = ctrl->GetWorld();
+        const auto state = ObservePlayer(ctrl, pwn, world, true, now);
+        LocalReady::CheckRetry(ctrl,pwn,world,state,now);
+        if (state) FollowWorldReadiness(ctrl, pwn, world, *state, now);
+        if (!state || (!state->movementNone && !state->frozen && !state->noInput)) {
             std::lock_guard lk(g_mutex);
             g_frozenSinceMs = 0;
             return;
@@ -772,118 +1443,235 @@ inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noex
             if (g_frozenSinceMs == 0) g_frozenSinceMs = now;
             frozenDuration = now - g_frozenSinceMs;
         }
-        // Wait 2.5s so normal quick streaming transitions finish naturally, then rescue if ground exists.
-        if (frozenDuration < 2500) return;
-        bool deferredForGround = false;
-        InspectAndRestore(ctrl, pwn, true, &deferredForGround);
-        if (!deferredForGround) {
-            std::lock_guard lk(g_mutex);
-            g_frozenSinceMs = now; // Brief cooldown before checking again if WP tries to re-freeze
-        }
+        if (state->PartitionWait() || frozenDuration >= 2500) ArmSettleCheck(ctrl, pwn, true);
     }, options);
 }
 
-inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchdogOnly = false) noexcept {
+inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchdogOnly) noexcept {
     if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller) || !Usable(pawn)) return;
     EnsureMidSessionFreezeGuard(controller, pawn);
     std::lock_guard lock(g_mutex);
-    if (freezeWatchdogOnly && g_tick != Hook::ERROR_ID) return; // Do not reset an active world-entry settle check.
+    if (freezeWatchdogOnly && g_tick != Hook::ERROR_ID) {
+        // A border crossing can interrupt the scheduled six-second follow-up.
+        // Sample the new freeze immediately, with no old ground evidence.
+        g_nextSampleMs = GetTickCount64();
+        g_ground = {};
+        ++g_generation;
+        return;
+    }
     g_pendingController = WeakObject(controller);
     g_pendingPawn = WeakObject(pawn);
+    g_pendingWorld = WeakObject(controller->GetWorld());
+    g_cells = {};
     g_armedAtMs = GetTickCount64();
-    // Mid-session FreezeCharacter watchdog runs a single bounded check at +3.0s (no idle ticks).
-    g_checksDone = freezeWatchdogOnly ? 10 : 0;
+    g_watchdogOnly = freezeWatchdogOnly;
+    g_nextSampleMs = g_armedAtMs;
+    g_ground = {};
+    ++g_generation;
     if (g_tick != Hook::ERROR_ID) return;
     Hook::FCallbackOptions options{};
     options.OwnerModName = TEXT("RuneSchema");
     options.HookName = TEXT("PlayerControlSettleCheck");
     g_tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
-        UObject* ctrl = nullptr;
-        UObject* pwn = nullptr;
-        bool due = false;
-        bool done = false;
+        const auto now = GetTickCount64();
+        UObject *ctrl, *pwn;
+        UWorld* world;
+        uint64_t generation, elapsed, normalDelay;
+        EntryGround::RecoveryGate gate;
+        CellProbe cells;
+        const auto finish = [&] {
+            g_pendingController = {};
+            g_pendingPawn = {};
+            g_pendingWorld = {};
+            g_tick = Hook::ERROR_ID;
+            iteration.RemoveSelf();
+        };
         {
-            std::lock_guard lk(g_mutex);
-            ctrl = g_pendingController.Get();
-            pwn = g_pendingPawn.Get();
-            if (!Usable(ctrl) || !Usable(pwn)) {
-                g_tick = Hook::ERROR_ID;
-                iteration.RemoveSelf();
+            std::unique_lock lk(g_mutex);
+            if (now - g_armedAtMs >= EntryGround::TimeoutMs) {
+                const bool report = !g_watchdogOnly;
+                cells = g_cells;
+                g_cells = {};
+                finish();
+                lk.unlock();
+                cells.Retire();
+                if (report) PS::ConsolidatedLog<LogLevel::Normal>(
+                    STR("[RuneSchema] [PLAYER-CONTROL][DEFERRED] Entry readiness and stable ground were not confirmed. Native locks retained.\n"));
                 return;
             }
-            const uint64_t elapsed = GetTickCount64() - g_armedAtMs;
-            bool finalTimeout = false;
-            if (g_checksDone == 0 && elapsed >= 1500) {
-                g_checksDone = 1;
-                due = true;
-            } else if (g_checksDone == 1 && elapsed >= 6000) {
-                g_checksDone = 2;
-                due = true;
-                done = true;
-            } else if (g_checksDone == 10 && elapsed >= 3000) {
-                g_checksDone = 2;
-                due = true;
-                done = true;
-            } else if (g_checksDone >= 20) {
-                const uint64_t waitIndex = static_cast<uint64_t>(g_checksDone - 20);
-                const uint64_t nextAt = 6000 + (waitIndex + 1) * 1000;
-                if (elapsed >= 20000) {
-                    g_checksDone = 2;
-                    due = true;
-                    done = true;
-                    finalTimeout = true;
-                } else if (elapsed >= nextAt) {
-                    ++g_checksDone;
-                    due = true;
-                    done = true;
+            if (now < g_nextSampleMs) return;
+            g_nextSampleMs = now + EntryGround::IntervalMs;
+            ctrl = g_pendingController.Get();
+            pwn = g_pendingPawn.Get();
+            world = static_cast<UWorld*>(g_pendingWorld.Get());
+            if (!Usable(ctrl) || !Usable(pwn) || !Usable(world)) return finish();
+            generation = g_generation;
+            elapsed = now - g_armedAtMs;
+            normalDelay = g_watchdogOnly ? 3000 : 1500;
+            gate = g_ground;
+            cells = g_cells;
+        }
+        // Reflected calls can synchronously arm another check. Never hold g_mutex across them.
+        Readiness observed{};
+        const auto path = PollRecovery(gate, cells, now, elapsed, ctrl, pwn, world, true, observed, normalDelay);
+        bool late;
+        {
+            std::lock_guard lk(g_mutex);
+            if (generation != g_generation) return;
+            g_ground = gate;
+            g_cells = cells;
+            if (path == Path::Wait) return;
+            late = observed.PartitionWait() || g_watchdogOnly || elapsed >= 6000;
+            if (late) {
+                g_cells = {};
+                finish();
+            } else {
+                g_ground = {};
+                g_nextSampleMs = g_armedAtMs + 6000;
+            }
+        }
+        if (observed.PartitionWait()) {
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][GROUND-CONFIRMED] elapsed_ms={} cells=activated floor=stable\n"), elapsed);
+        }
+        bool released = false;
+        InspectAndRestore(ctrl, pwn, late, path, observed, released);
+        if (observed.PartitionWait() && Usable(ctrl) && Usable(pwn) && AH::GetObjectRef(ctrl,TEXT("Pawn")) == pwn) {
+            const auto mode = ReadMovementMode(AH::GetObjectRef(pwn,TEXT("CharacterMovement")));
+            const bool loaded = ReadBool(pwn,TEXT("bWorldLoadedAroundCharacter"),false);
+            if (!loaded && (mode == 1 || mode == 2) && g_watchedPawn.Get() == pwn &&
+                g_watchedController.Get() == ctrl && g_readinessWorld.Get() == world && generation == g_generation) {
+                g_worldReadiness.AfterLanding(now);
+                // The partition release required three stable capsule samples. Recheck
+                // this same source after unfreezing, before retiring its anchor.
+                if (released && cells.attempted && cells.Activated(world,pwn)) {
+                    const auto floor = ProbeGroundBelowPawn(pwn,world);
+                    if (floor && floor->Supported(10.0))
+                        LocalReady::Apply(ctrl,pwn,world,generation,TEXT("partition-release"));
                 }
             }
-            if (done) {
-                // Keep tick alive only if InspectAndRestore defers for unloaded ground (handled below).
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][GROUND-RESULT] movement_mode={} world_loaded={} input_mode='{}'\n"),
+                mode,ReadBool(pwn,TEXT("bWorldLoadedAroundCharacter"),false),PS::ToWideSafe(ReadInputModeTag(ctrl)));
+        }
+        if (late) cells.Retire();
+    }, options);
+}
+
+// Only active while a remote player has requested a residual MOVE_None repair.
+// Each player must establish support independently on the authority's own ticks.
+struct AuthorityCheck {
+    WeakObjectHandle controller, pawn, world;
+    uint64_t started, next;
+    EntryGround::RecoveryGate ground{};
+    CellProbe cells{};
+
+    bool Pending(uint64_t now) noexcept {
+        if (now - started >= EntryGround::TimeoutMs) return false;
+        if (now < next) return true;
+        next = now + EntryGround::IntervalMs;
+        auto* ctrl = controller.Get();
+        auto* actor = pawn.Get();
+        auto* level = static_cast<UWorld*>(world.Get());
+        try {
+            if (!Usable(ctrl) || !Usable(actor) || !Usable(level) ||
+                ctrl->GetWorld() != level || actor->GetWorld() != level ||
+                AH::GetObjectRef(ctrl, TEXT("Pawn")) != actor) return false;
+            auto* movement = AH::GetObjectRef(actor, TEXT("CharacterMovement"));
+            Readiness observed{};
+            const auto path = PollRecovery(ground, cells, now, now - started, ctrl, actor, level, false, observed);
+            if (observed.Route() != Path::Wait && !observed.movementNone && !observed.frozen) return false;
+            if (path == Path::Wait) return true;
+            AH::FunctionCall authority(actor, TEXT("/Script/Engine.Actor:HasAuthority"));
+            authority.Invoke();
+            if (!authority.Result<bool>() || ObservePlayer(ctrl, actor, level, false) != observed ||
+                AH::GetObjectRef(actor, TEXT("CharacterMovement")) != movement) return false;
+            if (observed.frozen && (path != Path::Stalled || !RepairPartitionFreeze(ctrl, actor, level, false))) return false;
+            if (observed.frozen)
+                PS::ConsolidatedLog<LogLevel::Normal>(
+                    STR("[RuneSchema] [PLAYER-CONTROL][SERVER-UNLOCK][RELEASED] cleared=[partition_freeze]\n"));
+            if (ReadMovementMode(movement) != 0) return false;
+            AH::FunctionCall setMode(movement, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"));
+            setMode.Arg(TEXT("NewMovementMode"), std::uint8_t{1}).Arg(TEXT("NewCustomMode"), std::uint8_t{0}).Invoke();
+            if (ReadMovementMode(movement) == 1)
+                PS::ConsolidatedLog<LogLevel::Normal>(
+                    STR("[RuneSchema] [PLAYER-CONTROL][SERVER-UNLOCK][RELEASED] cleared=[movement_none]\n"));
+        } catch (...) {}
+        return false;
+    }
+};
+inline std::vector<AuthorityCheck> g_authorityChecks;
+inline Hook::GlobalCallbackId g_authorityTick = Hook::ERROR_ID;
+
+inline void QueueAuthorityCheck(UObject* controller, UObject* pawn, UWorld* world) {
+    std::lock_guard lock(g_mutex);
+    for (const auto& check : g_authorityChecks)
+        if (check.controller.Get() == controller && check.pawn.Get() == pawn && check.world.Get() == world) return;
+    if (g_authorityTick == Hook::ERROR_ID) {
+        Hook::FCallbackOptions options{};
+        options.OwnerModName = TEXT("RuneSchema");
+        options.HookName = TEXT("PlayerControlAuthorityCheck");
+        g_authorityTick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+            std::vector<AuthorityCheck> checks;
+            {
+                std::lock_guard lk(g_mutex);
+                checks.swap(g_authorityChecks);
             }
-            (void)finalTimeout;
-        }
-        bool deferredForGround = false;
-        if (due) {
-            const bool allowDefer = done && (GetTickCount64() - g_armedAtMs) < 20000;
-            InspectAndRestore(ctrl, pwn, done, allowDefer ? &deferredForGround : nullptr);
-        }
-        if (done) {
+            const auto now = GetTickCount64();
+            std::erase_if(checks, [now](AuthorityCheck& pending) {
+                if (pending.Pending(now)) return false;
+                pending.cells.Retire();
+                return true;
+            });
             std::lock_guard lk(g_mutex);
-            if (deferredForGround && g_checksDone < 35) {
-                if (g_checksDone < 20) g_checksDone = 20;
-            } else {
-                g_pendingController = {};
-                g_pendingPawn = {};
-                g_tick = Hook::ERROR_ID;
+            if (g_authorityTick == Hook::ERROR_ID) return;
+            if (g_authorityChecks.empty()) checks.swap(g_authorityChecks);
+            else g_authorityChecks.insert(g_authorityChecks.end(), checks.begin(), checks.end());
+            if (g_authorityChecks.empty()) {
+                g_authorityTick = Hook::ERROR_ID;
                 iteration.RemoveSelf();
             }
-        }
-    }, options);
+        }, options);
+        if (g_authorityTick == Hook::ERROR_ID) throw std::runtime_error("Server movement check unavailable.");
+    }
+    g_authorityChecks.push_back({WeakObject(controller), WeakObject(pawn), WeakObject(world), GetTickCount64(), 0});
 }
 } // namespace Detail
 
 inline void OnPossessionObserved(RC::Unreal::UObject* controller, RC::Unreal::UObject* pawn) noexcept {
+    try { Detail::WatchArrival(controller, pawn); } catch (...) {}
     Detail::ArmSettleCheck(controller, pawn);
 }
 
 inline void Start() noexcept {
-    if (Storefront::IsDedicatedServer()) return;
     if (Detail::g_route) return;
     Detail::g_route = ProcessEventDispatch::Add(
         ProcessEventDispatch::Phase::Post,
-        {TEXT("HandlePossessedPawnChanged"), TEXT("ClientRestart"), TEXT("ReceivePossessed"), TEXT("BP_OnPlayerControllerReady"), TEXT("FreezeCharacter")},
+        {TEXT("HandlePossessedPawnChanged"), TEXT("ClientRestart"), TEXT("OnRep_Controller"), TEXT("ReceivePossessed"), TEXT("BP_OnPlayerControllerReady"), TEXT("FreezeCharacter"), TEXT("RS_RequestLocalReadiness")},
         "PlayerControlRecovery",
         [](RC::Unreal::Hook::TCallbackIterationData<void>&, RC::Unreal::UObject* source,
-           RC::Unreal::UFunction* fn, void*) {
-            if (!Detail::Usable(source) || !fn) return;
+           RC::Unreal::UFunction* fn, void* params) {
+            // Possession-like menu events can precede the first UGameEngine tick.
+            if (!fn || !RC::Unreal::IsInGameThreadRaw() || Detail::g_processingArrival ||
+                !Detail::Usable(source) || !Detail::IsGameplayWorld(source->GetWorld())) return;
             try {
+                if (fn->GetName() == TEXT("RS_RequestLocalReadiness")) {
+                    Detail::OnRegionReadiness(source,fn);
+                    return;
+                }
                 const bool isFreeze = (fn->GetName() == TEXT("FreezeCharacter"));
                 RC::Unreal::UObject* ctrl = nullptr;
                 RC::Unreal::UObject* pawn = nullptr;
                 auto* pcClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Engine.PlayerController")));
                 auto* pawnClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Dominion.DominionPlayerCharacter")));
-                if (pcClass && source->IsA(pcClass)) {
+                if (params && fn->GetName() == TEXT("HandlePossessedPawnChanged") &&
+                    fn->GetPathName() == TEXT("/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged")) {
+                    using namespace RC::Unreal;
+                    auto* next = CastField<FObjectPropertyBase>(fn->FindProperty(FName(TEXT("NewPawn"),FNAME_Find)));
+                    if (!DragonWilds::ReflectedContract::Input(next,fn)) return;
+                    pawn = next->GetObjectPropertyValue(next->ContainerPtrToValuePtr<void>(params));
+                    if (Detail::Usable(pawn)) ctrl = DragonWilds::ActorHelper::GetObjectRef(pawn,TEXT("Controller"));
+                } else if (pcClass && source->IsA(pcClass)) {
                     ctrl = source;
                     pawn = DragonWilds::ActorHelper::GetObjectRef(ctrl, TEXT("Pawn"));
                 } else if (pawnClass && source->IsA(pawnClass)) {
@@ -894,7 +1682,9 @@ inline void Start() noexcept {
                     ctrl = DragonWilds::ActorHelper::GetObjectRef(pawn, TEXT("Controller"));
                 }
                 if (Detail::Usable(ctrl) && Detail::Usable(pawn)) {
-                    Detail::ArmSettleCheck(ctrl, pawn, isFreeze);
+                    if (!pcClass || !pawnClass || !ctrl->IsA(pcClass) || !pawn->IsA(pawnClass)) return;
+                    if (!isFreeze) Detail::WatchArrival(ctrl, pawn);
+                    if (!Storefront::IsDedicatedServer()) Detail::ArmSettleCheck(ctrl, pawn, isFreeze);
                 }
             } catch (...) {}
         });
@@ -920,79 +1710,41 @@ inline std::string ServerUnlockOwnedPawn(RC::Unreal::UObject* controller, RC::Un
         authority.Invoke();
         if (!authority.Result<bool>()) throw std::runtime_error("Movement unlock must run on the server.");
     }
-    auto* charMove = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
-    const bool movementNone = Detail::ReadMovementMode(charMove) == 0;
-    bool frozen = false;
-    if (Detail::Usable(charMove)) {
-        try {
-            if (auto* fn = charMove->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
-                AH::FunctionCall call(charMove, fn);
-                call.Invoke();
-                frozen = call.Result<bool>();
-            }
-        } catch (...) {}
-    }
-    const bool worldFlagMissing = !Detail::ReadBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
-    if (!movementNone && !frozen && !worldFlagMissing) return "Server already allows movement for this character.";
-
-    double groundZ = 0.0, halfHeight = 96.0;
-    if (!Detail::ProbeGroundBelowPawn(world, pawn, groundZ, halfHeight))
-        throw std::runtime_error("Server terrain collision is not loaded under this character yet; movement stays locked so the character does not fall.");
-
-    std::vector<std::string> cleared;
-    try {
-        auto* actor = static_cast<AActor*>(pawn);
-        const auto loc = AH::GetActorLocation(actor);
-        if (std::isfinite(loc.Z()) && (loc.Z() - halfHeight) < (groundZ - 12.0)) {
-            AH::FunctionCall move(actor, TEXT("/Script/Engine.Actor:K2_SetActorLocation"));
-            move.Arg(TEXT("NewLocation"), FVector(loc.X(), loc.Y(), groundZ + halfHeight + 10.0))
-                .Arg(TEXT("bSweep"), false).Arg(TEXT("bTeleport"), true).Invoke();
-            cleared.push_back("ground_lifted");
-        }
-    } catch (...) {}
-    if (worldFlagMissing) {
-        Detail::WriteBool(pawn, TEXT("bWorldLoadedAroundCharacter"), true);
-        cleared.push_back("world_loaded_flag");
-    }
-    if (frozen) Detail::ReleaseFreezeLocks(world, controller, pawn, charMove, cleared);
-    if (Detail::ReadMovementMode(charMove) == 0 && Detail::Usable(charMove)) {
-        try {
-            AH::FunctionCall setMode(charMove, TEXT("/Script/Engine.CharacterMovementComponent:SetMovementMode"));
-            setMode.Arg(TEXT("NewMovementMode"), std::uint8_t{1}).Arg(TEXT("NewCustomMode"), std::uint8_t{0}).Invoke();
-            cleared.push_back("movement_none");
-        } catch (...) {}
-    }
-    // Owning-client notifications (Client RPCs) so the client's own gates match the server.
-    for (const TCHAR* name : {TEXT("Client_OnEveryCellsLoadedForTheFirstTime"), TEXT("Client_NotifyTeleportWithDelayComplete")}) {
-        try {
-            if (auto* fn = pawn->GetFunctionByNameInChain(name)) {
-                AH::FunctionCall notify(pawn, fn);
-                if (std::wstring_view(name).ends_with(L"Complete")) notify.Arg(TEXT("bDisplayLoadingScreen"), false);
-                notify.Invoke();
-            }
-        } catch (...) {}
-    }
-    std::string summary;
-    for (const auto& item : cleared) summary += (summary.empty() ? "" : ", ") + item;
-    PS::ConsolidatedLog<RC::LogLevel::Normal>(
-        STR("[RuneSchema] [PLAYER-CONTROL][SERVER-UNLOCK][RELEASED] cleared=[{}]\n"), PS::ToWideSafe(summary.empty() ? "none" : summary));
-    return summary.empty() ? "Server checked movement; nothing needed releasing." : "Server released movement: " + summary + ".";
+    const auto state = Detail::ObservePlayer(controller, pawn, world, false);
+    if (!state || (!state->movementNone && !state->frozen)) return "No server movement repair available.";
+    Detail::QueueAuthorityCheck(controller, pawn, world);
+    return "Server is checking character readiness and terrain support.";
 }
 
 inline void Shutdown() noexcept {
     ProcessEventDispatch::Remove(Detail::g_route);
+    if (Detail::g_arrivalTick != RC::Unreal::Hook::ERROR_ID)
+        RC::Unreal::Hook::UnregisterCallback(std::exchange(Detail::g_arrivalTick, RC::Unreal::Hook::ERROR_ID));
+    for (auto& entry : Detail::g_arrivals) entry.Release();
+    Detail::g_arrivals.clear();
     RC::Unreal::Hook::GlobalCallbackId activeTick = RC::Unreal::Hook::ERROR_ID;
+    RC::Unreal::Hook::GlobalCallbackId authorityTick = RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId activeGuard = RC::Unreal::Hook::ERROR_ID;
     {
         std::lock_guard lock(Detail::g_mutex);
+        authorityTick = std::exchange(Detail::g_authorityTick, RC::Unreal::Hook::ERROR_ID);
+        Detail::g_authorityChecks.clear();
+        Detail::g_cells = {};
+        ++Detail::g_generation;
+        Detail::g_pendingWorld = {};
         activeTick = std::exchange(Detail::g_tick, RC::Unreal::Hook::ERROR_ID);
         activeGuard = std::exchange(Detail::g_freezeGuardTick, RC::Unreal::Hook::ERROR_ID);
         Detail::g_pendingController = {};
         Detail::g_pendingPawn = {};
+        Detail::g_borderTrace = {};
+        Detail::g_worldReadiness = {};
+        Detail::LocalReady::landing = {};
+        Detail::g_readinessWorld = {};
         Detail::g_watchedController = {};
         Detail::g_watchedPawn = {};
         Detail::g_frozenSinceMs = 0;
     }
+    if (authorityTick != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(authorityTick);
     if (activeTick != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(activeTick);
     if (activeGuard != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(activeGuard);
 }

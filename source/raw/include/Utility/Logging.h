@@ -14,15 +14,23 @@
 #include <string>
 
 namespace PS {
-    // Already-prefixed, normal runtime output is retained in UE4SS and mirrored
-    // to the RuneSchema-only file independently of advancedLogging.
-    template <RC::Unreal::int32 level,typename... Args>
+    // Normal rows always go to RuneSchema.log, even without advanced logging.
+    // Preserve the original UE4SS route if the file cannot accept the row.
+    template <RC::Unreal::int32 level, bool announce=false, typename... Args>
     void ConsolidatedLog(RC::File::StringViewType content,Args&&... args) {
-        DiagnosticLog::Formatted(content,level==RC::LogLevel::Error||level==RC::LogLevel::Warning,args...);
-        // UE4SS may consume forwarded string arguments. Mirror before handing
-        // them off, otherwise file-only copies lose names/phase/source paths.
-        RC::Output::send<level>(content,std::forward<Args>(args)...);
+        constexpr bool urgent = level==RC::LogLevel::Error || level==RC::LogLevel::Warning;
+        try {
+            const auto row = std::vformat(content,std::make_wformat_args(args...));
+            if (!DiagnosticLog::Write(row,urgent) || urgent || announce)
+                RC::Output::send<level>(STR("{}"),row);
+        } catch (...) {} // Logging must never interrupt a loader or a save.
     }
+
+    template <typename... Args>
+    void ConsoleNotice(RC::File::StringViewType content,Args&&... args) {
+        ConsolidatedLog<RC::LogLevel::Normal,true>(content,std::forward<Args>(args)...);
+    }
+
     inline auto ToWideSafe(const char* text) -> RC::StringType
     {
         RC::StringType wide;
@@ -117,7 +125,7 @@ namespace PS {
             std::forward<FmtArgs>(fmt_args)...);
     }
 
-    // One stable, always-visible, column-aligned row per completed loader pass.
+    // One column-aligned file row per completed loader pass.
     // Individual objects and property writes remain diagnostic-only (or [loaderLogging]).
     namespace Detail {
         struct LoaderSummaryCounts {
@@ -143,6 +151,9 @@ namespace PS {
         }
 
         inline void EmitLoaderSummaryRow(std::string_view loader, const LoaderSummaryCounts& counts) {
+            if (counts.Errors && loader != "Total")
+                Log<RC::LogLevel::Warning>(STR("Loader '{}' reported {} error(s). See RuneSchema.log for details.\n"),
+                    ToWideSafe(loader), counts.Errors);
             ConsolidatedLog<RC::LogLevel::Normal>(
                 STR("[RuneSchema] [summary] {:<10} | loaded={:>4} | created={:>4} | updated={:>4} | placed={:>4} | errors={:>4}\n"),
                 ToWideSafe(loader), counts.Loaded, counts.Created, counts.Updated, counts.Placed, counts.Errors);

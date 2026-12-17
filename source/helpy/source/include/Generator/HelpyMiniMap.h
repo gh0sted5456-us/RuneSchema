@@ -26,6 +26,10 @@ inline void Poll(bool enabled){
         Worker=std::async(std::launch::async,[cache,revision]{SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);Loaded result;result.Revision=revision;try{result.Reference=MapPresentationCache::Reference(cache);if(result.Reference.empty())result.Error="Download or import the world-map cache to enable the minimap.";else result.Pixels=MapPresentationCache::Bytes(cache,result.Reference);}catch(const std::exception& error){result.Error=error.what();}return result;});
     }
 }
+inline bool IncludeArea(const MapAreas::Area& area,bool follow,MapProjection::Point player){
+    return MapAreas::SameWorld(area.World,MapAreas::DefaultWorld)
+        && (area.Overview||(follow&&area.Contains(player)));
+}
 inline void Draw(const HelpyImGuiTheme::Theme& theme,ImVec2 viewport,ImVec2 origin={}){
     if(!HelpyFeatureSettings::Hud.Minimap||!HelpyCoordinates::HasPosition)return;
     const auto box=HelpyHudLayout::Map(viewport.x,viewport.y,HelpyFeatureSettings::Hud);const ImVec2 a{box.X-origin.x,box.Y-origin.y},b{a.x+box.W,a.y+box.H};auto* draw=ImGui::GetForegroundDrawList();auto background=theme.panelAlt;background.w=.94f;draw->AddRectFilled(a,b,ImGui::GetColorU32(background),theme.X(6));
@@ -34,7 +38,7 @@ inline void Draw(const HelpyImGuiTheme::Theme& theme,ImVec2 viewport,ImVec2 orig
         const double focusX=settings.FollowPlayer?center.X:settings.MapFocus.X,focusY=settings.FollowPlayer?center.Y:settings.MapFocus.Y;
         double minUvX=0.0,minUvY=0.0,maxUvX=1.0,maxUvY=1.0;
         for(const auto& area:MapAtlas::Registered){
-            if(!area.Overview||!MapAreas::SameWorld(area.World,MapAreas::DefaultWorld))continue;
+            if(!IncludeArea(area,settings.FollowPlayer,{position.X,position.Y}))continue;
             const auto ib=MapAtlas::ImageBounds(area);
             const auto uv0=Projection.ToUV({ib.Min.X,ib.Max.Y});
             const auto uv1=Projection.ToUV({ib.Max.X,ib.Min.Y});
@@ -53,7 +57,7 @@ inline void Draw(const HelpyImGuiTheme::Theme& theme,ImVec2 viewport,ImVec2 orig
         std::vector<size_t> order;
         order.reserve(MapAtlas::Registered.size());
         for(size_t i=0;i<MapAtlas::Registered.size();++i){
-            if(MapAtlas::Registered[i].Overview&&MapAreas::SameWorld(MapAtlas::Registered[i].World,MapAreas::DefaultWorld))
+            if(IncludeArea(MapAtlas::Registered[i],settings.FollowPlayer,{position.X,position.Y}))
                 order.push_back(i);
         }
         std::sort(order.begin(),order.end(),[](size_t lhs,size_t rhs){
@@ -65,11 +69,13 @@ inline void Draw(const HelpyImGuiTheme::Theme& theme,ImVec2 viewport,ImVec2 orig
         });
         for(const size_t idx:order){
             const auto& area=MapAtlas::Registered[idx];
-            const auto img=MapPanel::AreaImage(area);
+            const auto file=MapPanel::CookedLayerFile(area);
+            auto img=MapPanel::LiveLayerImage(file);
+            if(!img.GetTexID())img=MapPanel::AreaImage(area);
             if(!img.GetTexID())continue;
             const auto ib=MapAtlas::ImageBounds(area);
-            const auto uvtl=Projection.ToUV({ib.Min.X,ib.Max.Y});
-            const auto uvbr=Projection.ToUV({ib.Max.X,ib.Min.Y});
+            const auto uvtl=Projection.ToUV(ib.Min);
+            const auto uvbr=Projection.ToUV(ib.Max);
             draw->AddImage(img,uvToMinimap(uvtl.X,uvtl.Y),uvToMinimap(uvbr.X,uvbr.Y),{0.f,0.f},{1.f,1.f});
         }
         if(center.X>=u&&center.X<=u+2*half&&center.Y>=v&&center.Y<=v+2*half){const ImVec2 at{a.x+float((center.X-u)/(2*half))*box.W,a.y+float((center.Y-v)/(2*half))*box.H};const double yaw=position.Yaw*3.141592653589793/180;const float dx=float(std::cos(yaw)*Projection.Right.X+std::sin(yaw)*Projection.Right.Y),dy=-float(std::cos(yaw)*Projection.Up.X+std::sin(yaw)*Projection.Up.Y);draw->AddCircleFilled(at,theme.X(7),IM_COL32(0,0,0,230));draw->AddTriangleFilled({at.x+dx*theme.X(11),at.y+dy*theme.Y(11)},{at.x-dx*theme.X(6)-dy*theme.X(5),at.y-dy*theme.Y(6)+dx*theme.Y(5)},{at.x-dx*theme.X(6)+dy*theme.X(5),at.y-dy*theme.Y(6)-dx*theme.Y(5)},ImGui::GetColorU32(theme.accent));}

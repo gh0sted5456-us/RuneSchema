@@ -28,8 +28,10 @@ Bundle a single `RuneSchema/regions/<name>.json` file right inside your `.pak` (
 ```
 
 When `L_World` finishes loading, `RuneSchema.RegionBridge` acts as lightweight mount glue:
-- Streams `Level` at `Origin` (and optional `Rotation`) at normal background priority (`0`) after the player's spawn area settles.
-- Adopts any cooked `AMapRegion` actors baked inside the streamed `.umap`, assigns a non-colliding `RegionID` bit (`1..31`) if needed, and registers them with `WorldMapSubsystem`.
+- Requests the saved character's cooked floor before waiting for player readiness. All level requests use normal background priority.
+- **Experimental distant terrain loading** keeps map artwork and region metadata available on mainland entry. Solo players and network clients request eligible detached levels when entering a 300 m approach area or activating a destination streaming source such as Helpy map travel. Mixed mainland attachments, uncertain bounds, unavailable triggers, listen hosts and dedicated servers keep immediate loading. Once requested successfully, a level stays loaded for the world session.
+- A successful registration ends the sync timer. Failed requests retry after one, two and four seconds. Startup waits for player readiness and explicit registry changes remain separate.
+- Adopts any cooked `AMapRegion` actors baked inside the streamed `.umap`, assigns a non-colliding `RegionID` bit (`1..63`) if needed, and registers them with `WorldMapSubsystem`.
 - Enrolls `RegionTag` into `RegionSpecificGlobalWeatherActor` and `UtilitySpellPlacementVisualizer` CDOs, registers any custom `QuestRegion` into `EQuestRegion` at `PostEngineInit`, ensures a global `CellBuildingManager` for far-coordinate paks, and mounts optional `MapLayer` textures on the world map.
 
 ## File layout
@@ -87,7 +89,7 @@ Place one or more `.json` or `.jsonc` files inside your mod's `regions/` folder.
 | `QuestRegion` | no | Optional `EQuestRegion` name mapped when a `/quests` entry sets `"Region"` to this region's `Id`. Custom names not yet in `/Script/Dominion.EQuestRegion` are automatically appended before `MAX` (up to the 255-byte enum limit). |
 | `JournalMapRegion` | no | Optional cooked `MapRegion` DataAsset path auto-filled when a `/journal` or `/lore` `UnlockCondition` references this region. |
 | `JournalRegionId` | no | Optional integer `RegionID` auto-filled when a `/journal` or `/lore` `UnlockCondition` references this region. |
-| `RegionId` | no | Optional byte (`0..255`) written to native `MapRegion.RegionID`. Bits `0..31` map to `RevealedMapFogComponent.RevealedMapRegionsBitmap`; omitted values auto-allocate the highest unused bit in `1..31` so vanilla regions never collide. |
+| `RegionId` | no | Requested discovery bit (1–63). Omit to allocate automatically. Active native IDs take priority. If an official region takes a pin, the bridge logs the replacement when space remains. Saved bits and journal conditions stay unchanged. |
 | `PowerLevel` | no | Optional integer (`0..999`, default `1`) written to native `MapRegion.PowerLevel`. |
 | `SpawnNativeRegion` | no | `true` (default) spawns a transient local `/Script/Dominion.MapRegion` actor with a closed negative-signed-area `BoundarySpline` in the matching gameplay world so entering the region triggers the native `RevealedMapFogComponent` region-name banner and sets `MapRegionTag` (`Location.Region.*`). |
 | `ShowBanner` | no | `true` (default) displays the native region-name banner when entering the region. Set `false` for silent sub-zones. |
@@ -110,7 +112,7 @@ When `SpawnNativeRegion` is `true` (the default), RuneSchema spawns a transient,
 - `MapRegionTag` is set from `RegionTag` (defaulting to `Location.Region.<Id>`).
 - `BoundarySpline` is populated with `Polygon` (or the 4 corners of `Min`/`Max`) as a closed linear spline normalized to vanilla's negative 2D signed-area winding in local space relative to the region center/Z and verified in world space after `FinishSpawningActor`.
 - `RegionID` and `PowerLevel` are populated before registration with `/Script/Dominion.WorldMapSubsystem` (`MapRegions` set membership is also verified directly).
-- **Event-driven entry/exit (`RuneSchema.RegionBridge`)**: When the bundled `RuneSchema.RegionBridge` plugin is enabled, RuneSchema spawns a cooked `BP_RegionBridgeVolume` overlap trigger per region and reacts directly to `RS_OnRegionEntered` / `RS_OnRegionExited` with zero polling on the mainland. On save-load already inside a custom region, the initial banner is deferred past the opening loading fade so HUD fade-out animations never stall.
+- **Terrain prefetch** uses the bundled transient approach volume. Overlap requests only terrain and does not announce region entry, trigger a banner or change the region boundary. Advanced logging records deferral and the event that requested loading. The volume is removed after the request succeeds or the world changes.
 - **Universal far-region native systems (`EnableFarSystems: true`)**:
   - **AI Navigation / Dynamic NavMesh & Followers**: On server authority, locks `ARecastNavMesh.bFixedTilePoolSize = true` before enabling `UNavigationSystemV1.bGenerateNavigationOnlyAroundNavigationInvokers = true` (64 tile jobs), registers all players as invokers (`200 m / 300 m` mainland, `95 m / 125 m` far), maintains a transient `ANavMeshBoundsVolume` per far player (`45 m` hysteresis), and ensures a global `CellBuildingManager` + far-region building allowance so AI pathfinding, spawners, and followers (`UFollowerComponent::ToggleFollower`) work natively at any distance.
   - **Weather** uses the selected loaded entry. `WeatherTag` takes precedence, followed by an explicit profile/type and any `FallbackWeatherTag`. With no override, the stock default is used. An unavailable explicit override leaves weather unenrolled. A region using a native fallback tag borrows its existing profile without adding that vanilla tag to another profile.
@@ -120,7 +122,7 @@ When `SpawnNativeRegion` is `true` (the default), RuneSchema spawns a transient,
 
 ## Ashenfall extensions
 
-A region on `/Game/Maps/World/L_World.L_World` can opt into streaming a non-World-Partition cooked level of its own. The `Level` package must be inside `/Game/Mods/<region owner>/`. `Origin` is the XYZ translation in Unreal centimetres. Keep the same cooked mod on the host and clients. The attached level is requested once per Ashenfall session. Package, placement and atlas changes take effect on re-entry.
+A region on `/Game/Maps/World/L_World.L_World` can opt into streaming a non-World-Partition cooked level of its own. The `Level` package must be inside `/Game/Mods/<region owner>/`. `Origin` is the XYZ translation in Unreal centimetres. Keep the same cooked mod on the host and clients. Each accepted package request is deduplicated for the Ashenfall session. Package, placement and atlas changes take effect on re-entry.
 
 ```json
 "$MainlandAttachment": {
@@ -135,7 +137,32 @@ A region on `/Game/Maps/World/L_World.L_World` can opt into streaming a non-Worl
 }
 ```
 
-Use `Layer` (or top-level `MapLayer` when no cooked level is attached) to register an independent, stackable, transparent `AMapBackground` layer alongside `T_WorldMap_Landmass` without mutating the stock map texture or projection. Multiple landmass mods can stack layers deterministically by `(Order, Owner/Id)`, and `MapPanWidget` bounds expand automatically to include active layers while restoring cleanly on world exit or mod disable. Legacy single-mod full-atlas replacement (`Atlas`) remains supported when mutually exclusive with `Layer`/`MapLayer`. Region `Image` provides the loose PNG tile for Helpy using the same calibrated `Min`/`Max` bounds.
+Use `Layer` or top-level `MapLayer` for a transparent, north-up Texture2D. RuneSchema draws it inside the background canvas of the native world map and NativeMinimap. Each view projects the same Unreal world bounds independently. The stock landmass remains the base map. Layers draw in `Order` and then by owner/ID.
+
+The full map expands its drag limits to include the `Min` and `Max` of every active layer in the current world. Use world coordinates in centimetres. Widely separated layers leave open sea between them. RegionBridge restores the original limits when it removes the canvas. NativeMinimap keeps its own view. In Helpy, select distant regions from the zone dropdown.
+
+Helpy reads the cooked layer and uses `Image` as a loose PNG fallback. Keep both aligned to the same `Min` and `Max` bounds. Legacy `Atlas` remains mutually exclusive with `Layer` and `MapLayer`.
+
+### Align map pins when cooking a region
+
+Author the texture, terrain collision and fixed landmark locations in the region project. Use the full image rectangle for the layer, including any ocean margin. Keep the coastline polygon separate. Add the level translation once when exporting local positions to world centimetres. The top left is `Min`, with positive X to the right and positive Y down. For a landmark at world coordinates `(x, y)`, the corresponding normalized image position is
+
+```text
+u = (x - Min.X) / (Max.X - Min.X)
+v = (y - Min.Y) / (Max.Y - Min.Y)
+```
+
+Before cooking, check the image against at least three non-collinear landmarks, including one near an edge. Export landmark positions in world space. Leave player icons and user-created pins to the game. The client uses the active camera and the widget's `bIsCircular` setting, just like native pins. Keep the exported image independent of the player's window shape and zoom level. RegionBridge projects the image corners directly for a north-up full map and keeps the rotating view for the minimap.
+
+For a live check, place a pin on a recognizable landmark, then pan and zoom while keeping the pin away from the screen edge. Compare the pin after releasing the mouse. The limited `Map projection` entries in `RuneSchema.log` report whether the direct projection was accepted and how far the corners differed from the previous estimate, in fractions of the viewport. Those values measure the artwork projection only.
+
+### Several islands in one cooked level
+
+Declare the level and its `Layer` once under `$MainlandAttachment`. Give every island the same nonempty `Group`, mod owner and world. Set the layer bounds to enclose each island's entire rectangle. Each additional native region needs its own bounds and can supply a polygon and height range. Leave its attachment and map layer unset. If two attachments match the same island, RuneSchema skips the ambiguous association.
+
+Entering or travelling to a member island can request the shared level. On a saved-character load, the island polygon and height range determine whether to apply the ground checks. Open water between polygons stays outside those checks.
+
+Cook walkable collision that blocks the player. A visible texture or loaded level alone cannot establish footing. If the entry traces miss after the game reports readiness, RuneSchema can ask the character movement component for a fresh walkable floor. Three stable observations release RuneSchema's own hold.
 
 ## Cross-loader integration
 

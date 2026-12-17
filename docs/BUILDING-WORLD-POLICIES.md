@@ -8,6 +8,44 @@ A cooked Blueprint actor can provide world policies to RuneSchema. Keep the mod'
 
 Implement `RuneSchemaBuildingPolicyVersion() -> int32` and return `1`. Existing building support, placement, damage, destruction and overlay callbacks keep their contracts.
 
+### Optional active policy query
+
+A version 1 provider can implement the synchronous Blueprint function
+`RuneSchemaWorldPolicyEnabled(Policy: Name) -> ReturnValue: Boolean`.
+Use a **Name** input named `Policy` and one **Boolean** output named
+`ReturnValue`. The input contains the full callback name, including
+`RuneSchema`. Return true for unknown keys. If a provider omits this function
+or its signature is incompatible, RuneSchema uses the existing v1 behavior.
+
+Return false only when this provider has no active area using that policy
+anywhere in its world. A true answer still leaves the actual range and
+position decision to the normal callback. For example, a provider with
+only a crafting discount can return true for `RuneSchemaFreeCraftingMaterials`
+and false for `RuneSchemaBlocksBuildingDamage`. Another provider can still
+protect buildings in the same world.
+
+Keep the query side-effect free. Cache the active names when the zones change,
+then use a Name set lookup. The runtime samples implemented keys at registration
+and after the regular policy refresh (roughly every 100 ms). Version and refresh
+always run independently of the answers. A change can take until the next
+sample to affect an event. Do not use the query as a permission check.
+
+| Policy group | Names to report |
+| --- | --- |
+| Buildings | `RuneSchemaBlocksBuildingDamage`, `RuneSchemaForceBuildingSupport`, `RuneSchemaBlocksBuildingPlacement`, `RuneSchemaValidateBuildingPlacement`, `RuneSchemaBlocksBuildingDestruction` |
+| Visuals | `RuneSchemaBuildingOverlayEnabled` also controls the overlay material |
+| Costs | `RuneSchemaFreeBuildingMaterials`, `RuneSchemaFreeCraftingMaterials` |
+| Farming and resources | `RuneSchemaFarmProtection`, `RuneSchemaFarmHarvestMultiplier`, `RuneSchemaResourceRespawnMultiplier`, `RuneSchemaResourceYieldMultiplier` |
+| Players | `RuneSchemaPlayerPhasing`, `RuneSchemaPlayerVitality`, `RuneSchemaPlayerCarryWeight` (metadata), `RuneSchemaPlayerEffectCount` (includes effect data) |
+| AI | `RuneSchemaEnemySpawnMultiplier`, `RuneSchemaAIPassivity`, `RuneSchemaAIEffectCount` (includes data, instigator and source) |
+
+Disabling the last contributing provider permits a final cleanup pass. Test
+enable, disable and re-enable with two providers. Verify that the unrelated
+provider stays active and that damage flags, resource durations, player and
+AI effects, phasing and overlay visuals return to their previous state.
+
+### Position callbacks
+
 These optional callbacks accept `Position: Vector` and return a Blueprint boolean:
 
 | Callback | When true |

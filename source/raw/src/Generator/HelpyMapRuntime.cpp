@@ -8,6 +8,7 @@
 #include "Core/MapPresentationCache.h"
 #include "Generator/HelpyMapTexture.h"
 #include "Runtime/PluginHost.h"
+#include "Runtime/MapRegistry.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
@@ -131,6 +132,34 @@ nlohmann::json LiveMapLayers(UWorld* world, bool renderImages) {
     if (!world) return out;
     static std::unordered_map<std::string, nlohmann::json> renderedCache;
     bool pendingImage = !renderImages;
+    // Canvas overlays have no AMapBackground actor. Read the same authored
+    // bounds independently so Helpy also works with both game views closed.
+    const auto imageFor=[&](const std::string& path)->std::string{
+        auto& rendered=renderedCache[path];
+        if(rendered.is_object()&&rendered.value("Status",std::string{})=="Ready"){
+            const auto file=rendered.value("File",std::string{});
+            std::error_code ec;
+            if(!file.empty()&&std::filesystem::is_regular_file(file,ec))return file;
+        }
+        if(pendingImage)return {};
+        rendered=HelpyMapTexture::Render(world,path);
+        pendingImage=!rendered.is_object()||rendered.value("Status",std::string{})!="Ready";
+        return pendingImage?std::string{}:rendered.value("File",std::string{});
+    };
+    std::set<std::string> authored;
+    const auto worldPath=RC::to_string(world->GetPathName());
+    for(const auto& item:MapAreas::CollectMapLayers(MapRegistry::SnapshotAreas(),worldPath)){
+        if(out.size()>=32)break;
+        const auto& layer=item.Layer;
+        try{
+            const auto file=imageFor(layer.Texture);
+            if(file.empty())continue;
+            authored.insert(layer.Texture);
+            out.push_back({{"Texture",layer.Texture},{"File",file},
+                {"Min",{layer.Min.X,layer.Min.Y}},{"Max",{layer.Max.X,layer.Max.Y}},
+                {"ZOrder",1+int(out.size())},{"Priority",0}});
+        }catch(const std::exception&){continue;}
+    }
     auto* type = AH::ResolveClass(TEXT("/Script/MinimapPlugin.MapBackground"));
     if (!type) return out;
     TArray<UObject*> backgrounds;
@@ -158,7 +187,7 @@ nlohmann::json LiveMapLayers(UWorld* world, bool renderImages) {
                 if (path == WorldTexture) { isStock = true; break; }
                 if (texPath.empty() && !path.empty()) texPath = path;
             }
-            if (isStock || texPath.empty()) continue;
+            if (isStock || texPath.empty() || authored.contains(texPath)) continue;
             auto* area = AH::GetObjectRef(background, TEXT("AreaBounds"));
             if (!area) continue;
             const auto vector = [](UObject* object, const TCHAR* fn) {
@@ -190,19 +219,12 @@ nlohmann::json LiveMapLayers(UWorld* world, bool renderImages) {
                 zOrder = z->GetPropertyValue(z->ContainerPtrToValuePtr<void>(background));
             if (auto* p = CastField<FIntProperty>(PH::GetPropertyByName(background->GetClassPrivate(), TEXT("BackgroundPriority"))))
                 priority = p->GetPropertyValue(p->ContainerPtrToValuePtr<void>(background));
-            auto& rendered = renderedCache[texPath];
-            const std::string existingFile = rendered.is_object() ? rendered.value("File", std::string{}) : std::string{};
-            if (!rendered.is_object() || rendered.value("Status", std::string{}) != "Ready"
-                || existingFile.empty() || !std::filesystem::is_regular_file(existingFile)) {
-                if (pendingImage) continue;
-                rendered = HelpyMapTexture::Render(world, texPath);
-                pendingImage = rendered.value("Status", std::string{}) != "Ready";
-            }
-            if (!rendered.is_object() || rendered.value("Status", std::string{}) != "Ready") continue;
+            const auto file=imageFor(texPath);
+            if(file.empty())continue;
             out.push_back({
                 {"Texture", texPath},
                 {"Projection", projection.ToJson()},
-                {"File", rendered.value("File", std::string{})},
+                {"File", file},
                 {"Min", {c.X() - halfX, c.Y() - halfY}},
                 {"Max", {c.X() + halfX, c.Y() + halfY}},
                 {"ZOrder", zOrder},

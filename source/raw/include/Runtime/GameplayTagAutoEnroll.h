@@ -13,7 +13,7 @@
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Unreal/UObject.hpp"
 #include "Unreal/UObjectGlobals.hpp"
-#include "DynamicOutput/DynamicOutput.hpp"
+#include "Utility/Logging.h"
 #include "Helpers/Casting.hpp"
 #include "Helpers/String.hpp"
 #include <Windows.h>
@@ -380,7 +380,8 @@ inline bool IsRegistered(const std::string& tagName) {
 
 // Ensures every valid custom gameplay tag in `tags` (tag -> devComment) is registered in UGameplayTagsManager
 // right now in memory, rebuilding the tag tree once if any tag was missing. Returns count of newly registered tags.
-inline std::size_t EnsureRegistered(const std::map<std::string, std::string>& tags) {
+template<class Report>
+inline std::size_t EnsureRegistered(const std::map<std::string, std::string>& tags, Report report) {
     if (tags.empty()) return 0;
     std::lock_guard lock(Detail::EnrollMutex);
 
@@ -405,8 +406,7 @@ inline std::size_t EnsureRegistered(const std::map<std::string, std::string>& ta
     const bool alreadyAttempted = Detail::CachedTreeApi.Attempted;
     if (!Detail::ResolveTreeMethods(managerClass, Detail::CachedTreeApi, &failStep)) {
         if (!alreadyAttempted && failStep != 0) {
-            RC::Output::send<RC::LogLevel::Verbose>(
-                STR("[RuneSchema] [equipment.gameplay-tags] Runtime tree resolver unavailable at step {}.\n"), failStep);
+            report(std::format("Runtime tree resolver unavailable at step {}.", failStep));
         }
         return 0;
     }
@@ -427,11 +427,15 @@ inline std::size_t EnsureRegistered(const std::map<std::string, std::string>& ta
         }
     }
     if (confirmed > 0) {
-        RC::Output::send<RC::LogLevel::Normal>(
-            STR("[RuneSchema] [equipment.gameplay-tags] Auto-enrolled {} custom gameplay tag(s) in GameplayTagsManager at runtime.\n"),
-            confirmed);
+        report(std::format("Auto-enrolled {} custom gameplay tag(s) in GameplayTagsManager at runtime.", confirmed));
     }
     return confirmed;
+}
+
+inline std::size_t EnsureRegistered(const std::map<std::string, std::string>& tags) {
+    return EnsureRegistered(tags, [](const std::string& message) {
+        PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [equipment.gameplay-tags] {}\n"), PS::ToWideSafe(message));
+    });
 }
 
 inline bool EnsureSingleTagRegistered(const std::string& tagName, std::string_view devComment = "RuneSchema auto-enrolled tag") {

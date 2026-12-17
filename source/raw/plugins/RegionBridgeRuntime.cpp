@@ -1,4 +1,6 @@
 #include "RegionBridgeRuntime.h"
+#include "RegionDiscoverySlots.h"
+#include "Core/CustomZoneEntry.h"
 
 #include "Helpers/String.hpp"
 #include "SDK/Structs/Custom/FManagedValue.h"
@@ -16,6 +18,7 @@
 #include "Unreal/UObjectGlobals.hpp"
 #include "Unreal/UnrealFlags.hpp"
 #include "Unreal/World.hpp"
+#include "Unreal/UnrealInitializer.hpp"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -39,14 +42,13 @@ constexpr const char* PluginId = "RuneSchema.RegionBridge";
 
 constexpr const TCHAR* MapRegionClassPath = TEXT("/Script/Dominion.MapRegion");
 constexpr const TCHAR* WorldMapSubsystemClassPath = TEXT("/Script/Dominion.WorldMapSubsystem");
+constexpr const TCHAR* RegionBridgeVolumeClassPath = TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume.BP_RegionBridgeVolume_C");
 constexpr const TCHAR* RegionBridgeCoordinatorClassPath = TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator.BP_RegionBridgeCoordinator_C");
 constexpr const TCHAR* RegionWeatherActorClassPath = TEXT("/Script/Dominion.RegionSpecificGlobalWeatherActor");
 constexpr const TCHAR* UtilitySpellVisualizerClassPath = TEXT("/Script/Dominion.UtilitySpellPlacementVisualizer");
 constexpr const TCHAR* BuildStructureVisualizerClassPath = TEXT("/Script/Dominion.SpellPlacementVisualizer_BuildStructure");
 constexpr const TCHAR* CellBuildingManagerClassPath = TEXT("/Script/Dominion.CellBuildingManager");
 constexpr const TCHAR* MapBackgroundClassPath = TEXT("/Script/MinimapPlugin.MapBackground");
-constexpr const TCHAR* DominionMapBackgroundClassPath = TEXT("/Script/Dominion.DominionMapBackground");
-constexpr const TCHAR* DominionMinimapBgBpClassPath = TEXT("/Game/UI/HUD/ModifiedMinimapPlugin/WBP_Dominion_MinimapInternal_Background.WBP_Dominion_MinimapInternal_Background_C");
 constexpr const TCHAR* StockLandmassTexturePath = TEXT("/Game/Art/UI/Map/T_WorldMap_Landmass.T_WorldMap_Landmass");
 constexpr const TCHAR* GameplayTagLibraryClassPath = TEXT("/Script/GameplayTags.BlueprintGameplayTagLibrary");
 constexpr const char* DefaultRegisteredRegionTag = "Location.Region.Brynmoor.Swamp";
@@ -336,6 +338,36 @@ public:
         if (!p || !p->ImportText_Direct(path, p->ContainerPtrToValuePtr<void>(m_buf.data()), m_target, 0, nullptr))
             throw std::runtime_error("Could not assign soft-class reference");
         return *this;
+    }
+
+    // UMapViewComponent exposes a vector, a shape flag and two real out parameters.
+    // Use reflected types because the real parameters can be floats or doubles.
+    MapCanvas::Point Coordinates(const FVector& point,bool circular) {
+        FStructProperty* location=nullptr;
+        FBoolProperty* shape=nullptr;
+        std::array<FNumericProperty*,2> out{};
+        size_t count=0;
+        for(auto* p:m_initialized){
+            if(p->HasAnyPropertyFlags(CPF_ReturnParm))continue;
+            if(auto* v=CastField<FStructProperty>(p);v && v->GetElementSize()==sizeof(FVector) && !location)location=v;
+            else if(auto* flag=CastField<FBoolProperty>(p);flag && !shape)shape=flag;
+            else if(auto* n=CastField<FNumericProperty>(p);n && n->IsFloatingPoint() && p->HasAnyPropertyFlags(CPF_OutParm) && count<2)out[count++]=n;
+            else throw std::runtime_error("Unexpected map coordinate parameter");
+        }
+        if(!location||!shape||count!=2)throw std::runtime_error("Map coordinate function is incomplete");
+        std::memcpy(location->ContainerPtrToValuePtr<void>(m_buf.data()),&point,sizeof(point));
+        shape->SetPropertyValueInContainer(m_buf.data(),circular);
+        Invoke();
+        const auto read=[&](FNumericProperty* p){return p->GetFloatingPointPropertyValue(p->ContainerPtrToValuePtr<void>(m_buf.data()));};
+        return {read(out[0]),read(out[1])};
+    }
+
+    void SetAnchors(const MapCanvas::Tile& tile){
+        auto* anchors=CastField<FStructProperty>(Param(TEXT("InAnchors")));
+        const std::array<double,4> values{tile.Min.X,tile.Min.Y,tile.Max.X,tile.Max.Y};
+        if(!anchors||anchors->GetElementSize()!=sizeof(values))throw std::runtime_error("Unexpected UMG anchor layout");
+        std::memcpy(anchors->ContainerPtrToValuePtr<void>(m_buf.data()),values.data(),sizeof(values));
+        Invoke();
     }
 
     void Invoke() { m_target->ProcessEvent(m_fn, m_buf.data()); }
@@ -756,7 +788,7 @@ bool HasLocalPlayer(const RuneSchemaHostApi* host) {
     return localPlayerCls && !HostGetObjectsOfClass(host, localPlayerCls).empty();
 }
 
-bool IsLocalPlayerStillLoading(const RuneSchemaHostApi* host, UWorld* world) {
+bool IsLocalPlayerStillLoading(const RuneSchemaHostApi* host, UWorld* world, std::optional<FVector>& spawn) {
     auto* pcClass = ResolveClassByPathOrName(host, TEXT("/Script/Dominion.DominionPlayerController"), TEXT("DominionPlayerController"));
     if (!pcClass) return HasLocalPlayer(host);
     bool sawLocalController = false;
@@ -767,6 +799,13 @@ bool IsLocalPlayerStillLoading(const RuneSchemaHostApi* host, UWorld* world) {
             localCall.Invoke();
             if (!localCall.RetBool()) continue;
             sawLocalController = true;
+            if (auto* pawn = GetObjectProp(pc, TEXT("Pawn")); IsLiveObject(pawn) && InWorld(pawn,world)) {
+                try {
+                    FnCall location(host,pawn,TEXT("/Script/Engine.Actor:K2_GetActorLocation"));
+                    location.Invoke();
+                    spawn = location.RetVector();
+                } catch (...) {}
+            }
             FnCall readyCall(host, pc, TEXT("/Script/Dominion.DominionPlayerController:IsPlayerReady"));
             readyCall.Invoke();
             return !readyCall.RetBool();
@@ -778,37 +817,13 @@ bool IsLocalPlayerStillLoading(const RuneSchemaHostApi* host, UWorld* world) {
     return false;
 }
 
-std::array<bool, 256> CollectUsedRegionIds(const RuneSchemaHostApi* host, UWorld* world, UClass* mapRegionClass) {
-    std::array<bool, 256> used{};
-    used[0] = true;
-    if (!world || !mapRegionClass) return used;
-    auto* idProp = CastField<FByteProperty>(FindProp(mapRegionClass, TEXT("RegionID")));
-    if (!idProp) return used;
-    for (auto* obj : HostGetObjectsOfClass(host, mapRegionClass)) {
-        if (!IsLiveObject(obj) || !InWorld(obj, world)) continue;
-        used[idProp->GetPropertyValue(idProp->ContainerPtrToValuePtr<void>(obj))] = true;
+int RequestedDiscoveryId(const PS::MapAreas::Area& area) {
+    if (area.RegionId && *area.RegionId != 0) return *area.RegionId;
+    if (area.JournalRegionId && *area.JournalRegionId != 0) {
+        if (*area.JournalRegionId >= Discovery::Bits) return -1;
+        return static_cast<int>(*area.JournalRegionId);
     }
-    return used;
-}
-
-uint8_t AllocateRegionId(const PS::MapAreas::Area& area, std::array<bool, 256>& used) {
-    used[0] = true;
-    if (area.RegionId.has_value() && *area.RegionId != 0) {
-        used[*area.RegionId] = true;
-        return *area.RegionId;
-    }
-    if (area.JournalRegionId.has_value() && *area.JournalRegionId >= 1 && *area.JournalRegionId <= 255) {
-        const auto id = static_cast<uint8_t>(*area.JournalRegionId);
-        used[id] = true;
-        return id;
-    }
-    for (int id = 31; id >= 1; --id) {
-        if (!used[static_cast<size_t>(id)]) {
-            used[static_cast<size_t>(id)] = true;
-            return static_cast<uint8_t>(id);
-        }
-    }
-    return 31;
+    return 0;
 }
 
 bool IsFarBounds(const PS::MapAreas::Area& area) noexcept {
@@ -943,21 +958,27 @@ PS::MapProjection::Json RegionBridgeRuntime::OriginalAtlasProjection(std::string
 void RegionBridgeRuntime::ResetWorldState() noexcept {
     BoolFlagScope dispatchGuard(m_inInternalDispatch);
     BoolFlagScope spawnScope(m_spawningInternalActor);
+    ClearWatches();
+    m_earlySources.clear();
     DestroyCoordinator(nullptr);
     DestroyMapLayers(nullptr);
     DestroySpawnedRegions(nullptr);
     m_mountedWorld.Reset();
     m_mountedRequests.clear();
     m_mountedQueued.clear();
+    m_reportedVisible.clear();
+    m_streamHandles.clear();
+    m_discoveryWarnings.clear();
     m_adoptedNativeRegions.clear();
     m_mountedTags.clear();
+    m_entryProbeWorld.Reset();
+    m_entryProbe.reset();
     m_syncedWorld.Reset();
     m_syncedRevision = 0;
-    m_syncedAreasSignature.clear();
     m_farBuildCellEnsured = false;
     m_loadMapCompleted = false;
     m_syncTimerArmed = false;
-    m_syncRetryRemaining = 0;
+    m_syncRetry = {};
     m_syncTimerExpiresAt = {};
     m_nextSyncArmAttemptAt = {};
     m_localPlayerReadyAt = {};
@@ -1095,10 +1116,24 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
     eventOpts.HookName = TEXT("RegionBridgeEvents");
     if (m_processEventId == Hook::ERROR_ID) {
         m_processEventId = Hook::RegisterProcessEventPostCallback(
-            [this](Hook::TCallbackIterationData<void>&, UObject* object, UFunction* function, void*) {
+            [this](Hook::TCallbackIterationData<void>&, UObject* object, UFunction* function, void* args) {
                 if (!object || !function) return;
                 if (m_inInternalDispatch || m_spawningInternalActor || m_inCoordinatorCallback) return;
 
+                if (m_hasWatches.load(std::memory_order_acquire) ||
+                    (m_loadMapCompleted && m_oneShotResyncPending.load(std::memory_order_relaxed))) {
+                    try { HandleDemand(object,function,args); }
+                    catch (const std::exception& e) { LogWarn(std::format("Region demand event failed: {}",e.what())); }
+                }
+                if (m_hasCanvasLayers.load(std::memory_order_relaxed)) {
+                    static const FName tick(TEXT("Tick"),FNAME_Add);
+                    static const FName mapClass(TEXT("WBP_DominionMinimap_C"),FNAME_Add);
+                    if(function->GetFName()==tick && object->GetClassPrivate()->GetFName()==mapClass && IsInGameThread()){
+                        BoolFlagScope dispatchGuard(m_inInternalDispatch);
+                        UpdateCanvas(object);
+                        return;
+                    }
+                }
                 if (auto* coord = ResolveWeak(m_coordinatorActor); coord && object == coord) {
                     HandleCoordinatorCallback(function->GetFName());
                     return;
@@ -1134,28 +1169,23 @@ bool RegionBridgeRuntime::HandleCoordinatorCallback(const FName& fnName) {
     if (fnName == syncTimerName) {
         m_syncTimerArmed = false;
         m_syncTimerExpiresAt = {};
-        const bool oneShotDue = m_oneShotResyncPending.load(std::memory_order_acquire);
-        if (!oneShotDue && m_syncRetryRemaining > 0) {
-            --m_syncRetryRemaining;
-        }
+        // Consume only this notification. A registry change during the pass stays queued.
+        if (!m_oneShotResyncPending.exchange(false,std::memory_order_acq_rel)) return true;
         try {
             SyncMountedRegions();
         } catch (const std::exception& error) {
-            m_oneShotResyncPending.store(false, std::memory_order_release);
-            m_syncRetryRemaining = 0;
             LogWarn(std::format("Region mount sync error: {}", error.what()));
-        }
-        world = static_cast<UWorld*>(ResolveWeak(m_syncedWorld));
-        if (!IsLiveObject(world)) world = FindActiveGameplayWorld(m_host);
-        if (m_syncRetryRemaining > 0 && IsLiveObject(world)) {
-            ArmSyncTimer(world, 0.5f);
+            RetrySync(world,false);
         }
         return true;
     }
 
     if (fnName == levelLoadedName || fnName == levelShownName) {
         if (IsLiveObject(world)) {
-            try { AdoptCookedMapRegions(world); } catch (...) {}
+            // Loaded and shown may arrive before the registry is ready. Coalesce
+            // them into the ordinary, bounded sync with a fresh area snapshot.
+            RequestResync();
+            ArmSyncTimer(world,0.05f);
         }
         return true;
     }
@@ -1163,14 +1193,171 @@ bool RegionBridgeRuntime::HandleCoordinatorCallback(const FName& fnName) {
     return false;
 }
 
+void RegionBridgeRuntime::ClearWatches() noexcept {
+    m_hasWatches.store(false, std::memory_order_release);
+    for (auto& [key, watch] : m_watches) {
+        try { DestroyActorSafe(m_host, static_cast<AActor*>(ResolveWeak(watch.volume))); } catch (...) {}
+    }
+    m_watches.clear();
+}
+
+bool RegionBridgeRuntime::WatchApproach(UWorld* world, const std::string& key, Streaming::Window w) {
+    if (const auto it=m_watches.find(key); it!=m_watches.end()) {
+        if (it->second.window==w && InWorld(ResolveWeak(it->second.volume),world))
+            return !it->second.requested;
+        return false; // Changed layout or expired trigger. Prefer loading the terrain.
+    }
+    BoolFlagScope spawning(m_spawningInternalActor);
+    AActor* volume=nullptr;
+    try {
+        auto* type=LoadClassBlockingSafe(m_host, RegionBridgeVolumeClassPath);
+        if (!type) throw std::runtime_error("missing cooked approach trigger");
+        volume=SpawnActorSafe(m_host,world,type,FVector(w.x,w.y,0),FRotator{},[](AActor* a) {
+            a->SetFlags(RF_Transient);
+            SetBoolProp(a,TEXT("bSkipSpudStore"),true);
+        });
+        auto* box=GetObjectProp(volume,TEXT("RootComponent"));
+        if (!IsLiveObject(box) || !volume->GetFunctionByNameInChain(TEXT("RS_OnRegionEntered")))
+            throw std::runtime_error("incomplete approach trigger");
+        auto* overlaps=CastField<FBoolProperty>(FindProp(box->GetClassPrivate(),TEXT("bGenerateOverlapEvents")));
+        if (!overlaps || !overlaps->GetPropertyValueInContainer(box))
+            throw std::runtime_error("approach overlaps unavailable");
+        FnCall(m_host,box,TEXT("/Script/Engine.BoxComponent:SetBoxExtent"))
+            .Vector(TEXT("InBoxExtent"),FVector(w.halfX,w.halfY,200000.0))
+            .Bool(TEXT("bUpdateOverlaps"),true).Invoke();
+        FnCall extent(m_host,box,TEXT("/Script/Engine.BoxComponent:GetScaledBoxExtent"));
+        extent.Invoke();
+        const auto v=extent.RetVector();
+        if (!(v.X()+1>=w.halfX && v.Y()+1>=w.halfY && v.Z()>=199999))
+            throw std::runtime_error("approach extent unavailable");
+        const auto weak=MakeWeak(volume);
+        if (weak.Empty()) throw std::runtime_error("invalid approach trigger");
+        m_watches.emplace(key,Watch{weak,w});
+        m_hasWatches.store(true,std::memory_order_release);
+        LogVerbose(std::format("Deferred distant terrain '{}' until approach or travel.",key));
+        return true;
+    } catch (const std::exception& e) {
+        try { DestroyActorSafe(m_host,volume); } catch (...) {}
+        LogWarn(std::format("Loading '{}' immediately because its approach trigger failed: {}",key,e.what()));
+        return false;
+    }
+}
+
+void RegionBridgeRuntime::HandleDemand(UObject* object, UFunction* fn, void* args) {
+    static const FName entered(TEXT("RS_OnRegionEntered"),FNAME_Add);
+    static const FName overlap(TEXT("ReceiveActorBeginOverlap"),FNAME_Add);
+    static const FName enabled(TEXT("EnableStreamingSource"),FNAME_Add);
+    const auto name=fn->GetFName();
+    if ((name!=entered && name!=overlap && name!=enabled) || !IsInGameThread()) return;
+    BoolFlagScope guard(m_inInternalDispatch);
+    auto* world=static_cast<UWorld*>(ResolveWeak(m_syncedWorld));
+    bool changed=false;
+    if (name!=enabled) {
+        if (m_watches.empty() || !InWorld(object,world)) return;
+        for (auto& [key, watch] : m_watches) {
+            if (watch.requested || ResolveWeak(watch.volume)!=object) continue;
+            auto* prop=CastField<FObjectPropertyBase>(FindProp(fn,name==entered ? TEXT("OverlappingActor") : TEXT("OtherActor")));
+            auto* actor=prop && prop->HasAnyPropertyFlags(CPF_Parm) ? ReadObjPtr(prop,args) : nullptr;
+            auto* player=ResolveClassByPathOrName(m_host,TEXT("/Script/Dominion.DominionPlayerCharacter"),TEXT("DominionPlayerCharacter"));
+            if (!player || !InWorld(actor,world) || !actor->IsA(player)) return;
+            watch.requested=true;
+            changed=true;
+        }
+    } else {
+        // Helpy activates its destination anchor before probing for a walkable floor.
+        if (fn!=HostFindObject(m_host,TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:EnableStreamingSource"))) return;
+        FnCall owner(m_host,object,TEXT("/Script/Engine.ActorComponent:GetOwner"));
+        owner.Invoke();
+        auto* anchor=owner.RetObj();
+        if (!IsLiveObject(anchor) || (world && !InWorld(anchor,world))) return;
+        FnCall location(m_host,anchor,TEXT("/Script/Engine.Actor:K2_GetActorLocation"));
+        location.Invoke();
+        const auto p=location.RetVector();
+        if (!world) {
+            // Travel can start between LoadMap and registration. Keep only live,
+            // same-world destinations for the initial pass, never an old world.
+            if (m_earlySources.size()==8) m_earlySources.erase(m_earlySources.begin());
+            m_earlySources.push_back({MakeWeak(anchor),p.X(),p.Y()});
+            return;
+        }
+        for (auto& [key, watch] : m_watches) {
+            if (!watch.requested && watch.window.Near(p.X(),p.Y())) {
+                watch.requested=true;
+                changed=true;
+            }
+        }
+    }
+    if (changed) {
+        // Leave the overlap/streaming callback before spawning or destroying actors.
+        LogVerbose(name!=enabled ? "Region load requested by approach." : "Region load requested by travel anchor.");
+        RequestResync();
+        ArmSyncTimer(world,0.05f);
+    }
+}
+
+void RegionBridgeRuntime::RetrySync(UWorld* world, bool complete) {
+    if (const auto delay=m_syncRetry.Next(complete); delay>0) {
+        RequestResync();
+        ArmSyncTimer(world,delay);
+    } else if (!complete) {
+        for (auto& [key,watch]:m_watches) watch.requested=false;
+        m_earlySources.clear();
+        LogWarn("Region registration still incomplete after three retries. Waiting for the next region event.");
+        m_syncRetry={};
+    }
+}
+
 void RegionBridgeRuntime::SyncMountedRegions() {
     auto* world = FindActiveGameplayWorld(m_host);
-    if (!IsLiveObject(world)) return;
+    if (!IsLiveObject(world)) return; // Menu teardown has no region work.
 
-    // Defer all custom pak mounting and blocking asset loads until the player's own spawn
-    // area (e.g. Temple Woods) finishes loading and settles into gameplay.
-    if (IsLocalPlayerStillLoading(m_host, world)) {
-        if (m_syncRetryRemaining < 60) m_syncRetryRemaining = 60;
+    // A saved offshore pawn needs its own floor before gameplay can settle.
+    // Start only that async load early. Keep weather, artwork, actor adoption
+    // and unrelated levels on the ordinary deferred path.
+    std::optional<FVector> spawn;
+    const bool loading = IsLocalPlayerStillLoading(m_host, world, spawn);
+    const auto worldPath = Discovery::WorldPath(RC::to_string(world->GetPathName()));
+    const bool initial=ResolveWeak(m_syncedWorld)!=world;
+    const auto earlyTarget=[&](const auto& area,const auto& candidates) {
+        if (m_earlySources.empty()) return false;
+        const auto window=Streaming::DistantWindow(area,candidates);
+        return window && std::any_of(m_earlySources.begin(),m_earlySources.end(),[&](const auto& source) {
+            return InWorld(ResolveWeak(source.anchor),world) && window->Near(source.x,source.y);
+        });
+    };
+    // Travel may itself be the reason IsPlayerReady is false. Start just the
+    // destination floor before waiting for the normal registration pass.
+    const bool newPosition=spawn && initial &&
+        (ResolveWeak(m_entryProbeWorld) != world || !m_entryProbe ||
+         std::abs((*m_entryProbe)[0] - spawn->X()) > 100.0 ||
+         std::abs((*m_entryProbe)[1] - spawn->Y()) > 100.0 ||
+         std::abs((*m_entryProbe)[2] - spawn->Z()) > 100.0);
+    const bool duringTravel=loading && !initial && std::any_of(m_watches.begin(),m_watches.end(),
+        [](const auto& item){return item.second.requested;});
+    if (newPosition || !m_earlySources.empty() || duringTravel) {
+        uint64_t revision = 0;
+        std::vector<PS::MapAreas::Area> candidates,nearby;
+        if (!FetchRegisteredAreas(revision, candidates)) { RetrySync(world,false); return; }
+        // Keep the full snapshot intact while resolving shared terrain, independent of row order.
+        for (const auto& area:candidates) {
+            if (!PS::CustomEntry::HasTerrain(area) || !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
+            const auto it=duringTravel ? m_watches.find(area.Key()) : m_watches.end();
+            if (earlyTarget(area,candidates) || (it!=m_watches.end() && it->second.requested) ||
+                (newPosition && PS::CustomEntry::Covers(area,worldPath,{spawn->X(),spawn->Y()},spawn->Z(),candidates)))
+                nearby.push_back(area);
+        }
+        if (!nearby.empty() && !MountPakLevels(world,nearby)) { RetrySync(world,false); return; }
+        if (newPosition) {
+            m_entryProbeWorld = MakeWeak(world);
+            m_entryProbe = std::array<double,3>{spawn->X(),spawn->Y(),spawn->Z()};
+        }
+        m_earlySources.clear();
+        if (duringTravel) {
+            for (auto& [key,watch]:m_watches) watch.requested=false;
+        }
+    }
+    if (loading) {
+        RequestResync();
         ArmSyncTimer(world, 0.35f);
         return;
     }
@@ -1180,7 +1367,7 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     if (HasLocalPlayer(m_host)) {
         const auto sinceReady = std::chrono::steady_clock::now() - m_localPlayerReadyAt;
         if (sinceReady < std::chrono::milliseconds(1500)) {
-            if (m_syncRetryRemaining < 8) m_syncRetryRemaining = 8;
+            RequestResync();
             ArmSyncTimer(world, 0.5f);
             return;
         }
@@ -1188,14 +1375,54 @@ void RegionBridgeRuntime::SyncMountedRegions() {
 
     uint64_t currentRevision = 0;
     std::vector<PS::MapAreas::Area> areas;
-    if (!FetchRegisteredAreas(currentRevision, areas)) return;
+    if (!FetchRegisteredAreas(currentRevision, areas)) { RetrySync(world,false); return; }
 
-    m_oneShotResyncPending.store(false, std::memory_order_release);
+    if (ResolveWeak(m_syncedWorld)!=world) ClearWatches();
     m_syncedWorld = MakeWeak(world);
-    const auto worldPath = RC::to_string(world->GetPathName());
 
     // 1. Mount cooked .umap sublevels at normal background priority (0)
-    MountPakLevels(world, areas);
+    const bool local=HasLocalPlayer(m_host);
+    const bool sameMountWorld=ResolveWeak(m_mountedWorld)==world;
+    bool solo=false;
+    if (local && spawn) {
+        // A remote client may never see the server's travel anchor. Match the
+        // authority's background loads unless standalone mode is confirmed.
+        try {
+            auto* ksl=HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary"));
+            FnCall standalone(m_host,ksl,TEXT("/Script/Engine.KismetSystemLibrary:IsStandalone"));
+            standalone.Obj(TEXT("WorldContextObject"),world).Invoke();
+            solo=standalone.RetBool();
+        } catch (...) {}
+    }
+    std::set<std::string> waiting;
+    std::vector<PS::MapAreas::Area> immediate;
+    for (const auto& area:areas) {
+        if (!area.Mainland || !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
+        const auto window=Streaming::DistantWindow(area,areas);
+        const auto key=area.Key();
+        const auto watch=m_watches.find(key);
+        const bool requested=watch!=m_watches.end() && watch->second.requested;
+        auto pending=[&](const auto& level) {
+            return !level.empty() && (!sameMountWorld ||
+                !m_mountedQueued.contains(ToLowerAscii(PS::MapAreas::NormalizeMainlandLevelPackage(level))));
+        };
+        const auto& att=*area.Mainland;
+        if (!pending(att.Level) && std::none_of(att.Levels.begin(),att.Levels.end(),
+                [&](const auto& entry){ return pending(entry.Level); })) continue;
+        if (spawn && window && Streaming::WaitForVisit(*window,solo,requested,spawn->X(),spawn->Y())
+                && WatchApproach(world,key,*window)) {
+            waiting.insert(key);
+        } else {
+            immediate.push_back(area);
+        }
+    }
+    const bool mounted=MountPakLevels(world, immediate);
+    std::erase_if(m_watches,[&](const auto& item) {
+        if (waiting.contains(item.first) || (!mounted && item.second.requested)) return false;
+        try { DestroyActorSafe(m_host,static_cast<AActor*>(ResolveWeak(item.second.volume))); } catch (...) {}
+        return true;
+    });
+    m_hasWatches.store(!m_watches.empty(),std::memory_order_release);
 
     // 2. Collect tag enrollments for all registered areas in this world
     m_mountedTags.clear();
@@ -1213,36 +1440,35 @@ void RegionBridgeRuntime::SyncMountedRegions() {
         }
     }
 
-    // 3. Adopt cooked AMapRegion actors baked inside streamed .umaps
-    AdoptCookedMapRegions(world);
-
-    // 4. Optional transient AMapRegion for regions that set SpawnNativeRegion=true
-    SyncFallbackMapRegions(world, currentRevision, areas);
+    // 3Ã¢â‚¬â€œ4. Use one reservation plan for cooked and fallback actors.
+    const bool registered=SyncMapRegions(world, currentRevision, areas);
 
     // 5. Enroll custom Location.Region.* tags into weather & utility magic
     EnrollWeatherTags(world);
     EnrollUtilityMagicTags(world);
 
     // 6. Ensure a global CellBuildingManager on authority when far regions are mounted
-    if (anyFarRegion && WorldHasAuthority(m_host, world)) {
-        EnsureGlobalBuildingCell(world);
-    }
+    const bool needsCell=anyFarRegion && WorldHasAuthority(m_host,world);
+    if (needsCell) EnsureGlobalBuildingCell(world);
 
     // 7. Register cooked MapLayer textures on the world map (clients only)
-    if (HasLocalPlayer(m_host)) {
-        SyncMapLayers(world, areas);
-    }
+    if (local) SyncMapLayers(world, areas);
+    RetrySync(world,mounted && registered && (!needsCell || m_farBuildCellEnsured));
 }
 
-void RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
-    const auto worldPath = RC::to_string(world->GetPathName());
+bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
+    const auto worldPath = Discovery::WorldPath(RC::to_string(world->GetPathName()));
     if (ResolveWeak(m_mountedWorld) != world) {
         m_mountedRequests.clear();
         m_mountedQueued.clear();
+        m_reportedVisible.clear();
+        m_streamHandles.clear();
+        m_discoveryWarnings.clear();
         m_adoptedNativeRegions.clear();
         m_mountedWorld = MakeWeak(world);
     }
 
+    bool complete=true;
     auto bindStreaming = [&](UObject* streamHandle) {
         if (!IsLiveObject(streamHandle)) return;
         if (auto* coord = EnsureCoordinator(world); IsLiveObject(coord)) {
@@ -1290,11 +1516,15 @@ void RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
                 FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetShouldBeLoaded")).Bool(TEXT("bInShouldBeLoaded"), true).Invoke();
                 FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetShouldBeVisible")).Bool(TEXT("bInShouldBeVisible"), true).Invoke();
             } catch (...) {}
+            m_streamHandles[lowerPkg] = MakeWeak(handleObj);
             bindStreaming(handleObj);
             m_mountedQueued.insert(lowerPkg);
             LogInfo(std::format("Mounted cooked pak level '{}' at ({:.0f}, {:.0f}, {:.0f}) in '{}'.",
                 pkg, origin[0], origin[1], origin[2], worldPath));
         } catch (const std::exception& error) {
+            complete=false;
+            // A rejected early request must not consume the later normal attempt.
+            if (!m_mountedQueued.contains(lowerPkg)) m_mountedRequests.erase(lowerPkg);
             LogWarn(std::format("Cooked pak level '{}' could not be mounted: {}", pkg, error.what()));
         }
     };
@@ -1309,77 +1539,22 @@ void RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
             streamSingle(entry.Level, entry.Origin, entry.Rotation, entry.Instance);
         }
     }
-}
-
-size_t RegionBridgeRuntime::AdoptCookedMapRegions(UWorld* world) {
-    if (!IsLiveObject(world) || m_mountedQueued.empty()) return 0;
-    auto* mapRegionClass = ResolveClassByPathOrName(m_host, MapRegionClassPath, TEXT("MapRegion"));
-    auto* subsystemClass = ResolveClassByPathOrName(m_host, WorldMapSubsystemClassPath, TEXT("WorldMapSubsystem"));
-    auto* subsystem = FindWorldSubsystem(m_host, world, subsystemClass);
-    if (!mapRegionClass || !subsystem) return 0;
-
-    auto* idProp = CastField<FByteProperty>(FindProp(mapRegionClass, TEXT("RegionID")));
-    auto usedIds = CollectUsedRegionIds(m_host, world, mapRegionClass);
-
-    size_t adopted = 0;
-    for (auto* obj : HostGetObjectsOfClass(m_host, mapRegionClass)) {
-        if (!IsLiveObject(obj) || !InWorld(obj, world) || obj->HasAnyFlags(RF_Transient)) continue;
-        UObject* outerLevel = obj->GetOuterPrivate();
-        UObject* levelPkg = outerLevel ? outerLevel->GetOuterPrivate() : nullptr;
-        if (!levelPkg) continue;
-        const std::string lowPkg = ToLowerAscii(RC::to_string(levelPkg->GetName()));
-        if (!m_mountedQueued.contains(lowPkg) && lowPkg.find("rsmainland_") == std::string::npos) continue;
-
-        const std::string actorPath = ToLowerAscii(RC::to_string(obj->GetPathName()));
-        if (!m_adoptedNativeRegions.insert(actorPath).second) continue;
-
-        uint8_t assignedId = 0;
-        if (idProp) {
-            uint8_t curId = idProp->GetPropertyValue(idProp->ContainerPtrToValuePtr<void>(obj));
-            bool collision = (curId == 0);
-            if (!collision) {
-                for (auto* other : HostGetObjectsOfClass(m_host, mapRegionClass)) {
-                    if (other == obj || !IsLiveObject(other) || !InWorld(other, world)) continue;
-                    if (idProp->GetPropertyValue(idProp->ContainerPtrToValuePtr<void>(other)) == curId) {
-                        collision = true;
-                        break;
-                    }
-                }
-            }
-            if (collision) {
-                for (int id = 31; id >= 1; --id) {
-                    if (!usedIds[static_cast<size_t>(id)]) {
-                        curId = static_cast<uint8_t>(id);
-                        usedIds[static_cast<size_t>(id)] = true;
-                        idProp->SetPropertyValue(idProp->ContainerPtrToValuePtr<void>(obj), curId);
-                        break;
-                    }
-                }
-            }
-            assignedId = curId;
+    // Loaded/shown delegates already resync this world. Report the first
+    // confirmed visibility separately from Unreal accepting the request.
+    for (const auto& [pkg,ref] : m_streamHandles) {
+        if (m_reportedVisible.contains(pkg)) continue;
+        auto* stream=ResolveWeak(ref);
+        if (!IsLiveObject(stream)) continue;
+        try {
+            FnCall visible(m_host,stream,TEXT("/Script/Engine.LevelStreaming:IsLevelVisible"));
+            visible.Invoke();
+            if (visible.RetBool() && m_reportedVisible.insert(pkg).second)
+                LogInfo(std::format("Cooked level visible '{}' in '{}'.",pkg,worldPath));
+        } catch (const std::exception&) {
+            // Optional observation cannot fail the mount or schedule retries.
         }
-
-        if (auto* regFn = subsystem->GetFunctionByNameInChain(TEXT("RegisterMapRegion"))) {
-            try { FnCall(subsystem, regFn).Obj(TEXT("MapRegion"), obj).Invoke(); } catch (...) {}
-        }
-        EnsureRegisteredInMapRegionsSet(subsystem, obj);
-
-        const std::string cookedTag = ReadGameplayTagProp(obj, TEXT("MapRegionTag"));
-        if (!cookedTag.empty()) {
-            m_mountedTags.push_back(MountedRegionTag{
-                actorPath, cookedTag, cookedTag, {}, {}, true, {}
-            });
-        }
-        ++adopted;
-        LogInfo(std::format("Adopted cooked MapRegion '{}' (RegionID={}, Tag='{}') from '{}'.",
-            RC::to_string(obj->GetName()), static_cast<int>(assignedId), cookedTag, lowPkg));
     }
-
-    if (adopted > 0) {
-        EnrollWeatherTags(world);
-        EnrollUtilityMagicTags(world);
-    }
-    return adopted;
+    return complete;
 }
 
 void RegionBridgeRuntime::DestroySpawnedRegions(UWorld* expectedWorld) {
@@ -1396,44 +1571,192 @@ void RegionBridgeRuntime::DestroySpawnedRegions(UWorld* expectedWorld) {
     m_spawnedRegions.clear();
 }
 
-void RegionBridgeRuntime::SyncFallbackMapRegions(UWorld* world, uint64_t currentRevision, const std::vector<PS::MapAreas::Area>& areas) {
+bool RegionBridgeRuntime::SyncMapRegions(UWorld* world, uint64_t currentRevision, const std::vector<PS::MapAreas::Area>& areas) {
     auto* mapRegionClass = ResolveClassByPathOrName(m_host, MapRegionClassPath, TEXT("MapRegion"));
     auto* subsystemClass = ResolveClassByPathOrName(m_host, WorldMapSubsystemClassPath, TEXT("WorldMapSubsystem"));
     auto* subsystem = FindWorldSubsystem(m_host, world, subsystemClass);
-    if (!mapRegionClass || !subsystem) return;
-
-    const auto worldPath = RC::to_string(world->GetPathName());
-    std::string signature;
-    for (const auto& area : areas) {
-        if (!area.SpawnNativeRegion || !PS::MapAreas::SameWorld(area.World, worldPath)) continue;
-        signature += area.Key() + "|" + area.Title + "|" + area.RegionTag + "\n";
+    if (!mapRegionClass || !subsystem) {
+        return m_mountedQueued.empty() && std::none_of(areas.begin(),areas.end(),[&](const auto& area) {
+            return area.SpawnNativeRegion && PS::MapAreas::SameWorld(area.World,Discovery::WorldPath(RC::to_string(world->GetPathName())));
+        });
     }
 
-    if (m_syncedRevision == currentRevision && m_syncedAreasSignature == signature) {
-        bool allAlive = true;
-        for (const auto& entry : m_spawnedRegions) {
-            auto* obj = ResolveWeak(entry.Actor);
-            if (!IsLiveObject(obj) || !InWorld(obj, world)) { allAlive = false; break; }
-        }
-        if (allAlive) return;
-    }
-
-    DestroySpawnedRegions(world);
-    m_syncedRevision = currentRevision;
-    m_syncedAreasSignature = std::move(signature);
-
-    auto usedIds = CollectUsedRegionIds(m_host, world, mapRegionClass);
+    const auto worldPath = Discovery::WorldPath(RC::to_string(world->GetPathName()));
     auto* idProp = CastField<FByteProperty>(FindProp(mapRegionClass, TEXT("RegionID")));
+    auto warnOnce = [&](std::string message) {
+        if (m_discoveryWarnings.insert(message).second) LogWarn(message);
+    };
+    if (!idProp || idProp->GetArrayDim()!=1 || idProp->GetElementSize()!=1 ||
+        !GetMapRegionsSetProperty(subsystem)) {
+        warnOnce("Cannot verify MapRegion.RegionID or MapRegions. Deferring discovery registration.");
+        return false;
+    }
+    auto readId = [&](UObject* obj) {
+        return idProp->GetPropertyValue(idProp->ContainerPtrToValuePtr<void>(obj));
+    };
+
+    // Only an exact LoadedLevel from a stream we requested is writable.
+    // A streamed ULevel's outer is its package world, not necessarily OwningWorld.
+    std::map<UObject*,std::string> levels;
+    if (ResolveWeak(m_mountedWorld)==world) {
+        for (const auto& [pkg,ref] : m_streamHandles) {
+            auto* stream = ResolveWeak(ref);
+            if (!IsLiveObject(stream)) continue;
+            auto* level = GetObjectProp(stream,TEXT("LoadedLevel"));
+            if (IsLiveObject(level) && GetObjectProp(level,TEXT("OwningWorld"))==world)
+                levels.emplace(level,pkg);
+        }
+    }
+
+    Discovery::Requests declared, streamed;
+    using Binding = std::pair<std::string,std::string>;
+    std::map<Binding,std::string> cookedKeys;
+    for (const auto& area : areas) {
+        if (!PS::MapAreas::SameWorld(area.World,worldPath)) continue;
+        if (area.SpawnNativeRegion) {
+            declared.emplace(area.Key(),RequestedDiscoveryId(area));
+        } else if (area.NativePak && area.Mainland && !area.RegionTag.empty() && area.RegionId && *area.RegionId) {
+            // A cooked pin can be reserved even on a client that has not visited
+            // the level. Tag alone is ambiguous (e.g. the two Luminance actors).
+            auto bind = [&](const std::string& level) {
+                if (level.empty()) return;
+                auto pkg = ToLowerAscii(PS::MapAreas::NormalizeMainlandLevelPackage(level));
+                auto [it,added] = cookedKeys.emplace(Binding{pkg,area.RegionTag},area.Key());
+                if (!added) it->second.clear();
+                declared.emplace(area.Key(),RequestedDiscoveryId(area));
+            };
+            bind(area.Mainland->Level);
+            for (const auto& part : area.Mainland->Levels) bind(part.Level);
+        }
+    }
+
+    Discovery::Used occupied{};
+    std::set<UObject*> ours;
+    for (const auto& entry : m_spawnedRegions)
+        if (auto* actor = ResolveWeak(entry.Actor)) ours.insert(actor);
+    struct Cooked {
+        UObject* actor;
+        std::string tag, key;
+        int authored;
+    };
+    std::map<std::string,Cooked> cooked;
+    std::map<std::string,int> matches;
+    for (auto* obj : HostGetObjectsOfClass(m_host,mapRegionClass)) {
+        if (!IsLiveObject(obj) || ours.contains(obj)) continue;
+        auto* level = obj->GetOuterPrivate();
+        if (!IsLiveObject(level)) continue;
+        auto stream = levels.find(level);
+        if (stream==levels.end() || obj->HasAnyFlags(RF_Transient)) {
+            if (InWorld(obj,world) || GetObjectProp(level,TEXT("OwningWorld"))==world)
+                occupied[readId(obj)] = true;
+            continue;
+        }
+        auto path = stream->second + ":" + ToLowerAscii(RC::to_string(obj->GetName()));
+        auto tag = ReadGameplayTagProp(obj,TEXT("MapRegionTag"));
+        const auto previous = m_adoptedNativeRegions.find(path);
+        const int authored = previous!=m_adoptedNativeRegions.end() && ResolveWeak(previous->second.Actor)==obj
+            ? previous->second.AuthoredId : readId(obj);
+        const auto binding = cookedKeys.find({stream->second,tag});
+        std::string key = binding==cookedKeys.end() ? std::string{} : binding->second;
+        if (!key.empty()) ++matches[key];
+        cooked.emplace(path,Cooked{obj,tag,key,authored});
+    }
+    for (auto& [path,item] : cooked) {
+        if (item.key.empty() || matches[item.key]!=1) {
+            item.key = "@cooked:" + path;
+            streamed.emplace(item.key,Discovery::Valid(item.authored) ? item.authored : 0);
+        }
+    }
+    const auto plan = Discovery::Plan(occupied,declared,streamed);
+    for (const auto& [key,choice] : plan) {
+        if (choice.result==Discovery::Result::Assigned) continue;
+        const auto request = declared.contains(key) ? declared.at(key) : streamed.at(key);
+        if (choice.id) {
+            warnOnce(std::format("Discovery '{}' requested occupied ID {}. Using {} for this roster. Saved reveal bits unchanged.",
+                                 key,request,choice.id));
+        } else {
+            const auto reason = choice.result==Discovery::Result::Duplicate ? "duplicate pin" :
+                choice.result==Discovery::Result::Invalid ? "outside 1..63" : "no free discovery bit";
+            warnOnce(std::format("Discovery '{}' requested ID {} ({}). Registration skipped.",key,request,reason));
+        }
+    }
+
+    // Remove only outdated fallbacks, before a different owner takes the slot.
+    // A previous conflict is reconsidered on each sync even at the same revision.
+    BoolFlagScope spawnScope(m_spawningInternalActor);
+    std::set<std::string> live;
+    std::erase_if(m_spawnedRegions,[&](const SpawnedRegion& entry) {
+        auto* actor = static_cast<AActor*>(ResolveWeak(entry.Actor));
+        if (!IsLiveObject(actor) || !InWorld(actor,world)) return true;
+        const auto found = plan.find(entry.Key);
+        if (currentRevision==m_syncedRevision && found!=plan.end() &&
+            found->second.id==entry.RegionId && readId(actor)==entry.RegionId) {
+            live.insert(entry.Key);
+            EnsureRegisteredInMapRegionsSet(subsystem,actor);
+            return false;
+        }
+        RemoveFromMapRegionsSet(subsystem,actor);
+        DestroyActorSafe(m_host,actor);
+        return true;
+    });
+    m_syncedRevision = currentRevision;
+    bool complete=true;
+
+    // Forget stale instances even when a reloaded package reuses an actor name.
+    std::erase_if(m_adoptedNativeRegions,[&](const auto& pair) {
+        const auto it = cooked.find(pair.first);
+        auto* previous = ResolveWeak(pair.second.Actor);
+        if (it!=cooked.end() && it->second.actor==previous) return false;
+        if (IsLiveObject(previous)) RemoveFromMapRegionsSet(subsystem,previous);
+        return true;
+    });
+    for (const auto& [path,item] : cooked) {
+        auto* obj = item.actor;
+        const int id = plan.at(item.key).id;
+        if (!id) {
+            // Never destroy a map-owned actor or register a colliding bit.
+            RemoveFromMapRegionsSet(subsystem,obj);
+            continue;
+        }
+        const auto previous = m_adoptedNativeRegions.find(path);
+        if (previous==m_adoptedNativeRegions.end() || previous->second.AssignedId!=id || readId(obj)!=id) {
+            const auto ref = MakeWeak(obj);
+            if (ResolveWeak(ref)!=obj) { complete=false; continue; }
+            if (readId(obj)!=id)
+                idProp->SetPropertyValue(idProp->ContainerPtrToValuePtr<void>(obj),static_cast<uint8_t>(id));
+            if (auto* fn = subsystem->GetFunctionByNameInChain(TEXT("RegisterMapRegion"))) {
+                try { FnCall(subsystem,fn).Obj(TEXT("MapRegion"),obj).Invoke(); } catch (...) {}
+            }
+            m_adoptedNativeRegions.insert_or_assign(path,Adopted{ref,item.authored,id});
+            LogInfo(std::format("Adopted cooked MapRegion '{}' (RegionID={}, Tag='{}').",path,id,item.tag));
+        }
+        EnsureRegisteredInMapRegionsSet(subsystem,obj);
+        if (!item.tag.empty() && std::none_of(m_mountedTags.begin(),m_mountedTags.end(),
+                [&](const auto& row){ return row.RegionTag==item.tag; }))
+            m_mountedTags.push_back(MountedRegionTag{path,item.tag,item.tag,{},{},true,{}});
+    }
+    const auto retained = m_spawnedRegions.size();
     auto* powerProp = CastField<FIntProperty>(FindProp(mapRegionClass, TEXT("PowerLevel")));
 
-    BoolFlagScope spawnScope(m_spawningInternalActor);
+    // Stock actors in L_World use this loaded BP subclass. Never load a map or
+    // another mod synchronously to resolve it. Keep the base on other worlds.
+    UClass* spawnClass = mapRegionClass;
+    if (PS::MapAreas::SameWorld(PS::MapAreas::DefaultWorld,worldPath)) {
+        auto* bp = ResolveClassByPathOrName(m_host, TEXT("/Game/Gameplay/Map/BP_MapRegion.BP_MapRegion_C"));
+        if (bp && bp->IsChildOf(mapRegionClass)) spawnClass = bp;
+    }
     for (const auto& area : areas) {
-        if (!area.SpawnNativeRegion || !PS::MapAreas::SameWorld(area.World, worldPath)) continue;
+        if (!area.SpawnNativeRegion || !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
+        const auto& choice = plan.at(area.Key());
+        if (!choice.id || live.contains(area.Key())) continue;
+        const auto regionId = static_cast<uint8_t>(choice.id);
         try {
             const double cx = (area.Min.X + area.Max.X) * 0.5;
             const double cy = (area.Min.Y + area.Max.Y) * 0.5;
-            const double cz = area.LandingLocation ? (*area.LandingLocation)[2] : (area.MinZ + area.MaxZ) * 0.5;
-            const uint8_t regionId = AllocateRegionId(area, usedIds);
+            // L_World authors map splines on a common plane above play space.
+            // LandingLocation continues to control arrival, never the discovery plane.
+            const double cz = spawnClass != mapRegionClass ? 100000.0 :
+                (area.LandingLocation ? (*area.LandingLocation)[2] : (area.MinZ + area.MaxZ) * 0.5);
             const std::string effectiveTag = area.RegionTag.empty() ? ("Location.Region." + area.Id) : area.RegionTag;
             const std::string nativeTag = IsGameplayTagRegisteredUnder(m_host, effectiveTag, "Location.Region")
                 ? effectiveTag : std::string(DefaultRegisteredRegionTag);
@@ -1456,7 +1779,7 @@ void RegionBridgeRuntime::SyncFallbackMapRegions(UWorld* world, uint64_t current
             }
             EnsureNegativeSignedArea2D(worldVerts, localVerts);
 
-            auto* actor = SpawnActorSafe(m_host, world, mapRegionClass, FVector(cx, cy, cz), FRotator{}, [&](AActor* a) {
+            auto* actor = SpawnActorSafe(m_host, world, spawnClass, FVector(cx, cy, cz), FRotator{}, [&](AActor* a) {
                 a->SetFlags(RF_Transient);
                 SetBoolProp(a, TEXT("bSkipSpudStore"), true);
                 SetTextProp(a, TEXT("RegionName"), area.Title);
@@ -1468,19 +1791,30 @@ void RegionBridgeRuntime::SyncFallbackMapRegions(UWorld* world, uint64_t current
                 }
             });
 
+            const auto ref = MakeWeak(actor);
+            if (!IsLiveObject(actor) || ResolveWeak(ref)!=actor || readId(actor)!=regionId) {
+                if (IsLiveObject(actor)) {
+                    RemoveFromMapRegionsSet(subsystem,actor);
+                    DestroyActorSafe(m_host,actor);
+                }
+                complete=false;
+                continue;
+            }
             if (auto* regFn = subsystem->GetFunctionByNameInChain(TEXT("RegisterMapRegion"))) {
                 try { FnCall(subsystem, regFn).Obj(TEXT("MapRegion"), actor).Invoke(); } catch (...) {}
             }
             EnsureRegisteredInMapRegionsSet(subsystem, actor);
-            m_spawnedRegions.push_back(SpawnedRegion{MakeWeak(actor), area.Key(), regionId});
+            m_spawnedRegions.push_back(SpawnedRegion{ref, area.Key(), regionId});
         } catch (const std::exception& err) {
+            complete=false;
             LogWarn(std::format("Failed to spawn fallback MapRegion '{}': {}", area.Key(), err.what()));
         }
     }
 
-    if (!m_spawnedRegions.empty()) {
+    if (m_spawnedRegions.size()>retained) {
         LogInfo(std::format("Registered {} fallback MapRegion actor(s) in WorldMapSubsystem.", m_spawnedRegions.size()));
     }
+    return complete;
 }
 
 size_t RegionBridgeRuntime::EnrollWeatherTags(UWorld* world) {
@@ -1584,74 +1918,266 @@ void RegionBridgeRuntime::EnsureGlobalBuildingCell(UWorld* world) {
     }
 }
 
-void RegionBridgeRuntime::DestroyMapLayers(UWorld* expectedWorld) {
-    for (const auto& ref : m_spawnedMapLayers) {
-        if (auto* actor = static_cast<AActor*>(ResolveWeak(ref)); IsLiveObject(actor)) {
-            if (!expectedWorld || InWorld(actor, expectedWorld)) {
-                try { DestroyActorSafe(m_host, actor); } catch (...) {}
-            }
-        }
+namespace {
+// Access only the two reflected FVector fields on this live UMG instance.
+struct MapPanFields {
+    FVector *Min,*Max;
+    static FVector* Field(UObject* pan,const TCHAR* name) {
+        auto* p=CastField<FStructProperty>(FindProp(pan->GetClassPrivate(),name));
+        static const FName vectorName(TEXT("Vector"),FNAME_Add);
+        if(!p || !p->GetStruct() || p->GetStruct()->GetFName()!=vectorName ||
+           p->GetElementSize()!=sizeof(FVector) || p->GetArrayDim()!=1)return nullptr;
+        return p->ContainerPtrToValuePtr<FVector>(pan);
     }
-    m_spawnedMapLayers.clear();
+    static std::optional<MapPanFields> Resolve(UObject* pan) {
+        if(!IsLiveObject(pan))return {};
+        MapPanFields fields{Field(pan,TEXT("MinMoveBounds")),Field(pan,TEXT("MaxMoveBounds"))};
+        if(!fields.Min || !fields.Max || fields.Min==fields.Max)return {};
+        return fields;
+    }
+    MapCanvas::PanBounds Read() const {
+        return {{Min->X(),Min->Y()},{Max->X(),Max->Y()}};
+    }
+    void Write(const MapCanvas::PanBounds& bounds) const {
+        const FVector lo(bounds.Min.X,bounds.Min.Y,Min->Z());
+        const FVector hi(bounds.Max.X,bounds.Max.Y,Max->Z());
+        std::memcpy(Min,&lo,sizeof(lo));
+        std::memcpy(Max,&hi,sizeof(hi));
+    }
+};
+}
+
+void RegionBridgeRuntime::ExtendMapPan(UObject* widget,CanvasState& state) {
+    // TopNav's full map and the HUD minimap share the same widget class.
+    static const FName fullMap(TEXT("Map"),FNAME_Add);
+    state.FullMap=widget->GetFName()==fullMap;
+    if(!state.FullMap)return;
+    auto* pan=GetObjectProp(widget,TEXT("MapPan"));
+    auto fields=MapPanFields::Resolve(pan);
+    if(!fields || !fields->Read().Valid()){
+        if(!state.Reported)LogWarn("World map pan bounds unavailable. Keeping native movement limits.");
+        state.Reported=true;
+        return;
+    }
+    const auto original=fields->Read();
+    auto expanded=original;
+    for(const auto& item:m_mapLayers)expanded.Include({item.Layer.Min,item.Layer.Max});
+    if(expanded==original)return;
+    state.PanWidget=MakeWeak(pan);
+    if(state.PanWidget.Empty())return;
+    state.OriginalPan=original;
+    state.AppliedPan=expanded;
+    fields->Write(expanded);
+    LogInfo(std::format("World map pan bounds [{},{}]-[{},{}] expanded to [{},{}]-[{},{}].",
+        original.Min.X,original.Min.Y,original.Max.X,original.Max.Y,
+        expanded.Min.X,expanded.Min.Y,expanded.Max.X,expanded.Max.Y));
+}
+
+void RegionBridgeRuntime::RemoveCanvas(CanvasState& state) {
+    if(auto fields=MapPanFields::Resolve(ResolveWeak(state.PanWidget))){
+        auto current=fields->Read();
+        current.Restore(state.OriginalPan,state.AppliedPan);
+        if(current.Valid() && current!=fields->Read())fields->Write(current);
+    }
+    state.PanWidget.Reset();
+    if(auto* panel=ResolveWeak(state.Panel);IsLiveObject(panel)){
+        try{FnCall(m_host,panel,TEXT("/Script/UMG.Widget:RemoveFromParent")).Invoke();}catch(...){}
+    }
+    state.Panel.Reset();
+    state.Tiles.clear();
+}
+
+void RegionBridgeRuntime::DestroyMapLayers(UWorld*) {
+    m_hasCanvasLayers.store(false,std::memory_order_relaxed);
+    for(auto& state:m_canvases)RemoveCanvas(state);
+    m_canvases.clear();
+    m_mapLayers.clear();
     m_syncedLayersSignature.clear();
-    m_mapLayersRetryCount = 0;
     m_mapLayersWorld.Reset();
 }
 
-void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
-    const auto worldPath = RC::to_string(world->GetPathName());
-    if (!PS::MapAreas::SameWorld(PS::MapAreas::DefaultWorld, worldPath)) return;
-
-    struct LayerItem {
-        std::string Key;
-        PS::MapAreas::MapLayer Layer;
-    };
-    std::vector<LayerItem> desired;
-    for (const auto& area : areas) {
-        if (!PS::MapAreas::SameWorld(area.World, worldPath)) continue;
-        if (const auto* layer = area.ActiveLayer()) {
-            desired.push_back(LayerItem{area.Key(), *layer});
-        }
+// Both WBP_TopNav_Map and NativeMinimap own a WBP_DominionMinimap. Attach
+// only to its background canvas, below fog, pins and input, never to the tracker.
+void RegionBridgeRuntime::UpdateCanvas(UObject* widget) {
+    auto* view=GetObjectProp(widget,TEXT("MapViewComp"));
+    auto* canvas=GetObjectProp(widget,TEXT("Canvas_Backgrounds"));
+    auto* world=static_cast<UWorld*>(ResolveWeak(m_mapLayersWorld));
+    if(!IsLiveObject(canvas)||!InWorld(view,world))return;
+    std::erase_if(m_canvases,[&](CanvasState& state){
+        if(IsLiveObject(ResolveWeak(state.Canvas)))return false;
+        RemoveCanvas(state);
+        return true;
+    });
+    auto it=std::find_if(m_canvases.begin(),m_canvases.end(),[&](const auto& s){return ResolveWeak(s.Canvas)==canvas;});
+    if(it==m_canvases.end()){
+        it=m_canvases.emplace(it);
+        it->Canvas=MakeWeak(canvas);
     }
-    if (desired.empty()) {
-        if (!m_spawnedMapLayers.empty()) DestroyMapLayers(world);
+    auto& state=*it;
+    const auto now=std::chrono::steady_clock::now();
+    if(now<state.Retry)return;
+    try{
+        auto* panel=ResolveWeak(state.Panel);
+        // ResetState can clear the parent without immediately collecting the old panel.
+        if(!state.Panel.Empty() && (!IsLiveObject(panel) || !GetObjectProp(panel,TEXT("Slot")))){
+            RemoveCanvas(state);
+            panel=nullptr;
+        }
+        const auto create=[&](const TCHAR* path){
+            auto* type=static_cast<UClass*>(HostFindObject(m_host,path));
+            if(!type||!type->IsA<UClass>())throw std::runtime_error("UMG layer class unavailable");
+            FStaticConstructObjectParameters params(type,canvas->GetOuterPrivate());
+            params.SetFlags=RF_Transient;
+            auto* child=UObjectGlobals::StaticConstructObject<UObject*>(params);
+            if(!IsLiveObject(child))throw std::runtime_error("Could not create map overlay");
+            // HitTestInvisible includes all descendants and preserves native map input.
+            FnCall(m_host,child,TEXT("/Script/UMG.Widget:SetVisibility")).UInt8(TEXT("InVisibility"),3).Invoke();
+            return child;
+        };
+        const auto attach=[&](UObject* parent,UObject* child,int32_t order){
+            FnCall add(m_host,parent,TEXT("/Script/UMG.CanvasPanel:AddChildToCanvas"));
+            add.Obj(TEXT("Content"),child).Invoke();
+            auto* slot=add.RetObj();
+            if(!IsLiveObject(slot))throw std::runtime_error("Could not add region to map canvas");
+            FnCall(m_host,slot,TEXT("/Script/UMG.CanvasPanelSlot:SetOffsets")).Invoke(); // zero margins
+            FnCall(m_host,slot,TEXT("/Script/UMG.CanvasPanelSlot:SetZOrder")).Int32(TEXT("InZOrder"),order).Invoke();
+            return slot;
+        };
+        const bool attaching=!panel;
+        if(attaching){
+            panel=create(TEXT("/Script/UMG.CanvasPanel"));
+            state.Panel=MakeWeak(panel);
+            FnCall(m_host,panel,TEXT("/Script/UMG.Widget:SetClipping")).UInt8(TEXT("InClipping"),1).Invoke();
+            auto* slot=attach(canvas,panel,1);
+            FnCall(m_host,slot,TEXT("/Script/UMG.CanvasPanelSlot:SetAnchors")).SetAnchors({{0,0},{1,1},0});
+            state.Tiles.assign(m_mapLayers.size(),{});
+            ExtendMapPan(widget,state);
+        }
+
+        FnCall location(m_host,view,TEXT("/Script/Engine.SceneComponent:K2_GetComponentLocation"));
+        location.Invoke();
+        const auto origin=location.RetVector();
+        FnCall project(m_host,view,TEXT("/Script/MinimapPlugin.MapViewComponent:GetViewCoordinates"));
+        // WBP_DominionMinimap.AddMapIcon forwards this per-widget flag to
+        // InternalTickIcon. A constant here puts rectangular maps on the
+        // circular icon scale, even when both artwork projections agree.
+        auto* shape=CastField<FBoolProperty>(FindProp(widget->GetClassPrivate(),TEXT("bIsCircular")));
+        if(!shape || shape->GetArrayDim()!=1)throw std::runtime_error("Missing map shape flag");
+        const bool circular=shape->GetPropertyValueInContainer(widget);
+        const auto toUV=[&](const FVector& point){return project.Coordinates(point,circular);};
+        const auto step=MapCanvas::View::Step;
+        const MapCanvas::View transform{{origin.X(),origin.Y()},toUV(origin),
+            toUV(FVector(origin.X()+step,origin.Y(),origin.Z())),
+            toUV(FVector(origin.X(),origin.Y()+step,origin.Z()))};
+        if(attaching && state.FullMap && !circular && std::abs(transform.X.X-transform.UV.X)>1e-12){
+            // One comparison on attach, independent of the number of regions.
+            const auto oldUV=project.Coordinates(origin,true);
+            const auto oldX=project.Coordinates(FVector(origin.X()+step,origin.Y(),origin.Z()),true);
+            LogInfo(std::format("Map pin projection circular=false previous_to_pin_x={:.4f}.",
+                (oldX.X-oldUV.X)/(transform.X.X-transform.UV.X)));
+        }
+        for(size_t i=0;i<m_mapLayers.size();++i){
+            const auto& item=m_mapLayers[i];
+            const auto& layer=item.Layer;
+            auto& tile=state.Tiles[i];
+            if(now<tile.Retry)continue;
+            auto next=transform.Project(layer.Min,layer.Max);
+            auto* image=ResolveWeak(tile.Image);
+            auto* slot=ResolveWeak(tile.Slot);
+            if(next && image && slot && tile.Layout && next==tile.LastProjection)continue;
+            tile.LastProjection=next;
+            // Extrapolating a 128 cm baseline to a multi-km image amplifies
+            // rounding as the view changes. Anchor both edges directly instead.
+            if(next && state.FullMap && std::abs(next->Degrees)<0.001){
+                const auto lo=toUV(FVector(layer.Min.X,layer.Min.Y,origin.Z()));
+                const auto hi=toUV(FVector(layer.Max.X,layer.Max.Y,origin.Z()));
+                const auto direct=MapCanvas::NativeRectangle(layer.Min,layer.Max,transform.Origin,transform.UV,lo,hi);
+                if(state.ProjectionReports<3 && (!tile.Layout ||
+                   std::abs((next->Max.X-next->Min.X)-(tile.Layout->Max.X-tile.Layout->Min.X))>0.02 ||
+                   std::abs(next->Min.X-tile.Layout->Min.X)>0.02)){
+                    ++state.ProjectionReports;
+                    LogInfo(std::format("Map projection '{}' direct={} edge_delta_uv=({:.6f},{:.6f},{:.6f},{:.6f}).",
+                        item.Key,bool(direct),lo.X-next->Min.X,lo.Y-next->Min.Y,hi.X-next->Max.X,hi.Y-next->Max.Y));
+                }
+                if(direct)next=direct;
+            }
+            if(!next){
+                if(tile.Layout&&image)FnCall(m_host,image,TEXT("/Script/UMG.Widget:SetVisibility")).UInt8(TEXT("InVisibility"),1).Invoke();
+                tile.Layout.reset();
+                continue;
+            }
+            if(!image||!slot){
+                const auto path=RC::to_generic_string(layer.Texture);
+                auto* texture=HostFindObject(m_host,path.c_str());
+                if(!IsLiveObject(texture)){
+                    FnCall load(m_host,HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary")),TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset_Blocking"));
+                    load.SoftObject(TEXT("Asset"),path.c_str()).Invoke();
+                    texture=load.RetObj();
+                }
+                auto* type=static_cast<UClass*>(HostFindObject(m_host,TEXT("/Script/Engine.Texture2D")));
+                if(!IsLiveObject(texture)||!type||!texture->IsA(type)){
+                    if(!state.Reported)LogWarn("Skipped missing canvas texture for "+item.Key);
+                    state.Reported=true;
+                    tile.Retry=now+std::chrono::seconds(30);
+                    continue;
+                }
+                image=create(TEXT("/Script/UMG.Image"));
+                FnCall(m_host,image,TEXT("/Script/UMG.Image:SetBrushFromTexture")).Obj(TEXT("Texture"),texture).Bool(TEXT("bMatchSize"),false).Invoke();
+                slot=attach(panel,image,static_cast<int32_t>(i));
+                tile.Image=MakeWeak(image);
+                tile.Slot=MakeWeak(slot);
+                tile.Layout.reset();
+                LogInfo(std::format("Attached MapLayer '{}' to '{}' (order={}).",item.Key,RC::to_string(widget->GetName()),layer.Order));
+            }
+            if(tile.Layout==next)continue;
+            FnCall(m_host,slot,TEXT("/Script/UMG.CanvasPanelSlot:SetAnchors")).SetAnchors(*next);
+            if(!tile.Layout||tile.Layout->Degrees!=next->Degrees)
+                FnCall(m_host,image,TEXT("/Script/UMG.Widget:SetRenderTransformAngle")).Float(TEXT("Angle"),float(next->Degrees)).Invoke();
+            if(!tile.Layout)FnCall(m_host,image,TEXT("/Script/UMG.Widget:SetVisibility")).UInt8(TEXT("InVisibility"),3).Invoke();
+            tile.Layout=next;
+        }
+    }catch(const std::exception& e){
+        RemoveCanvas(state);
+        if(!state.Reported)LogWarn(std::format("Map canvas overlay unavailable: {}",e.what()));
+        state.Reported=true;
+        state.Retry=now+std::chrono::seconds(5);
+    }
+}
+
+void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
+    const auto worldPath = Discovery::WorldPath(RC::to_string(world->GetPathName()));
+    auto desired=PS::MapAreas::CollectMapLayers(areas,worldPath);
+    if(desired.empty()){
+        if(!m_mapLayers.empty())DestroyMapLayers(world);
         return;
     }
-
-    std::stable_sort(desired.begin(), desired.end(), [](const LayerItem& a, const LayerItem& b) {
-        return a.Layer.Order < b.Layer.Order;
-    });
-
     std::string signature;
     for (const auto& item : desired) {
         signature += std::format("{}|{}|{:.1f},{:.1f},{:.1f},{:.1f}|{}\n",
             item.Key, item.Layer.Texture, item.Layer.Min.X, item.Layer.Min.Y,
             item.Layer.Max.X, item.Layer.Max.Y, item.Layer.Order);
     }
-    if (ResolveWeak(m_mapLayersWorld) == world && m_syncedLayersSignature == signature && !m_spawnedMapLayers.empty()) {
+    if (ResolveWeak(m_mapLayersWorld) == world && m_syncedLayersSignature == signature && !m_mapLayers.empty()) {
         return;
     }
 
     DestroyMapLayers(world);
+    m_mapLayersWorld=MakeWeak(world);
+    m_mapLayers=std::move(desired);
+    m_syncedLayersSignature=std::move(signature);
+    m_hasCanvasLayers.store(true,std::memory_order_relaxed);
+    LogInfo(std::format("Prepared {} cooked MapLayer(s) for native map canvases.",m_mapLayers.size()));
 
+    // Retain the original atlas calibration service for existing consumers.
     auto* mapBgClass = ResolveClassByPathOrName(m_host, MapBackgroundClassPath, TEXT("MapBackground"));
     if (!mapBgClass) return;
 
     UObject* stockBg = nullptr;
     FVector stockCenter{}, stockScaledExtent{};
-    FRotator stockCaptureRot{};
-    int32_t stockPriority = 0, stockZOrder = 0;
-    float stockLevelHeight = 0.0f;
-    UObject* stockMaterialUMG = nullptr;
-    UObject* stockMaterialCanvas = nullptr;
-
     auto* levelsProp = CastField<FArrayProperty>(FindProp(mapBgClass, TEXT("BackgroundLevels")));
     auto* levelInner = levelsProp ? CastField<FStructProperty>(levelsProp->GetInner()) : nullptr;
     auto* levelTexProp = (levelInner && levelInner->GetStruct())
         ? CastField<FObjectPropertyBase>(FindProp(levelInner->GetStruct().Get(), TEXT("BackgroundTexture")))
-        : nullptr;
-    auto* levelHeightProp = (levelInner && levelInner->GetStruct())
-        ? CastField<FFloatProperty>(FindProp(levelInner->GetStruct().Get(), TEXT("LevelHeight")))
         : nullptr;
     if (!levelsProp || !levelTexProp) return;
 
@@ -1672,20 +2198,6 @@ void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::Map
                 FnCall ext(m_host, box, TEXT("/Script/Engine.BoxComponent:GetScaledBoxExtent"));
                 ext.Invoke();
                 stockScaledExtent = ext.RetVector();
-                FnCall rot(m_host, capture, TEXT("/Script/Engine.SceneComponent:K2_GetComponentRotation"));
-                rot.Invoke();
-                stockCaptureRot = rot.RetRotator();
-                if (auto* p = CastField<FIntProperty>(FindProp(candidate->GetClassPrivate(), TEXT("BackgroundPriority")))) {
-                    stockPriority = p->GetPropertyValue(p->ContainerPtrToValuePtr<void>(candidate));
-                }
-                if (auto* z = CastField<FIntProperty>(FindProp(candidate->GetClassPrivate(), TEXT("BackgroundZOrder")))) {
-                    stockZOrder = z->GetPropertyValue(z->ContainerPtrToValuePtr<void>(candidate));
-                }
-                if (levelHeightProp) {
-                    stockLevelHeight = levelHeightProp->GetPropertyValue(levelHeightProp->ContainerPtrToValuePtr<void>(row));
-                }
-                stockMaterialUMG = GetObjectProp(candidate, TEXT("BackgroundMaterial_UMG"));
-                stockMaterialCanvas = GetObjectProp(candidate, TEXT("BackgroundMaterial_Canvas"));
                 stockBg = candidate;
                 try {
                     FnCall rCall(m_host, capture, TEXT("/Script/Engine.SceneComponent:GetRightVector"));
@@ -1722,127 +2234,6 @@ void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::Map
         if (stockBg) break;
     }
 
-    if (!stockBg) {
-        if (m_mapLayersRetryCount < 3) {
-            ++m_mapLayersRetryCount;
-            if (m_syncRetryRemaining < 1) m_syncRetryRemaining = 1;
-            ArmSyncTimer(world, 0.5f);
-        }
-        return;
-    }
-
-    UObject* layerMaterialUMG = stockMaterialUMG;
-    try {
-        bool stockIsOpaque = false;
-        if (IsLiveObject(stockMaterialUMG)) {
-            FnCall blend(m_host, stockMaterialUMG, TEXT("/Script/Engine.MaterialInterface:GetBlendMode"));
-            blend.Invoke();
-            stockIsOpaque = (blend.RetUInt8() == 0);
-        }
-        if (!IsLiveObject(layerMaterialUMG) || stockIsOpaque) {
-            UObject* overlayParent = nullptr;
-            if (auto* domBgCls = ResolveClassByPathOrName(m_host, DominionMapBackgroundClassPath, TEXT("DominionMapBackground"))) {
-                for (auto* w : HostGetObjectsOfClass(m_host, domBgCls)) {
-                    if (!IsLiveObject(w)) continue;
-                    if (auto* m = GetObjectProp(w, TEXT("OverlayParentMaterial")); IsLiveObject(m)) {
-                        overlayParent = m;
-                        break;
-                    }
-                }
-            }
-            if (!overlayParent) {
-                if (auto* bpCls = ResolveClassByPathOrName(m_host, DominionMinimapBgBpClassPath, TEXT("WBP_Dominion_MinimapInternal_Background_C"))) {
-                    if (auto* cdo = bpCls->GetClassDefaultObject().Get()) {
-                        overlayParent = GetObjectProp(cdo, TEXT("OverlayParentMaterial"));
-                    }
-                }
-            }
-            if (IsLiveObject(overlayParent)) layerMaterialUMG = overlayParent;
-        }
-    } catch (...) {}
-
-    auto* ksl = HostFindObject(m_host, TEXT("/Script/Engine.Default__KismetSystemLibrary"));
-    auto* textureClass = ResolveClassByPathOrName(m_host, TEXT("/Script/Engine.Texture2D"), TEXT("Texture2D"));
-    auto* prioProp = CastField<FIntProperty>(FindProp(mapBgClass, TEXT("BackgroundPriority")));
-    auto* zOrderProp = CastField<FIntProperty>(FindProp(mapBgClass, TEXT("BackgroundZOrder")));
-    if (!ksl || !textureClass) return;
-
-    const double halfZ = std::max(1000.0, stockScaledExtent.Z());
-    int32_t spawnedRank = 0;
-    BoolFlagScope spawnScope(m_spawningInternalActor);
-
-    for (const auto& item : desired) {
-        try {
-            const auto assetWide = RC::to_generic_string(item.Layer.Texture);
-            UObject* tex = HostFindObject(m_host, assetWide.c_str());
-            if (!IsLiveObject(tex)) {
-                FnCall loadCall(m_host, ksl, TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset_Blocking"));
-                loadCall.SoftObject(TEXT("Asset"), assetWide.c_str()).Invoke();
-                tex = loadCall.RetObj();
-            }
-            if (!IsLiveObject(tex) || !tex->IsA(textureClass)) {
-                throw std::runtime_error("cooked Texture2D asset is missing");
-            }
-
-            const double halfW = (item.Layer.Max.X - item.Layer.Min.X) * 0.5;
-            const double halfH = (item.Layer.Max.Y - item.Layer.Min.Y) * 0.5;
-            const FVector targetCenter(item.Layer.Min.X + halfW, item.Layer.Min.Y + halfH, stockCenter.Z());
-            const FVector targetHalfExtent(halfW, halfH, halfZ);
-            const int32_t layerZOrder = stockZOrder + 1 + spawnedRank;
-
-            auto* spawnedBg = SpawnActorSafe(m_host, world, mapBgClass, targetCenter, FRotator{}, [&](AActor* actor) {
-                actor->SetFlags(RF_Transient);
-                SetBoolProp(actor, TEXT("bSkipSpudStore"), true);
-                try { FnCall(m_host, actor, TEXT("/Script/Engine.Actor:SetReplicates")).Bool(TEXT("bInReplicates"), false).Invoke(); } catch (...) {}
-                try { FnCall(m_host, actor, TEXT("/Script/Engine.Actor:SetActorEnableCollision")).Bool(TEXT("bNewActorEnableCollision"), false).Invoke(); } catch (...) {}
-                SetBoolProp(actor, TEXT("bRenderNavigationMesh"), false);
-                SetBoolProp(actor, TEXT("bBackgroundVisible"), true);
-                if (prioProp) prioProp->SetPropertyValue(prioProp->ContainerPtrToValuePtr<void>(actor), stockPriority);
-                if (zOrderProp) zOrderProp->SetPropertyValue(zOrderProp->ContainerPtrToValuePtr<void>(actor), layerZOrder);
-                if (IsLiveObject(layerMaterialUMG)) SetObjectProp(actor, TEXT("BackgroundMaterial_UMG"), layerMaterialUMG);
-                if (IsLiveObject(stockMaterialCanvas)) SetObjectProp(actor, TEXT("BackgroundMaterial_Canvas"), stockMaterialCanvas);
-
-                UECustom::FScriptArrayHelper arrHelper(levelsProp->ContainerPtrToValuePtr<void>(actor), levelsProp);
-                arrHelper.Empty();
-                UECustom::FManagedValue rowVal;
-                arrHelper.InitializeValue(rowVal);
-                WriteObjPtr(levelTexProp, rowVal.GetData(), tex);
-                if (levelHeightProp) {
-                    levelHeightProp->SetPropertyValue(levelHeightProp->ContainerPtrToValuePtr<void>(rowVal.GetData()), stockLevelHeight);
-                }
-                arrHelper.Add(rowVal);
-
-                if (auto* box = GetObjectProp(actor, TEXT("AreaBounds")); IsLiveObject(box)) {
-                    try { FnCall(m_host, box, TEXT("/Script/Engine.SceneComponent:SetMobility")).UInt8(TEXT("NewMobility"), MobilityMovable).Invoke(); } catch (...) {}
-                    FnCall(m_host, box, TEXT("/Script/Engine.SceneComponent:K2_SetWorldLocation"))
-                        .Vector(TEXT("NewLocation"), targetCenter).Bool(TEXT("bSweep"), false).Bool(TEXT("bTeleport"), true).Invoke();
-                    FnCall(m_host, box, TEXT("/Script/Engine.BoxComponent:SetBoxExtent"))
-                        .Vector(TEXT("InBoxExtent"), targetHalfExtent).Bool(TEXT("bUpdateOverlaps"), false).Invoke();
-                }
-                if (auto* capture = GetObjectProp(actor, TEXT("CaptureComponent2D")); IsLiveObject(capture)) {
-                    SetBoolProp(capture, TEXT("bCaptureEveryFrame"), false);
-                    SetBoolProp(capture, TEXT("bCaptureOnMovement"), false);
-                    try { FnCall(m_host, capture, TEXT("/Script/Engine.ActorComponent:SetComponentTickEnabled")).Bool(TEXT("bEnabled"), false).Invoke(); } catch (...) {}
-                    try { FnCall(m_host, capture, TEXT("/Script/Engine.SceneComponent:SetMobility")).UInt8(TEXT("NewMobility"), MobilityMovable).Invoke(); } catch (...) {}
-                    FnCall(m_host, capture, TEXT("/Script/Engine.SceneComponent:K2_SetWorldRotation"))
-                        .Rotator(TEXT("NewRotation"), stockCaptureRot).Bool(TEXT("bSweep"), false).Bool(TEXT("bTeleport"), true).Invoke();
-                }
-            });
-
-            if (IsLiveObject(spawnedBg)) {
-                m_spawnedMapLayers.push_back(MakeWeak(spawnedBg));
-                ++spawnedRank;
-                LogInfo(std::format("Registered cooked MapLayer '{}' ('{}', zOrder={}).",
-                    item.Key, item.Layer.Texture, layerZOrder));
-            }
-        } catch (const std::exception& err) {
-            LogWarn(std::format("Failed to register MapLayer '{}': {}", item.Key, err.what()));
-        }
-    }
-
-    m_mapLayersWorld = MakeWeak(world);
-    m_syncedLayersSignature = std::move(signature);
-    m_mapLayersRetryCount = 0;
 }
 
 } // namespace RuneSchema::RegionBridge

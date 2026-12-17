@@ -6,7 +6,7 @@
 namespace PS::NativePersistencePolicy {
 inline constexpr const char* Variable="dom.PersistenceStrictMode";
 inline bool SessionRequested(bool dedicated,bool /*bypass*/,std::string_view mode)noexcept{return dedicated||mode!="vanilla";}
-inline bool BypassRequested(bool dedicated,bool bypass,std::string_view mode)noexcept{return bypass||dedicated||mode!="vanilla";}
+inline bool BypassRequested(bool dedicated,bool bypass,std::string_view mode)noexcept{return !dedicated&&(bypass||mode!="vanilla");}
 // A rejected ProcessPlayerStateLoad has skipped its later stages. Accepting it enters the world with default
 // progress, which the next save writes over the character. Only the explicit Save Bypass setting may do that
 // unprotected; CharacterEntryRecovery also accepts it once RSSaves has kept the supplied document to restore from.

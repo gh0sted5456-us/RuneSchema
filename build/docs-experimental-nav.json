@@ -3,6 +3,15 @@
     "Overview": "experimental/index.md"
   },
   {
+    "Cooked maps and Helpy": "experimental/modders/worldbuilder-map-export.md"
+  },
+  {
+    "Region discovery IDs": "experimental/modders/region-pak-cooking-guide.md"
+  },
+  {
+    "Custom region creatures": "experimental/reference/loaders/spawns.md"
+  },
+  {
     "Character sheet preview": "experimental/CHARACTER-SHEET.md"
   },
   {

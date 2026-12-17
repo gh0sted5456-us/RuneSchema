@@ -29,6 +29,15 @@ struct Plugin {
     std::vector<std::string> Capabilities,Connections,GameCapabilities;
     std::vector<std::pair<std::string,std::string>> Dependencies;
 };
+// Built-in runtime services opt in explicitly. UI-only and other bundled
+// plugins retain their existing restrictions, even if a manifest is edited.
+inline bool DedicatedEligible(const Plugin& manifest) {
+    if (manifest.Host!="game" || !manifest.Enabled) return false;
+    if (manifest.Id=="RuneSchema.Helpy" || manifest.Id=="RSNetworking") return true;
+    if (!manifest.ServerCompatible) return false;
+    if (!manifest.ModOwner.empty() || !manifest.GameEntryPoint.empty()) return true;
+    return manifest.Id=="RSSaves" || manifest.Id=="RuneSchema.RegionBridge";
+}
 struct OrderEntry { std::string Id;bool Enabled=true;size_t Position=0; };
 // Set for the whole process when the plugin-update lock could not be taken at startup:
 // Helpy/plugins children (the externally updated folders) are then never scanned.

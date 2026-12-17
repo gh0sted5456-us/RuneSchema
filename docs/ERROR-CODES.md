@@ -1823,11 +1823,11 @@ Refresh and explicitly reselect the current target after reconnecting or changin
 
 ## Performance — RS-PERF {#legacy-family-rs-perf}
 
-<section class="rs-code-card" data-rs-code="RS-PERF-001" data-rs-severity="warning" markdown="1">
+<section class="rs-code-card" data-rs-code="RS-PERF-001" data-rs-severity="info" markdown="1">
 
 ### RS-PERF-001: A runtime task took too long {#rs-perf-001}
 
-**Performance · Typical level: warning**
+**Performance · Typical level: info**
 
 A measured work slice exceeded its reporting threshold.
 
@@ -1851,13 +1851,13 @@ Compare the named phase, elapsed_ms, peak_ms and slow_calls. Use a compatible bu
 
 </section>
 
-<section class="rs-code-card" data-rs-code="RS-PERF-002" data-rs-severity="warning" markdown="1">
+<section class="rs-code-card" data-rs-code="RS-PERF-002" data-rs-severity="info" markdown="1">
 
 ### RS-PERF-002: Sustained process CPU activity {#rs-perf-002}
 
-**Performance · Typical level: warning**
+**Performance · Typical level: info**
 
-Helpy or Dragonwilds exceeded the configured CPU-time threshold across three samples.
+Earlier builds reported this when the following condition applied. Helpy or Dragonwilds exceeded the configured CPU-time threshold across three samples.
 
 **Common reasons**
 
@@ -1869,23 +1869,23 @@ CPU is normalized to total logical-processor capacity; this is not per-mod attri
 
 **What to do next**
 
-Compare the named process, current workload and resource panel; adjust the threshold if expected.
+CPU activity is now shown in the resource panel for reference only.
 
 **Troubleshooting checks**
 
-Compare the named process, current workload and resource panel; adjust the threshold if expected.
+CPU activity is now shown in the resource panel for reference only.
 
 [Direct link to RS-PERF-002](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-perf-002)
 
 </section>
 
-<section class="rs-code-card" data-rs-code="RS-PERF-003" data-rs-severity="warning" markdown="1">
+<section class="rs-code-card" data-rs-code="RS-PERF-003" data-rs-severity="info" markdown="1">
 
 ### RS-PERF-003: System memory pressure {#rs-perf-003}
 
-**Performance · Typical level: warning**
+**Performance · Typical level: info**
 
-Physical RAM use stayed above the configured threshold.
+Earlier builds reported this when the following condition applied. Physical RAM use stayed above the configured threshold.
 
 **Common reasons**
 
@@ -1913,7 +1913,7 @@ Check process memory and available system RAM. A high working set alone does not
 
 **Performance · Typical level: info**
 
-A measured GPU engine for Helpy or Dragonwilds stayed above the configured threshold.
+Earlier builds reported this when the following condition applied. A measured GPU engine for Helpy or Dragonwilds stayed above the configured threshold.
 
 **Common reasons**
 
@@ -1935,29 +1935,29 @@ Compare frame rate, resolution and workload. The metric uses the busiest measure
 
 </section>
 
-<section class="rs-code-card" data-rs-code="RS-PERF-005" data-rs-severity="info" markdown="1">
+<section class="rs-code-card" data-rs-code="RS-PERF-005" data-rs-severity="warning" markdown="1">
 
-### RS-PERF-005: Process private memory increased {#rs-perf-005}
+### RS-PERF-005: Rapid private memory growth {#rs-perf-005}
 
-**Performance · Typical level: info**
+**Performance · Typical level: warning**
 
-Helpy or Dragonwilds private memory increased by more than 256 MiB over a minute.
+Private memory grew by more than 1.5 GB (1,500,000,000 bytes) in 60 seconds for Helpy or Dragonwilds individually.
 
 **Common reasons**
 
-Asset loading and retained caches can explain growth; one increase does not establish a memory leak.
+Loading assets or filling caches can cause temporary growth. A single warning does not establish a leak.
 
 **What RuneSchema does**
 
-Asset loading and retained caches can explain growth; one increase does not establish a memory leak.
+Loading assets or filling caches can cause temporary growth. A single warning does not establish a leak.
 
 **What to do next**
 
-Compare repeated samples during steady gameplay, after changing pages and after delivery; include the timestamps when reporting.
+Compare private bytes for the named process during steady gameplay. Include timestamps and recent travel or loading activity when reporting repeated growth.
 
 **Troubleshooting checks**
 
-Compare repeated samples during steady gameplay, after changing pages and after delivery; include the timestamps when reporting.
+Compare private bytes for the named process during steady gameplay. Include timestamps and recent travel or loading activity when reporting repeated growth.
 
 [Direct link to RS-PERF-005](https://gh0sted5456-us.github.io/RuneSchema/ERROR-CODES/#rs-perf-005)
 

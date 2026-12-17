@@ -5,14 +5,10 @@
 #include <array>
 
 namespace PS::Buildings {
-inline bool HasWorldPolicy(UWorld* world,const wchar_t* callback){
- for(auto* provider:Providers(world))if(provider->GetFunctionByNameInChain(callback))return true;
- return false;
-}
 inline double WorldScalar(UWorld* world,const wchar_t* callback,Vec3 position,double neutral=0){
  if(!std::isfinite(position.x)||!std::isfinite(position.y)||!std::isfinite(position.z))throw std::runtime_error("World policy position is not finite");
  double result=neutral;
- for(auto* provider:Providers(world))if(auto* fn=provider->GetFunctionByNameInChain(callback)){
+ for(auto* provider:Providers(world,callback))if(auto* fn=provider->GetFunctionByNameInChain(callback)){
   CheckPosition(fn);Check(fn,L"ReturnValue",L"DoubleProperty",8);
   Call call(provider,callback);call.Copy(L"Position",&position);call.Invoke();
   double value=*static_cast<double*>(call.Data(L"ReturnValue"));
@@ -143,8 +139,14 @@ private:
   for(auto* name:{L"Days",L"Hours",L"Minutes",L"Seconds"})if(Field(type,name)->GetSize()!=4)throw std::runtime_error("Resource duration scalar differs");
   return {type,pointer};
  }
+ void RestoreResources(){
+  for(auto& [_,saved]:respawns)if(auto* component=saved.component.Get();Live(component)){
+   auto [type,pointer]=Duration(component);const wchar_t* fields[]={L"Days",L"Hours",L"Minutes",L"Seconds"};
+   for(int i=0;i<4;++i)*static_cast<int*>(Value(type,pointer,fields[i]))=saved.duration[i];
+  }
+  respawns.clear();
+ }
  void Resources(UWorld* world){
-  if(respawns.empty()&&!HasWorldPolicy(world,L"RuneSchemaResourceRespawnMultiplier"))return;
   std::vector<UObject*> list;UObjectGlobals::FindAllOf(L"ResourceRespawnComponent",list);
   std::unordered_set<UObject*> present;
   for(auto* component:list)if(Live(component)&&component->GetWorld()==world){
@@ -173,17 +175,14 @@ private:
 public:
  ~WorldEffects(){try{Stop();}catch(...){}}
  void Update(UWorld* world,float step){
-  bool effects=false,vitality=false,resources=false;
-  for(auto* provider:Providers(world)){
-   effects|=provider->GetFunctionByNameInChain(L"RuneSchemaPlayerEffectCount")!=nullptr;
-   vitality|=provider->GetFunctionByNameInChain(L"RuneSchemaPlayerVitality")!=nullptr;
-   resources|=provider->GetFunctionByNameInChain(L"RuneSchemaResourceRespawnMultiplier")!=nullptr;
-  }
+  const bool effects=HasWorldPolicy(world,L"RuneSchemaPlayerEffectCount");
+  const bool vitality=HasWorldPolicy(world,L"RuneSchemaPlayerVitality");
+  const bool resources=HasWorldPolicy(world,L"RuneSchemaResourceRespawnMultiplier");
   if(!effects&&!vitality&&!resources&&players.empty()&&respawns.empty()&&rested.empty())return;
   elapsed+=step;if(elapsed<.5f)return;elapsed=0;
-  std::vector<UObject*> characters;if(effects||vitality||!players.empty()||!rested.empty())UObjectGlobals::FindAllOf(L"DominionPlayerCharacter",characters);
+  std::vector<UObject*> characters;if(effects||vitality)UObjectGlobals::FindAllOf(L"DominionPlayerCharacter",characters);
   std::unordered_set<UObject*> presentProviders;
-  for(auto* provider:Providers(world))if(provider->GetFunctionByNameInChain(L"RuneSchemaPlayerEffectCount")){
+  for(auto* provider:Providers(world,L"RuneSchemaPlayerEffectCount"))if(provider->GetFunctionByNameInChain(L"RuneSchemaPlayerEffectCount")){
    presentProviders.insert(provider);Call count(provider,L"RuneSchemaPlayerEffectCount");Check(count.fn,L"ReturnValue",L"IntProperty",4);count.Invoke();int size=*static_cast<int*>(count.Data(L"ReturnValue"));
    if(size<0||size>64)throw std::runtime_error("World policy effect count must be 0..64");
    auto& states=players[provider];std::unordered_set<UObject*> present;
@@ -204,16 +203,13 @@ public:
    for(auto it=states.begin();it!=states.end();)if(!present.contains(it->first)){Clear(it->second);it=states.erase(it);}else ++it;
   }
   for(auto it=players.begin();it!=players.end();)if(!presentProviders.contains(it->first)){for(auto& [_,player]:it->second)Clear(player);it=players.erase(it);}else ++it;
-  if(vitality||!rested.empty())Rest(world,characters);Resources(world);
+  if(vitality||!rested.empty())Rest(world,characters);
+  if(resources)Resources(world);else if(!respawns.empty())RestoreResources();
  }
  void Stop(){
   for(auto& [_,saved]:rested)if(auto* instance=saved.instance.Get();Live(instance)&&RestDecay(instance)==0)RestDecay(instance)=saved.decay;rested.clear();
   for(auto& [_,states]:players)for(auto& [__,player]:states)Clear(player);players.clear();
-  for(auto& [_,saved]:respawns)if(auto* component=saved.component.Get();Live(component)){
-   auto [type,pointer]=Duration(component);const wchar_t* fields[]={L"Days",L"Hours",L"Minutes",L"Seconds"};
-   for(int i=0;i<4;++i)*static_cast<int*>(Value(type,pointer,fields[i]))=saved.duration[i];
-  }
-  respawns.clear();
+  RestoreResources();
  }
 };
 }

@@ -28,6 +28,7 @@ int main(){
     assert(matches("NOT NOT sword","sword")&&!matches("NOT NOT sword","axe"));
     // Lower-case "or"/"not" stay words; a hyphen inside a word or a lone "-" is text.
     assert(parse("armor or").Plain()&&(parse("armor or").Required()==std::vector<std::string>{"armor","or"}));
+    assert(!matches("not","ash logs")&&!matches("ash or oak","ash logs"));
     assert(parse("not").Plain()&&matches("not","knot")&&matches("two-handed","two-handed axe")&&matches("a - b","a - b"));
     // Phrases.
     assert(matches("\"iron sword\"","iron sword of rage")&&!matches("\"iron sword\"","iron great sword"));
@@ -66,6 +67,28 @@ int main(){
         const CacheBundleItems::Index index(records);const auto rows=[&](const std::string& query){return index.Page(query,"",40)["Rows"].size();};
         assert(rows("sword")==2&&rows("sword -rusty")==1&&rows("sword OR bread")==3&&rows("-sword")==2&&rows("iron (sword OR axe) -tools")==1);
         assert(rows("\"iron sword\"")==1&&rows("\"sword axe\"")==0&&rows("__helpycat:Weapons -rusty")==1);}
+    // A mounted package has no localized name yet. Its label must survive the
+    // live prefilter, cached masks, variant grouping and the final grid filter.
+    {
+        const std::string ash="/Game/Gameplay/Items/Resources/Wood/ITEM_Resources_Wood_Ash.ITEM_Resources_Wood_Ash";
+        const Json wood={{"Path",ash},{"Name","Resources Wood Ash"},{"SourceKind","vanilla"}};
+        const auto live=ItemCatalogFilter::FoldSearch(ash+" Resources Wood Ash ItemData",ash.size());
+        Json records=Json::array({{{"Kind","items"},{"Path",ash},{"Data",wood}}});
+        const CacheBundleItems::Index index(records);
+        for(const auto* q:{"Ash Logs","logs ash","ash log","ashlogs","ash && logs",R"("ash logs")","(ash OR oak) logs -plank"}){
+            assert(parse(q).Matches(live)&&ItemCatalogFilter::Query(q)(wood));
+            for(bool collapse:{false,true})assert(index.Page(q,"",10,collapse)["Rows"].size()==1);
+        }
+        assert(index.Page("__helpysource:vanilla __helpycat:resources ash logs","",10)["Rows"].size()==1);
+        assert(!ItemCatalogFilter::Query("__helpysource:modded ash logs")(wood));
+        assert(!ItemCatalogFilter::Query("ash -logs")(wood));
+        for(const auto* other:{"/Game/Gameplay/Items/Resources/Wood/ITEM_Resources_Plank_Ash.ITEM_Resources_Plank_Ash",
+            "/Game/Gameplay/Items/Resources/Wood/ITEM_Resources_Wood_Blightwood.ITEM_Resources_Wood_Blightwood",
+            "/Game/Mods/Other/ITEM_Resources_Wood_Ash.ITEM_Resources_Wood_Ash"})
+            assert(!ItemCatalogFilter::Query("logs")(Json{{"Path",other}}));
+        const Json display={{"Path","/Example/ITEM_A.ITEM_A"},{"Name","Resource A"},{"DisplayName","Golden Leaf"}};
+        assert(ItemCatalogFilter::Query("golden leaf")(display));
+    }
     // Dye and trim variants fold under their base item on a collapsed page; plain pages are unchanged.
     {assert(ItemVariants::Base("Abyssal Whip (Dyed Black, Gold Trim)")=="Abyssal Whip"&&ItemVariants::Base("Bronze Sword (Silver Trim)")=="Bronze Sword");
         assert(ItemVariants::Base("Letter (unsent)").empty()&&ItemVariants::Base("Abyssal Whip").empty()&&ItemVariants::Base("Sword (Gold Trim, Dyed Red, Silver Trim)").empty());
