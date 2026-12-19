@@ -14,7 +14,7 @@ namespace PS::RuntimeHealth {
 struct Event {Diagnostics::Id Code;std::string Message;};
 struct Process {uint32_t Pid=0;uint64_t Created=0;std::optional<double> Cpu,Gpu;std::optional<uint64_t> WorkingSet,PrivateBytes;};
 struct Sample {double At=0;std::optional<double> Cpu,Gpu,Memory;Process Helpy,Game;std::string GpuStatus;};
-struct Settings {bool Resources=true,Gpu=true,UE4SS=true,Breaks=true;unsigned LuaMessages=100,OverlapSeconds=5;bool StartupAlerts=false;};
+struct Settings {bool Resources=false,Gpu=true,UE4SS=true,Breaks=true;unsigned LuaMessages=100,OverlapSeconds=5;bool StartupAlerts=false;};
 class PlayTime {
     uint32_t Pid=0;double Last=-1,Elapsed=0;bool Active=false;unsigned NextHour=3;
 public:

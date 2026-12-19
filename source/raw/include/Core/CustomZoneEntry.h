@@ -3,6 +3,24 @@
 #include "Loader/RegionSpawns.h"
 
 namespace PS::CustomEntry {
+// One arrival owns this cache for one world. Check position on the first
+// falling frame, even when the previous position was outside every island.
+// Cache only geometry membership, never movement, visibility or floor hits.
+struct Coverage {
+    std::uint64_t revision{};
+    double x{}, y{}, z{};
+    bool valid{}, inside{};
+    bool Contains(std::uint64_t current, double px, double py, double pz, auto&& lookup) {
+        if (!valid || current != revision || px != x || py != y || pz != z) {
+            inside = lookup();
+            revision = current;
+            x = px; y = py; z = pz;
+            valid = true;
+        }
+        return inside;
+    }
+};
+
 inline bool HasTerrain(const MapAreas::Area& area) {
     return area.Mainland && (!area.Mainland->Level.empty() || !area.Mainland->Levels.empty());
 }
@@ -54,10 +72,12 @@ inline constexpr double LandingRise = 10.0;
 // Query a raised capsule without moving the player. FloorDist is measured
 // from that query position, so remove the lift before checking clearance.
 inline std::optional<EntryGround::Sample> WalkingFloor(double x,double y,double feet,
-        double distance,double normal,bool blocking,bool walkable,bool penetrating) noexcept {
-    if (!blocking || !walkable || penetrating || !std::isfinite(distance) || distance<0) return {};
-    EntryGround::Sample hit{x,y,feet,feet+LandingRise-distance,normal,false};
-    if (!hit.Supported(EntryGround::MaxDrop,LandingRise)) return {};
+        double distance,double normal,bool blocking,bool walkable,bool penetrating,
+        double lift=LandingRise) noexcept {
+    if (!blocking || !walkable || penetrating || !std::isfinite(distance) || distance<0 ||
+        !std::isfinite(lift) || lift<0 || lift>2*LandingRise) return {};
+    EntryGround::Sample hit{x,y,feet,feet+lift-distance,normal,false};
+    if (!hit.Supported(EntryGround::MaxDrop,lift)) return {};
     return hit;
 }
 // A streamed surface can appear just above the original 10 cm sweep start.
@@ -67,6 +87,23 @@ inline constexpr double RetryLift = 2.0 * LandingRise;
 inline bool RaisedContact(const EntryGround::Sample& hit) noexcept {
     const double gap = hit.feet + RetryLift - hit.floor;
     return hit.Supported(0,RetryLift) && gap >= 1.0 && gap <= LandingRise;
+}
+
+// A saved platform can initially overlap the 10 cm probe and ignore visibility.
+// A fresh Pawn sweep locates a candidate only. Ask character movement from
+// just above its measured top, without changing the pawn or the allowed rise.
+inline std::optional<double> PlatformLift(const EntryGround::Sample& full) noexcept {
+    if (!full.Supported(0,RetryLift-1.0)) return {};
+    return (std::min)(RetryLift,full.floor-full.feet+5.0);
+}
+inline bool PlatformPair(const EntryGround::Sample& full,
+                         const EntryGround::Sample& walking) noexcept {
+    const auto lift=PlatformLift(full);
+    if (!lift || !walking.Supported(0,RetryLift-1.0) || full.x!=walking.x ||
+        full.y!=walking.y || full.feet!=walking.feet || std::abs(full.floor-walking.floor)>2.0)
+        return false;
+    const double gap=walking.feet+*lift-walking.floor;
+    return gap>=1.0 && gap<=LandingRise;
 }
 
 struct StreamedSupport {
@@ -80,6 +117,39 @@ struct StreamedSupport {
             return false;
         }
         return gate.Observe(now,sweep,0,0,RetryLift);
+    }
+};
+// A floor can belong to another streamed level or a saved actor. Judge the
+// hit itself. Reject movement beyond the position tolerances in EntryGround
+// over the minimum three-sample window, even when the pawn is stationary.
+inline bool StableMotion(double vx,double vy,double vz) noexcept {
+    constexpr double seconds=2.0*EntryGround::IntervalMs/1000.0;
+    return std::isfinite(vx) && std::isfinite(vy) && std::isfinite(vz) &&
+           std::abs(vx)*seconds<=8 && std::abs(vy)*seconds<=8 && std::abs(vz)*seconds<=4;
+}
+// Time is permission to skip the scenery check only. Floor evidence must
+// still be fresh on the release sample. A readiness loss restarts the clock.
+struct BuildingGrace {
+    std::optional<std::uint64_t> since;
+    void Observe(std::uint64_t now,bool loaded) noexcept {
+        if (!loaded) since.reset();
+        else if (!since || now<*since) since=now;
+    }
+    bool Allows(std::uint64_t now,std::uint64_t delayMs,bool stable,auto&& isBuilding) const {
+        return stable && since && now>=*since && now-*since>=delayMs && isBuilding();
+    }
+};
+struct SurfaceSupport {
+    StreamedSupport contacts{};
+    bool Ready(std::uint64_t now, bool loaded, bool stationary, bool sameHit, bool sameAsLast,
+               const std::optional<EntryGround::Sample>& centre,
+               const std::optional<EntryGround::Sample>& full) noexcept {
+        if (!sameAsLast) contacts={};
+        if (!loaded || !stationary || !sameHit) {
+            contacts={};
+            return false;
+        }
+        return contacts.Ready(now,centre,full);
     }
 };
 inline constexpr std::uint64_t SearchMs = 10000;

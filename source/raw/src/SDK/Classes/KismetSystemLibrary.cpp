@@ -303,8 +303,12 @@ namespace UECustom {
                     DragonWilds::PropertyHelper::GetPropertyByName(
                         outHitProperty->GetStruct().Get(), TEXT("Component")));
                 if (!component || !IsValidParameter(component,
-                        outHitProperty->GetElementSize(), component->GetElementSize()))
+                        outHitProperty->GetElementSize(), component->GetElementSize())) {
+                    // Pawn floor sweeps can still confirm geometry. The surface
+                    // gate requires a component and rejects the null output.
+                    if (capsule && pawnProfile) { Error.clear(); return true; }
                     throw std::runtime_error("FHitResult.Component metadata was unavailable");
+                }
                 *HitComponent = component->GetObjectPropertyValue(
                     component->ContainerPtrToValuePtr<void>(hitData));
             }

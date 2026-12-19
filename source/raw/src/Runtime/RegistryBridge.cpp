@@ -1,4 +1,5 @@
 #include "Runtime/RegistryBridge.h"
+#include "Core/DedicatedNetSpeed.h"
 #include "Runtime/MultiplayerRuntime.h"
 #include "../../../shared/CleanupNotice.h"
 #include "Core/HelpyRemoteAccess.h"
@@ -77,8 +78,10 @@ struct BridgeProfile {
         uint64_t Calls{}, TotalUs{}, PeakUs{};
         struct Scope {
             Sample& Target;
-            Clock::time_point Start=Clock::now();
+            bool Enabled=PS::PerformanceDiagnosticsEnabled();
+            Clock::time_point Start=Enabled?Clock::now():Clock::time_point{};
             ~Scope() noexcept {
+                if(!Enabled)return;
                 const uint64_t us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-Start).count();
                 ++Target.Calls;
                 Target.TotalUs+=us;
@@ -124,6 +127,8 @@ struct BridgeFunctionNames {
         Identity{TEXT("OnRep_IdentityPayload"),FNAME_Add}, Registry{TEXT("OnRep_RegistryRevision"),FNAME_Add},
         Activation{TEXT("OnRep_ActivationRevision"),FNAME_Add}, Persistent{TEXT("OnRep_PersistentStateRevision"),FNAME_Add}, World{TEXT("OnRep_WorldStateRevision"),FNAME_Add},
         BeginPlay{TEXT("ReceiveBeginPlay"),FNAME_Add}, EndPlay{TEXT("ReceiveEndPlay"),FNAME_Add}, Damage{TEXT("Received_Notify"),FNAME_Add}, Removal{TEXT("RemoveItemByData"),FNAME_Add},
+        ClientCap{TEXT("ClientCapBandwidth"),FNAME_Add}, ClientRestart{TEXT("ClientRestart"),FNAME_Add},
+        PostLogin{TEXT("K2_PostLogin"),FNAME_Add}, PossessionAck{TEXT("ServerAcknowledgePossession"),FNAME_Add},
         Building{TEXT("Server_SpawnBuilding"),FNAME_Add},
         ReadProfile{TEXT("RuneSchemaReadProfile"),FNAME_Add}, WriteProfile{TEXT("RuneSchemaWriteProfile"),FNAME_Add};
     bool Pre(FName name) const {return name==Building||name==Acknowledge||name==Resync||name==Presentation||name==Request||name==LegacyRequest||name==Damage||name==AppearanceSubject;}
@@ -350,6 +355,7 @@ void RegistryBridge::ResetHelpyClientAccess() {
 }
 
 void RegistryBridge::ResetWorld() {
+    if(Storefront::IsDedicatedServer())RestoreNetworkRates();
     PS::MultiplayerRuntime::Reset();
     m_receivedCleanupRevision=0;
     PS::HelpyRemoteAccess::Server.Reset();
@@ -2008,7 +2014,7 @@ void RegistryBridge::CatchUpAuthorityWorld() {
         selected=static_cast<AGameModeBase*>(object);
     }
     if(!selected)return;
-    ResetWorld();m_pendingMode.Assign(selected);m_retryElapsed=m_retryInterval=0.0f;SignalWork();
+    ResetWorld();QueueNetworkRates(selected);m_pendingMode.Assign(selected);m_retryElapsed=m_retryInterval=0.0f;SignalWork();
     PS::Log<LogLevel::Normal>(STR("[NETWORK][STARTUP-CATCHUP] Existing authoritative world queued for bounded bridge attachment.\n"));
 }
 
@@ -2018,11 +2024,12 @@ void RegistryBridge::StartRetryTick() {
     options.HookName=TEXT("RegistryBridgeDeferredAttach");
     m_retryTick=Hook::RegisterEngineTickPostCallback(
         [this,dedicated=Storefront::IsDedicatedServer()](Hook::TCallbackIterationData<void>&,UEngine*,float deltaSeconds,bool){
-            if(dedicated)Profile.Frame(m_modDataRelay.PendingBytes());
+            if(dedicated && PS::PerformanceDiagnosticsEnabled())Profile.Frame(m_modDataRelay.PendingBytes());
             const auto wake=m_workWakeEpoch.load(std::memory_order_acquire);
             if(!m_hasTimedWork && wake==m_drainedWakeEpoch)return;
             BridgeProfile::Sample::Scope measure{Profile.Tick};
             m_drainedWakeEpoch=wake;
+            if(m_ratePending)PrepareNetworkRates();
 
             if(m_authorityComponent && PS::PSConfig::Get()->NeedsHelpyAuthoritySync(m_sentHelpyAuthorityVersion)){
                 const auto version=PS::PSConfig::Get()->RefreshHelpyAuthority();
@@ -2071,7 +2078,7 @@ void RegistryBridge::TickModDataRelay(float deltaSeconds){
     for(const auto& [peer,packet]:m_modDataRelay.Drain(PS::ModDataRelay::MaxDrainPackets,PS::ModDataRelay::Clock::now()))try{
         const auto at=m_relayPeers.find(peer);if(at==m_relayPeers.end())continue;auto* component=at->second.Get();if(!component)continue;
         SendNotification(component,"mod.data",packet.at("channel").get<std::string>(),packet.at("sequence").get<int64_t>(),packet.dump());
-        ++Profile.Packets;
+        if(measure.Enabled)++Profile.Packets;
     }catch(const std::exception&){PS::Log<LogLevel::Verbose>(STR("[MOD-DATA][DELIVERY-UNAVAILABLE] Mod-data packet not delivered; subscriber may request a fresh snapshot.\n"));}
 }
 
@@ -2353,6 +2360,250 @@ bool RegistryBridge::BlockBuildingRequest(UObject* component,UFunction* function
     return true;
 }
 
+
+// Use reflected fields on the active driver and connection. Neither side
+// sends extra RPCs or changes the contents of the server's cap message.
+namespace {
+bool RateObject(UObject* object) {
+    return object && !object->HasAnyFlags(static_cast<EObjectFlags>(
+        RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed));
+}
+
+UObject* RateLink(UObject* owner,const TCHAR* name) {
+    auto* type=owner->GetClassPrivate();
+    auto* field=CastField<FObjectProperty>(DragonWilds::PropertyHelper::GetPropertyByName(type,name));
+    if(!DragonWilds::ReflectedContract::Fits(field,type->GetPropertiesSize()) ||
+       field->GetElementSize()!=sizeof(UObject*) || !field->GetPropertyClass())return nullptr;
+    auto* value=field->GetObjectPropertyValue(field->ContainerPtrToValuePtr<void>(owner));
+    return RateObject(value)&&value->IsA(field->GetPropertyClass())?value:nullptr;
+}
+
+FIntProperty* RateField(UObject* owner,const TCHAR* name) {
+    auto* type=owner->GetClassPrivate();
+    auto* field=CastField<FIntProperty>(DragonWilds::PropertyHelper::GetPropertyByName(type,name));
+    return DragonWilds::ReflectedContract::Fits(field,type->GetPropertiesSize()) &&
+        field->GetElementSize()==sizeof(int32_t) && !field->HasAnyPropertyFlags(CPF_Net) ? field : nullptr;
+}
+
+// Blueprint game modes can implement the login event under a different
+// package path. Accept only an override of the actual engine function.
+bool RateEvent(UFunction* function,const TCHAR* expected) {
+    UStruct* parent=function;
+    for(int depth=0;parent && depth<32;++depth,parent=parent->GetSuperStruct())
+        if(parent->GetPathName()==expected)return true;
+    return false;
+}
+
+struct RateProperties {
+    UObject* owner;
+    FIntProperty *first,*second;
+
+    RateProperties(UObject* object,bool server):owner(object),
+        first(RateField(owner,server?TEXT("MaxClientRate"):TEXT("ConfiguredInternetSpeed"))),
+        second(RateField(owner,server?TEXT("MaxInternetClientRate"):TEXT("ConfiguredLanSpeed"))) {}
+    bool Valid() const {
+        return first && second && first->GetOffset_Internal()!=second->GetOffset_Internal();
+    }
+    DedicatedRate::Rates Read() const {return {ReadInt(owner,first),ReadInt(owner,second)};}
+    void Write(DedicatedRate::Rates from,DedicatedRate::Rates to) const {
+        if(from.first!=to.first)WriteInt(owner,first,to.first);
+        if(from.second!=to.second)WriteInt(owner,second,to.second);
+    }
+};
+
+// Use the cap stored by the original RPC. ClientRestart also covers caps
+// arriving before the controller has a local player, and a later SetPlayer.
+// Only the remote world's active client driver and its two live rates change.
+void ReconcileClientCap(UObject* source,UFunction* function,bool restart) noexcept {
+    try {
+        if(!IsInGameThreadRaw() || !RateObject(source))return;
+        const auto configured=PS::PSConfig::Get()->GetSettings().network.clientNetSpeed;
+        if(!DedicatedRate::Enabled(configured) ||
+           !RateEvent(function,restart?TEXT("/Script/Engine.PlayerController:ClientRestart"):
+                                       TEXT("/Script/Engine.PlayerController:ClientCapBandwidth")))return;
+        auto* world=source->GetWorld();
+        auto* driver=RateObject(world)?RateLink(world,TEXT("NetDriver")):nullptr;
+        auto* upstream=driver?RateLink(driver,TEXT("ServerConnection")):nullptr;
+        if(!upstream || RateLink(upstream,TEXT("Driver"))!=driver)return;
+        auto* cap=RateField(source,TEXT("ClientCap"));
+        if(!cap)return;
+        const auto serverCap=ReadInt(source,cap);
+        if(serverCap<=0)return;
+        auto* player=RateLink(source,TEXT("Player"));
+        auto* localType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Engine.LocalPlayer"));
+        if(!player || !localType || !player->IsA(localType) ||
+           RateLink(player,TEXT("PlayerController"))!=source ||
+           RateLink(source,TEXT("NetConnection"))!=upstream ||
+           RateLink(upstream,TEXT("PlayerController"))!=source){
+            if(!restart)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] phase=client-cap serverCap={} waiting for local player binding\n"),serverCap);
+            return;
+        }
+        auto* limit=RateField(driver,TEXT("MaxClientRate"));
+        auto* localRate=RateField(player,TEXT("CurrentNetSpeed"));
+        auto* netRate=RateField(upstream,TEXT("CurrentNetSpeed"));
+        if(!limit || !localRate || !netRate){
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] Client rate fields unavailable. Native rates retained.\n"));
+            return;
+        }
+        using Link=DedicatedRate::ClientLink;
+        const auto read=[&](){return Link{ReadInt(driver,limit),ReadInt(player,localRate),ReadInt(upstream,netRate)};};
+        const auto write=[&](Link from,Link to){
+            if(from.driver!=to.driver)WriteInt(driver,limit,to.driver);
+            if(from.player!=to.player)WriteInt(player,localRate,to.player);
+            if(from.connection!=to.connection)WriteInt(upstream,netRate,to.connection);
+        };
+        const auto before=read();
+        const auto result=DedicatedRate::ApplyClient(configured,serverCap,before,read,write);
+        const auto effective=read();
+        if(result==DedicatedRate::Result::ReadbackFailed)
+            PS::Log<LogLevel::Warning>(STR("[NETWORK][NETSPEED] Client readback failed. Attempted to restore previous rates.\n"));
+        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] phase={} serverCap={} connection={} player={} driver={} beforeConnection={} beforePlayer={} beforeDriver={} B/s\n"),
+            restart?TEXT("client-restart"):TEXT("client-cap"),serverCap,effective.connection,effective.player,effective.driver,
+            before.connection,before.player,before.driver);
+    }catch(...){
+        PS::Log<LogLevel::Verbose>(STR("[NETWORK][NETSPEED] Local connection rates unavailable. Join continues.\n"));
+    }
+}
+
+void ObserveDedicatedRate(UObject* source,UFunction* function,void* parameters,bool login) noexcept {
+    try {
+        const auto configured=PS::PSConfig::Get()->GetSettings().network.dedicatedNetSpeed;
+        if(!DedicatedRate::Enabled(configured) || !IsInGameThreadRaw() || !RateObject(source))return;
+        auto* world=source->GetWorld();
+        if(!RateObject(world) || !IsGameplayRoleWorld(RC::to_string(world->GetPathName())))return;
+        auto* controller=source;
+        if(login){
+            if(!parameters || !RateEvent(function,TEXT("/Script/Engine.GameModeBase:K2_PostLogin")) ||
+               RateLink(world,TEXT("AuthorityGameMode"))!=source)return;
+            auto* arg=CastField<FObjectProperty>(function->FindProperty(FName(TEXT("NewPlayer"),FNAME_Find)));
+            if(!DragonWilds::ReflectedContract::Input(arg,function) || arg->GetElementSize()!=sizeof(UObject*) ||
+               !arg->GetPropertyClass() || arg->GetPropertyClass()->GetPathName()!=TEXT("/Script/Engine.PlayerController"))return;
+            controller=arg->GetObjectPropertyValue(arg->ContainerPtrToValuePtr<void>(parameters));
+        }else if(!RateEvent(function,TEXT("/Script/Engine.PlayerController:ServerAcknowledgePossession")))return;
+        auto* playerType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Engine.PlayerController"));
+        if(!RateObject(controller)||!playerType||!controller->IsA(playerType)||controller->GetWorld()!=world)return;
+        auto* connection=RateLink(controller,TEXT("Player"));
+        auto* connectionType=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Engine.NetConnection"));
+        if(!connection||!connectionType||!connection->IsA(connectionType)||
+           RateLink(connection,TEXT("PlayerController"))!=controller)return;
+        auto* driver=RateLink(connection,TEXT("Driver"));
+        if(!driver||RateLink(world,TEXT("NetDriver"))!=driver)return;
+        auto* current=RateField(connection,TEXT("CurrentNetSpeed"));
+        auto* maxClient=RateField(driver,TEXT("MaxClientRate"));
+        auto* maxInternet=RateField(driver,TEXT("MaxInternetClientRate"));
+        if(!current||!maxClient||!maxInternet){
+            static bool reported=false;
+            if(!reported){
+                reported=true;
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] Connection fields unavailable. Preserving the negotiated rate.\n"));
+            }
+            return;
+        }
+        const auto before=ReadInt(connection,current);
+        const auto limit=ReadInt(driver,maxClient),internet=ReadInt(driver,maxInternet);
+        const auto result=DedicatedRate::Apply(configured,limit,internet,
+            [&]{return ReadInt(connection,current);},
+            [&](int32_t rate){WriteInt(connection,current,rate);});
+        if(result==DedicatedRate::Result::ReadbackFailed)
+            PS::Log<LogLevel::Warning>(STR("[NETWORK][NETSPEED] Readback failed. Attempted to restore the original connection rate.\n"));
+        else if(login||result==DedicatedRate::Result::Applied||PS::PerformanceDiagnosticsEnabled())
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] phase={} before={} effective={} requested={} driver={} internet={} B/s\n"),
+                login?TEXT("login"):TEXT("possession"),before,ReadInt(connection,current),configured,limit,internet);
+    }catch(...){
+        PS::Log<LogLevel::Verbose>(STR("[NETWORK][NETSPEED] Connection rate unavailable. Join continues.\n"));
+    }
+}
+}
+
+// UPlayer defaults are read by UNetConnection::InitBase before the first
+// Netspeed control message. The server clamps that request before PostLogin.
+// Apply once at startup (client) or per game world (dedicated driver).
+void RegistryBridge::QueueNetworkRates(UObject* mode) noexcept {
+    try {
+        const bool server=Storefront::IsDedicatedServer();
+        if(server!=(mode!=nullptr))return;
+        const auto& settings=PS::PSConfig::Get()->GetSettings().network;
+        if(!DedicatedRate::Enabled(server?settings.dedicatedNetSpeed:settings.clientNetSpeed))return;
+        m_rateMode.Assign(mode);
+        m_ratePending=true;
+        if(IsInGameThreadRaw())PrepareNetworkRates();
+    }catch(...){}
+    // If UE4SS hasn't identified the game thread yet, use the first normal
+    // bridge wake. No background polling and no independent timer.
+    if(m_ratePending)SignalWork();
+}
+
+void RegistryBridge::PrepareNetworkRates() noexcept {
+    m_ratePending=false;
+    try {
+        if(!IsInGameThreadRaw())return;
+        const bool server=Storefront::IsDedicatedServer();
+        const auto& settings=PS::PSConfig::Get()->GetSettings().network;
+        const auto requested=server?settings.dedicatedNetSpeed:settings.clientNetSpeed;
+        if(!DedicatedRate::Enabled(requested))return;
+        const auto unavailable=[server](const TCHAR* reason){
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] phase={} skipped={} (native settings retained)\n"),
+                server?TEXT("driver"):TEXT("client-defaults"),reason);
+        };
+        UObject* owner=nullptr;
+        if(server){
+            auto* mode=m_rateMode.Get();
+            auto* world=RateObject(mode)?mode->GetWorld():nullptr;
+            if(!RateObject(world) || RateLink(world,TEXT("AuthorityGameMode"))!=mode ||
+               !IsGameplayRoleWorld(RC::to_string(world->GetPathName())))return;
+            owner=RateLink(world,TEXT("NetDriver"));
+            if(!owner || RateLink(owner,TEXT("ServerConnection")))return unavailable(TEXT("no-authority-driver"));
+        }else{
+            auto* type=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Engine.Player"));
+            if(!type)return unavailable(TEXT("no-player-class"));
+            owner=type->GetClassDefaultObject().Get();
+            if(!owner || owner->GetClassPrivate()!=type || !owner->HasAnyFlags(RF_ClassDefaultObject) ||
+               owner->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)))
+                return unavailable(TEXT("no-player-defaults"));
+        }
+        if(owner==m_rateOwner.Get())return;
+        const RateProperties fields(owner,server);
+        if(!fields.Valid())return unavailable(TEXT("incompatible-fields"));
+        const auto before=fields.Read();
+        const auto target=server?DedicatedRate::DriverLimits(requested,before):DedicatedRate::ClientDefaults(requested,before);
+        if(!DedicatedRate::Same(before,target)){
+            m_rateOwner.Assign(owner);
+            if(m_rateOwner.Get()!=owner)return unavailable(TEXT("untracked-owner"));
+            m_rateBefore=before;
+            m_rateApplied=target;
+            const auto result=DedicatedRate::ApplyPair(before,target,[&]{return fields.Read();},
+                [&](auto from,auto to){fields.Write(from,to);});
+            if(result==DedicatedRate::Result::ReadbackFailed){
+                PS::Log<LogLevel::Warning>(STR("[NETWORK][NETSPEED] Rate readback failed. Attempted to restore the original settings.\n"));
+                return;
+            }
+        }
+        const auto effective=fields.Read();
+        if(server)
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] phase=driver MaxClientRate={} MaxInternetClientRate={} B/s\n"),
+                effective.first,effective.second);
+        else
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][NETSPEED] phase=client-defaults ConfiguredInternetSpeed={} ConfiguredLanSpeed={} B/s\n"),
+                effective.first,effective.second);
+    }catch(...){
+        PS::Log<LogLevel::Verbose>(STR("[NETWORK][NETSPEED] Pre-join settings unavailable. Native negotiation continues.\n"));
+    }
+}
+
+void RegistryBridge::RestoreNetworkRates() noexcept {
+    m_ratePending=false;
+    m_rateMode.Reset();
+    try {
+        auto* owner=m_rateOwner.Get();
+        m_rateOwner.Reset();
+        if(!owner || !IsInGameThreadRaw() || owner->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)))return;
+        const RateProperties fields(owner,Storefront::IsDedicatedServer());
+        if(!fields.Valid())return;
+        const auto now=fields.Read();
+        fields.Write(now,DedicatedRate::Restore(m_rateBefore,m_rateApplied,now));
+    }catch(...){}
+}
+
 void RegistryBridge::Start() {
     if(m_started)return;
     PS::PSConfig::Get()->SetHelpyAuthorityWake([this]{SignalWork();});
@@ -2367,6 +2618,7 @@ void RegistryBridge::Start() {
         if(!world || !IsGameplayRoleWorld(RC::to_string(world->GetPathName()))) {
             m_pendingMode.Reset();return;
         }
+        if(Storefront::IsDedicatedServer())QueueNetworkRates(mode);
         m_pendingMode.Assign(mode);m_retryElapsed=m_retryInterval=0.0f;
         try{if(!Attach(mode)){SignalWork();StartRetryTick();}else SignalWork();}catch(const std::exception& error){m_pendingMode.Reset();PS::LogStructuredFallback<LogLevel::Warning>(
             PS::StructuredDiagnosticB3D::Report("RS-CORE-051","Warning","Partial",
@@ -2395,6 +2647,10 @@ void RegistryBridge::Start() {
     options.HookName=TEXT("RegistryBridgeRepNotify");
     m_processEvent=Hook::RegisterProcessEventPostCallback([this,dedicated=Storefront::IsDedicatedServer()](Hook::TCallbackIterationData<void>&,UObject* source,UFunction* function,void* parameters){
         if(!source||!function)return;const auto name=function->GetFName();
+        if(dedicated && (name==Names().PostLogin || name==Names().PossessionAck))
+            ObserveDedicatedRate(source,function,parameters,name==Names().PostLogin);
+        if(!dedicated && (name==Names().ClientCap || name==Names().ClientRestart))
+            ReconcileClientCap(source,function,name==Names().ClientRestart);
         if(!dedicated)try{m_serverModNotice.Observe(source,function,parameters);}catch(const std::exception& error){PS::Log<LogLevel::Verbose>(STR("[NETWORK][MOD-NOTICE] Native warning text left unchanged: {}. Server list remains available in Helpy.\n"),PS::ToWideSafe(error.what()));}
         if(!Names().Post(name)&&!AuthorityEntry(name))return;
         try{
@@ -2419,7 +2675,8 @@ void RegistryBridge::Start() {
         PS::StructuredDiagnosticB3D::Report("RS-CORE-054","Warning","Blocked",
             "Registry bridge hooks unavailable","One or more native transport lifecycle hooks failed registration.","RegistryBridgeHooks","Validation"),
         STR("Registry bridge hooks could not be installed.\n"));}
-    else if(Storefront::IsDedicatedServer())try{
+    else if(!Storefront::IsDedicatedServer())QueueNetworkRates(nullptr);
+    else try{
         PS::SlowWork::Measure("network.startup-catchup",[&]{CatchUpAuthorityWorld();});
     }catch(const std::exception& error){PS::LogStructuredFallback<LogLevel::Warning>(
         PS::StructuredDiagnosticB3D::Report("RS-CORE-055","Warning","Partial",
@@ -2433,6 +2690,7 @@ void RegistryBridge::Stop() {
     PS::SpawnToolRequests::SetNetworkCompletion(0,{});
     for(auto* id:{&m_worldStarting,&m_worldReady,&m_retryTick,&m_authorityPre,&m_processEvent,&m_localProfileHook})if(*id!=Hook::ERROR_ID){Hook::UnregisterCallback(*id);*id=Hook::ERROR_ID;}
     PS::PSConfig::Get()->StopHelpyAuthorityWatch();
+    if(!Storefront::IsDedicatedServer())RestoreNetworkRates();
     ResetWorld();m_started=false;
 }
 }

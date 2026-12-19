@@ -519,6 +519,7 @@ public:
             ImGui::TextWrapped("Writes a diagnostic inventory of RuneSchema mod PersistenceIDs, InternalNames, owners, and source paths. The ledger is never used for cleanup or loading decisions.");
             ImGui::EndDisabled();
             ImGui::Checkbox("Warn about large recipe catalogs", &settings.diagnostics.largeRecipeWorkloadWarning);
+            ImGui::Checkbox("Performance diagnostics", &settings.diagnostics.performance);
             ImGui::InputInt("Recipe warning threshold", &settings.diagnostics.largeRecipeWarningThreshold);
             settings.diagnostics.largeRecipeWarningThreshold = std::clamp(
                 settings.diagnostics.largeRecipeWarningThreshold, 1, 10000000);
@@ -533,6 +534,11 @@ public:
             ImGui::Checkbox("Allow first-world live component mutation", &settings.combatFallback.initialWorldMutation);
             ImGui::TextWrapped("Turn the last option off to keep startup component-default registration but prevent RuneSchema from changing combat components that already exist in the first gameplay world.");
             ImGui::EndDisabled();
+            ImGui::SeparatorText("Custom region arrival");
+            auto& grace=settings.playerControl.buildingPieceGraceSeconds;
+            ImGui::InputDouble("Building floor grace (seconds)", &grace, 0.25, 1.0, "%.2f");
+            grace=std::clamp(grace,0.0,10.0);
+            ImGui::TextWrapped("After world readiness, release the entry hold on a confirmed building floor while scenery loads. Zero still requires stable ground. Applies on the next arrival.");
             ImGui::SeparatorText("Progress persistence");
             ImGui::Checkbox("Blanket save cleanup (fallback)", &settings.persistence.blanketCleanup);
             ImGui::Checkbox("Apply cleanup changes at next world entry", &settings.persistence.cleanupOnWorldEntry);

@@ -1,6 +1,7 @@
 #include "Core/ReflectedLayout.h"
 #include "Core/RegistryObjectIdentity.h"
 #include "Generator/LoaderCapabilities.h"
+#include <iterator>
 #include <vector>
 #include <string_view>
 #include <iostream>
@@ -26,6 +27,16 @@ int main() {
             throw std::runtime_error("Registry accepted a stale/unassigned generation");
         ++checked;
     }
-    if(PS::LoaderCapabilities.size()!=25)throw std::runtime_error("Loader audit catalogue changed; update coverage");
+    // Check the actual coverage, including Mounts, without requiring a display order.
+    constexpr std::string_view expectedLoaders[]{
+        "assets", "blueprints", "buildings", "courses", "dialogue", "effects", "enums",
+        "equipment", "events", "journal", "lore", "mounts", "nameplates", "niagara",
+        "npc", "players", "quests", "raw", "recipes", "regions", "registry", "skills",
+        "spawns", "spells", "strings", "vendors"
+    };
+    static_assert(PS::LoaderCapabilities.size()==std::size(expectedLoaders), "Update loader audit coverage");
+    for (const auto name : expectedLoaders)
+        if (PS::Capability(name).Name != name)
+            throw std::runtime_error("Loader catalogue lookup mismatch");
     std::cout<<"Reflected padding/reordering, bounds/alias rejection and "<<checked<<" lifetime combinations passed; loader catalogue: "<<PS::LoaderCapabilities.size()<<".\n";
 }

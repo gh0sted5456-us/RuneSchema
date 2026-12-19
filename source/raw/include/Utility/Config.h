@@ -94,6 +94,15 @@ namespace PS {
         bool initialWorldMutation = false;
     };
 
+    struct NetworkSettings {
+        int clientNetSpeed = 1000000; // before connecting, for stock Internet and LAN settings
+        int dedicatedNetSpeed = 1000000; // bytes/s per connection, zero retains native negotiation
+    };
+
+    struct PlayerControlSettings {
+        double buildingPieceGraceSeconds = 2.5;
+    };
+
     struct SpawnBehaviorSettings {
         bool enableNativeRoaming = true;
         double defaultRoamRadius = 800.0;
@@ -112,6 +121,7 @@ namespace PS {
     };
 
     struct AdvancedDiagnosticSettings {
+        bool performance = false;
         // Observational export only. Save recovery never reads this ledger.
         bool persistenceLedger = false;
         // Advisory only; recipe discovery and loading never consult this switch.
@@ -267,6 +277,8 @@ namespace PS {
         WorldSaveCleanupSettings worldSaveCleanup{};
         DefaultRecoverySettings defaultRecovery{};
         HelpyAuthoritySettings helpyAuthority{};
+        PlayerControlSettings playerControl{};
+        NetworkSettings network{};
     };
 
     class PSConfig {

@@ -211,6 +211,73 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             if(HelpySupportPage::BrowserReady())throw std::runtime_error("Embedded support pane remained visible on another page");
             HelpySupportPage::Close();
             std::ofstream(output/"render-result.txt")<<"Embedded WebView2 rendered the support page and hid when leaving Help.\n";
+        }else if(capture&&std::getenv("RUNESCHEMA_VAULT_REVIEW")){
+            namespace vault=RecoveryVaultPanel;
+            namespace hooks=HelpyPreviewHooks;
+            std::filesystem::create_directories(output);
+            PreviewSelectSections=true;SplashEntered=true;CurrentPage=Page::Items;ItemsWorkspaceSubTab=1;
+            for(int i=0;i<6;++i)RenderFrame();
+            vault::Initialized=true;vault::Online=true;
+            vault::KnownCatalogGeneration=SpawnToolRequests::CurrentGeneration();
+            vault::NeedLiveInventoryRead=false;vault::LiveInvReqId=0;
+            vault::LeftItems.clear();vault::Vault={};vault::Status.clear();
+            vault::NextVaultWatchCheck=std::chrono::steady_clock::time_point::max();
+            vault::LivePlayer player;
+            player.Name="Test character";player.Path="preview-player";player.Local=true;
+            vault::Players={player};vault::SelectedLeftSourceId="live:"+player.Path;
+            vault::Vault.Shared.BoxCount=1;
+            for(int i=0;i<16;++i){
+                vault::LeftItem left;
+                left.Key="L"+std::to_string(i);left.ItemData=left.Key;left.Live=true;left.Count=i+2;
+                left.DisplayName=i==0?"Ash logs":i==1?"Silver ore":"Rune "+std::to_string(i);
+                left.Category="Resources";left.RawLiveRow=items[i];
+                left.RawLiveRow["Name"]=left.DisplayName;left.Group="Inventory";
+                vault::LeftItems.push_back(left);
+                RecoveryVaultFile::VaultEntry entry;
+                entry.VaultId="V"+std::to_string(i);entry.ItemData=entry.VaultId;entry.Slot=i;
+                entry.DisplayName=i==0?"Bronze sword":"Shield "+std::to_string(i);
+                entry.Count=i+1;entry.AssetPath="/Game/Test/"+entry.VaultId;
+                entry.CustomTags.push_back(i%2?"Trade":"Gear");
+                vault::Vault.Shared.Items.push_back(entry);
+            }
+            vault::Vault.Items=vault::Vault.Shared.Items;
+            ++vault::VaultDataRevision;
+            hooks::MouseEnabled=true;hooks::Mouse={-100,-100};
+            auto frame=[&]{for(int i=0;i<4;++i)RenderFrame();};
+            auto shot=[&](const char* name){PreviewCapture=output/name;RenderFrame();PreviewCapture.clear();};
+            auto center=[&](const std::string& name){
+                if(!hooks::Navigation.contains(name))throw std::runtime_error("Missing control "+name);
+                auto r=hooks::Navigation.at(name);return ImVec2((r.x+r.z)*.5f,(r.y+r.w)*.5f);
+            };
+            auto drag=[&](const std::string& from,const std::string& to,const std::string& id){
+                hooks::Mouse=center(from);frame();hooks::MouseDown=true;RenderFrame();
+                hooks::Mouse.x+=12;RenderFrame();hooks::Mouse=center(to);hooks::Navigation.erase("Pending"+id);frame();
+                if(!hooks::Navigation.contains("Pending"+id))throw std::runtime_error("No hover preview for "+id);
+                if(vault::StagedDepositKeys.contains(id)||vault::StagedWithdrawIds.contains(id)||vault::StagedTrashVaultIds.contains(id))
+                    throw std::runtime_error("Hover committed a move");
+                shot(("hover-"+id+".png").c_str());hooks::MouseDown=false;RenderFrame();hooks::Mouse={-100,-100};frame();
+            };
+            frame();shot("vault.png");
+            drag("CardL0","CardV0","L0");
+            if(!vault::StagedDepositKeys.contains("L0"))throw std::runtime_error("Deposit was not staged");
+            drag("CardV0","CardL0","V0");
+            if(!vault::StagedWithdrawIds.contains("V0"))throw std::runtime_error("Withdrawal was not staged");
+            shot("staged.png");
+            vault::StateFilter=vault::VaultState::Pending;vault::LeftPendingOnly=true;
+            hooks::Navigation.clear();frame();shot("pending.png");
+            if(!hooks::Navigation.contains("CardV0")||hooks::Navigation.contains("CardV1")||hooks::Navigation.contains("CardL1"))
+                throw std::runtime_error("Pending filter mismatch");
+            vault::StateFilter=vault::VaultState::Any;vault::LeftPendingOnly=false;
+            vault::VaultTagFilter="Trade";hooks::Navigation.clear();frame();
+            if(hooks::Navigation.contains("CardV0")||!hooks::Navigation.contains("CardV1"))throw std::runtime_error("Tag filter mismatch");
+            vault::VaultTagFilter="All";frame();
+            hooks::Mouse=center("PendingL0");RenderFrame();hooks::MouseDown=true;RenderFrame();hooks::MouseDown=false;frame();
+            if(!vault::StagedDepositKeys.empty()||!vault::StagedWithdrawIds.contains("V0"))throw std::runtime_error("Individual undo failed");
+            drag("CardV1","VaultTrash","V1");
+            if(!vault::StagedTrashVaultIds.contains("V1")||vault::Vault.Shared.Items.size()!=16||vault::LeftItems.size()!=16||vault::LiveTransfer.Active)
+                throw std::runtime_error("Staging changed data");
+            shot("trash.png");vault::ClearStagedAndSelections();
+            std::ofstream(output/"render-result.txt")<<"PASS: hover, deposit, withdraw, filters, undo and trash without confirming.";
         }else if(capture&&std::getenv("RUNESCHEMA_QUICK_ACTIONS_REVIEW")){
             std::filesystem::create_directories(output);PreviewSelectSections=true;SplashEntered=true;CurrentPage=Page::Home;
             HelpyPreviewHooks::MouseEnabled=true;HelpyPreviewHooks::Mouse={-100,-100};
@@ -285,7 +352,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             };
             frames();
             if(!MapPanel::Data.AtlasVisible||MapPanel::Data.AtlasTabs.Active!=MapAtlas::OverviewTab||
-               !MapAtlas::MatchesMainland(MapPanel::Data.Projection)||!HelpyPreviewHooks::AtlasOutlinesDrawn||
+               !MapAtlas::MatchesMainland(MapPanel::Data.Projection)||HelpyPreviewHooks::AtlasOutlinesDrawn||!MapPanel::Data.ShowLandmarks||
                !MapPanel::Data.Texture||MapPanel::Data.Texture->Status!=ImTextureStatus_OK)
                 throw std::runtime_error("Native mainland atlas did not render");
             const auto good=MapPanel::Data.Snapshot;
@@ -298,6 +365,92 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                     throw std::runtime_error("Lost mainland during refresh");
             };
             MapPanel::Data.Next=MapPanel::Clock::now()+std::chrono::minutes(1);
+            const auto assertCleanMap=[]{
+                const auto* data=ImGui::GetDrawData();
+                if(!data||!data->Valid)throw std::runtime_error("No atlas draw data");
+                for(int i=0;i<data->CmdListsCount;++i)for(const auto& v:data->CmdLists[i]->VtxBuffer){
+                    if(v.col==IM_COL32(235,185,45,24)||v.col==IM_COL32(225,45,40,115)||
+                       v.col==IM_COL32(120,192,242,48)||v.col==IM_COL32(120,192,242,42)||
+                       v.col==IM_COL32(156,216,255,240)||v.col==IM_COL32(156,216,255,235))
+                        throw std::runtime_error("Teleport tint or custom discovery polygon obscures map art");
+                }
+            };
+            const int priorOperation=MapPanel::Data.Operation;
+            MapPanel::Data.Operation=2;
+            checkMap();assertCleanMap();
+            PreviewCapture=output/"atlas-teleport-clean.png";RenderFrame();PreviewCapture.clear();
+            // Optional local capture: registered areas, live layer rows and a selected area key.
+            if(const char* path=std::getenv("RUNESCHEMA_LAYER_FIXTURE");path&&*path){
+                std::ifstream input(path);
+                auto sample=nlohmann::json::parse(input);
+                auto snapshot=good;
+                snapshot["Registered"]=sample.at("Registered");
+                snapshot["MapLayers"]=sample.at("MapLayers");
+                auto& camera=MapPanel::Data;
+                camera.ResetCamera();
+                auto solo=snapshot;
+                solo["Players"]=nlohmann::json::array({snapshot.at("Players").at(0)});
+                solo["Players"][0].erase("IsLocal");
+                solo["Players"][0]["Location"]={1076700,-1815100,312};
+                MapPanel::ApplyMapSnapshot(solo);checkMap();
+                // The reader is asynchronous. Wait only in the fixture before
+                // asserting on the actual rendered map, without switching tabs.
+                const auto firstFile=snapshot.at("MapLayers").at(0).at("File").get<std::string>();
+                auto& initialLayer=MapPanel::AreaImages.at("rsi3:"+firstFile);
+                if(initialLayer.Work.valid())initialLayer.Work.wait();
+                checkMap();assertCleanMap();
+                bool drawn=false;
+                const auto* draws=ImGui::GetDrawData();
+                if(initialLayer.Texture)for(int i=0;i<draws->CmdListsCount;++i)
+                    for(const auto& cmd:draws->CmdLists[i]->CmdBuffer)
+                        if(cmd.ElemCount&&cmd.GetTexID()==ImTextureRef(initialLayer.Texture).GetTexID())drawn=true;
+                if(!drawn)
+                    throw std::runtime_error("World artwork required opening a region first");
+                const auto centered=camera.Projection.ToWorld(camera.Center);
+                if(!camera.SoloFramed||std::abs(centered.X-1076700)>1||std::abs(centered.Y+1815100)>1||
+                   camera.Zoom<=camera.View.FitZoom())throw std::runtime_error("Single player was not focused");
+                PreviewCapture=output/"atlas-solo.png";RenderFrame();PreviewCapture.clear();
+                if(snapshot.at("Players").size()<2)snapshot["Players"].push_back(solo.at("Players").at(0));
+                MapPanel::ApplyMapSnapshot(snapshot);checkMap();
+                if(!camera.PartyFramed||camera.AtlasTabs.Active!=MapAtlas::OverviewTab||
+                   std::abs(camera.Zoom-camera.View.FitZoom())>.0001||!camera.Projection.Contains(MapAtlas::Mainland.Max)||
+                   !camera.Projection.Contains({675001,-2392687}))throw std::runtime_error("Incomplete party overview");
+                PreviewCapture=output/"atlas-full-world.png";RenderFrame();PreviewCapture.clear();
+                const auto rect=HelpyPreviewHooks::Map;
+                const auto oldCenter=camera.Center;
+                HelpyPreviewHooks::Mouse={(rect.x+rect.z)*.5f,(rect.y+rect.w)*.5f};RenderFrame();
+                HelpyPreviewHooks::MouseDown=true;RenderFrame();
+                HelpyPreviewHooks::Mouse.x+=30;HelpyPreviewHooks::Mouse.y-=18;RenderFrame();
+                HelpyPreviewHooks::MouseDown=false;RenderFrame();HelpyPreviewHooks::Mouse={-100,-100};
+                const auto panned=camera.Center;
+                MapPanel::ApplyMapSnapshot(snapshot);checkMap();
+                if(!(panned.X<oldCenter.X&&panned.Y>oldCenter.Y)||camera.Center.X!=panned.X||camera.Center.Y!=panned.Y||
+                   camera.AtlasTabs.Active!=MapAtlas::OverviewTab||camera.HasPoint)throw std::runtime_error("Drag lost or activated a map target");
+                click(HelpyPreviewHooks::AtlasOverview);
+                if(camera.Center.X!=.5||camera.Center.Y!=.5)throw std::runtime_error("World map did not reframe");
+                click(HelpyPreviewHooks::AtlasZones);
+                if(!HelpyPreviewHooks::AtlasZoneChoices.contains("Forgotten Glade"))throw std::runtime_error("Missing island picker");
+                PreviewCapture=output/"atlas-regions.png";RenderFrame();PreviewCapture.clear();
+                click(HelpyPreviewHooks::AtlasZoneChoices.at("Forgotten Glade"));
+                if(MapAtlas::Title(camera.AtlasTabs.Active)!="Forgotten Glade")throw std::runtime_error("Region selection failed");
+                const auto tab=MapAtlas::RestoreModTab(MapAtlas::OverviewTab,sample.at("Key").get<std::string>());
+                if(!MapAtlas::IsModTab(tab))throw std::runtime_error("Missing fixture island");
+                MapPanel::Data.AtlasTabs.Requested=tab;checkMap();
+                const auto& area=MapAtlas::ModArea(tab);
+                const auto file=MapPanel::CookedLayerFile(MapAtlas::ArtworkFor(area));
+                if(file.empty()||MapPanel::Data.AtlasTabs.Active!=tab)throw std::runtime_error("Wrong island layer");
+                auto& state=MapPanel::AreaImages.at("rsi3:"+file);
+                if(state.Work.valid())state.Work.wait();
+                checkMap();assertCleanMap();
+                if(!state.Texture)throw std::runtime_error("Fixture layer failed to upload");
+                PreviewCapture=output/"atlas-cooked-clean.png";RenderFrame();PreviewCapture.clear();
+                click(HelpyPreviewHooks::AtlasOverview);
+                MapPanel::ApplyMapSnapshot(good);checkMap();
+            }
+            MapPanel::Data.Operation=priorOperation;
+            click(HelpyPreviewHooks::AtlasTransportOutlines);
+            if(!MapPanel::Data.ShowTransportOutlines||!HelpyPreviewHooks::AtlasOutlinesDrawn)
+                throw std::runtime_error("Could not enable optional boundaries");
             MapPanel::ApplyMapSnapshot({{"Error","World still loading"}});
             checkMap();
             if(MapPanel::Data.Error.empty()||MapPanel::Data.Snapshot.contains("CanBuildAndTeleport"))
@@ -337,6 +490,24 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
             checkMap();
             if(MapAtlas::Title(MapPanel::Data.AtlasTabs.Active)!="Offshore island")throw std::runtime_error("Wrong offshore area selected");
             if(!MapPanel::Data.Projection.Contains({1076700,-1815100}))throw std::runtime_error("Offshore canvas lost landing point");
+            assertCleanMap();
+            // Simulate a failed first read, followed by an atomically committed
+            // file. Exercise the normal async decode and real GPU upload.
+            const auto delayed=output/"delayed-layer.rsicon";
+            {std::ofstream truncated(delayed,std::ios::binary);truncated.write("RSI3",4);}
+            auto& layerState=MapPanel::AreaImages["rsi3:"+delayed.string()];
+            MapPanel::LiveLayerImage(delayed.string());
+            if(!layerState.Work.valid())throw std::runtime_error("Layer read did not start");
+            layerState.Work.wait();
+            if(MapPanel::LiveLayerImage(delayed.string()).GetTexID()||layerState.Error.empty())
+                throw std::runtime_error("Incomplete map layer was accepted");
+            std::filesystem::copy_file(mapFixture,delayed,std::filesystem::copy_options::overwrite_existing);
+            layerState.NextCheck={};
+            MapPanel::LiveLayerImage(delayed.string());
+            if(!layerState.Work.valid())throw std::runtime_error("Layer read never retried");
+            layerState.Work.wait();
+            if(!MapPanel::LiveLayerImage(delayed.string()).GetTexID())
+                throw std::runtime_error("Completed layer did not reach the GPU");
             click(HelpyPreviewHooks::AtlasOverview);
             MapPanel::Data.Next={};checkMap();
             if(!MapPanel::Data.Snapshot.value("CanBuildAndTeleport",false))throw std::runtime_error("Good refresh did not restore map actions");

@@ -2989,14 +2989,15 @@ namespace DragonWilds {
 
     void DragonWildsSpawnLoader::ReconcileShownCells(float deltaSeconds)
     {
-        if(!m_readyWorld||!IsWorldStillLoaded(m_readyWorld)||!std::isfinite(deltaSeconds)||deltaSeconds<=0)return;
+        if(!m_readyWorld || m_spawns.empty() || !PS::Grounding::CellCatchupDue(m_cellCatchupDelay,deltaSeconds))return;
+        if(!IsWorldStillLoaded(m_readyWorld))return;
         const bool authoritative=GetGameMode(m_readyWorld)!=nullptr;
         if(std::none_of(m_spawns.begin(),m_spawns.end(),[&](const auto& spawn){
             return (authoritative||spawn.Type==ESpawnEntryType::StaticAssembly)
                 &&!spawn.bExistsInWorld&&!spawn.bSpawnFailed&&!spawn.bCellActivated;
         }))return;
         UECustom::UWorldPartitionRuntimeLevelStreamingCell::VisitShown(m_readyWorld,m_cellCatchupCursor,m_cellCatchupDelay,
-            deltaSeconds,[this](UObject* cell){OnCellShown(cell);});
+            [this](UObject* cell){OnCellShown(cell);});
     }
 
     bool DragonWildsSpawnLoader::HasLiveSpawnedAI(UWorld* world, SpawnInfo& spawn)
@@ -4351,13 +4352,14 @@ namespace DragonWilds {
 
     void DragonWildsSpawnLoader::ReconcileTimedBuildingProps(float deltaSeconds)
     {
-        if(!m_readyWorld || !GetGameMode(m_readyWorld))return;
-        if(std::none_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){
-            return !spawn.bNativeBuilding&&spawn.Type!=ESpawnEntryType::RemoveActor && (spawn.Time!=TimeOfDay::Requirement::Any || !spawn.QuestCompleted.empty() || spawn.bTemporaryResource);
-        }))return;
+        if(!m_readyWorld || m_spawns.empty() || !std::isfinite(deltaSeconds) || deltaSeconds<0)return;
         m_buildingTimeElapsed+=deltaSeconds;
         if(m_buildingTimeElapsed<1.0)return;
         m_buildingTimeElapsed=0;
+        if(!GetGameMode(m_readyWorld))return;
+        if(std::none_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){
+            return !spawn.bNativeBuilding&&spawn.Type!=ESpawnEntryType::RemoveActor && (spawn.Time!=TimeOfDay::Requirement::Any || !spawn.QuestCompleted.empty() || spawn.bTemporaryResource);
+        }))return;
         TimeOfDay::Requirement current=TimeOfDay::Requirement::Any;
         const bool needsTime=std::any_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){return spawn.Time!=TimeOfDay::Requirement::Any;});
         if(needsTime)try {current=TimeOfDay::Current(m_readyWorld);} catch(...) {return;}

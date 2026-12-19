@@ -2257,12 +2257,12 @@ void RenderDiagnosticsSettings(const HelpyImGuiTheme::Theme& t) {
     if(section==3){
         const auto threshold=[&](const char* label,const char* id,int& value,int low,int high){ImGui::TextUnformatted(label);ImGui::SetNextItemWidth(std::min(t.X(260),ImGui::GetContentRegionAvail().x));ImGui::SliderInt(id,&value,low,high);changed|=ImGui::IsItemDeactivatedAfterEdit();};
         ImGui::SeparatorText("Process and computer resources");
-        changed|=HelpyImGuiTheme::Toggle("Resource diagnostics",&theme.resourceDiagnostics);
+        changed|=HelpyImGuiTheme::Toggle("Performance diagnostics for Helpy and Dragonwilds",&theme.resourceDiagnostics);
         ImGui::BeginDisabled(!theme.resourceDiagnostics);
         changed|=HelpyImGuiTheme::Toggle("Resource alerts during startup",&theme.startupResourceAlerts);
-        ImGui::EndDisabled();
         ImGui::TextWrapped("By default, the first two minutes of each process are excluded from warnings. Enable startup alerts to include that time.");
         changed|=HelpyImGuiTheme::Toggle("Sample GPU engines",&theme.gpuResourceDiagnostics);
+        ImGui::EndDisabled();
         ImGui::TextWrapped("Helpy checks every five seconds. Only private memory growth above 1.5 GB in 60 seconds triggers a performance warning. Helpy and Dragonwilds each have a ten-minute cooldown.");
         if(const auto& sample=HelpyRuntimeMonitor::Latest;sample){
             const auto percent=[](const auto& value){if(!value)return std::string("Unavailable");char text[32];std::snprintf(text,sizeof(text),"%.1f%%",*value);return std::string(text);};

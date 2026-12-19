@@ -12,6 +12,7 @@
 #include "Core/AppearanceDefaults.h"
 #include "Core/ConfigFiles.h"
 #include "Core/SaveCleanup.h"
+#include "Core/BorrowedCharacterLoad.h"
 #include "Core/RSSavesKeptRecords.h"
 #include "RSSavesVaultSettings.h"
 #include "SaveCleanupAttribution.h"
@@ -108,6 +109,17 @@ void PersistencePruner::PrepareForStartup() noexcept
     m_cleanupDeferredReported = false;
 }
 
+namespace {
+thread_local SaveCleanup::BorrowedCharacterLoads<FString> loadBuffers;
+std::string ReadCharacterText(const FString& text) {
+    return RC::to_string(RC::StringType(*text));
+}
+}
+
+void PersistencePruner::RestoreCharacterLoad(const void* context, const void* function, const void* parameters) noexcept {
+    loadBuffers.Restore({context, function, parameters});
+}
+
 bool PersistencePruner::PruneBeforeCharacterLoad(
     UObject* context, UFunction* function, void* parameters)
 {
@@ -161,6 +173,7 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
         // Work on the frame that native deserialization consumes. A temporary
         // copy must never produce a success receipt or retire kept records.
         auto& value = *jsonProperty->GetPropertyValuePtr(jsonAddress);
+        const SaveCleanup::LoadFrame frame{context,function,parameters};
         const auto beforeChars=value.GetCharArray().Num();
         const auto started=GetTickCount64();
         if(CharacterLoadAudit::Token()&&!backups.empty())try{
@@ -170,16 +183,12 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
                 if(SaveBackups::ApplyQueued(backups,original,[&](const std::string& bytes){
                     FString restored(RC::to_generic_string(bytes).c_str());
                     if(RC::to_string(RC::StringType(*restored))!=bytes)throw std::runtime_error("Restored JSON did not survive native conversion");
-                    jsonProperty->SetPropertyValue(jsonAddress,restored);
-                    const auto written=jsonProperty->GetPropertyValue(jsonAddress);
-                    if(RC::to_string(RC::StringType(*written))!=bytes)throw std::runtime_error("Native restore readback did not match");
+                    loadBuffers.Publish(frame,value,restored,bytes,ReadCharacterText);
                 }))Log<LogLevel::Normal>(STR("[RS-SAVE-004] Selected character snapshot loaded once through the native save contract. Its prior payload is backed up; persistence waits for the game's next save.\n"));
                 if(RSSavesVaultSettings::ApplyQueuedGamePassCharacter(RSSavesVaultSettings::J4SSavesRoot(),guid,RC::to_string(RC::StringType(*value)),[&](const std::string& bytes){
                     FString restored(RC::to_generic_string(bytes).c_str());
                     if(RC::to_string(RC::StringType(*restored))!=bytes)throw std::runtime_error("Vault transfer JSON did not survive native conversion");
-                    jsonProperty->SetPropertyValue(jsonAddress,restored);
-                    const auto written=jsonProperty->GetPropertyValue(jsonAddress);
-                    if(RC::to_string(RC::StringType(*written))!=bytes)throw std::runtime_error("Native vault transfer readback did not match");
+                    loadBuffers.Publish(frame,value,restored,bytes,ReadCharacterText);
                 }))Log<LogLevel::Normal>(STR("[RS-SAVE-004] Queued Recovery Vault transfer applied once to character; native saving will persist it to cloud/disk.\n"));
                 if(SaveBackups::Automatic(backups)){
                     SaveBackups::Store(backups,RC::to_string(RC::StringType(*value)),guid,"Automatic",{{"Mods",SaveBackups::ActiveMods()},{"LastPlayedUtc",SaveBackups::Now()}});
@@ -188,7 +197,7 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
             }
         }catch(const std::exception& error){Log<LogLevel::Warning>(STR("[RS-SAVE-005] Save recovery needs review: {}. Native loading and normal backup-first cleanup continue.\n"),ToWideSafe(error.what()));}
         bool prepared=false;
-        const auto pruned=PruneCharacterJson(value,&prepared);
+        const auto pruned=PruneCharacterJson(value,frame,&prepared);
         if(prepared)CharacterLoadAudit::Prepared();
         if(pruned) {
             PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [CHARACTER-LOAD][ARGUMENT] function={} field={} chars_in={} chars_out={} removals={} prepared={} elapsed_ms={}\n"),
@@ -205,7 +214,7 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
     return false;
 }
 
-std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* prepared)
+std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson, SaveCleanup::LoadFrame frame, bool* prepared)
 {
     if(prepared)*prepared=false;
     if (Storefront::IsDedicatedServer()) return 0;
@@ -379,9 +388,7 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson,bool* p
         const auto runtime=Storefront::MappingCachePlatform(Storefront::CurrentDetection());
         const auto backup=SavePruneBackup::Write(SavePruneBackup::Directory(runtime),utf8,characterId,true);
         Log<LogLevel::Normal>(STR("[PERSISTENCE-BACKUP][VERIFIED] Whole original character load payload saved before pruning: '{}'.\n"),backup.wstring());
-        SaveCleanup::CommitArgument(characterJson,replacement,serialized,[](const FString& actual) {
-            return RC::to_string(RC::StringType(*actual));
-        });
+        loadBuffers.Publish(frame,characterJson,replacement,serialized,ReadCharacterText);
         applied=true;committedRemovals=removed;
         commitKept(cleaned.Removed);
         std::string compactAttribution;

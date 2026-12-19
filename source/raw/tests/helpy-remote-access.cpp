@@ -1,4 +1,6 @@
 #include "Core/HelpyRemoteAccess.h"
+#include "Core/NetworkIdentityPlan.h"
+#include <vector>
 #include "../../shared/HelpyAuthorityStatus.h"
 #include "Core/HelpyRemoteResult.h"
 #include "Generator/ToolRequest.h"
@@ -65,6 +67,23 @@ int Run(){
     Check(!PS::HelpyRemoteAccess::SelfRequest("GiveItems","another-player","guid","/Controller"));
     Check(!PS::HelpyRemoteAccess::SelfRequest("Spawn","guid","guid","/Controller"));
     Check(!PS::HelpyRemoteAccess::SelfRequest("MapTeleport","","","/Controller"));
+    {
+        using namespace PS::HelpyRemoteAccess;
+        // Use the real item fingerprint gate without a separate authority proof.
+        using namespace PS::NetworkIdentityPlan;
+        const auto offer=[](std::vector<std::string> paths){
+            for(auto& path:paths)NormalizeItemPath(path,"/Script/Dominion.ItemSubsystem");
+            return std::map<std::string,std::string>{{ItemLane,Fingerprint(paths)}};
+        };
+        const auto server=offer({"/Game/Items/ITEM_Log.ITEM_Log","/Game/Mods/Test/ITEM_Orb.ITEM_Orb"});
+        const auto matches=[&](std::vector<std::string> paths){return ItemIdsMatch(offer(paths),server,false);};
+        Check(matches({"/Game/Items/ITEM_Log.item_LOG","/Game/Mods/Test/ITEM_Orb.item_orb"}));
+        Check(!matches({"/Game/Items/item_log.item_log","/Game/Mods/Test/ITEM_Orb.item_orb"}));
+        Check(!matches({"/Game/Items/ITEM_Log.item_LOG","/Game/Mods/Test/ITEM_Orb.item_orb:Part"}));
+        Check(!matches({"/Game/Items/ITEM_Log.item_LOG","/Game/Mods/Test/ITEM_Orb.ITEM_Staff"}));
+        Check(!matches({"/Game/Mods/Test/ITEM_Orb.item_orb","/Game/Items/ITEM_Log.item_LOG"}));
+        Check(!matches({"/Game/Items/ITEM_Log.item_LOG"}));
+    }
     {
         using namespace PS::HelpyRemoteAccess;
         std::map<std::string,std::string> authority{{ItemLane,"0123456789abcdef"}},peer=authority;

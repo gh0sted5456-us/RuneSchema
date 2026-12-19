@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 #include "SDK/WeakObjectHandle.h"
+#include "Core/DedicatedNetSpeed.h"
 #include "Runtime/BridgeDiagnostics.h"
 #include "Core/ModDataRelay.h"
 #include "Core/ConsumedOwnerPresentation.h"
@@ -151,6 +152,14 @@ private:
     uint32_t m_seenActivationRevision = 0;
     uint32_t m_seenPersistentRevision = 0;
     bool m_started = false;
+    // One deferred startup wake if UE4SS has no game-thread ID yet. A client
+    // owns the defaults until shutdown, a server owns the current driver only.
+    bool m_ratePending = false;
+    PS::WeakObjectHandle m_rateMode,m_rateOwner;
+    DedicatedRate::Rates m_rateBefore{},m_rateApplied{};
+    void QueueNetworkRates(RC::Unreal::UObject* mode) noexcept;
+    void PrepareNetworkRates() noexcept;
+    void RestoreNetworkRates() noexcept;
     std::atomic<uint64_t> m_workWakeEpoch{1};
     uint64_t m_drainedWakeEpoch = 0;
     bool m_hasTimedWork = false;

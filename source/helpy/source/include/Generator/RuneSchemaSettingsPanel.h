@@ -2,6 +2,7 @@
 #include "RuntimePaths.h"
 #include "Generator/HelpyBindingActions.h"
 #pragma once
+#include <format>
 #include "Generator/HelpySupportPage.h"
 #include "Generator/HelpyTextInput.h"
 #include "Generator/HelpyImGuiTheme.h"
@@ -167,7 +168,7 @@ inline void QuickSettings(){
     if(QuickSection==9&&ModMenuSettings)ModMenuSettings();
     const auto hint=[](const std::string& text){if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
         PS::HelpyImGuiTheme::Tooltip("%s",text.c_str());}};
-    if((QuickSection==-1||QuickSection==1||QuickSection==4)&&!Loaded&&Status.empty())Load();
+    if((QuickSection==-1||QuickSection==1||QuickSection==3||QuickSection==4)&&!Loaded&&Status.empty())Load();
     if(QuickSection==-1){
         ImGui::TextWrapped("Common switches are below. Every quick setting remains available in the tabs above.");
         ImGui::SeparatorText("Save recovery");
@@ -244,6 +245,23 @@ inline void QuickSettings(){
 
     }
     if(QuickSection==1){
+        const char* field="/playerControl/buildingPieceGraceSeconds";
+        if(Loaded&&Snapshot.at("Editable").contains(field)){
+            ImGui::SeparatorText("Custom region arrival");
+            const double value=Snapshot.at("Document").at(json::json_pointer(field)).get<double>();
+            const auto label=std::format("{:.2f} seconds",value);
+            ImGui::BeginDisabled(!Patch().empty());
+            ImGui::SetNextItemWidth(HelpyImGuiTheme::Current.X(160));
+            if(ImGui::BeginCombo("Building floor grace",label.c_str())){
+                for(double delay:{0.,1.,2.,2.5,3.,5.,10.}){
+                    const auto title=std::format("{:.1f} seconds{}",delay,delay==2.5?" (default)":"");
+                    if(ImGui::Selectable(title.c_str(),delay==value))SaveQuick(field,delay);
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("After world readiness, allow movement on a stable building floor while scenery loads. Zero still checks collision. Applies on the next launch.");
+        }
     ImGui::SeparatorText("Startup & shortcuts");
     bool alongside=HelpySettings::StartAlongsideGame();if(HelpyImGuiTheme::Toggle("Start Helpy with Dragonwilds",&alongside))HelpySettings::SetBool("startWithGame",alongside);
     int startup=HelpySettings::OpenOnGameStart()?1:0;
@@ -281,7 +299,12 @@ inline void QuickSettings(){
     const bool performanceOpen=QuickSection==3;
     if(performanceOpen){
         auto& theme=HelpyImGuiTheme::Current;
-        bool save=HelpyImGuiTheme::Toggle("Play-time reminders",&theme.playTimeReminders);
+        ImGui::SeparatorText("Performance diagnostics");
+        bool save=HelpyImGuiTheme::Toggle("Monitor Helpy and game resources",&theme.resourceDiagnostics);
+        hint("Sample resources and warn if either process gains more than 1.5 GB of private memory in one minute.");
+        if(Loaded)QuickToggle("Log RuneSchema performance timings","/diagnostics/performance");
+        ImGui::TextDisabled("RuneSchema timing changes apply on the next game launch.");
+        save|=HelpyImGuiTheme::Toggle("Play-time reminders",&theme.playTimeReminders);
         hint("Informational reminder after three observed hours of gameplay, then hourly. Menus, disconnected intervals and suspend gaps are excluded. Turning this off stops reminders; it never pauses the game.");
         if(OpenDiagnosticsPerformance&&HelpyImGuiTheme::SoftButton("Resource & UE4SS diagnostics..."))OpenDiagnosticsPerformance();
         hint("Configure CPU/RAM/GPU resource monitoring, startup alerts, and UE4SS activity diagnostics in Settings > Diagnostics > Performance.");

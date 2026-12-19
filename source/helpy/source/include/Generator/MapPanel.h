@@ -38,7 +38,13 @@ struct State {
     Json Snapshot=Json::object(),Definition=Json::object(),Building=Json::object(),Ground=Json::object(),Buildings=Json::array();
     MapProjection::Projection NativeProjection,Projection;
     MapAtlas::TabState AtlasTabs;
-    bool AtlasVisible=false,ShowTransportOutlines=true,FocusPlayer=false;
+    char RegionSearch[96]{};
+    bool ManualCamera=false,SoloFramed=false,PartyFramed=false;
+    void ResetCamera(){
+        AtlasTabs={};ManualCamera=SoloFramed=PartyFramed=FocusPlayer=false;
+        FitRequested=true;Center={.5,.5};
+    }
+    bool AtlasVisible=false,ShowTransportOutlines=false,ShowLandmarks=true,FocusPlayer=false;
     MapProjection::Viewport View;
     MapProjection::Point Center{0.5,0.5},Point{},ProbePoint{};
     float Zoom=1,Radius=300,Yaw=0;int Kind=2,Count=1,Operation=0,SpawnType=0;
@@ -52,8 +58,6 @@ struct State {
     bool FitRequested=false,HoverActive=false,GroundReadSelected=false;
     Json HoverGround=Json::object();MapProjection::Point GroundReadPoint{},HoverPoint{};
     uint64_t GroundReadPending=0;Clock::time_point HoverStableAt{},NextGroundRead{},GroundReadAt{},HoverFreshUntil{};
-    struct RiskSample {MapProjection::Point Point;std::string Player,Guid;Json Observation;};
-    std::vector<RiskSample> RiskSamples;
     MapOceanMask::Mask Ocean;
     Json ResourceDetails=Json::object();bool ResourceDetailsWanted=false;
     bool LiveSearch=false;std::string TypedSearch;
@@ -578,7 +582,6 @@ inline void SyncRegistered(bool forceDiskReload=false){
     const uint64_t liveRevision=registered!=Data.Snapshot.end()&&registered->is_object()?registered->value("Revision",uint64_t{}):0;
     const uint64_t effectiveRevision=liveRevision?liveRevision:(DiskAreas.empty()&&DiskMarkers.empty()?0ull:1ull);
     if(!forceDiskReload&&RegisteredFromLive==(liveRevision!=0)&&effectiveRevision==RegisteredRevision&&DiskOverlayRevision==SyncedDiskRevision&&world==RegisteredWorld)return;
-    const bool hadAreas=!MapAtlas::Registered.empty();
     const bool liveRevisionChanged=liveRevision!=0&&(!RegisteredFromLive||liveRevision!=RegisteredRevision);
     RegisteredFromLive=liveRevision!=0;
     auto& tabs=Data.AtlasTabs;
@@ -641,8 +644,6 @@ inline void SyncRegistered(bool forceDiskReload=false){
         for(const auto& marker:DiskMarkers)
             if((MapAreas::SameWorld(marker.World,world)||!MapAreas::SameWorld(marker.World,MapAreas::DefaultWorld))&&RegisteredMarkers.size()<MapAreas::MaxMarkers)RegisteredMarkers.push_back(marker);
     }
-    // Only re-fit when registered areas change the overview, not on every world name change.
-    if(hadAreas||!MapAtlas::Registered.empty())Data.FitRequested=true;
     tabs.Active=MapAtlas::RestoreModTab(tabs.Active,activeKey);
     tabs.Requested=MapAtlas::RestoreModTab(tabs.Requested,requestedKey);
 }
@@ -725,7 +726,20 @@ inline ImTextureRef LiveLayerImage(const std::string& file){
     const std::string key="rsi3:"+file;
     auto& state=AreaImages[key];
     if(state.Texture)return ImTextureRef(state.Texture);
-    if(!state.Error.empty())return {};
+    if(!state.Error.empty()){
+        // A snapshot can arrive before the writer commits its file. Retry only
+        // when this visible layer becomes available or its contents change.
+        if(Clock::now()<state.NextCheck)return {};
+        state.NextCheck=Clock::now()+std::chrono::seconds(2);
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(file,ec)||ec)return {};
+        const auto stamp=std::filesystem::last_write_time(file,ec);
+        if(ec)return {};
+        const auto bytes=std::filesystem::file_size(file,ec);
+        if(ec||(state.WriteTime==stamp.time_since_epoch().count()&&state.FileSize==bytes))return {};
+        state.WriteTime=stamp.time_since_epoch().count();state.FileSize=bytes;
+        state.Error.clear();state.Started=false;
+    }
     if(!state.Started){
         state.Started=true;
         const std::filesystem::path path(file);
@@ -742,12 +756,14 @@ inline ImTextureRef LiveLayerImage(const std::string& file){
     if(!state.Texture)state.Error="Could not upload cooked map layer.";
     return state.Texture?ImTextureRef(state.Texture):ImTextureRef{};
 }
-inline std::string CookedLayerFile(const MapAreas::Area& area){
-    const auto* layer=area.ActiveLayer();
-    const auto rows=Data.Snapshot.find("MapLayers");
-    if(!layer||rows==Data.Snapshot.end()||!rows->is_array())return {};
-    for(const auto& row:*rows)if(ItemPresentation::Text(row,"Texture")==layer->Texture)
-        return ItemPresentation::Text(row,"File");
+inline std::string CookedLayerFile(const MapAreas::Area& art){
+    if(auto live=MapAtlas::LayerFile(art,Data.Snapshot);!live.empty())return live;
+#if !defined(HELPY_PREVIEW)
+    // A refresh can omit pending layers. Reopen this precise cook only, never
+    // a previous survey saved under the same region name.
+    if(const auto* layer=art.ActiveLayer();layer&&HelpyRuntimePreferences::IconCacheLimitMB.load()>0)
+        return (HostServices::CacheDirectory()/"map-images"/CookedMapImage::Filename(layer->Texture)).string();
+#endif
     return {};
 }
 inline void ReleaseAreaImages(bool keepOverviewLayers=false){
@@ -787,7 +803,7 @@ inline void ImportPrefab(){
         Data.Prefab=std::move(document);Data.PrefabName=path.filename().string();Data.Building=Json::object();Data.Error.clear();
     }catch(const std::exception& error){Data.Error=error.what();}
 }
-inline bool RiskOverlayActive(){return Data.Operation==2||!Data.PartyPicking.empty()||Data.PartyConfirmWanted;}
+inline bool TeleportMode(){return Data.Operation==2||!Data.PartyPicking.empty()||Data.PartyConfirmWanted;}
 inline std::pair<std::string,std::string> RiskIdentity(){
     const auto path=!Data.PartyPicking.empty()?Data.PartyPicking:Data.PartyConfirmWanted?Data.PartyMoving:Data.Operation==2?SpawnToolsPanel::SelectedPlayer:std::string{};
     if(const auto* row=MapParty::Find(Data.Snapshot,path))return {path,ItemPresentation::Text(*row,"Guid")};return {path,{}};
@@ -805,6 +821,7 @@ inline void Filters(){
     if(!ImGui::BeginPopup("Map filters"))return;
     HelpyImGuiTheme::BeginPanel("##filter-body",{theme.X(330),std::max(theme.Y(120),ImGui::GetIO().DisplaySize.y-theme.Y(160))},false);
     bool changed=false;
+    HelpyImGuiTheme::Toggle("Portal and region landmarks",&Data.ShowLandmarks);
     ImGui::SeparatorText("Cached map layers");
     changed|=HelpyImGuiTheme::Toggle("Show cached locations",&cache.Filters.ShowCached);
     if(cache.Data){
@@ -891,9 +908,8 @@ inline void TrimMemory(bool keepMinimapLayers)noexcept{
     std::vector<size_t>().swap(Data.FilteredMarkers);
     Data.FilteredData=nullptr;
     Data.FilterRevision=0;
-    std::vector<State::RiskSample>().swap(Data.RiskSamples);
     if(!keepMinimapLayers){
-        Data.Snapshot=Json::object();
+        Data.ResetCamera();Data.Snapshot=Json::object();
         Data.NativeProjection=Data.Projection={};
         Data.Next={};
     }
@@ -930,7 +946,7 @@ inline void ApplyMapSnapshot(Json next){
     const auto world=ItemPresentation::Text(next,"World");
     const auto prior=ItemPresentation::Text(Data.Snapshot,"World");
     if(!world.empty()&&!MapAreas::SameWorld(world,prior.empty()?MapAreas::DefaultWorld:prior)){
-        Data.Snapshot=Json{{"World",world}};
+        Data.ResetCamera();Data.Snapshot=Json{{"World",world}};
         Data.NativeProjection=Data.Projection={};
         Data.HasPoint=Data.ProbeWanted=false;
         Data.Ground=Json::object();
@@ -942,11 +958,15 @@ inline void ApplyMapSnapshot(Json next){
     const auto alignment=MapProjection::Projection::From(next.value("Projection",Json::object()));
     if(!alignment.Valid())return MapRefreshFailed("The game did not provide valid map alignment");
     const auto image=next.find("Image");
+    bool layerOnly=false;
     if(image==next.end()||ItemPresentation::Text(*image,"Status")!="Ready"||ItemPresentation::Text(*image,"File").empty()){
         // Pending pixels need not suspend live player/marker updates on the same map.
-        if(!Data.Texture||!Data.NativeProjection.Valid()||Data.NativeProjection.ToJson()!=alignment.ToJson()||!Data.Snapshot.contains("Image"))
-            return MapRefreshFailed("Waiting for the game to finish loading map artwork.");
-        next["Image"]=Data.Snapshot.at("Image");
+        if(Data.Texture&&Data.NativeProjection.Valid()&&Data.NativeProjection.ToJson()==alignment.ToJson()&&Data.Snapshot.contains("Image"))
+            next["Image"]=Data.Snapshot.at("Image");
+        else if(!Data.Texture&&next.contains("MapLayers")&&next["MapLayers"].is_array()&&!next["MapLayers"].empty()){
+            next.erase("Image");
+            layerOnly=true;
+        }else return MapRefreshFailed("Waiting for the game to finish loading map artwork.");
     }
     for(const auto key:{"MarkersScanning","ScornedTravel","CachedMapReference","CanBuildAndTeleport","NativeFloorActive","RemoteSelfTeleport"})
         if(next.contains(key)&&!next[key].is_boolean())next.erase(key);
@@ -974,7 +994,7 @@ inline void ApplyMapSnapshot(Json next){
     Data.Snapshot.swap(next);
     const auto oldAlignment=Data.NativeProjection;
     Data.NativeProjection=alignment;
-    try{LoadImage(Data.Snapshot.at("Image"));Data.Error.clear();}
+    try{if(!layerOnly)LoadImage(Data.Snapshot.at("Image"));Data.Error.clear();}
     catch(const std::exception& failure){
         Data.Snapshot.swap(next);
         Data.NativeProjection=oldAlignment;
@@ -985,8 +1005,8 @@ inline void Poll(){
     if(MapCacheWriter.valid()&&MapCacheWriter.wait_for(std::chrono::seconds(0))==std::future_status::ready)try{MapCacheWriter.get();}catch(const std::exception& error){Data.Error=error.what();}
     Reap();if(Data.Texture&&Data.Texture->Status==ImTextureStatus_OK&&Data.Texture->Pixels)Data.Texture->DestroyPixels();
     const auto generation=SpawnToolRequests::CurrentGeneration();const auto now=Clock::now();
-    if(generation!=Data.Generation){MapAtlas::SyncLiveRegions(Json::array(),Data.AtlasTabs,true);}
-    if(generation!=Data.Generation){Data.RiskSamples.clear();Data.GroundReadPending=0;Data.HoverActive=false;Data.HoverGround=Json::object();Data.NextGroundRead={};Data.View={};Data.FitRequested=false;Data.BuildingAction=Data.BuildingBrowserOpen=false;Data.PlacementResult=Json::object();Data.BuildingCategories=Json::array();Data.BuildingCategory=-1;}
+    if(generation!=Data.Generation){Data.ResetCamera();MapAtlas::SyncLiveRegions(Json::array(),Data.AtlasTabs,true);}
+    if(generation!=Data.Generation){Data.GroundReadPending=0;Data.HoverActive=false;Data.HoverGround=Json::object();Data.NextGroundRead={};Data.View={};Data.FitRequested=false;Data.BuildingAction=Data.BuildingBrowserOpen=false;Data.PlacementResult=Json::object();Data.BuildingCategories=Json::array();Data.BuildingCategory=-1;}
     if(generation!=Data.Generation){Data.PartyMoving.clear();Data.PartyDestination.clear();Data.PartyPicking.clear();Data.PartyConfirmWanted=false;Data.PartySelection.clear();Data.PartyTarget.clear();Data.DirectCoordsPartyMember.clear();Data.Generation=generation;Data.Pending=Data.SpawnPending=Data.ProbePending=Data.BuildingsPending=0;Data.Snapshot=Json::object();Data.NativeProjection=Data.Projection={};Data.Definition=Data.Building=Data.Ground=Json::object();Data.Buildings=Json::array();Data.ProbeWanted=Data.BuildingsWanted=Data.HasPoint=false;Data.Next={};Data.Popup=false;Data.Error.clear();Data.Status.clear();Data.Center={0.5,0.5};Data.Zoom=1;Data.TravelAction=Data.CancelSent=false;}
     if (MapAtlas::SyncLiveRegions(MapAreas::SameWorld(ItemPresentation::Text(Data.Snapshot,"World"), MapAreas::DefaultWorld)
             ? Data.Snapshot.value("LiveRegions",Json::array()) : Json::array(), Data.AtlasTabs) && Data.AtlasTabs.Active!=MapAtlas::OverviewTab) Data.FitRequested=true;
@@ -1014,7 +1034,6 @@ inline void Poll(){
     if(Data.GroundReadPending&&live.contains("MapGround")&&live["MapGround"].is_object()){
         const auto& ground=live["MapGround"];
         if(ground.value("Generation",uint64_t{})==Data.Generation&&ground.value("RequestId",uint64_t{})==Data.GroundReadPending){
-            if(ground.contains("LandingRisk")){Data.RiskSamples.push_back({Data.GroundReadPoint,ground.value("RiskPlayer",std::string{}),ground.value("RiskGuid",std::string{}),ground});if(Data.RiskSamples.size()>64)Data.RiskSamples.erase(Data.RiskSamples.begin());}
             if(Data.GroundReadSelected&&Data.Point.X==Data.GroundReadPoint.X&&Data.Point.Y==Data.GroundReadPoint.Y)Data.Ground=ground;
             else if(!Data.GroundReadSelected&&Data.HoverActive&&Data.HoverPoint.X==Data.GroundReadPoint.X&&Data.HoverPoint.Y==Data.GroundReadPoint.Y){Data.HoverGround=ground;Data.HoverFreshUntil=now+std::chrono::seconds(2);}
             Data.GroundReadPending=0;
@@ -1051,6 +1070,7 @@ inline void Poll(){
         const auto id=++Data.Sequence;Data.Next=now+std::chrono::milliseconds(1500);
         const auto& options=HelpyMapCache::Current().Filters;
         Json request={{"Action","MapSnapshot"},{"Lodestones",Data.ShowLodestones},{"Placements",Data.ShowPlaced},{"Resources",Data.ShowResources},{"AI",Data.ShowAI},{"Chests",Data.ShowChests},{"ObserveNearbyResources",options.ObserveNearbyResources},{"ResourceRadiusMetres",options.ResourceRadiusMetres},{"_Source","HelpyMap"},{"_RequestId",id}};
+        if(const auto key=MapAtlas::RequestedLayer(Data.AtlasTabs.Active);!key.empty())request["MapLayerKey"]=key;
         if(SpawnToolRequests::TrySubmit(std::move(request))){Data.Pending=id;Data.Requested=now;}
     }
 }
@@ -1193,6 +1213,7 @@ inline bool CanShowPointOnMap(MapProjection::Point pt){
     return Data.Projection.Valid()&&Data.Projection.Contains(pt);
 }
 inline void ShowPointOnMap(MapProjection::Point pt,const std::string& label="Direct coordinates"){
+    Data.ManualCamera=true;
     if(Data.AtlasVisible){
         Data.AtlasTabs.Pause();
         if(MapAtlas::Scorned.Contains(pt)){
@@ -1573,7 +1594,7 @@ inline void SelectPartyMember(const Json& player){
     const auto at=player.find("Location");if(at==player.end()||!at->is_array()||at->size()!=3||!(*at)[0].is_number()||!(*at)[1].is_number())return;
     const MapProjection::Point point{(*at)[0].get<double>(),(*at)[1].get<double>()};
     if(Data.AtlasVisible&&!SurfacePosition(player))return;
-    if(Data.AtlasVisible)Data.AtlasTabs.Pause();
+    if(Data.AtlasVisible){Data.ManualCamera=true;Data.AtlasTabs.Pause();}
     if(Data.Projection.Contains(point))Data.Center=Data.Projection.ToUV(point);
     else if(Data.AtlasVisible&&MapAtlas::ContainsSurface(point))
         Data.AtlasTabs.Requested=MapAtlas::CoordinateTab(point);
@@ -1777,7 +1798,7 @@ inline std::optional<MapProjection::Point> AtlasPlayer(){
     const auto players=Data.Snapshot.find("Players");
     if(players==Data.Snapshot.end()||!players->is_array())return {};
     for(const auto& player:*players){
-        if(!player.is_object()||!player.value("IsLocal",false))continue;
+        if(!player.is_object()||(players->size()!=1&&!player.value("IsLocal",false)))continue;
         if(const auto point=SurfacePosition(player))return point;
     }
     return {};
@@ -1795,7 +1816,22 @@ inline void ApplyAtlasView(){
     if(atlas){
         auto& tabs=Data.AtlasTabs;
         const auto local=AtlasPlayer();
-        const auto choose=[&](size_t tab){tabs.Pause();tabs.Requested=tab;};
+        const auto roster=Data.Snapshot.find("Players");
+        const auto count=roster!=Data.Snapshot.end()&&roster->is_array()?roster->size():0;
+        // Wait for an initial position. A second player may arrive with the next
+        // snapshot, but no refresh should override deliberate navigation.
+        if(!Data.ManualCamera&&count>1&&!Data.PartyFramed){
+            tabs.Pause();tabs.Requested=MapAtlas::OverviewTab;
+            Data.PartyFramed=true;Data.FocusPlayer=false;Data.FitRequested=true;
+        }else if(!Data.ManualCamera&&!Data.PartyFramed&&!Data.SoloFramed&&count==1&&local&&
+                 (MapAtlas::Scorned.Contains(*local)||MapAtlas::Frame(MapAtlas::OverviewTab).Contains(*local))){
+            tabs.Requested=MapAtlas::Scorned.Contains(*local)?MapAtlas::ScornedTab:MapAtlas::OverviewTab;
+            Data.FocusPlayer=true;Data.SoloFramed=true;
+        }
+        const auto choose=[&](size_t tab){
+            Data.ManualCamera=true;Data.FocusPlayer=false;Data.FitRequested=true;
+            tabs.Pause();tabs.Requested=tab;
+        };
         const float width=ImGui::GetContentRegionAvail().x;
         float used=0;
         ImGui::PushID("map-pages");
@@ -1804,59 +1840,80 @@ inline void ApplyAtlasView(){
         HelpyPreviewHooks::AtlasOverview=HelpyPreviewHooks::LastRect();
 #endif
         ImGui::PopID();
-        const float areaWidth=std::min(HelpyImGuiTheme::Current.X(250),width);
-        if(used+areaWidth+ImGui::GetStyle().ItemSpacing.x<=width)ImGui::SameLine();
+        const float remaining=width-used-ImGui::GetStyle().ItemSpacing.x;
+        const bool sameLine=remaining>=HelpyImGuiTheme::Current.X(152);
+        if(sameLine)ImGui::SameLine();
+        const float areaWidth=std::min(HelpyImGuiTheme::Current.X(280),sameLine?remaining:width);
         ImGui::SetNextItemWidth(areaWidth);
-        const bool zonesOpen=ImGui::BeginCombo("##map-area",tabs.Requested==MapAtlas::OverviewTab?"Choose a zone":MapAtlas::Title(tabs.Requested).data());
+        const bool zonesOpen=ImGui::BeginCombo("##map-area",tabs.Requested==MapAtlas::OverviewTab?"Browse regions":MapAtlas::Title(tabs.Requested).data(),ImGuiComboFlags_HeightLarge);
 #if defined(HELPY_PREVIEW)
         HelpyPreviewHooks::AtlasZones=HelpyPreviewHooks::LastRect();
         HelpyPreviewHooks::AtlasZoneChoices.clear();
 #endif
         if(zonesOpen){
-            const auto option=[&](size_t tab){
-                ImGui::PushID(static_cast<int>(tab));
-                if(ImGui::Selectable(MapAtlas::Title(tab).data(),tabs.Requested==tab))choose(tab);
+            if(ImGui::IsWindowAppearing()){Data.RegionSearch[0]=0;ImGui::SetScrollY(0);}
+            ImGui::SetNextItemWidth(-1);
+            HelpyTextInput::InputTextWithHint("##region-search","Search regions or groups",Data.RegionSearch,sizeof(Data.RegionSearch));
+            const auto query=LowerAsciiMap(Data.RegionSearch);
+            size_t matches=0;
+            const auto group=[&](const char* label,size_t begin,size_t end,auto include){
+                bool heading=false;
+                const bool all=query.empty()||LowerAsciiMap(label).find(query)!=std::string::npos;
+                for(size_t tab=begin;tab<end;++tab){
+                    if(!include(tab)||(!all&&LowerAsciiMap(MapAtlas::Title(tab)).find(query)==std::string::npos))continue;
+                    if(!heading){ImGui::SeparatorText(label);heading=true;}
+                    ++matches;
+                    ImGui::PushID(static_cast<int>(tab));
+                    if(ImGui::Selectable(MapAtlas::Title(tab).data(),tabs.Requested==tab))choose(tab);
 #if defined(HELPY_PREVIEW)
-                HelpyPreviewHooks::AtlasZoneChoices[std::string(MapAtlas::Title(tab))]=HelpyPreviewHooks::LastRect();
+                    HelpyPreviewHooks::AtlasZoneChoices[std::string(MapAtlas::Title(tab))]=HelpyPreviewHooks::LastRect();
 #endif
-                ImGui::PopID();
+                    ImGui::PopID();
+                }
             };
-            option(MapAtlas::OverviewTab);
-            ImGui::SeparatorText("External zones");
-            option(MapAtlas::ScornedTab);
-            for(size_t group=0;group<MapAtlas::Groups.size();++group){
-                if(std::none_of(MapAtlas::SurfaceAreas.begin(),MapAtlas::SurfaceAreas.end(),[&](const auto& area){return area.Group==group;}))continue;
-                ImGui::SeparatorText(MapAtlas::Groups[group]);
-                for(size_t i=MapAtlas::FirstRegionTab;i<MapAtlas::TabCount;++i)
-                    if(const auto& row=MapAtlas::SurfaceAreas[i-MapAtlas::FirstRegionTab];
-                       row.Group==group&&(MapAtlas::LiveAreas.empty()||!MapAtlas::RegisteredMirror(row)))option(i);
+            const auto groupName=[](const auto& area)->std::string_view{return area.Group.empty()?std::string_view("Modded maps"):std::string_view(area.Group);};
+            std::vector<std::string_view> shown;
+            for(const auto& area:MapAtlas::Registered){
+                const auto name=groupName(area);
+                if(std::find(shown.begin(),shown.end(),name)!=shown.end())continue;
+                shown.push_back(name);
+                group(name.data(),MapAtlas::FirstModTab,MapAtlas::FirstModTab+MapAtlas::Registered.size(),
+                    [&](size_t tab){return groupName(MapAtlas::ModArea(tab))==name;});
             }
-            if(!MapAtlas::Registered.empty()){
-                std::vector<std::string> modGroups;
-                for(const auto& area:MapAtlas::Registered){
-                    const std::string groupName=area.Group.empty()?"Modded maps":area.Group;
-                    if(std::find(modGroups.begin(),modGroups.end(),groupName)==modGroups.end())modGroups.push_back(groupName);
-                }
-                for(const auto& groupName:modGroups){
-                    ImGui::SeparatorText(groupName.c_str());
-                    for(size_t i=0;i<MapAtlas::Registered.size();++i){
-                        const auto& area=MapAtlas::Registered[i];
-                        if((area.Group.empty()?"Modded maps":area.Group)==groupName)option(MapAtlas::FirstModTab+i);
-                    }
-                }
-            }
+            group("External zones",MapAtlas::ScornedTab,MapAtlas::FirstRegionTab,[](size_t){return true;});
+            for(size_t i=0;i<MapAtlas::Groups.size();++i)
+                group(MapAtlas::Groups[i],MapAtlas::FirstRegionTab,MapAtlas::TabCount,[&](size_t tab){
+                    const auto& row=MapAtlas::SurfaceAreas[tab-MapAtlas::FirstRegionTab];
+                    return row.Group==i&&(MapAtlas::LiveAreas.empty()||!MapAtlas::RegisteredMirror(row));
+                });
+            if(!matches)ImGui::TextDisabled("No matching regions");
             ImGui::EndCombo();
         }
         tabs.Show(tabs.Requested);
-        if(HelpyImGuiTheme::Toggle("Follow player",&tabs.Following)&&!tabs.Following)tabs.Pause();
+        if(HelpyImGuiTheme::Toggle("Follow player",&tabs.Following)){Data.ManualCamera=true;if(!tabs.Following)tabs.Pause();}
 #if defined(HELPY_PREVIEW)
         HelpyPreviewHooks::AtlasFollow=HelpyPreviewHooks::LastRect();
 #endif
-        if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Pan within the selected map. Choose external zones from the dropdown.");
+        if(ImGui::IsItemHovered())HelpyImGuiTheme::Tooltip("Keep the local player centered. Drag or zoom to stop following.");
         if(tabs.Following&&!local){ImGui::SameLine();ImGui::TextDisabled("Waiting for local surface position");}
         const double projMinZ=MapAtlas::IsModTab(tabs.Active)?MapAtlas::ModArea(tabs.Active).MinZ:(Data.NativeProjection.Valid()?Data.NativeProjection.MinZ:-90000.0);
         const double projMaxZ=MapAtlas::IsModTab(tabs.Active)?MapAtlas::ModArea(tabs.Active).MaxZ:(Data.NativeProjection.Valid()?Data.NativeProjection.MaxZ:90000.0);
-        Data.Projection=MapAtlas::Frame(tabs.Active).Project(projMinZ,projMaxZ);
+        const auto next=MapAtlas::Frame(tabs.Active).Project(projMinZ,projMaxZ);
+        const auto& old=Data.Projection;
+        if(Data.AtlasVisible&&previousTab==tabs.Active&&old.Valid()&&
+           (old.Center.X!=next.Center.X||old.Center.Y!=next.Center.Y||old.HalfWidth!=next.HalfWidth||old.HalfHeight!=next.HalfHeight)){
+            // Streaming a new layer must not move a camera already exploring the world.
+            if(!Data.FitRequested&&(Data.ManualCamera||Data.SoloFramed)&&Data.View.Height>0){
+                const auto anchor=old.ToWorld(Data.Center);
+                if(next.Contains(anchor)){
+                    Data.Center=next.ToUV(anchor);
+                    auto resized=Data.View;
+                    resized.MapAspect=next.HalfWidth/next.HalfHeight;
+                    Data.Zoom=static_cast<float>(Data.View.Zoom*resized.Span().Y*next.HalfHeight/(Data.View.Span().Y*old.HalfHeight));
+                }else Data.FitRequested=true;
+            }else Data.FitRequested=true;
+        }
+        Data.Projection=next;
     }else Data.Projection=Data.NativeProjection;
     if(atlas!=Data.AtlasVisible||previousTab!=Data.AtlasTabs.Active){
         Data.FitRequested=true;Data.Center={.5,.5};
@@ -1874,47 +1931,7 @@ inline ImVec2 MapScreen(ImVec2 origin,MapProjection::Point point){
     return {origin.x+static_cast<float>(pixel.X),origin.y+static_cast<float>(pixel.Y)};
 }
 
-inline void FillRegionPolygon(ImDrawList* draw,const std::vector<ImVec2>& pts,ImU32 color){
-    const size_t n=pts.size();
-    if(n<3)return;
-    double signedArea=0;
-    for(size_t i=0;i<n;++i){
-        const auto& a=pts[i];const auto& b=pts[(i+1)%n];
-        signedArea+=static_cast<double>(a.x)*b.y-static_cast<double>(b.x)*a.y;
-    }
-    if(std::abs(signedArea)<1e-3)return;
-    const bool ccw=signedArea>0;
-    std::vector<size_t> idx(n);
-    for(size_t i=0;i<n;++i)idx[i]=ccw?i:(n-1-i);
-    const auto cross=[](ImVec2 o,ImVec2 a,ImVec2 b){return (a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x);};
-    const auto inTri=[&](ImVec2 p,ImVec2 a,ImVec2 b,ImVec2 c){
-        return cross(a,b,p)>=0&&cross(b,c,p)>=0&&cross(c,a,p)>=0;
-    };
-    size_t guard=n*3;
-    while(idx.size()>3&&guard-->0){
-        bool clipped=false;
-        for(size_t i=0;i<idx.size();++i){
-            const ImVec2 a=pts[idx[(i+idx.size()-1)%idx.size()]];
-            const ImVec2 b=pts[idx[i]];
-            const ImVec2 c=pts[idx[(i+1)%idx.size()]];
-            if(cross(a,b,c)<=1e-4f)continue;
-            bool anyInside=false;
-            for(size_t j=0;j<idx.size();++j){
-                if(j==i||j==(i+idx.size()-1)%idx.size()||j==(i+1)%idx.size())continue;
-                if(inTri(pts[idx[j]],a,b,c)){anyInside=true;break;}
-            }
-            if(anyInside)continue;
-            draw->AddTriangleFilled(a,b,c,color);
-            idx.erase(idx.begin()+static_cast<std::ptrdiff_t>(i));
-            clipped=true;
-            break;
-        }
-        if(!clipped)break;
-    }
-    if(idx.size()==3)draw->AddTriangleFilled(pts[idx[0]],pts[idx[1]],pts[idx[2]],color);
-}
-
-inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextureRef scornedArt,std::optional<MapProjection::Point> hoveredWorld={}){
+inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextureRef scornedArt){
     const auto screen=[&](MapProjection::Point p){return MapScreen(origin,p);};
     const auto& t=HelpyImGuiTheme::Current;
     const auto tile=[&](ImTextureRef image,MapAtlas::Bounds bounds,ImU32 tint){
@@ -1965,7 +1982,7 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
     drawOrder.reserve(MapAtlas::Registered.size());
     for(size_t i=0;i<MapAtlas::Registered.size();++i){
         const auto& area=MapAtlas::Registered[i];
-        if(active==MapAtlas::FirstModTab+i||(active==MapAtlas::OverviewTab&&area.Overview&&MapAreas::SameWorld(area.World,MapAreas::DefaultWorld)))
+        if(active==MapAtlas::FirstModTab+i||(active==MapAtlas::OverviewTab&&MapAreas::SameWorld(area.World,MapAreas::DefaultWorld)))
             drawOrder.push_back(i);
     }
     std::sort(drawOrder.begin(),drawOrder.end(),[](size_t lhs,size_t rhs){
@@ -1976,51 +1993,46 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
         if(oa!=ob)return oa<ob;
         return a.Key()<b.Key();
     });
-    const auto drawHighlight=[&](std::span<const MapProjection::Point> shape,const char* label,ImU32 fillCol,ImU32 strokeCol,float thickness,bool showBadge){
-        if(shape.size()<3)return;
-        std::vector<ImVec2> pts;
-        pts.reserve(shape.size());
-        float cx=0,cy=0;
-        for(const auto& p:shape){const auto s=screen(p);pts.push_back(s);cx+=s.x;cy+=s.y;}
-        FillRegionPolygon(draw,pts,fillCol);
-        for(const auto& s:pts)draw->PathLineTo(s);
-        draw->PathStroke(strokeCol,ImDrawFlags_Closed,thickness);
-        if(showBadge&&label&&*label){
-            cx/=static_cast<float>(pts.size());cy/=static_cast<float>(pts.size());
-            const auto sz=ImGui::CalcTextSize(label);
-            const ImVec2 pos{cx-sz.x*0.5f,cy-sz.y*0.5f};
-            draw->AddRectFilled({pos.x-t.X(6),pos.y-t.Y(3)},{pos.x+sz.x+t.X(6),pos.y+sz.y+t.Y(3)},IM_COL32(14,12,10,224),t.X(4));
-            draw->AddRect({pos.x-t.X(6),pos.y-t.Y(3)},{pos.x+sz.x+t.X(6),pos.y+sz.y+t.Y(3)},strokeCol,t.X(4),0,t.X(1.0f));
-            draw->AddText(pos,IM_COL32(252,244,226,255),label);
-        }
-    };
-    const size_t hoveredTab=(hoveredWorld&&active==MapAtlas::OverviewTab&&!MapAtlas::ScornedDisplayOnly(*hoveredWorld))
-        ? MapAtlas::RegionAt(*hoveredWorld) : MapAtlas::OverviewTab;
     for(const size_t i:drawOrder){
         const auto& area=MapAtlas::Registered[i];
         const auto& art=MapAtlas::IsModTab(active)?MapAtlas::ArtworkFor(area):area;
         const auto file=CookedLayerFile(art);
-        const bool cookedReady=!file.empty()&&drawnLayers.contains(file);
+        bool cookedReady=!file.empty()&&drawnLayers.contains(file);
+        if(!cookedReady&&!file.empty()){
+            if(const auto cooked=LiveLayerImage(file);cooked.GetTexID())
+                cookedReady=tile(cooked,MapAtlas::ImageBounds(art),IM_COL32_WHITE);
+        }
         const auto image=cookedReady?ImTextureRef{}:AreaImage(art);
         const bool drewImage=image.GetTexID()&&tile(image,MapAtlas::ImageBounds(art),IM_COL32_WHITE);
         const bool coveredByLive=cookedReady||hasOverlappingLiveLayer(MapAtlas::ImageBounds(area));
         if(!drewImage&&!coveredByLive){
-            const auto a=screen({area.Min.X,area.Max.Y}),b=screen({area.Max.X,area.Min.Y});
-            draw->AddRectFilled({std::min(a.x,b.x),std::min(a.y,b.y)},{std::max(a.x,b.x),std::max(a.y,b.y)},IM_COL32(40,52,66,120));
-            draw->AddRect({std::min(a.x,b.x),std::min(a.y,b.y)},{std::max(a.x,b.x),std::max(a.y,b.y)},IM_COL32(150,190,224,200),0,0,t.X(1.2f));
-            draw->AddText({std::min(a.x,b.x)+t.X(6),std::min(a.y,b.y)+t.Y(4)},IM_COL32(220,232,244,255),area.Title.c_str());
+            const auto pos=screen({area.Min.X,area.Min.Y});
+            draw->AddText({pos.x+t.X(6),pos.y+t.Y(4)},IM_COL32(220,232,244,255),area.Title.c_str());
         }
-        const bool isHighlighted=(hoveredTab==MapAtlas::FirstModTab+i)||(active==MapAtlas::FirstModTab+i);
-        if(area.Polygon.size()>=3){
-            if(isHighlighted){
-                drawHighlight(area.Polygon,area.Title.c_str(),IM_COL32(120,192,242,48),IM_COL32(156,216,255,240),t.X(2.2f),hoveredTab==MapAtlas::FirstModTab+i);
-            }else if(Data.ShowTransportOutlines){
-                for(const auto& pt:area.Polygon)draw->PathLineTo(screen(pt));
-                draw->PathStroke(IM_COL32(150,200,236,210),ImDrawFlags_Closed,t.X(1.4f));
-            }
-        }else if(isHighlighted){
-            const std::array<MapProjection::Point,4> box{{{area.Min.X,area.Min.Y},{area.Max.X,area.Min.Y},{area.Max.X,area.Max.Y},{area.Min.X,area.Max.Y}}};
-            drawHighlight(box,area.Title.c_str(),IM_COL32(120,192,242,42),IM_COL32(156,216,255,235),t.X(2.0f),hoveredTab==MapAtlas::FirstModTab+i);
+        // Discovery polygons can include large stretches of open water.
+        // Only draw their perimeter on request. Hit testing uses the full shape.
+        if(Data.ShowTransportOutlines&&area.Polygon.size()>=3){
+            for(const auto& pt:area.Polygon)draw->PathLineTo(screen(pt));
+            draw->PathStroke(IM_COL32(224,196,127,180),ImDrawFlags_Closed,t.X(1.2f));
+        }
+    }
+    // At world scale the mainland and distant groups can be thumbnail-sized.
+    if(active==MapAtlas::OverviewTab&&Data.View.Zoom<=Data.View.FitZoom()*1.6&&
+        (Data.Projection.HalfWidth>Data.NativeProjection.HalfWidth*1.25||Data.Projection.HalfHeight>Data.NativeProjection.HalfHeight*1.25)){
+        const auto caption=[&](MapAtlas::Bounds bounds,const char* text){
+            const auto left=screen(bounds.Min),right=screen(bounds.Max);
+            const auto size=ImGui::CalcTextSize(text);
+            const ImVec2 pos{right.x+t.X(6),(left.y+right.y-size.y)*.5f};
+            const float x=pos.x+size.x<=origin.x+Data.View.Width?pos.x:left.x-size.x-t.X(6);
+            draw->AddText({x+1,pos.y+1},IM_COL32(0,0,0,225),text);
+            draw->AddText({x,pos.y},ImGui::GetColorU32(t.text),text);
+        };
+        if(mainlandReady)caption(MapAtlas::Mainland,"Mainland");
+        for(const auto i:drawOrder){
+            const auto& area=MapAtlas::Registered[i];
+            const auto b=MapAtlas::ImageBounds(area);
+            if((area.ActiveLayer()||!area.Image.empty())&&!MapAtlas::Mainland.Contains(b.Min)&&!MapAtlas::Mainland.Contains(b.Max))
+                caption(b,area.Group.empty()?area.Title.c_str():area.Group.c_str());
         }
     }
     const bool scorned=active==MapAtlas::ScornedTab;
@@ -2029,16 +2041,9 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
         HelpyPreviewHooks::AtlasArtwork=true;
 #endif
     }
-    // Always draw region highlight on hover/active even if static transport outlines are toggled off.
-    if(active==MapAtlas::OverviewTab&&hoveredTab>=MapAtlas::FirstRegionTab&&hoveredTab<MapAtlas::TabCount){
-        const auto& reg=MapAtlas::SurfaceAreas[hoveredTab-MapAtlas::FirstRegionTab];
-        drawHighlight(reg.Shape,reg.Name.data(),IM_COL32(236,204,128,44),IM_COL32(246,216,144,235),t.X(2.2f),true);
-    }else if(!MapAtlas::IsModTab(active)&&active>=MapAtlas::FirstRegionTab&&static_cast<std::size_t>(active-MapAtlas::FirstRegionTab)<MapAtlas::SurfaceAreas.size()){
-        const auto& reg=MapAtlas::SurfaceAreas[static_cast<std::size_t>(active-MapAtlas::FirstRegionTab)];
-        drawHighlight(reg.Shape,reg.Name.data(),IM_COL32(236,204,128,28),IM_COL32(246,216,144,225),t.X(2.0f),false);
-    }
+    if(!Data.ShowTransportOutlines)return;
     // Live surface polygons already drive SurfaceAreas; do not draw a second outline over them.
-    if(MapAtlas::LiveAreas.empty()&&!onCustomWorldModTab&&!scorned&&Data.Snapshot.contains("LiveRegions")&&Data.Snapshot["LiveRegions"].is_array()){
+    if(MapAtlas::LiveAreas.empty()&&!MapAtlas::IsModTab(active)&&!scorned&&Data.Snapshot.contains("LiveRegions")&&Data.Snapshot["LiveRegions"].is_array()){
         for(const auto& row:Data.Snapshot["LiveRegions"]){
             if(!row.is_object()||!row.contains("Polygon")||!row["Polygon"].is_array()||row["Polygon"].size()<3)continue;
             const auto name=ItemPresentation::Text(row,"Name");
@@ -2054,16 +2059,10 @@ inline void DrawAtlas(ImDrawList* draw,ImVec2 origin,bool mainlandReady,ImTextur
                     poly.push_back({pt[0].get<double>(),pt[1].get<double>()});
             }
             if(poly.size()<3)continue;
-            const bool isHovered=hoveredWorld&&MapAtlas::Contains(poly,*hoveredWorld);
-            if(isHovered){
-                drawHighlight(poly,name.c_str(),IM_COL32(138,214,176,48),IM_COL32(160,236,196,240),t.X(2.2f),true);
-            }else if(Data.ShowTransportOutlines){
-                for(const auto& pt:poly)draw->PathLineTo(screen(pt));
-                draw->PathStroke(IM_COL32(150,214,182,190),ImDrawFlags_Closed,t.X(1.3f));
-            }
+            for(const auto& pt:poly)draw->PathLineTo(screen(pt));
+            draw->PathStroke(IM_COL32(150,214,182,190),ImDrawFlags_Closed,t.X(1.3f));
         }
     }
-    if(!Data.ShowTransportOutlines)return;
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::AtlasOutlinesDrawn=true;
 #endif
@@ -2138,14 +2137,14 @@ inline void Render(){
         HelpyPreviewHooks::AtlasTransportOutlines=HelpyPreviewHooks::LastRect();
 #endif
         if(ImGui::IsItemHovered()||ImGui::IsItemFocused())
-            HelpyImGuiTheme::Tooltip("Show region boundaries and portal landmarks over the game map.");
+            HelpyImGuiTheme::Tooltip("Show region boundaries over the map. Landmarks have a separate filter.");
     }
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::AtlasArtwork=false;HelpyPreviewHooks::AtlasOutlinesDrawn=false;
     HelpyPreviewHooks::AtlasLocalPin.reset();
 #endif
     if(HelpyImGuiTheme::SoftButton("Fit map")){
-        Data.AtlasTabs.Pause();Data.FocusPlayer=false;Data.FitRequested=true;Data.Center={.5,.5};
+        Data.ManualCamera=true;Data.AtlasTabs.Pause();Data.FocusPlayer=false;Data.FitRequested=true;Data.Center={.5,.5};
     }
     if(Data.AtlasVisible){
         const auto player=AtlasPlayer();
@@ -2153,7 +2152,7 @@ inline void Render(){
         inlineIfRoom(t.X(85));
         ImGui::BeginDisabled(!available);
         if(HelpyImGuiTheme::SoftButton("Find player")&&available){
-            Data.AtlasTabs.Pause();Data.AtlasTabs.Requested=MapAtlas::CoordinateTab(*player);
+            Data.ManualCamera=true;Data.AtlasTabs.Pause();Data.AtlasTabs.Requested=MapAtlas::CoordinateTab(*player);
             Data.FocusPlayer=true;
         }
         ImGui::EndDisabled();
@@ -2168,7 +2167,7 @@ inline void Render(){
     inlineIfRoom(t.X(160));ImGui::SetNextItemWidth(t.X(120));
     const float fit=static_cast<float>(Data.View.FitZoom());
     float zoom=std::clamp(Data.Zoom/fit,1.f,32.f/fit);
-    if(ImGui::SliderFloat("Zoom",&zoom,1.f,32.f/fit,"%.1fx",ImGuiSliderFlags_Logarithmic))Data.Zoom=zoom*fit;
+    if(ImGui::SliderFloat("Zoom",&zoom,1.f,32.f/fit,"%.1fx",ImGuiSliderFlags_Logarithmic)){Data.ManualCamera=true;Data.AtlasTabs.Pause();Data.FitRequested=false;Data.Zoom=zoom*fit;}
     if(!scorned||Data.BuildingPick){
         inlineIfRoom(t.X(70));if(HelpyImGuiTheme::SoftButton(Data.BuildingPick?"Cancel build":"Build...")){Data.BuildingPick=!Data.BuildingPick;if(Data.BuildingPick){Data.Operation=1;Data.Permanent=true;Data.Status="Click the map to choose a building or prefab position.";}}
     }
@@ -2230,7 +2229,7 @@ inline void Render(){
         ImGui::TextDisabled("%s",meta.c_str());
     }
     if(Data.HasPoint)ImGui::TextDisabled("Selected: X %.0f   Y %.0f",Data.Point.X,Data.Point.Y);
-    else if(Data.AtlasVisible&&Data.AtlasTabs.Active==MapAtlas::OverviewTab)ImGui::TextDisabled("Click a zone to open it. Right-click for actions.");
+    else if(Data.AtlasVisible&&Data.AtlasTabs.Active==MapAtlas::OverviewTab)ImGui::TextDisabled("Drag to pan. Scroll to zoom. Click a region to open it.");
     else ImGui::TextDisabled("Select a map location or party member.");
     if(!Data.PartyPicking.empty()){ImGui::TextWrapped("Select the member's destination with LMB. Dragging still pans; no teleport occurs before confirmation.");ImGui::SameLine();if(ImGui::SmallButton("Cancel destination"))Data.PartyPicking.clear();}
     if(!Data.Error.empty())ImGui::TextWrapped("%s",Data.Error.c_str());
@@ -2270,11 +2269,14 @@ inline void Render(){
     const float width=std::max(t.X(160),available.x-(partyWidth>0?partyWidth+spacing.x:0));
     const float height=std::max(t.Y(160),available.y-t.Y(24)-partyHeight);
     const auto min=ImGui::GetCursorScreenPos();const ImVec2 max(min.x+width,min.y+height);
-    Data.View={width,height,Data.Projection.Valid()?Data.Projection.HalfWidth/Data.Projection.HalfHeight:1,Data.Zoom,Data.Center,HelpyControllerInput::Selection.Controller};
-    if(Data.FitRequested){Data.View.Zoom=Data.View.FitZoom();Data.FitRequested=false;}
+    Data.View={width,height,Data.Projection.Valid()?Data.Projection.HalfWidth/Data.Projection.HalfHeight:1,Data.Zoom,Data.Center,HelpyControllerInput::Selection.Controller,Data.AtlasVisible};
+    if(Data.FitRequested){Data.View.Center={.5,.5};Data.View.Zoom=Data.View.FitZoom();Data.FitRequested=false;}
     if(Data.FocusPlayer&&Data.AtlasTabs.Active==Data.AtlasTabs.Requested){
         if(const auto player=AtlasPlayer();player&&Data.Projection.Contains(*player)){
-            Data.View.Zoom=std::max(Data.View.Zoom,Data.View.FitZoom()*2);
+            // Keep a similar neighbourhood scale even when distant maps extend the atlas.
+            const auto span=Data.View.Span();
+            const double nearby=Data.View.Zoom*std::min(span.X*Data.Projection.HalfWidth,span.Y*Data.Projection.HalfHeight)/90000.;
+            Data.View.Zoom=std::max({Data.View.Zoom,Data.View.FitZoom()*2,nearby});
             Data.View.Center=Data.Projection.ToUV(*player);
         }
         Data.FocusPlayer=false;
@@ -2299,14 +2301,23 @@ inline void Render(){
     const bool hovered=ImGui::IsItemHovered()||controllerMap;const ImVec2 pointer=controllerMap?ImVec2(min.x+width*.5f,min.y+height*.5f):io.MousePos;
     if(controllerMap){
         const auto motion=HelpyControllerPointer::Motion(HelpyControllerInput::PhysicalPad.sThumbLX,HelpyControllerInput::PhysicalPad.sThumbLY,io.DeltaTime,600);
-        if(motion.X!=0||motion.Y!=0)Data.AtlasTabs.Pause();
+        if(motion.X!=0||motion.Y!=0||ImGui::IsKeyPressed(ImGuiKey_GamepadL3,false)||ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp,false)){Data.ManualCamera=true;Data.AtlasTabs.Pause();}
         Data.View.Pan({-motion.X,-motion.Y});
         if(ImGui::IsKeyPressed(ImGuiKey_GamepadL3,false))Data.View.ZoomAt(Data.View.Zoom*1.25,{width*.5,height*.5});
         if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp,false))Data.View.ZoomAt(Data.View.Zoom/1.25,{width*.5,height*.5});
     }
+    if(!ImGui::IsMouseDown(ImGuiMouseButton_Left)&&!ImGui::IsMouseReleased(ImGuiMouseButton_Left))Data.Dragged=false;
     if(hovered&&ImGui::IsMouseClicked(ImGuiMouseButton_Left))Data.Dragged=false;
-    if(hovered&&io.MouseWheel!=0)Data.View.ZoomAt(Data.View.Zoom*std::pow(1.2,io.MouseWheel),{pointer.x-min.x,pointer.y-min.y});
-    if(ImGui::IsItemActive()&&ImGui::IsMouseDragging(ImGuiMouseButton_Left)){Data.Dragged=true;Data.AtlasTabs.Pause();Data.View.Pan({io.MouseDelta.x,io.MouseDelta.y});}
+    if(hovered&&io.MouseWheel!=0){
+        Data.ManualCamera=true;Data.AtlasTabs.Pause();
+        Data.View.ZoomAt(Data.View.Zoom*std::pow(1.2,io.MouseWheel),{pointer.x-min.x,pointer.y-min.y});
+    }
+    if(ImGui::IsItemActive()&&ImGui::IsMouseDragging(ImGuiMouseButton_Left)){
+        Data.ManualCamera=true;Data.AtlasTabs.Pause();
+        const auto delta=Data.Dragged?io.MouseDelta:ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+        Data.Dragged=true;Data.View.Pan({delta.x,delta.y});
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    }
     Data.Zoom=static_cast<float>(Data.View.Zoom);Data.Center=Data.View.Center;
     const auto span=Data.View.Span();const ImVec2 uvMin(static_cast<float>(Data.Center.X-span.X/2),static_cast<float>(Data.Center.Y-span.Y/2)),uvMax(static_cast<float>(Data.Center.X+span.X/2),static_cast<float>(Data.Center.Y+span.Y/2));
     auto* draw=ImGui::GetWindowDrawList();draw->AddRectFilled(min,max,ImGui::GetColorU32(t.panelAlt));
@@ -2318,48 +2329,17 @@ inline void Render(){
         draw->AddImage(texture,{min.x+static_cast<float>(start.X),min.y+static_cast<float>(start.Y)},
             {min.x+static_cast<float>(end.X),min.y+static_cast<float>(end.Y)}, {static_cast<float>(a.X),static_cast<float>(a.Y)},{static_cast<float>(b.X),static_cast<float>(b.Y)},tint);
     };
-    const auto hoverWorldForAtlas=hovered?Data.View.WorldAt(Data.Projection,{pointer.x-min.x,pointer.y-min.y}):std::nullopt;
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::TerrainCellsDrawn=0;
 #endif
     if(Data.AtlasVisible){
-        DrawAtlas(draw,min,imageReady,artwork,hoverWorldForAtlas);
+        DrawAtlas(draw,min,imageReady,artwork);
         if(!imageReady&&!scorned&&!MapAtlas::IsModTab(Data.AtlasTabs.Active))
             draw->AddText(ImVec2(min.x+t.X(14),min.y+t.Y(14)),ImGui::GetColorU32(t.textDisabled),SpawnToolRequests::IsAvailable()?"Loading the native world map...":"World map not cached yet. Load a world or download initial assets in Settings.");
     }
     else if(imageReady)drawRaster(Data.Texture->GetTexRef(),IM_COL32_WHITE);
     else draw->AddText(ImVec2(min.x+t.X(14),min.y+t.Y(14)),ImGui::GetColorU32(t.textDisabled),SpawnToolRequests::IsAvailable()?"Loading the native world map...":"World map not cached yet. Load a world or download initial assets in Settings.");
-    if(RiskOverlayActive()&&Data.Projection.Valid()){
-        // Unchecked space is yellow. Colored points represent recent measured
-        // footprints, not a fabricated whole-map safety classification.
-        draw->AddRectFilled(min,max,IM_COL32(235,185,45,24));const auto [player,guid]=RiskIdentity();const auto now=PartyMemberView::Now();
-        if(imageReady&&Data.NativeProjection.Valid())for(const auto& run:Data.Ocean.Runs){
-            const auto pixel=[&](MapProjection::Point uv){
-                return Data.View.ToPixel(Data.AtlasVisible?Data.Projection.ToUV(Data.NativeProjection.ToWorld(uv)):uv);
-            };
-            const auto a=pixel({double(run.Left)/MapOceanMask::Mask::Side,double(run.Y)/MapOceanMask::Mask::Side});
-            const auto b=pixel({double(run.Right)/MapOceanMask::Mask::Side,double(run.Y+1)/MapOceanMask::Mask::Side});
-            const auto frameMin=Data.View.ToPixel({0,0}),frameMax=Data.View.ToPixel({1,1});
-            const ImVec2 lo{min.x+float(std::max({0.,a.X,frameMin.X})),min.y+float(std::max({0.,a.Y,frameMin.Y}))};
-            const ImVec2 hi{min.x+float(std::min({Data.View.Width,b.X,frameMax.X})),min.y+float(std::min({Data.View.Height,b.Y,frameMax.Y}))};
-            if(hi.x>lo.x&&hi.y>lo.y)draw->AddRectFilled(lo,hi,IM_COL32(225,45,40,115));
-        }
-        for(const auto& sample:Data.RiskSamples){if(sample.Player!=player||sample.Guid!=guid||guid.empty())continue;const auto risk=MapTeleportRisk::Read(sample.Observation,now);if(risk==MapTeleportRisk::Level::Unknown)continue;
-            const auto pixel=Data.View.ToPixel(Data.Projection.ToUV(sample.Point));const ImVec2 at{min.x+static_cast<float>(pixel.X),min.y+static_cast<float>(pixel.Y)};
-            if(at.x<min.x||at.x>max.x||at.y<min.y||at.y>max.y)continue;const auto uv=Data.NativeProjection.ToUV(sample.Point);
-            const bool ocean=Data.NativeProjection.Contains(sample.Point)&&Data.Ocean.Contains(uv.X,uv.Y);
-            const auto color=risk==MapTeleportRisk::Level::Lower&&!ocean?IM_COL32(60,210,100,155):IM_COL32(235,65,55,180);
-            draw->AddCircleFilled(at,t.X(8),color);draw->AddCircle(at,t.X(9),color,16,t.X(1));
-        }
-        const ImVec2 label{min.x+t.X(12),min.y+t.Y(10)};
-        const char* text="Teleport advice: red ocean or landing issue, yellow unknown, green checked.";
-        const float wrap=std::max(1.f,max.x-label.x-t.X(12));
-        const auto extent=ImGui::CalcTextSize(text,nullptr,false,wrap);
-        draw->AddRectFilled({label.x-t.X(5),label.y-t.Y(4)},{label.x+extent.x+t.X(5),label.y+extent.y+t.Y(4)},IM_COL32(10,10,10,205),t.X(3));
-        const ImVec4 clip{min.x,min.y,max.x,max.y};
-        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),label,ImGui::GetColorU32(t.text),text,nullptr,wrap,&clip);
-    }
-    if(Data.AtlasVisible&&Data.ShowTransportOutlines)DrawAtlasLandmarks(draw,min);
+    if(Data.AtlasVisible&&Data.ShowLandmarks)DrawAtlasLandmarks(draw,min);
     const Json* hoveredPlayer=nullptr;float playerDistance=t.X(11)*t.X(11);
     if(Data.ShowPlayers&&Data.Projection.Valid()&&Data.Snapshot.contains("Players")&&Data.Snapshot["Players"].is_array())for(const auto& player:Data.Snapshot["Players"]){
         if(!player.is_object()||!player.contains("Location")||!player["Location"].is_array()||player["Location"].size()!=3)continue;
@@ -2437,14 +2417,14 @@ inline void Render(){
     const auto released=[&](ImGuiMouseButton button){
         return ImGui::IsMouseReleased(button)&&ImRect(min,max).Contains(io.MouseClickedPos[button]);
     };
-    const bool select=(released(ImGuiMouseButton_Left)&&!Data.Dragged)||
+    const bool select=(released(ImGuiMouseButton_Left)&&!Data.Dragged&&!ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left))||
         (controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown,false));
     const bool context=released(ImGuiMouseButton_Right)||
         (controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft,false));
     const bool displayInset=hit&&Data.AtlasVisible&&imageReady&&MapAtlas::ScornedDisplayOnly(*hit);
     const auto active=Data.AtlasTabs.Active;
     const auto zone=displayInset?MapAtlas::ScornedTab:
-        (hit&&Data.AtlasVisible&&imageReady&&active==MapAtlas::OverviewTab?MapAtlas::RegionAt(*hit):MapAtlas::OverviewTab);
+        (hit&&Data.AtlasVisible&&(imageReady||RegisteredAreaAt(*hit))&&active==MapAtlas::OverviewTab?MapAtlas::RegionAt(*hit):MapAtlas::OverviewTab);
     const bool openZone=zone!=MapAtlas::OverviewTab&&!Data.Popup&&!Data.BuildingPick&&Data.PartyPicking.empty();
     const bool scornedPoint=hit&&scorned&&MapAtlas::Scorned.Contains(*hit);
     const bool registeredPoint=hit&&Data.AtlasVisible&&!displayInset&&RegisteredAreaAt(*hit)!=nullptr&&!Data.NativeProjection.Contains(*hit);
@@ -2452,7 +2432,7 @@ inline void Render(){
         ? (imageReady&&MapAtlas::Mainland.Contains(*hit))||scornedPoint||registeredPoint
         : imageReady);
     if(openZone&&select&&!context){
-        Data.AtlasTabs.Pause();
+        Data.ManualCamera=true;Data.AtlasTabs.Pause();
         Data.AtlasTabs.Requested=zone;
     }else if(context&&displayInset){
         ImGui::OpenPopup("##atlas-travel-actions");
@@ -2470,7 +2450,19 @@ inline void Render(){
         char label[160];if(haveZ)std::snprintf(label,sizeof(label),"X %.0f   Y %.0f   Z %.0f (ground)",point.X,point.Y,ground["Location"][2].get<double>());
         else std::snprintf(label,sizeof(label),"X %.0f   Y %.0f   Z: %s",point.X,point.Y,
             !nativeActions?(registeredPoint?"registered region":"unavailable in this region"):Data.GroundReadPending?"tracing...":ground.empty()?"pause to trace":"ground unavailable");
-        draw->AddRectFilled({min.x+4,max.y-t.Y(32)},{max.x-4,max.y-4},IM_COL32(0,0,0,220));draw->AddText(ImVec2(min.x+t.X(10),max.y-t.Y(24)),ImGui::GetColorU32(t.accentHover),label);
+        // Surface only the current destination's advice in the coordinate strip.
+        std::string coordinates=label;
+        if(nativeActions&&TeleportMode()){
+            const auto uv=Data.NativeProjection.ToUV(point);
+            const auto [player,guid]=RiskIdentity();
+            const bool higher=now<Data.HoverFreshUntil&&!guid.empty()&&
+                ItemPresentation::Text(ground,"RiskPlayer")==player&&ItemPresentation::Text(ground,"RiskGuid")==guid&&
+                MapTeleportRisk::Read(ground,PartyMemberView::Now())==MapTeleportRisk::Level::Higher;
+            if(higher)coordinates+="   Check landing";
+            else if(!haveZ&&Data.Ocean.Contains(uv.X,uv.Y))coordinates+="   Possible ocean";
+        }
+        draw->AddRectFilled({min.x+4,max.y-t.Y(32)},{max.x-4,max.y-4},IM_COL32(0,0,0,220));
+        draw->AddText(ImVec2(min.x+t.X(10),max.y-t.Y(24)),ImGui::GetColorU32(t.accentHover),coordinates.c_str());
         if(context||select){
             const bool resourceClick=!context&&!Data.BuildingPick&&Data.PartyPicking.empty()&&(!hoveredPlayer||playerDistance>nearest);
             if(resourceClick&&hoveredMarker&&ItemPresentation::Text(*hoveredMarker,"Kind")=="Chest")PlayerInventoryPanel::RequestContainer(*hoveredMarker);

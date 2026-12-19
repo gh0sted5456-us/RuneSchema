@@ -31,6 +31,7 @@
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <Windows.h>
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -381,6 +382,25 @@ public:
     UObject* RetObj() {
         auto* r = CastField<FObjectPropertyBase>(m_fn->GetReturnProperty());
         return r ? ReadObjPtr(r, m_buf.data()) : nullptr;
+    }
+
+    FnCall& Profile() {
+        auto* p=CastField<FNameProperty>(Param(TEXT("ProfileName")));
+        if (!p) throw std::runtime_error("Expected trace profile name");
+        p->SetPropertyValue(p->ContainerPtrToValuePtr<void>(m_buf.data()),FName(TEXT("Pawn"),FNAME_Add));
+        return *this;
+    }
+    bool CheckedBool() {
+        if (!CastField<FBoolProperty>(m_fn->GetReturnProperty())) throw std::runtime_error("Expected bool result");
+        return RetBool();
+    }
+    FVector Projected() {
+        auto* p=CastField<FStructProperty>(Param(TEXT("ProjectedLocation")));
+        if(!p || !p->HasAnyPropertyFlags(CPF_OutParm) || p->GetElementSize()!=sizeof(FVector))
+            throw std::runtime_error("Expected projected FVector");
+        FVector result{};
+        std::memcpy(&result,p->ContainerPtrToValuePtr<void>(m_buf.data()),sizeof(result));
+        return result;
     }
 
     bool RetBool() {
@@ -975,6 +995,7 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_entryProbe.reset();
     m_syncedWorld.Reset();
     m_syncedRevision = 0;
+    m_admission.Invalidate(); // retain the launch deadline and terminal state across world resets
     m_farBuildCellEnsured = false;
     m_loadMapCompleted = false;
     m_syncTimerArmed = false;
@@ -1170,7 +1191,11 @@ bool RegionBridgeRuntime::HandleCoordinatorCallback(const FName& fnName) {
         m_syncTimerArmed = false;
         m_syncTimerExpiresAt = {};
         // Consume only this notification. A registry change during the pass stays queued.
-        if (!m_oneShotResyncPending.exchange(false,std::memory_order_acq_rel)) return true;
+        if (!m_oneShotResyncPending.exchange(false,std::memory_order_acq_rel)) {
+            ProbeAdmission(world);
+            return true;
+        }
+        if (m_admission.active) m_admission.Invalidate();
         try {
             SyncMountedRegions();
         } catch (const std::exception& error) {
@@ -1294,6 +1319,167 @@ void RegionBridgeRuntime::HandleDemand(UObject* object, UFunction* fn, void* arg
         ArmSyncTimer(world,0.05f);
     }
 }
+
+// Dedicated opt-in only. The launcher owns transport admission before process creation.
+// Never wait on the game thread. The already coalesced coordinator timer drives probes.
+void RegionBridgeRuntime::StageAdmission(UWorld* world,
+    const std::vector<PS::MapAreas::Area>& areas, bool complete) {
+    auto& gate=m_admission;
+    if (!gate.configured) {
+        wchar_t token[33]{};
+        const bool external=GetEnvironmentVariableW(L"RUNESCHEMA_ISLES_GATE",token,33)==32 &&
+                            AdmissionGate::ValidToken(token);
+        // A regular dedicated launch reports readiness only when this mod is mounted.
+        // No external controller or game-wide login policy is implied by that report.
+        if (!external && !m_mountedQueued.contains(AdmissionGate::package)) return;
+        gate.configured=true;
+        auto* lib=HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary"));
+        FnCall dedicated(m_host,lib,TEXT("/Script/Engine.KismetSystemLibrary:IsDedicatedServer"));
+        dedicated.Obj(TEXT("WorldContextObject"),world).Invoke();
+        if (!dedicated.RetBool()) return;
+        if (external) gate.eventName=std::wstring(L"Local\\RuneSchema.Isles.")+token;
+        gate.Begin(AdmissionGate::Clock::now());
+        LogInfo(external ? "[ISLES][CHECKING] Dedicated Outer Isles startup checks enabled."
+                         : "[ISLES][CHECKING] Verifying nine landings. Native join timing is unchanged.");
+    }
+    if (!gate.active) return;
+    const auto worldPath=Discovery::WorldPath(RC::to_string(world->GetPathName()));
+    const auto& expected=AdmissionGate::expected;
+    std::vector<AdmissionGate::Site> sites;
+    if (complete) for (const auto id:expected) {
+        const PS::MapAreas::Area* match=nullptr;
+        for (const auto& area:areas) {
+            if (area.Id!=id || !AdmissionGate::Owner(area.Owner) ||
+                !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
+            if (match) { match=nullptr; break; }
+            match=&area;
+        }
+        if (!match || !match->LandingLocation || !AdmissionGate::Valid(*match->LandingLocation)) break;
+        if (sites.empty() && (!match->Mainland ||
+            ToLowerAscii(PS::MapAreas::NormalizeMainlandLevelPackage(match->Mainland->Level))!=gate.package)) break;
+        if (!match->Contains({(*match->LandingLocation)[0],(*match->LandingLocation)[1]}) ||
+            (*match->LandingLocation)[2]<match->MinZ || (*match->LandingLocation)[2]>match->MaxZ) break;
+        sites.push_back({id,*match->LandingLocation});
+    }
+    if (sites.size()!=std::size(expected)) gate.Invalidate();
+    else {
+        if (sites.size()!=gate.sites.size() || !std::equal(sites.begin(),sites.end(),gate.sites.begin(),
+            [](const auto& a,const auto& b){return a.key==b.key && a.at==b.at;})) gate.Invalidate();
+        gate.sites=std::move(sites);
+    }
+    ProbeAdmission(world);
+}
+
+void RegionBridgeRuntime::ProbeAdmission(UWorld* world) {
+    auto& gate=m_admission;
+    if (!gate.active || !IsLiveObject(world) || ResolveWeak(m_syncedWorld)!=world) return;
+    std::string reason;
+    bool streamReady=false;
+    try {
+        if (gate.sites.empty()) reason="region registration";
+        else if (ResolveWeak(m_mountedWorld)!=world || !m_mountedQueued.contains(gate.package) ||
+                 !m_streamHandles.contains(gate.package)) reason="archipelago handle";
+        else {
+            const auto& weak=m_streamHandles.at(gate.package);
+            auto* stream=ResolveWeak(weak);
+            if (!IsLiveObject(stream)) throw std::runtime_error("missing archipelago stream");
+            FnCall visible(m_host,stream,TEXT("/Script/Engine.LevelStreaming:IsLevelVisible"));
+            visible.Invoke();
+            FnCall loaded(m_host,stream,TEXT("/Script/Engine.LevelStreaming:IsLevelLoaded"));
+            loaded.Invoke();
+            if (!loaded.CheckedBool() || !visible.CheckedBool()) reason="archipelago visibility";
+        }
+        if (reason.empty()) {
+            streamReady=true;
+            auto* lib=HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary"));
+            auto* nav=HostFindObject(m_host,TEXT("/Script/NavigationSystem.Default__NavigationSystemV1"));
+            // The world-wide navigation build flag can stay set for unrelated cells.
+            // Query this landing directly; a failed projection or route stays pending.
+            do {
+                const auto& site=gate.sites.at(gate.cursor);
+                const auto& p=site.at;
+                const FVector landing(p[0],p[1],p[2]);
+                auto trace=[&](bool clearance){
+                    FnCall f(m_host,lib,clearance ?
+                        TEXT("/Script/Engine.KismetSystemLibrary:CapsuleTraceSingleByProfile"):
+                        TEXT("/Script/Engine.KismetSystemLibrary:LineTraceSingleByProfile"));
+                    f.Obj(TEXT("WorldContextObject"),world).Profile().Vector(TEXT("Start"),landing)
+                     .Vector(TEXT("End"),FVector(p[0],p[1],p[2]+(clearance?10.0:-165.0)));
+                    if (clearance) f.Float(TEXT("Radius"),36.f).Float(TEXT("HalfHeight"),90.f);
+                    f.Invoke();
+                    return f.CheckedBool();
+                };
+                if (!trace(false) || trace(true)) {reason="ground or capsule "+site.key;break;}
+                auto project=[&](const FVector& target,FVector& out){
+                    FnCall f(m_host,nav,TEXT("/Script/NavigationSystem.NavigationSystemV1:K2_ProjectPointToNavigation"));
+                    f.Obj(TEXT("WorldContextObject"),world).Vector(TEXT("Point"),target)
+                     .Vector(TEXT("QueryExtent"),FVector(85,85,120)).Invoke();
+                    if (!f.CheckedBool()) return false;
+                    out=f.Projected();
+                    return AdmissionGate::Near({target.X(),target.Y(),target.Z()},{out.X(),out.Y(),out.Z()});
+                };
+                FVector start{};
+                if (!project(FVector(p[0],p[1],p[2]-100.),start)) {reason="nav projection "+site.key;break;}
+                bool connected=false;
+                for (int i=0;i<4 && !connected;++i) {
+                    FVector dest{};
+                    if (!project(FVector(p[0]+(i==0?400:i==1?-400:0),
+                             p[1]+(i==2?400:i==3?-400:0),start.Z()),dest)) continue;
+                    FnCall path(m_host,nav,TEXT("/Script/NavigationSystem.NavigationSystemV1:FindPathToLocationSynchronously"));
+                    path.Obj(TEXT("WorldContextObject"),world).Vector(TEXT("PathStart"),start)
+                        .Vector(TEXT("PathEnd"),dest).Invoke();
+                    auto* route=path.RetObj();
+                    if (!IsLiveObject(route)) continue;
+                    FnCall valid(m_host,route,TEXT("/Script/NavigationSystem.NavigationPath:IsValid"));
+                    FnCall partial(m_host,route,TEXT("/Script/NavigationSystem.NavigationPath:IsPartial"));
+                    valid.Invoke();partial.Invoke();
+                    connected=valid.CheckedBool() && !partial.CheckedBool();
+                }
+                if (!connected) reason="local path "+site.key;
+            } while(false);
+        }
+    } catch(const std::exception& e) {
+        reason=std::string("probe error ")+(streamReady ? gate.sites.at(gate.cursor).key+" " : "")+e.what();
+    }
+    if (m_oneShotResyncPending.load(std::memory_order_acquire)) {
+        gate.Invalidate();
+        ArmSyncTimer(world,0.05f);
+        return;
+    }
+    const auto now=AdmissionGate::Clock::now();
+    const auto action=gate.Step(now,streamReady,reason);
+    if (action==AdmissionGate::Action::Wait && gate.cursor==0) {
+        const bool confirming=streamReady && gate.Passed()==AdmissionGate::count;
+        const auto progress=streamReady ? gate.Progress() : reason;
+        if (progress!=gate.reason && (confirming || now>=gate.nextReport)) {
+            gate.reason=progress;
+            gate.nextReport=now+std::chrono::seconds(3);
+            if (confirming) LogInfo("[ISLES][CHECKING] 9/9 landings passed once. Confirming stability.");
+            else LogInfo("[ISLES][WAIT] "+progress);
+        }
+    }
+    switch(action) {
+    case AdmissionGate::Action::Wait:
+        ArmSyncTimer(world,streamReady?0.1f:(gate.sites.empty()?1.f:0.5f));
+        if (!m_syncTimerArmed) {
+            gate.Invalidate();
+            RequestResync();
+        }
+        break;
+    case AdmissionGate::Action::Expired:
+        LogWarn("[ISLES][TIMEOUT] Could not confirm all nine landings twice. "+
+                (streamReady ? gate.Progress() : reason));
+        break;
+    case AdmissionGate::Action::Release: {
+        if (!gate.eventName.empty() && !gate.Signal())
+            LogWarn("[ISLES][SIGNAL FAILED] No startup release sent.");
+        else LogInfo("[ISLES][READY] 9/9 landings passed twice. Terrain, clearance, navigation and local paths verified.");
+        break;
+    }
+    default:break;
+    }
+}
+
 
 void RegionBridgeRuntime::RetrySync(UWorld* world, bool complete) {
     if (const auto delay=m_syncRetry.Next(complete); delay>0) {
@@ -1453,7 +1639,9 @@ void RegionBridgeRuntime::SyncMountedRegions() {
 
     // 7. Register cooked MapLayer textures on the world map (clients only)
     if (local) SyncMapLayers(world, areas);
-    RetrySync(world,mounted && registered && (!needsCell || m_farBuildCellEnsured));
+    const bool complete=mounted && registered && (!needsCell || m_farBuildCellEnsured);
+    RetrySync(world,complete);
+    StageAdmission(world,areas,complete);
 }
 
 bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {

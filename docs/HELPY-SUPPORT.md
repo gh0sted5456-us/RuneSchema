@@ -29,6 +29,12 @@ Controllers**. [Controller guide](CONTROLLER-NAVIGATION.md)
 3. To deliver one item, open its actions and choose **Send to player** (or **Send to Vault**). To deliver a cart, select a recipient and use **Give items**.
 4. Switch to the **Vault** tab to manage shared 60-slot Vault boxes, **freely edit item quantities** (`1–10,000` in the Inspector or right-click menu), use **`+ Add Items`** to deposit items directly into a box, transfer items between characters, or manage **Worlds & Backups** and **Character & Saves** (including safe **Delete World**, **Delete snapshot**, and **Delete save** actions with confirmation dialogs).
 
+**Reviewing Vault transfers**
+
+Use **Items → Item Vault** to search the character inventory, Vault boxes and Recovery. Combine category, source, tag and status filters in Vault or Recovery. **Unverified** means Helpy hasn't matched the item to a catalog path yet. A catalog that is still loading can also produce this status.
+
+Drag an item or selection over its destination to preview it. Release to stage the move. Blue outlines mark deposits, green outlines mark withdrawals and red outlines mark trash. The preview shows the item name and quantity. Click a staged preview to undo that item, or use **Cancel** to clear the queue. **Confirm** includes staged items hidden by a filter.
+
 Cached items, pictures, carts, and Vault boxes can be browsed while Dragonwilds is closed. Live delivery needs a connected game and permission. **Refresh search** checks for new matches when the game is connected. [Delivery guide](ITEM-DELIVERY.md)
 
 ## World map
@@ -38,8 +44,10 @@ Cached items, pictures, carts, and Vault boxes can be browsed while Dragonwilds 
 - **Left-click** a zone on the world map to open its close-up. **Right-click**
   for map actions. Drag to pan and use the mouse wheel or zoom control to
   zoom. **Fit map** resets the current view.
-- Toggle **Transport outlines** to show the zone and portal guides. **Find
-  player** centers on your character. **Follow player** switches to the
+- **Transport outlines** adds region boundaries to the plain map. Use
+  **Filters → Portal and region landmarks** to show or hide map pins separately.
+  When choosing a teleport destination, check the coordinate strip for landing cautions.
+- **Find player** centers on your character. **Follow player** switches to the
   character's current area until you pick a different one.
 - Open **Scorned Wilderness** for its separate artwork and coordinate
   space. Click the map to select X/Y coordinates. Available travel actions

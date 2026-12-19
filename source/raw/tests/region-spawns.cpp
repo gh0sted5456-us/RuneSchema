@@ -81,6 +81,37 @@ int main(int argc,char** argv) {
     island.Polygon={{1000000,-1900000},{1200000,-1900000},{1000000,-1700000}};
     using PS::CustomEntry::Covers;
     {
+        using PS::Grounding::CellCatchupDue;
+        double delay=0;
+        Check(!CellCatchupDue(delay,NAN) && !CellCatchupDue(delay,0),"ignore invalid frame times");
+        int idle=0;
+        for(int i=0;i<1280;++i)idle+=CellCatchupDue(delay,1.0/128);
+        Check(idle==20,"idle fallback scans twice per second at 128 FPS");
+        delay=0;
+        Check(CellCatchupDue(delay,0.001),"incomplete scan resumes next frame");
+        delay=2;
+        for(int i=0;i<255;++i)Check(!CellCatchupDue(delay,1.0/128),"completed pass cooldown");
+        Check(CellCatchupDue(delay,1.0/128),"completed pass retries after two seconds");
+    }
+    {
+        PS::CustomEntry::Coverage coverage;
+        int calls=0;
+        auto query=[&](int rev, double x,double y,double z){
+            return coverage.Contains(rev,x,y,z,[&]{++calls;return x==1096294 && rev==1;});
+        };
+        for(int frame=0;frame<1200;++frame)
+            Check(!query(1,0,0,0),"mainland stays outside");
+        Check(calls==1,"ten seconds at 120 FPS should scan one stationary position once");
+        Check(query(1,1096294,-1967536,-6174) && calls==2,"first Wispfen placement frame");
+        for(int sample=0;sample<80;++sample)
+            Check(query(1,1096294,-1967536,-6174),"stable location during entry");
+        Check(calls==2,"do not re-scan stationary hold");
+        Check(query(1,1096294,-1967536,-6175) && calls==3,"height change");
+        Check(query(1,1096294,-1967535,-6175) && calls==4,"north/south change");
+        Check(!query(2,1096294,-1967535,-6175) && calls==5,"registry changed while stationary");
+        Check(!query(2,1096293,-1967535,-6175) && calls==6,"east/west change");
+    }
+    {
         using namespace PS::CustomEntry;
         // Laptop Sunspire XY. Distances here are synthetic native floor results.
         const auto probe=[](double distance,bool blocking=true,bool walkable=true,bool overlap=false){
@@ -146,6 +177,77 @@ int main(int argc,char** argv) {
             retry.floor=retry.feet+10;
             Check(RaisedContact(retry),"ten centimetres clearance");
         }
+    }
+    {
+        using namespace PS::CustomEntry;
+        // Game Pass Sunspire XY and measured overlap. Raised contacts are synthetic.
+        PS::EntryGround::Sample contact{1054164,-2105417,26696,26696+11.965596851485316,0.999992368,false};
+        Check(StableMotion(0,0,0) && StableMotion(1,0,-0.1),"stationary or settling surfaces");
+        Check(!StableMotion(30,0,0) && !StableMotion(0,-30,0) && !StableMotion(0,0,14) &&
+              !StableMotion(NAN,0,0),"sliding, falling and invalid surfaces");
+        BuildingGrace grace;
+        int lookups=0;
+        auto building=[&]{++lookups;return true;};
+        Check(!grace.Allows(50000,0,true,building),"never infer readiness from time");
+        grace.Observe(6000,true);
+        grace.Observe(8300,true);
+        Check(!grace.Allows(8499,2500,true,building) && !grace.Allows(8500,2500,false,building) &&
+              lookups==0,"no owner checks until stable and due");
+        Check(!grace.Allows(8500,2500,true,[]{return false;}),"unrelated surface still needs terrain");
+        Check(grace.Allows(8500,2500,true,building) && lookups==1,"building ready before late scenery");
+        grace.Observe(8600,false);
+        Check(!grace.Allows(12000,2500,true,building),"readiness lost");
+        grace.Observe(12100,true);
+        Check(!grace.Allows(14100,3000,true,building) && grace.Allows(14100,2000,true,building),"scalable grace");
+        Check(!grace.Allows(14100,0,false,building),"zero does not allow unsupported floor");
+        SurfaceSupport platform;
+        auto sample=[&](int ms,bool loaded=true,bool stationary=true,bool same=true,bool retained=true) {
+            return platform.Ready(ms,loaded,stationary,same,retained,contact,contact);
+        };
+        Check(!sample(0,true,true,true,false) && !sample(200) && sample(400),"stable untyped surface");
+        Check(!sample(600,false) && !sample(800) && !sample(1000),"unloaded world");
+        Check(!sample(1200,true,false) && !sample(1400) && !sample(1600),"surface started moving");
+        Check(!sample(1800,true,true,false) && !sample(2000) && !sample(2200),"different components");
+        Check(!sample(2400,true,true,true,false) && !sample(2600) && sample(2800),"component switch");
+        contact.penetrating=true;
+        Check(!sample(3000) && !sample(3200) && !sample(3400),"raised overlap");
+        contact.penetrating=false;
+        contact.normalZ=0.3;
+        Check(!sample(3600) && !sample(3800) && !sample(4000),"wall");
+        contact.normalZ=1;
+        auto mismatch=contact; mismatch.floor+=4;
+        Check(!platform.Ready(4200,true,true,true,true,mismatch,contact) &&
+              !platform.Ready(4400,true,true,true,true,{},contact),"missing or mismatched centre");
+    }
+    {
+        using namespace PS::CustomEntry;
+        // Game Pass 18:57 UTC. The overlap is observed, the two clean hits
+        // model a platform with no visibility hit and a seam at its centre.
+        PS::EntryGround::Sample body{1066713,-1972222,-5340,-5340+10.998826189269494,1,true};
+        Check(!PlatformLift(body),"never trust the overlapping sample itself");
+        body.penetrating=false;
+        for(double rise:{9.99,10.0,10.998826189269494,15.0,19.0}) {
+            body.floor=body.feet+rise;
+            const auto lift=PlatformLift(body);
+            Check(lift && *lift<=RetryLift,"bounded independent movement query");
+            const auto walking=WalkingFloor(body.x,body.y,body.feet,*lift-rise,1,true,true,false,*lift);
+            Check(walking && PlatformPair(body,*walking),"platform corroborated by character movement");
+            PS::EntryGround::Gate samples{};
+            Check(!samples.Observe(100,walking,0,0,RetryLift-1) &&
+                  !samples.Observe(300,walking,0,0,RetryLift-1) &&
+                  samples.Observe(500,walking,0,0,RetryLift-1),"three fresh observations");
+            auto other=*walking;other.floor-=3;
+            Check(!PlatformPair(body,other),"different floors");
+            other=*walking;other.x+=1;
+            Check(!PlatformPair(body,other),"different pawn positions");
+            other=*walking;other.penetrating=true;
+            Check(!PlatformPair(body,other),"reject initial overlap on walking query");
+            Check(!WalkingFloor(body.x,body.y,body.feet,*lift-rise,1,true,false,false,*lift),"unwalkable platform");
+        }
+        body.floor=body.feet+19.01;
+        Check(!PlatformLift(body),"respect one centimetre minimum");
+        body.floor=body.feet-2000;
+        Check(!PlatformLift(body),"no platform rescue from distant floor");
     }
     PS::CustomEntry::Support hold;
     PS::EntryGround::Sample floor{1076700,-1815100,-4235,-4238,1,false};

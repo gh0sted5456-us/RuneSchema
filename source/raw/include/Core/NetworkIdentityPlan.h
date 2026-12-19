@@ -16,6 +16,27 @@ namespace PS::NetworkIdentityPlan {
     inline constexpr std::size_t Capacity =
         std::numeric_limits<std::uint16_t>::max();
 
+    // A top-level item usually repeats the package basename after the dot.
+    // The FName pool may display that object name with a peer-specific case.
+    // Keep the package bytes and the existing wire hash for canonical peers.
+    inline void NormalizeItemPath(std::string& path, std::string_view subsystem)
+    {
+        if (subsystem != "/Script/Dominion.ItemSubsystem" || !path.starts_with('/')) return;
+        const auto slash = path.rfind('/');
+        const auto dot = path.find('.', slash + 1);
+        if (dot == std::string::npos || dot == slash + 1) return;
+        const std::string_view view(path);
+        const auto name = view.substr(slash + 1, dot - slash - 1);
+        const auto object = view.substr(dot + 1);
+        if (name.size() != object.size() || name == object) return;
+        const auto fold = [](unsigned char c) {
+            return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : static_cast<int>(c);
+        };
+        for (std::size_t i = 0; i < name.size(); ++i)
+            if (fold(name[i]) != fold(object[i])) return;
+        std::copy(name.begin(), name.end(), path.begin() + dot + 1);
+    }
+
     struct Candidate {
         std::string Identity;
         std::string AssetPath;

@@ -95,6 +95,15 @@
           "section": "RuneSchema"
         },
         {
+          "key": "performance",
+          "type": "toggle",
+          "label": "RuneSchema performance diagnostics",
+          "default": false,
+          "restart": true,
+          "help": "Log loader, network and callback timings. Leave off for normal play.",
+          "section": "diagnostics"
+        },
+        {
           "key": "archiveLogs",
           "type": "toggle",
           "label": "Archive RuneSchema logs",

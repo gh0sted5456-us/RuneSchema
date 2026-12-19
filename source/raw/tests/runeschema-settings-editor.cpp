@@ -14,6 +14,10 @@ int main(int argc,char** argv)try{
     Need(initial["Editable"]["/archiveLogs"]==false&&initial["Document"]["archiveLogs"]==false);
     Need(initial["Editable"]["/logsInUE4SS"]==false&&initial["Document"]["logsInUE4SS"]==false);
     Need(initial["Editable"]["/itemDeliveryMode"]=="once"&&initial["Document"]["itemDeliveryMode"]=="once");
+    Need(initial["Editable"]["/playerControl/buildingPieceGraceSeconds"]==2.5);
+    Need(initial["Editable"]["/diagnostics/performance"]==false);
+    Need(initial["Editable"]["/network/dedicatedNetSpeed"]==1000000);
+    Need(initial["Editable"]["/network/clientNetSpeed"]==1000000);
     Need(!initial["Editable"].contains("/futureSection/keep"));
     Need(!initial["Editable"].contains("/persistence/recovery")&&!initial["Editable"].contains("/worldSaveCleanup/backupBeforePrune"));
     Need(initial["Editable"]["/persistence/blanketCleanup"]==false
@@ -34,7 +38,7 @@ int main(int argc,char** argv)try{
     }
     const auto original=ConfigFiles::Read(file);
     const auto save=[&](const json& patch,const json& expected){return RuneSchemaSettingsEditor::Save(root,{{"Patch",patch},{"ExpectedContents",expected}});};
-    for(const auto patch:{json{{"/futureSection/keep","overwrite"}},json{{"/advancedLogging","true"}},json{{"/archiveLogs","true"}},json{{"/loaders/recipes",nullptr}},json{{"/helpyAuthority/maximumItemCount",-1}},json{{"/persistence/recovery",true}},json{{"/worldSaveCleanup/backupBeforePrune",false}}}){
+    for(const auto patch:{json{{"/playerControl/buildingPieceGraceSeconds",10.5}},json{{"/futureSection/keep","overwrite"}},json{{"/advancedLogging","true"}},json{{"/archiveLogs","true"}},json{{"/loaders/recipes",nullptr}},json{{"/helpyAuthority/maximumItemCount",-1}},json{{"/persistence/recovery",true}},json{{"/worldSaveCleanup/backupBeforePrune",false}}}){
         Need(!save(patch,original).at("Ok").get<bool>());Need(ConfigFiles::Read(file)==original);
     }
     Need(!save(json{{"/advancedLogging",true}},"stale").at("Ok").get<bool>());
@@ -52,9 +56,16 @@ int main(int argc,char** argv)try{
     Need(saved["Document"]["persistence"]["blanketCleanup"]==false
         &&!DecodeSettings(DecodeIniDocument(ConfigFiles::Read(file)).dump()).persistence.blanketCleanup);
     const auto current=ConfigFiles::Read(file);Need(!save(json{{"/advancedLogging",false}},original).at("Ok").get<bool>());Need(ConfigFiles::Read(file)==current);
-    const auto shortcut=save(json{{"/helpyHotkey","F5"}},current);Need(shortcut.at("Ok").get<bool>());
+    const auto changed=save(json{{"/playerControl/buildingPieceGraceSeconds",3.0},{"/diagnostics/performance",true},{"/network/dedicatedNetSpeed",0},{"/network/clientNetSpeed",500000}},current);
+    Need(changed.at("Ok").get<bool>());
+    const auto updated=DecodeSettings(DecodeIniDocument(ConfigFiles::Read(file)).dump());
+    Need(updated.network.dedicatedNetSpeed==0 && updated.network.clientNetSpeed==500000);
+    Need(updated.playerControl.buildingPieceGraceSeconds==3.0 && updated.diagnostics.performance);
+    Need(ConfigFiles::Read(changed.at("Backup").get<std::string>())==current);
+    const auto beforeShortcut=ConfigFiles::Read(file);
+    const auto shortcut=save(json{{"/helpyHotkey","F5"}},beforeShortcut);Need(shortcut.at("Ok").get<bool>());
     Need(shortcut["Document"]["helpyHotkey"]=="F5"&&DecodeSettings(DecodeIniDocument(ConfigFiles::Read(file)).dump()).helpyHotkey=="F5");
-    Need(ConfigFiles::Read(shortcut.at("Backup").get<std::string>())==current);
+    Need(ConfigFiles::Read(shortcut.at("Backup").get<std::string>())==beforeShortcut);
     const auto chord=save(json{{"/helpyHotkey","Ctrl+F7"}},ConfigFiles::Read(file));Need(chord.at("Ok").get<bool>());
     Need(chord["Document"]["helpyHotkey"]=="Ctrl+F7"&&DecodeSettings(DecodeIniDocument(ConfigFiles::Read(file)).dump()).helpyHotkey=="Ctrl+F7");
     const auto entrySave=save(json{{"/persistence/cleanupOnWorldEntry",true}},ConfigFiles::Read(file));

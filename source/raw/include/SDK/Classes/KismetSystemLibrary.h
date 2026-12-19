@@ -35,9 +35,10 @@ namespace UECustom {
         static bool SweepPlayerFloor(RC::Unreal::UObject* world,
             const RC::Unreal::FVector& start,const RC::Unreal::FVector& end,
             const std::vector<RC::Unreal::AActor*>& ignored,double radius,double halfHeight,
-            RC::Unreal::FVector& hit,RC::Unreal::FVector& normal,bool& penetrating) {
+            RC::Unreal::FVector& hit,RC::Unreal::FVector& normal,bool& penetrating,
+            RC::Unreal::UObject** component=nullptr) {
             std::string error;
-            return TraceCollision(world,start,end,ignored,hit,error,nullptr,false,
+            return TraceCollision(world,start,end,ignored,hit,error,component,false,
                 &normal,&penetrating,radius,halfHeight,true);
         }
         // Vertical placement query shared by NPC, spawn, event and authoring

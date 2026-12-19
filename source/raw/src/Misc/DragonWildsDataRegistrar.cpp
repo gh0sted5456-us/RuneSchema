@@ -146,6 +146,7 @@ namespace DragonWilds {
             FScriptArrayHelper entries(arrayProperty, array);
             std::vector<std::string> orderedPaths;
             const auto count = static_cast<std::size_t>(entries.Num());
+            const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
             orderedPaths.reserve(count);
             result.OrderedObjects.reserve(count);
             std::unordered_set<UObject*> seen;
@@ -173,6 +174,7 @@ namespace DragonWilds {
                     return result;
                 }
                 orderedPaths.push_back(RC::to_string(object->GetPathName()));
+                PS::NetworkIdentityPlan::NormalizeItemPath(orderedPaths.back(), subsystemPath);
                 result.OrderedObjects.push_back(object);
             }
 
@@ -596,6 +598,7 @@ namespace DragonWilds {
         const auto postId = preId ? PS::RegisterNativePostHook(fn,
             [this, fn](UnrealScriptFunctionCallableContext& context, void*) {
                 auto* parameters = context.TheStack.Locals();
+                PS::PersistencePruner::RestoreCharacterLoad(context.Context,fn,parameters);
                 if (!m_nativePolicyContext || context.Context != m_nativePolicyContext
                     || fn != m_nativePolicyFunction || parameters != m_nativePolicyParameters
                     || GetCurrentThreadId() != m_registrationThread)
@@ -1429,6 +1432,7 @@ namespace DragonWilds {
         auto postOptions=preflightOptions;postOptions.HookName=TEXT("CharacterNativePolicyRestore");
         m_characterJsonPostHook=Hook::RegisterProcessEventPostCallback(
             [this](Hook::TCallbackIterationData<void>&,UObject* source,UFunction* function,void* parameters){
+                if (parameters && GetCurrentThreadId()==m_registrationThread) PS::PersistencePruner::RestoreCharacterLoad(source,function,parameters);
                 if(!m_nativePolicyContext||source!=m_nativePolicyContext||function!=m_nativePolicyFunction
                     ||parameters!=m_nativePolicyParameters||GetCurrentThreadId()!=m_registrationThread)return;
                 m_nativePolicyContext=nullptr;m_nativePolicyFunction=nullptr;m_nativePolicyParameters=nullptr;
@@ -1466,6 +1470,8 @@ namespace DragonWilds {
                 // RSSaves can supply a new primary document in its native
                 // pre-hook. Use the final native frame when that hook exists.
                 if (function==m_nativeLoadingCompleteFunction && m_nativeLoadingCompletePreHookId) return;
+                if (function==m_nativePlayerLoadFunction && m_nativePlayerLoadPreHookId) return;
+                if (m_characterJsonPostHook==Hook::ERROR_ID) return;
                 m_preflightingCharacterJson = true;
                 try
                 {
@@ -3396,8 +3402,8 @@ namespace DragonWilds {
             for(const auto& [source,path]:cacheSourcePaths)PS::HelpyCacheSources::Registered(path);
             const auto auditKey = std::string("network:")
                 + RC::to_string(statusTag ? statusTag : TEXT("UNKNOWN"));
-            const auto laneKey = auditKey + ":"
-                + RC::to_string(subsystem->GetClassPrivate()->GetPathName());
+            const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
+            const auto laneKey = auditKey + ":" + subsystemPath;
             if(m_registryStatusReported.emplace(laneKey+":sources:"+finalAudit.Fingerprint).second
                 &&PS::PSConfig::Get()->IsDebugLoggingEnabled())
                 for(const auto& [source,count]:sourceCounts.Rows())
@@ -3420,7 +3426,8 @@ namespace DragonWilds {
                     owner=path.substr(1,slash==std::string::npos?slash:slash-1);
                 }
                 if(owner.empty() || owner.size()>96)owner="<unknown>";
-                ownerRows[owner].push_back(planned.Identity+"="+planned.AssetPath);
+                PS::NetworkIdentityPlan::NormalizeItemPath(path, subsystemPath);
+                ownerRows[owner].push_back(planned.Identity+"="+path);
             }
             for(const auto& [owner,rows]:ownerRows)
                 PS::NetworkIdentityState::PublishOwner(laneKey,owner,
@@ -3590,6 +3597,7 @@ namespace DragonWilds {
             Require(array && map && array->GetInner()->GetSize() == sizeof(UObject*)
                 && map->GetKeyProp()->GetSize() == sizeof(UObject*) && map->GetValueProp()->GetSize() == sizeof(std::uint16_t), "Native registry layout changed");
             Patch patch{subsystem, array, lane.PrefixCount, audit.OrderedObjects, audit.OrderedObjects, {}, {}, key, {}};
+            auto paths = audit.OrderedPaths;
             patch.AfterReverse.resize(audit.Count);
             UECustom::FScriptMapHelper reverse(map, map->ContainerPtrToValuePtr<void>(subsystem));
             std::set<std::size_t> seen;
@@ -3604,10 +3612,9 @@ namespace DragonWilds {
                         "Only RuneSchema-appended IDs can be aligned");
                 }
                 patch.After[lane.PrefixCount + i] = object;
+                paths[lane.PrefixCount + i] = audit.OrderedPaths[lane.PrefixCount + order[i]];
                 patch.AfterReverse[lane.PrefixCount + order[i]] = static_cast<std::uint16_t>(lane.PrefixCount + i);
             }
-            std::vector<std::string> paths; paths.reserve(patch.After.size());
-            for (auto* object : patch.After) paths.push_back(RC::to_string(object->GetPathName()));
             patch.Fingerprint = PS::NetworkIdentityPlan::Fingerprint(paths);
             for (auto* object : patch.Before) { auto* slot = reverse.FindValue(&object); Require(slot != nullptr, "Reverse registry slot disappeared"); patch.ReverseSlots.push_back(slot); }
             patches.push_back(std::move(patch));

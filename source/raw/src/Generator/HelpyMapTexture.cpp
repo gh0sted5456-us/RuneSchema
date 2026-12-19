@@ -4,6 +4,7 @@
 #include "Generator/HelpyRuntimePreferences.h"
 #include "Core/IconCaptureSchedule.h"
 #include "Core/IconDrawContext.h"
+#include "Core/CookedMapImage.h"
 #include "Utility/EngineCleanupLifetime.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Core/ConfigFiles.h"
@@ -47,7 +48,7 @@ using namespace DragonWilds;
 namespace PS::HelpyMapTexture {
 namespace {
     constexpr int ThumbnailSize=2048;
-    constexpr std::uintmax_t LiveSessionCacheLimitBytes=32ull*1024ull*1024ull;
+    constexpr std::uintmax_t LiveSessionCacheLimitBytes=CookedMapImage::WorkingSet;
     bool CacheBytesKnown=false;
     std::uintmax_t CacheBytes=0;
 
@@ -196,7 +197,7 @@ namespace {
         return identity;
     }
 
-    std::filesystem::path OutputFile(const std::string& iconPath) {
+    std::filesystem::path OutputFile(const std::string& iconPath,bool authored) {
         const bool liveOnly=ConfiguredCacheLimitMB()==0;
         auto folder=HostServices::CacheDirectory()/(liveOnly?"map-images-live":"map-images");
         static std::uint64_t lastCacheEpoch=HelpyRuntimePreferences::IconCacheEpoch.load();const auto cacheEpoch=HelpyRuntimePreferences::IconCacheEpoch.load();if(cacheEpoch!=lastCacheEpoch){CacheBytesKnown=false;CacheBytes=0;lastCacheEpoch=cacheEpoch;}
@@ -204,6 +205,7 @@ namespace {
         if(liveOnly&&lastMode!=0){std::error_code ec;std::filesystem::remove_all(folder,ec);CacheBytesKnown=false;CacheBytes=0;}
         if(lastMode!=mode){CacheBytesKnown=false;CacheBytes=0;lastMode=mode;}
         std::filesystem::create_directories(folder);
+        if(authored)return folder/CookedMapImage::Filename(iconPath);
         return folder/(std::format("{:016x}.rsicon",HashPath(MapBuildIdentity()+"|"+iconPath)));
     }
     bool CachedThumbnail(const std::filesystem::path& file) {
@@ -231,7 +233,7 @@ namespace {
         const int configuredMB=ConfiguredCacheLimitMB();
         const std::uintmax_t limitBytes=configuredMB<=0?LiveSessionCacheLimitBytes:static_cast<std::uintmax_t>(configuredMB)*1024ull*1024ull;
         const std::uintmax_t trimTarget=configuredMB<=0?(LiveSessionCacheLimitBytes*3ull/4ull):(limitBytes*95ull/100ull);
-        if(CacheBytes<=limitBytes)return;
+        if(CacheBytes<=std::max<std::uintmax_t>(limitBytes,CookedMapImage::WorkingSet))return;
         std::uintmax_t total=0;ec.clear();
         for(std::filesystem::directory_iterator it(folder,ec),end;!ec&&it!=end;it.increment(ec)) {
             if(!it->is_regular_file(ec)||ec||it->path().extension()!=L".rsicon"){ec.clear();continue;}
@@ -239,7 +241,7 @@ namespace {
             files.push_back({it->path(),used,size});total+=size;
         }
         std::sort(files.begin(),files.end(),[](const auto& a,const auto& b){return a.Used<b.Used;});
-        for(const auto& entry:files){if(total<=trimTarget)break;std::filesystem::remove(entry.File,ec);if(!ec)total-=std::min(total,entry.Size);else ec.clear();}
+        for(const auto& entry:files){if(total<=std::max<std::uintmax_t>(trimTarget,CookedMapImage::WorkingSet))break;std::filesystem::remove(entry.File,ec);if(!ec)total-=std::min(total,entry.Size);else ec.clear();}
         CacheBytes=total;
     }
 
@@ -286,7 +288,7 @@ namespace {
         PS::WeakObjectHandle World;CaptureLease Texture,Target;
         IconCapture::Schedule Timing;
     };
-    std::unique_ptr<Capture> ActiveCapture;
+    std::unique_ptr<Capture> BaseCapture,LayerCapture;
     PS::WeakObjectHandle RendererWorld;
     CaptureLease RendererTarget;
     PS::StopStaticEngineCleanup StopCaptureCleanup{CaptureCleanup};
@@ -316,6 +318,17 @@ namespace {
         auto* red=channel(TEXT("R"));auto* green=channel(TEXT("G"));auto* blue=channel(TEXT("B"));auto* alpha=channel(TEXT("A"));
         const auto stride=inner->GetElementSize();if(stride<=0 || stride>64)throw std::runtime_error("FColor stride is invalid");
         std::vector<unsigned char> rgba(static_cast<size_t>(array->Num())*4);
+        const std::array channels{red,green,blue,alpha};
+        for(auto* field:channels)if(!ReflectedContract::Fits(field,stride))throw std::runtime_error("FColor channel exceeds sample stride");
+        if(std::all_of(channels.begin(),channels.end(),[](auto* field){return field->GetElementSize()==1;})){
+            const auto* src=static_cast<const uint8_t*>(array->GetData());
+            const int r=red->GetOffset_Internal(),g=green->GetOffset_Internal(),b=blue->GetOffset_Internal(),a=alpha->GetOffset_Internal();
+            auto* dst=rgba.data();
+            for(int32_t i=0;i<array->Num();++i,src+=stride,dst+=4){
+                dst[0]=src[r];dst[1]=src[g];dst[2]=src[b];dst[3]=src[a];
+            }
+            return rgba;
+        }
         for(int32_t index=0;index<array->Num();++index) {
             auto* sample=static_cast<uint8_t*>(array->GetData())+static_cast<size_t>(index)*static_cast<size_t>(stride);
             const auto readChannel=[&](FNumericProperty* property){return static_cast<unsigned char>(std::clamp<int64_t>(property->GetUnsignedIntPropertyValue(property->ContainerPtrToValuePtr<void>(sample)),0,255));};
@@ -404,9 +417,10 @@ namespace {
     }
 }
 
-nlohmann::json Render(UWorld* world,const std::string& iconPath) {
+nlohmann::json Render(UWorld* world,const std::string& iconPath,bool authored) {
+    auto& ActiveCapture=authored?LayerCapture:BaseCapture;
     if(iconPath.empty()||iconPath.size()>1024||iconPath.front()!='/')throw std::runtime_error("Item icon request requires a canonical texture path");
-    const auto cachedFile=OutputFile(iconPath);if(CachedThumbnail(cachedFile)) {ActiveCapture.reset();PS::HelpyIconTrace::Event("core-cache-hit",iconPath,"file='"+cachedFile.string()+"'");std::error_code touch;std::filesystem::last_write_time(cachedFile,std::filesystem::file_time_type::clock::now(),touch);MaintainCache(cachedFile.parent_path());return {{"Icon",iconPath},{"File",cachedFile.string()},{"Width",ThumbnailSize},{"Height",ThumbnailSize},{"Status","Ready"},{"CacheHit",true}};}
+    const auto cachedFile=OutputFile(iconPath,authored);if(CachedThumbnail(cachedFile)) {if(ActiveCapture&&ActiveCapture->Icon==iconPath)ActiveCapture.reset();PS::HelpyIconTrace::Event("core-cache-hit",iconPath,"file='"+cachedFile.string()+"'");std::error_code touch;std::filesystem::last_write_time(cachedFile,std::filesystem::file_time_type::clock::now(),touch);MaintainCache(cachedFile.parent_path());return {{"Icon",iconPath},{"File",cachedFile.string()},{"Width",ThumbnailSize},{"Height",ThumbnailSize},{"Status","Ready"},{"CacheHit",true}};}
     if(!world)throw std::runtime_error("Item icon rendering requires a loaded world");
     if(RendererWorld.Get()!=world){Reset();RendererWorld.Assign(world);}
     if(ActiveCapture&&(ActiveCapture->Icon!=iconPath||ActiveCapture->World.Get()!=world))ActiveCapture.reset();
@@ -488,7 +502,7 @@ nlohmann::json Render(UWorld* world,const std::string& iconPath) {
     return {{"Icon",iconPath},{"Status","Pending"}};
 }
 void Reset() noexcept {
-    ActiveCapture.reset();
+    BaseCapture.reset();LayerCapture.reset();
     try{CaptureCleanup.Run([&]{if(auto* target=RendererTarget.Get())ReleaseRenderTarget(DefaultRenderingLibrary(),target);});}catch(...){}
     RendererTarget.Release();RendererWorld.Reset();
 }

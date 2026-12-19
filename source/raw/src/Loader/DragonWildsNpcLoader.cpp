@@ -827,13 +827,18 @@ namespace DragonWilds {
                     catch(const std::exception& error){try{m_events.Reset();}catch(...){}ErrorOnce("event-tick",PS::ToWideSafe(error.what()));}
                 PumpQuestLocations(deltaSeconds);
                 if (m_definitions.empty()) return;
+                // Check the clock before walking every definition. Resume a
+                // partially processed batch on the very next frame.
+                m_scanElapsed += deltaSeconds;
+                if (m_scanElapsed < 0.5&&!m_npcWorkPending) return;
                 if (std::none_of(m_definitions.begin(), m_definitions.end(),
                     [](const auto& definition) { return !definition.HelpyTemporary && definition.Enabled && definition.SpawnGate.Pending(); }))
                 {
+                    m_scanElapsed=0.0;
+                    m_npcWorkPending=false;
+                    m_npcWorkCursor=0;
                     return;
                 }
-                m_scanElapsed += deltaSeconds;
-                if (m_scanElapsed < 0.5&&!m_npcWorkPending) return;
 
                 if(m_scanElapsed>=0.5){
                     for(auto& definition:m_definitions)if(definition.GroundRetry.Pending)definition.GroundRetry.Advance(m_scanElapsed);
@@ -3270,6 +3275,7 @@ namespace DragonWilds {
 
     void DragonWildsNpcLoader::ReconcileShownVendorCells(float deltaSeconds)
     {
+        if(m_definitions.empty() || !PS::Grounding::CellCatchupDue(m_cellCatchupDelay,deltaSeconds))return;
         if(std::none_of(m_definitions.begin(),m_definitions.end(),[](const auto& definition){
             return !definition.HelpyTemporary&&definition.Enabled&&definition.SpawnGate.Pending();
         }))return;
@@ -3281,7 +3287,7 @@ namespace DragonWilds {
         // shown callback preceded definition or pawn readiness. This does not
         // bypass the existing native-component, identity or collision gates.
         UECustom::UWorldPartitionRuntimeLevelStreamingCell::VisitShown(world,m_cellCatchupCursor,m_cellCatchupDelay,
-            deltaSeconds,[this](UObject* cell){OnVendorCellShown(cell);});
+            [this](UObject* cell){OnVendorCellShown(cell);});
     }
 
     bool DragonWildsNpcLoader::NpcTimeAllows(UObject* context,const VendorDefinition& definition) const

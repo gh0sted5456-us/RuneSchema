@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/CookedMapImage.h"
 #include "Core/MapViewport.h"
 #include "ScornedTravel.h"
 #include "MapAreas.h"
@@ -84,6 +85,24 @@ inline const MapAreas::Area& ArtworkFor(const MapAreas::Area& member) {
     }
     return match?*match:member;
 }
+// The controller requests a registered area key only. Siblings share the
+// survey, but navigation and teleport actions retain the selected member.
+inline std::string RequestedLayer(size_t tab) {
+    if(!IsModTab(tab))return {};
+    const auto& art=ArtworkFor(ModArea(tab));
+    return art.ActiveLayer()?art.Key():std::string{};
+}
+inline std::string LayerFile(const MapAreas::Area& art,const nlohmann::json& snapshot) {
+    const auto* layer=art.ActiveLayer();
+    const auto rows=snapshot.find("MapLayers");
+    if(!layer||rows==snapshot.end()||!rows->is_array())return {};
+    for(const auto& row:*rows){
+        const auto texture=row.find("Texture"), file=row.find("File");
+        if(texture!=row.end()&&*texture==layer->Texture&&file!=row.end()&&file->is_string())
+            return file->get<std::string>();
+    }
+    return {};
+}
 inline size_t RestoreModTab(size_t previous,std::string_view key) {
     if (key.empty()) return previous<FirstModTab?previous:OverviewTab;
     for (size_t i=0;i<Registered.size();++i)
@@ -141,7 +160,19 @@ inline bool RegisteredMirror(const Area& live) {
 }
 
 inline Bounds Frame(size_t tab) {
-    if (tab == OverviewTab) return Mainland;
+    if (tab == OverviewTab) {
+        // Authored map extents are stable across streaming. Live discovery
+        // splines and unrelated realms must not resize the surface atlas.
+        auto bounds=Mainland;
+        for (const auto& area:Registered) {
+            if (!MapAreas::SameWorld(area.World,MapAreas::DefaultWorld)) continue;
+            const auto b=CombinedBounds(area);
+            const Bounds expanded{{std::min(bounds.Min.X,b.Min.X),std::min(bounds.Min.Y,b.Min.Y)},
+                                  {std::max(bounds.Max.X,b.Max.X),std::max(bounds.Max.Y,b.Max.Y)}};
+            if (expanded.Project(-90000,90000).Valid()) bounds=expanded;
+        }
+        return bounds;
+    }
     if (tab == ScornedTab) return Scorned;
     if (tab >= FirstModTab) return IsModTab(tab) ? CombinedBounds(ModArea(tab)) : Mainland;
     auto bounds = Extent(SurfaceAreas[tab - FirstRegionTab].Shape);
@@ -171,7 +202,7 @@ inline bool Contains(std::span<const Point> shape, Point point) {
 
 inline size_t RegionAt(Point point) {
     if (Scorned.Contains(point) && (Contains(ScornedHub, point) || Contains(ScornedRaid, point))) return ScornedTab;
-    if (const auto mod = ModTabAt(point); mod != OverviewTab) return mod;
+    if (const auto mod = ModTabAt(point,OverviewTab,MapAreas::DefaultWorld); mod != OverviewTab) return mod;
     // Prefer the smaller, more specific named area when live splines overlap.
     double smallest = std::numeric_limits<double>::infinity();
     size_t tab = OverviewTab;

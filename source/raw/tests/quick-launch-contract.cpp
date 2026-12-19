@@ -330,8 +330,29 @@ int main(int argc,char** argv){
     Need(contains("LocalReady::Visible(level,LocalReady::LocalLevels(actor,path),surface)") &&
          contains("owner==level") && contains("if (required.empty()) return matched;") &&
          contains("floorComponent.Get() != surface") && contains("raised.Ready(now,line,retry)") &&
-         contains("ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift)"),
+         contains("StreamedFloor(now,level,actor,path,surface,line,retry)") &&
+         contains("StableSurface(now,level,actor,path,loaded,retry,fullHit)") &&
+         contains("if (!Usable(fullHit)) return reset") &&
+         contains("if (!UsableSurface(fullHit,level)) return reset") &&
+         contains("ProbeWalkingFloor(actor,move,loc,*lift,&walked)") &&
+         contains("if (walked!=fullHit || contactComponent.Get()!=fullHit) return reset") &&
+         contains("if (!CustomEntry::PlatformPair(*full,*floor)) return reset") &&
+         contains("platform.Observe(now,floor,0,0,CustomEntry::RetryLift-1.0)") &&
+         contains("buildingGrace.Observe(now,loaded)") && contains("buildingGrace.Allows(now,buildingDelayMs,ready,") &&
+         contains("actor->IsA(building)") && contains("playerControl.buildingPieceGraceSeconds") &&
+         contains("LocalReady::Visible(level,LocalReady::LocalLevels(actor,path))"),
          "raised recovery requires the same blocking component and visible local RegionBridge level");
+    const std::string sweepCall="ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift";
+    const auto center=control.find(sweepCall);
+    const auto full=control.find(sweepCall,center+1);
+    Need(center<full && full!=control.npos && control.find(sweepCall,full+1)==control.npos &&
+         contains("CustomEntry::RetryLift,&centreHit,true)") &&
+         contains("CustomEntry::RetryLift,loaded ? &fullHit : nullptr)") &&
+         contains("coverage.Contains(MapRegistry::Revision.load()"),
+         "one centre and one shared full sweep per sample, with registry invalidation");
+    const auto watchdog=control.find("g_freezeGuardTick = Hook::RegisterEngineTickPostCallback",guard);
+    Need(watchdog!=control.npos && control.find("g_lastFreezeCheckMs.load(",watchdog) <
+         control.find("std::lock_guard lk(g_mutex)",watchdog),"idle frames skip the watchdog mutex");
     Need(contains("locker = WeakObject(token)") && contains("entry.Release()") &&
          contains("if (travel.Result<bool>()) return false;") && contains("support.Ready(now,sample)") &&
          contains("if (g_arrivals.empty())") && !contains("SetFallDamageImmune"),

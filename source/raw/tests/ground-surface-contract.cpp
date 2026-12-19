@@ -56,6 +56,17 @@ int main(int argc,char** argv){
         Require(handler.find("LogLevel::Warning")==std::string::npos&&handler.find("LogLevel::Verbose")!=std::string::npos,"Ordinary spawn collision readiness still warns");
     }
     Require(npc.find("groundRetryReady || m_scanBudget.Begin(world != nullptr)")!=std::string::npos,"NPC ground wait consumes its asset-readiness budget");
+    const auto spawnCell=spawn.find("void DragonWildsSpawnLoader::ReconcileShownCells(");
+    const auto npcCell=npc.find("void DragonWildsNpcLoader::ReconcileShownVendorCells(");
+    const auto timed=spawn.find("void DragonWildsSpawnLoader::ReconcileTimedBuildingProps(");
+    Require(spawn.find("CellCatchupDue(",spawnCell)<spawn.find("IsWorldStillLoaded(",spawnCell) &&
+            npc.find("CellCatchupDue(",npcCell)<npc.find("std::none_of(",npcCell) &&
+            spawn.find("if(m_buildingTimeElapsed<1.0)return;",timed)<spawn.find("GetGameMode(",timed),
+            "check cooldown before looking up worlds and walking spawn lists");
+    const auto vendor=npc.find("RuneSchemaVendorScan");
+    const auto due=npc.find("if (m_scanElapsed < 0.5&&!m_npcWorkPending) return;",vendor);
+    const auto vendorPending=npc.find("definition.SpawnGate.Pending()",vendor);
+    Require(due<vendorPending && vendorPending!=npc.npos,"Idle frames should skip vendor scans while unfinished batches resume immediately");
     Require(npc.find("m_scanBudget.Advance(m_scanElapsed);")!=std::string::npos
         &&npc.find("&&(!m_scanBudget.Exhausted()||definition.GroundRetry.Pending)")==std::string::npos,
         "Late native class readiness is permanently suppressed by an exhausted initial scan burst");

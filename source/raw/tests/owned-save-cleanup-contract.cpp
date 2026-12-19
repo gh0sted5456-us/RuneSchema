@@ -66,9 +66,9 @@ int main(int argc,char** argv){
         &&mainLoader.find("WorldCleanupPolicy::BlanketAtEntry")!=mainLoader.npos,
         "on-demand world cleanup must stay isolated from the blanket fallback and release its hook");
     need(pruner.find("if(prepared)*prepared=false;")!=pruner.npos
-        &&pruner.find("auto& value = *jsonProperty->GetPropertyValuePtr(jsonAddress);")<pruner.find("PruneCharacterJson(value,&prepared)")
-        &&pruner.find("SaveCleanup::CommitArgument(characterJson")<pruner.find("commitKept(cleaned.Removed)")
-        &&pruner.find("PruneCharacterJson(value,&prepared)")<pruner.find("if(prepared)CharacterLoadAudit::Prepared();")
+        &&pruner.find("auto& value = *jsonProperty->GetPropertyValuePtr(jsonAddress);")<pruner.find("PruneCharacterJson(value,frame,&prepared)")
+        &&pruner.find("loadBuffers.Publish(frame,characterJson")<pruner.find("commitKept(cleaned.Removed)")
+        &&pruner.find("PruneCharacterJson(value,frame,&prepared)")<pruner.find("if(prepared)CharacterLoadAudit::Prepared();")
         &&registrar.find("m_nativeDiskResult")==registrar.npos
         &&registrar.find("DominionPlayerControllerBase:Client_LoadFromDisk")!=registrar.npos
         &&pruner.find("if(prepared)*prepared=true;")!=pruner.npos,
@@ -279,12 +279,18 @@ int main(int argc,char** argv){
         && pruner.find("MergeBaseline")!=pruner.npos,
         "baseline recovery is missing or old snapshot replacement machinery returned");
     need(registrar.find("m_pruner.PruneBeforeCharacterLoad")!=registrar.npos
-        && pruner.find("PruneCharacterJson(value,&prepared)")!=pruner.npos
+        && pruner.find("PruneCharacterJson(value,frame,&prepared)")!=pruner.npos
         && registrar.find("SaveCleanup::PlanAvailable(source")!=registrar.npos
         && registrar.find("startupRegistry.QuestsComplete = false")!=registrar.npos
         && registrar.find("startupRegistry.JournalsComplete = false")!=registrar.npos
         && registrar.find("source,startupRegistry")!=registrar.npos,
         "startup and provider-boundary pruning do not share the unresolved-only plan");
+    need(registrar.find("RestoreCharacterLoad(context.Context,fn,parameters)")!=registrar.npos
+        && registrar.find("RestoreCharacterLoad(source,function,parameters)")!=registrar.npos
+        && registrar.find("if (m_characterJsonPostHook==Hook::ERROR_ID) return;")!=registrar.npos
+        && pruner.find("jsonProperty->SetPropertyValue(jsonAddress")==pruner.npos
+        && pruner.find("loadBuffers.Publish(frame,value,restored,bytes,ReadCharacterText)")!=pruner.npos,
+        "both return hooks and queued transfers must respect borrowed character buffers");
     const auto reflectedPreflight=pruner.find("bool PersistencePruner::PruneBeforeCharacterLoad");
     const auto characterFilter=registrar.substr(registrar.find("static bool IsCharacterJsonLoadFunction"),registrar.find("static bool IsCombatComponentReadyFunction")-registrar.find("static bool IsCharacterJsonLoadFunction"));
     need(characterFilter.find("static const FName playerState")!=characterFilter.npos&&characterFilter.find("return name==playerState")!=characterFilter.npos,"global character hook must cache its name keys");

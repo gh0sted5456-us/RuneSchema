@@ -13,7 +13,73 @@ void RequireAt(bool b,int line){if(!b)throw std::runtime_error("Save cleanup reg
 #define Require(value) RequireAt((value),__LINE__)
 template<class F>bool Rejects(F f){try{f();return false;}catch(const std::exception&){return true;}}
 Json WithoutRetiredJournalMetadata(Json source){source.at("GameProgress").at("Journal").erase(DragonWilds::JournalSave::Manifest);return source;}
+#include "Core/BorrowedCharacterLoad.h"
+#include <memory>
+
+namespace {
+struct TestLoadString {
+    std::shared_ptr<std::string> buffer;
+    TestLoadString& GetCharArray() { return *this; }
+    const void* GetData() const { return buffer.get(); }
+};
+void TestBorrowedCharacterLoad() {
+    auto make=[](std::string value) { return TestLoadString{std::make_shared<std::string>(std::move(value))}; };
+    auto read=[](const TestLoadString& s){ return *s.buffer; };
+    for (int rssOrder : {0,1,2}) {
+        BorrowedCharacterLoads<TestLoadString> loads;
+        auto frame=make(std::string(166949, 'x'));
+        std::weak_ptr<std::string> caller=frame.buffer;
+        TestLoadString rss;
+        if (rssOrder) {
+            rss=make("RSSaves override");
+            std::swap(frame,rss);
+        }
+        std::weak_ptr<std::string> before=frame.buffer;
+        LoadFrame key{&caller,&rss,&frame};
+        {
+            auto bad=make("wrong");
+            Require(Rejects([&]{loads.Publish(key,frame,bad,"clean",read);}));
+            Require(frame.buffer==before.lock() && *bad.buffer=="wrong");
+        }
+        std::weak_ptr<std::string> vault,clean;
+        {
+            auto first=make("vault transfer");
+            vault=first.buffer;
+            loads.Publish(key,frame,first,"vault transfer",read);
+        }
+        Require(!before.expired() && frame.buffer==vault.lock());
+        {
+            auto retry=make("second");
+            Require(Rejects([&]{loads.Publish(key,frame,retry,"second",[](auto&)->std::string{throw std::runtime_error("read failed");});}));
+            Require(frame.buffer==vault.lock());
+            auto second=make(std::string(166899,'x'));
+            clean=second.buffer;
+            loads.Publish(key,frame,second,std::string(166899,'x'),read);
+        }
+        Require(!before.expired() && vault.expired() && frame.buffer==clean.lock());
+        auto other=make("inner");
+        LoadFrame child{&caller,&rss,&other};
+        auto temp=make("filtered");
+        loads.Publish(child,other,temp,"filtered",read);
+        loads.Restore({nullptr,&rss,&frame});
+        loads.Restore({&caller,nullptr,&frame});
+        loads.Restore(child);
+        Require(*other.buffer=="inner" && frame.buffer==clean.lock());
+        auto restoreRss=[&]{std::swap(frame,rss);rss.buffer.reset();};
+        if (rssOrder==1) restoreRss();
+        loads.Restore(key);
+        if (rssOrder==2) restoreRss();
+        loads.Restore(key);
+        Require(clean.expired() && !caller.expired() && frame.buffer==caller.lock());
+        Require(frame.buffer->size()==166949 && (!rssOrder || before.expired()));
+        frame.buffer.reset();
+        Require(caller.expired());
+    }
+}
+}
+
 int Run() {
+    TestBorrowedCharacterLoad();
     {
         std::string frame="original", candidate="filtered";
         Require(Rejects([&]{CommitArgument(frame,candidate,"filtered",[](auto&){return "stale";});}));

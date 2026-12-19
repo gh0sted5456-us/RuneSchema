@@ -91,14 +91,13 @@ namespace UECustom {
     }
 
     void UWorldPartitionRuntimeLevelStreamingCell::VisitShown(UWorld* world,size_t& cursor,double& delay,
-        float deltaSeconds,const std::function<void(UObject*)>& visit)
+        const std::function<void(UObject*)>& visit)
     {
-        if(!world||!visit||!std::isfinite(deltaSeconds)||deltaSeconds<=0)return;
-        delay=std::max(0.0,delay-std::min(1.0,static_cast<double>(deltaSeconds)));
-        if(delay>0)return;
+        if(!world||!visit)return;
         auto* type=UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Engine.WorldPartitionRuntimeLevelStreamingCell"));
         if(!type)return;
         const auto count=FUObjectArray::GetNumElements();if(count<0||count>4'000'000)return;
+        delay=0; // Resume an incomplete pass next frame.
         const auto begin=std::chrono::steady_clock::now();size_t scanned=0;
         while(cursor<static_cast<size_t>(count)&&scanned++<2048
             &&std::chrono::steady_clock::now()-begin<std::chrono::microseconds(500)) {

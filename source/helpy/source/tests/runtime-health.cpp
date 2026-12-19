@@ -32,7 +32,11 @@ int main(int argc,char** argv){
         sample.Helpy.PrivateBytes=helpy;sample.Game.PrivateBytes=game;
         return sample;
     };
-    Settings early;early.StartupAlerts=true;
+    Settings off;
+    assert(!off.Resources);
+    Resources quiet;
+    for(int t=0;t<=240;t+=5)assert(quiet.Review(sampleAt(t,t*limit,t*limit),off).empty());
+    Settings early;early.Resources=true;early.StartupAlerts=true;
     constexpr auto growth=Diagnostics::Id::ProcessMemoryGrowth;
     assert(Diagnostics::Get(growth).Severity=="warning");
     {Resources policy;
@@ -66,7 +70,7 @@ int main(int argc,char** argv){
         assert(policy.Review(sampleAt(61,61*25'000'000ULL,0),early).empty());
         assert(Has(policy.Review(sampleAt(66,66*25'000'000ULL+1,0),early),growth));
     }
-    {Resources policy;Settings defaults;
+    {Resources policy;Settings defaults;defaults.Resources=true;
         for(int t=0;t<180;t+=5)assert(policy.Review(sampleAt(t,t<115?1:2*limit,1),defaults).empty());
         assert(Has(policy.Review(sampleAt(180,4*limit,1),defaults),growth));
         assert(policy.Review(sampleAt(205,1,3*limit),defaults).empty());

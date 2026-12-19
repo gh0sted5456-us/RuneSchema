@@ -31,13 +31,15 @@ int main(int argc,char** argv)try{
         Check(spawn.find(proof)!=std::string::npos,"Event reconciliation bypasses ground/collision/capsule/lifetime verification");
     Check(spawn.find("SetActorLocation(")==std::string::npos,"Event reconciliation uses an unchecked positional write");
     const auto metadata=catalog.find("static std::string mountedScope");
-    const auto scope=catalog.find("const auto metadataScope=json::array({generation,HelpySourceCache::PublishedCatalogKey(),HelpySourceCache::Current.Authoritative,HelpySourceCache::Current.Provisional}).dump()",metadata);
-    const auto refresh=catalog.find("if(refreshMounted||!mountedReady||mountedScope!=metadataScope)",scope);
-    const auto reset=catalog.find("if(mountedScope!=metadataScope){mountedReady=false;mountedItems.clear();}",refresh);
+    const auto scope=catalog.find("const auto& metadataScope=metadataScopeText.Get(generation,HelpySourceCache::PublishedCatalogKey(),HelpySourceCache::Current.Authoritative,HelpySourceCache::Current.Provisional)",metadata);
+    const auto refresh=catalog.find("if(mountedScope!=metadataScope||((refreshMounted||!mountedReady)&&now>=nextMetadataRefresh))",scope);
+    const auto reset=catalog.find("if(mountedScope!=metadataScope){mountedScope=metadataScope;mountedReady=false;mountedItems.clear();}",refresh);
     const auto ensure=catalog.find("if(!classMetadataReady&&CookedAssets::TryEnsure())",reset);
     const auto committed=catalog.find("mountedReady=true",ensure);
     Check(metadata!=std::string::npos&&scope!=std::string::npos&&refresh!=std::string::npos&&reset!=std::string::npos&&ensure!=std::string::npos&&committed!=std::string::npos,"An unready registry is cached as a completed item census or content/world changes fail to invalidate its scope");
-    const auto classQuery=catalog.find("RecipeAssetCatalog::MountedPaths(TEXT(\"ItemData\"))");
+    Check(catalog.find("nextMetadataRefresh=now+(mountedReady?std::chrono::seconds(30):std::chrono::seconds(2))",refresh)<reset,
+        "Metadata queries must back off while retaining fast retries for an unready roster");
+    const auto classQuery=catalog.find("RecipeAssetCatalog::MountedPaths(TEXT(\"ItemData\"))",reset);
     const auto emptyGuard=catalog.find("if(paths.empty())throw",classQuery),classCommit=catalog.find("mountedReady=classMetadataReady=true",classQuery);
     Check(classQuery!=std::string::npos&&emptyGuard<classCommit&&classCommit<ensure,"Targeted ItemData metadata must reject an empty/unready registry before committing");
     Check(catalog.find("cache.ReadRecovering(")!=std::string::npos,"Stale alphabetic cursors strand the item list instead of safely replacing the window");
@@ -46,8 +48,8 @@ int main(int argc,char** argv)try{
         &&catalog.find("if(Usable(loaded))continue")==std::string::npos,
         "Mounted items loaded after the class snapshot must remain discoverable, including recycled UObject handles");
     Check(catalog.find("ItemManifest.Restore(manifest,diskScope,basicCache,legacyScope)")!=std::string::npos&&catalog.find("ItemManifest.Persist(manifest,diskScope,cache)")!=std::string::npos,"Item browsing must restore and retain a verified source-scoped manifest");
-    Check(catalog.find("PersistentItemCatalog::DiskScope(published,pathDigest,language)")!=std::string::npos&&catalog.find("pathDigest=CacheBundleIO::Hash(json(paths).dump())")!=std::string::npos,"Item browsing must use the stable content catalogue and roster fingerprints");
-    Check(catalog.find("published.value(\"Authoritative\",false)")<catalog.find("ItemManifest.Restore("),"Saved item rows must wait for the live mounted source manifest");
+    Check(catalog.find("PersistentItemCatalog::DiskScope(json{{\"CatalogKey\",published.CatalogKey}},pathDigest,language)")!=std::string::npos&&catalog.find("pathDigest=CacheBundleIO::Hash(json(paths).dump())")!=std::string::npos,"Item browsing must use the stable content catalogue and roster fingerprints");
+    Check(catalog.find("if(fieldSet==\"BasicRow\"&&(!published.Ready||!published.Authoritative))")<catalog.find("ItemManifest.Restore("),"Saved item rows must wait for the live mounted source manifest");
     Check(npc.find("PS::WorkSlice work")!=std::string::npos&&npc.find("m_npcWorkPending || groundRetryReady")!=std::string::npos,"NPC batches must resume across frames without consuming scan/retry gates");
     Check(bulk.find("MetadataWindow(MetadataAt,128)")!=std::string::npos&&bulk.find("page.Revision!=MetadataRevision")!=std::string::npos,"Icon discovery must use bounded, revision-checked metadata windows");
     for(const auto* proof:{"Waiting for mounted asset registry","F2Catalog::MountedCandidate(record.path,record.name,record.type)","IconReferences(asset)","DiscoveryFailed","Completed with failures"})
@@ -63,8 +65,14 @@ int main(int argc,char** argv)try{
     const auto guard=event.substr(event.find("bool DragonWildsSpawnLoader::SetupProtectedBuildingDestroyGuard()"),event.find("void DragonWildsSpawnLoader::LoadSpawns(")-event.find("bool DragonWildsSpawnLoader::SetupProtectedBuildingDestroyGuard()"));
     Check(guard.contains("token.Actor.Get()==source&&token.Function.Get()==function")&&guard.contains("!source->HasAnyFlags(RF_Transient)"),"SPUD save-exclusion override must affect only tracked transient RuneSchema instances");
     Check(guard.find("functionName!=canDestroy")<guard.find("IsProtectedBuildingActor(actor)"),"Unrelated global calls must not scan building ownership");
-    Check(thumbnail.contains("PendingWrite=std::async(std::launch::async,[file=cachedFile,pixels=std::move(pixels)]")&&thumbnail.contains("PendingWrite.wait_for(std::chrono::seconds(0))")&&thumbnail.contains("PendingWrite.get()"),"Thumbnail writes must copy owned pixels to a bounded worker and confirm completion without blocking the game tick");
-    const auto writeJob=thumbnail.substr(thumbnail.find("PendingWrite=std::async"),thumbnail.find("ActiveCapture.reset();return {{\"Icon\",iconPath}")-thumbnail.find("PendingWrite=std::async"));
+    const auto writeStart=thumbnail.find("Writes[iconPath]=PendingWrite{std::async(std::launch::async,[file=cachedFile,pixels=std::move(pixels)]");
+    const auto writeEnd=thumbnail.find("}),result};",writeStart);
+    const auto poll=thumbnail.find("write->second.Done.wait_for(std::chrono::seconds(0))!=std::future_status::ready");
+    const auto complete=thumbnail.find("done.get()",poll);
+    Check(writeStart!=thumbnail.npos&&writeEnd!=thumbnail.npos&&thumbnail.contains("Writes.size()>=MaxPendingWrites)return")
+        &&poll<complete&&complete<thumbnail.find("QueueCacheMaintenance(cachedFile);return reply;",poll),
+        "Thumbnail writes must copy owned pixels to a bounded worker and confirm completion without blocking the game tick");
+    const auto writeJob=thumbnail.substr(writeStart,writeEnd-writeStart);
     Check(!writeJob.contains("HelpySourceCache::")&&!writeJob.contains("world")&&!writeJob.contains("capture."),"Thumbnail worker must not access mutable engine or source-cache objects");
     const auto tools=Read(root/"src/Loader/SpawnTools.inl"),icons=Read(root/"src/Loader/SpawnItemIcons.inl");
     Check(event.contains("PS::WorkSlice helpyWork")&&tools.contains("work.MayStart()")&&icons.contains("work.MayStart()")&&event.contains("iconsFirst=!iconsFirst"),"Catalogue and icons require a shared optional frame budget without starvation");

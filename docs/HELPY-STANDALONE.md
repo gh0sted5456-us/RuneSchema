@@ -18,7 +18,7 @@ The footer follows the active input mode. Item Bay shows mouse buttons,
 keyboard shortcuts, or controller glyphs. Drag one card or a selected group
 onto the cart or the **Drop into cart** target above the results.
 
-In **World → Map**, click a world map zone for its close-up, or choose a zone from the picker. **Transport outlines** toggles the zone and portal guides. **Scorned Wilderness** uses a separate coordinate view. **Find player** opens the player's area, and **Fit map** resets the current view.
+In **World → Map**, click a world map zone for its close-up, or choose a zone from the picker. The map opens without boundary lines or ocean tint. Turn on **Transport outlines** to see region boundaries. **Filters → Portal and region landmarks** controls pins separately. Landing cautions appear beside the coordinates. **Scorned Wilderness** uses a separate coordinate view. **Find player** opens the player's area, and **Fit map** resets the current view.
 
 
 ## Search and refresh Item Bay icons

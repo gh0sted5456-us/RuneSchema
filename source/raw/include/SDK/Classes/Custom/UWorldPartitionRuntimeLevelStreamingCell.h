@@ -19,7 +19,7 @@ namespace UECustom {
         bool GetIsHLOD();
         bool IsShown();
         static void VisitShown(RC::Unreal::UWorld* world,size_t& cursor,double& delay,
-            float deltaSeconds,const std::function<void(RC::Unreal::UObject*)>& visit);
+            const std::function<void(RC::Unreal::UObject*)>& visit);
 
         UWorldPartitionRuntimeCellData* GetRuntimeCellData();
 

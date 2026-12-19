@@ -16,6 +16,38 @@ void Need(bool value, const char* message)
 int main()
 {
     using PS::NetworkIdentityPlan::Candidate;
+    using PS::NetworkIdentityPlan::NormalizeItemPath;
+    using PS::NetworkIdentityPlan::Fingerprint;
+    constexpr auto items = "/Script/Dominion.ItemSubsystem";
+    const std::vector<std::string> expected{
+        "/Game/Mods/Example/ITEM_Iron.ITEM_Iron",
+        "/Game/Mods/Example/ITEM_Bronze.ITEM_Bronze"};
+    std::vector<std::string> peer{
+        "/Game/Mods/Example/ITEM_Iron.item_iron",
+        "/Game/Mods/Example/ITEM_Bronze.Item_Bronze"};
+    Need(Fingerprint(peer) != Fingerprint(expected), "fixture must exercise different path bytes");
+    for (auto& path : peer) NormalizeItemPath(path, items);
+    Need(peer == expected && Fingerprint(peer) == Fingerprint(expected), "item display case changed IDs");
+    std::swap(peer[0], peer[1]);
+    Need(Fingerprint(peer) != Fingerprint(expected), "slot swap was hidden");
+    peer.pop_back();
+    Need(Fingerprint(peer) != Fingerprint(expected), "missing item was hidden");
+    for (std::string path : {"/Game/Mods/Example/ITEM_Iron.ITEM_Tin",
+                             "/Game/Mods/Example/ITEM_Iron.item_iron:Part",
+                             "/Game/Mods/Example/ITEM_Iron.OTHER",
+                             "/Game/Mods/Example/ITEM_Iron",
+                             "/Game/Mods/Example/ITEM_Iron.item_iron_2"})
+    {
+        const auto original = path;
+        NormalizeItemPath(path, items);
+        Need(path == original && path != expected.front(), "distinct object path was rewritten");
+    }
+    std::string other = "/Game/Mods/Example/ITEM_Iron.item_iron";
+    NormalizeItemPath(other, "/Script/Dominion.RecipeSubsystem");
+    Need(other.ends_with(".item_iron"), "non-item lane changed");
+    other = "/Game/Mods/Other/ITEM_Iron.item_iron";
+    NormalizeItemPath(other, items);
+    Need(other != expected.front(), "different package was accepted");
     const std::vector<Candidate> first{
         {"pWgJ", "/Game/Mods/Bard/Earth_01", 0},
         {"Amo_", "/Game/Mods/Bard/Earth_02", 1},

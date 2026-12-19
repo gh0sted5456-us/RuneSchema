@@ -3,6 +3,17 @@
 #include <cmath>
 #include <stdexcept>
 namespace PS::Grounding {
+// Only the missed-event fallback uses this clock. OnCellShown remains immediate.
+// Default to an idle retry if no work qualifies. A running scan overrides
+// this with zero to continue its bounded slice, or two seconds on completion.
+inline bool CellCatchupDue(double& delay, double seconds) noexcept {
+    if (!std::isfinite(seconds) || seconds<=0) return false;
+    delay -= std::min(1.0,seconds);
+    if (delay>0) return false;
+    delay=0.5;
+    return true;
+}
+
 struct SurfacePending final:std::runtime_error {explicit SurfacePending(const std::string& reason="Ground surface is not available yet"):std::runtime_error(reason) {}};
 // A missed collision trace is not permission to guess Z. Encounters retain a
 // bounded burst; eligible persistent placements keep their slow retry alive

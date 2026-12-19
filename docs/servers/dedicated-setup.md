@@ -190,6 +190,68 @@ does not install missing meshes, sounds, or widgets on the client.
 If a LogicMod unexpectedly starts on the dedicated server, follow the
 [LogicMod troubleshooting steps](../TROUBLESHOOTING.md#a-logicmod-starts-on-a-dedicated-server).
 
+### Per-player bandwidth during autosaves
+
+During autosaves, large character updates can delay NPC movement. RuneSchema
+raises the stock 100,000 bytes/s settings to 1,000,000 bytes/s before a
+multiplayer join. This allows up to 8 Mbit/s per busy player before protocol
+overhead. Allow upload headroom for simultaneous players.
+
+Both settings default to the following values, including on upgrades. Edit
+`ue4ss/Mods/RuneSchema/settings/settings.ini` on the relevant machine, then
+restart that game or server. Each process uses its own setting.
+
+```ini
+[network]
+clientNetSpeed = 1000000
+dedicatedNetSpeed = 1000000
+```
+
+- Steam and Game Pass use `clientNetSpeed` for the Unreal player defaults
+  `ConfiguredInternetSpeed` and `ConfiguredLanSpeed`. Each changes only if
+  it equals 100,000. Custom values such as 1,048,576 stay intact.
+  After the server sends its cap, RuneSchema checks the local player and
+  the live server connection. If either is still at 100,000, it raises
+  the stock values up to the lowest applicable limit, including the server
+  cap and `clientNetSpeed`. This also corrects a stock `MaxClientRate` on the
+  active client driver. The check runs again on `ClientRestart` to handle
+  a cap that arrived before Unreal attached the local player.
+- Dedicated servers use `dedicatedNetSpeed` for the game driver's
+  `MaxClientRate` and `MaxInternetClientRate` before login. Custom limits
+  are preserved. The bridge also checks for a stock connection after login
+  and on possession acknowledgement, including for clients without RuneSchema.
+- Use `0` on either side to leave that side's settings alone. To compare
+  with completely native behavior, set both sides to `0`. Values from
+  `100001` through `1000000` replace stock settings. Other integers disable
+  the adjustment. A manually configured 100,000 counts as stock.
+- Changes are in memory. RuneSchema does not edit Unreal INI files or
+  executable files, change autosave timing or override an incoming server cap
+  on the client. A server can still negotiate a lower rate.
+
+Search `RuneSchema.log` for `[NETWORK][NETSPEED]` on both sides.
+
+| Phase | What to check |
+| --- | --- |
+| `client-defaults` | The Internet and LAN settings before the client joins |
+| `driver` | The active dedicated driver's limits before negotiation |
+| `login` or `possession` | Server connection speed before and after any fallback |
+| `client-cap` | Server cap, connection, local player and driver rates after Unreal handles the cap |
+| `client-restart` | The same rates after Unreal gives control to the player |
+
+For a server cap of 1,000,000 B/s and default RuneSchema settings, look for
+`serverCap=1000000 connection=1000000 player=1000000` on the client.
+A `beforeConnection=100000` on the same line records the earlier clamp.
+A higher custom driver limit can remain in place. If the first entry says
+it is waiting for the local player, check the `client-restart` entry.
+
+A `skipped` line indicates an unavailable runtime field or object. A value
+read back from memory does not measure actual throughput. Compare NPC motion
+over several autosaves with the same players and world. A server frame stall
+can still interrupt play even with a higher rate.
+
+See [the original Dragonwilds autosave report](https://www.reddit.com/r/RSDragonwilds/comments/1yn92rf/i_fixed_the_dedicated_server_autosave_issue_that/)
+and [the author's measurements](https://github.com/jordanarldt/dragonwilds-netspeed#results).
+
 ## Dedicated-server profile paths
 
 Each dedicated installation keeps its own RuneSchema data under

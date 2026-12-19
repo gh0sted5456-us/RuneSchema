@@ -846,7 +846,10 @@ inline void EnsureVaultViewCache() {
     ViewCache.RecoveryCards.clear();
     ViewCache.RecoveryCards.reserve(Vault.RecoveryItems.size());
     for (const auto& entry : Vault.RecoveryItems) {
-        ViewCache.RecoveryCards.push_back(BuildVaultCachedCard(entry));
+        auto card = BuildVaultCachedCard(entry);
+        if (!card.ModName.empty() && card.ModName != "Dragonwilds") ViewCache.AllVaultMods.insert(card.ModName);
+        for (const auto& t : entry.CustomTags) ++ViewCache.AllVaultTagCounts[t];
+        ViewCache.RecoveryCards.push_back(std::move(card));
     }
     ViewCache.LeftCards.clear();
     ViewCache.LeftCards.reserve(LeftItems.size());
@@ -903,6 +906,180 @@ inline void DrawCountOverlay(ImDrawList* draw, const ImVec2& cardMin, float card
         {pos.x + extent.x + theme.X(3.0f), pos.y + extent.y + theme.Y(1.0f)},
         ImGui::GetColorU32(ImVec4(theme.panel.x, theme.panel.y, theme.panel.z, 0.80f)), theme.X(3.0f));
     draw->AddText(pos, ImGui::GetColorU32(theme.text), label.c_str());
+}
+
+enum class Transfer { Deposit, Withdraw, Trash };
+
+inline ImVec4 TransferColor(Transfer move) {
+    const auto& theme = HelpyImGuiTheme::Current;
+    if (move == Transfer::Trash) return theme.error;
+    return move == Transfer::Deposit ? theme.info : theme.success;
+}
+
+inline void TransferBorder(ImDrawList* draw, ImVec2 a, ImVec2 b, Transfer move) {
+    const auto& theme = HelpyImGuiTheme::Current;
+    const float inset = theme.X(1.0f);
+    draw->AddRect({a.x+inset,a.y+inset}, {b.x-inset,b.y-inset}, ImGui::GetColorU32(TransferColor(move)),
+                  theme.X(theme.childRounding), 0, theme.X(2));
+}
+
+// Use the same cached art and identifiers as the grids. A hover is never a staged action.
+inline void TransferPreview(Transfer move, bool busy, const std::set<std::string>& hovering,
+                            bool fromCharacter, const std::string& destination) {
+    const bool trash = move == Transfer::Trash;
+    auto& left = trash ? StagedTrashLeftKeys : StagedDepositKeys;
+    auto& right = trash ? StagedTrashVaultIds : StagedWithdrawIds;
+    const bool showLeft = move != Transfer::Withdraw;
+    const bool showRight = move != Transfer::Deposit;
+    if (hovering.empty() && (!showLeft || left.empty()) && (!showRight || right.empty())) return;
+    const auto& theme = HelpyImGuiTheme::Current;
+    const auto color = TransferColor(move);
+    const float height = theme.Y(48);
+    const float width = std::min(theme.X(182), std::max(theme.X(124), ImGui::GetContentRegionAvail().x));
+    ImGui::PushID(static_cast<int>(move));
+    if (ImGui::BeginChild("##rv-transfer", {0, height + ImGui::GetStyle().ScrollbarSize + theme.Y(3)},
+                          false, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        bool first = true;
+        auto chip = [&](bool character, const std::string& id, const CachedCard& card, int count) {
+            auto& staged = character ? left : right;
+            const bool preview = character == fromCharacter && hovering.contains(id);
+            if (!preview && !staged.contains(id)) return;
+            if (!first) ImGui::SameLine();
+            first = false;
+            ImGui::PushID(character ? 1 : 0);
+            ImGui::PushID(id.c_str());
+            const auto a = ImGui::GetCursorScreenPos();
+            const ImVec2 b(a.x+width,a.y+height);
+            const bool clicked = ImGui::InvisibleButton("##undo", {width,height});
+#if defined(HELPY_PREVIEW)
+            HelpyPreviewHooks::Navigation["Pending"+id]={a.x,a.y,b.x,b.y};
+#endif
+            if (ImGui::IsItemVisible()) {
+                auto* draw = ImGui::GetWindowDrawList();
+                const bool hot = ImGui::IsItemHovered();
+                draw->AddRectFilled(a,b,ImGui::GetColorU32(ImVec4(color.x,color.y,color.z,hot ? .22f : .10f)),theme.X(theme.childRounding));
+                QueuePlacardIcon(card.IconPath);
+                const float side = std::min(height-theme.Y(6),width*.32f);
+                const ImVec2 artMin(a.x+theme.X(4),a.y+(height-side)*.5f);
+                const ImVec2 artMax(artMin.x+side,artMin.y+side);
+                if (card.IconPath.empty() || !ItemIconCache::Draw(card.IconPath,artMin,artMax,true))
+                    ItemGridPicker::DrawPlaceholder(artMin,artMax,theme);
+                const float x = a.x+side+theme.X(9);
+                const std::string action = preview ? (trash ? "Drop to trash" : "Drop here") : destination;
+                const std::string name = std::to_string(count) + "x " + card.DisplayName;
+                const float y = a.y+(height-ImGui::GetTextLineHeight()*2)*.5f;
+                draw->PushClipRect({x,a.y},{b.x-theme.X(5),b.y},true);
+                draw->AddText({x,y},ImGui::GetColorU32(color),action.c_str());
+                draw->AddText({x,y+ImGui::GetTextLineHeight()},ImGui::GetColorU32(theme.text),name.c_str());
+                draw->PopClipRect();
+                TransferBorder(draw,a,b,move);
+                if (hot && !preview) {
+                    ImGui::SetTooltip("%s\n%s%s",name.c_str(),destination.c_str(),busy ? "" : "   ·   Click to undo");
+                }
+            }
+            if (clicked && !busy && !preview) staged.erase(id);
+            ImGui::PopID();
+            ImGui::PopID();
+        };
+        if (showLeft) {
+            for (std::size_t i=0;i<LeftItems.size();++i)
+                chip(true,LeftItems[i].Key,ViewCache.LeftCards[i],LeftItems[i].Count);
+        }
+        if (showRight) {
+            const auto entries = [&](const auto& items, const auto& cards) {
+                for (std::size_t i=0;i<items.size();++i)
+                    chip(false,items[i].VaultId,cards[i],items[i].Count);
+            };
+            entries(Vault.Shared.Items,ViewCache.SharedCards);
+            entries(Vault.RecoveryItems,ViewCache.RecoveryCards);
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopID();
+}
+
+enum class VaultState { Any, Pending, Available, Unverified, Trash };
+inline VaultState StateFilter = VaultState::Any;
+inline bool LeftPendingOnly = false;
+
+inline bool MatchesState(const CachedCard& card, const std::string& id) {
+    switch (StateFilter) {
+        case VaultState::Pending: return StagedWithdrawIds.contains(id) || StagedTrashVaultIds.contains(id);
+        case VaultState::Available: return card.ReadyLive;
+        case VaultState::Unverified: return !card.ReadyLive;
+        case VaultState::Trash: return StagedTrashVaultIds.contains(id);
+        default: return true;
+    }
+}
+
+inline void VaultFilters() {
+    const auto& theme = HelpyImGuiTheme::Current;
+    const bool filtered = HasActiveVaultFilters(RightSearch) || StateFilter != VaultState::Any;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float clearW = filtered ? ImGui::CalcTextSize("Clear").x + ImGui::GetStyle().FramePadding.x*2 + gap : 0.f;
+    ImGui::SetNextItemWidth(std::max(theme.X(60), ImGui::GetContentRegionAvail().x-clearW));
+    HelpyTextInput::InputTextWithHint("##rv-right-filter","Search items, tags or character...",RightSearch,sizeof(RightSearch));
+    if (filtered) {
+        ImGui::SameLine();
+        if (HelpyImGuiTheme::SoftButton("Clear##rv-clear-filters")) {
+            RightSearch[0] = '\0';
+            VaultCategoryFilter = VaultSourceFilter = VaultTagFilter = "All";
+            StateFilter = VaultState::Any;
+        }
+    }
+    const bool wrap = ImGui::GetContentRegionAvail().x < theme.X(420);
+    const int cols = wrap ? 2 : 4;
+    const float comboW = std::max(1.f,(ImGui::GetContentRegionAvail().x-gap*(cols-1))/cols);
+    ImGui::SetNextItemWidth(comboW);
+    constexpr const char* labels[]{"All states","Pending","In catalog","Unverified","Trash"};
+    if (ImGui::BeginCombo("##rv-state",labels[static_cast<int>(StateFilter)])) {
+        for (int i=0;i<5;++i)
+            if (ImGui::Selectable(labels[i],i==static_cast<int>(StateFilter))) StateFilter=static_cast<VaultState>(i);
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unverified items have no matching catalog path yet. The catalog may still be loading.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(comboW);
+    const std::string catPreview = VaultCategoryFilter == "All" ? "Category" : VaultCategoryFilter;
+    if (ImGui::BeginCombo("##rv-vcat", catPreview.c_str())) {
+        for (const char* cat : ItemCategory::Categories) {
+            if (ImGui::Selectable(cat, VaultCategoryFilter == cat)) VaultCategoryFilter = cat;
+        }
+        ImGui::EndCombo();
+    }
+
+    if (!wrap) ImGui::SameLine();
+    ImGui::SetNextItemWidth(comboW);
+    const std::string srcPreview = VaultSourceFilter == "All" ? "Source" : VaultSourceFilter;
+    if (ImGui::BeginCombo("##rv-vsrc", srcPreview.c_str())) {
+        if (ImGui::Selectable("All", VaultSourceFilter == "All")) VaultSourceFilter = "All";
+        if (ImGui::Selectable("Base Game", VaultSourceFilter == "Base Game")) VaultSourceFilter = "Base Game";
+        if (ImGui::Selectable("All Modded", VaultSourceFilter == "All Modded")) VaultSourceFilter = "All Modded";
+        if (!ViewCache.AllVaultMods.empty()) {
+            ImGui::Separator();
+            for (const auto& m : ViewCache.AllVaultMods) {
+                if (ImGui::Selectable(m.c_str(), VaultSourceFilter == m)) VaultSourceFilter = m;
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(comboW);
+    const std::string tagPreview = VaultTagFilter == "All" ? "Tags" : ("#" + VaultTagFilter);
+    if (ImGui::BeginCombo("##rv-vtag", tagPreview.c_str())) {
+        if (ImGui::Selectable("All Tags", VaultTagFilter == "All")) VaultTagFilter = "All";
+        if (!ViewCache.AllVaultTagCounts.empty()) {
+            ImGui::Separator();
+            for (const auto& [t, cnt] : ViewCache.AllVaultTagCounts) {
+                const std::string lbl = "#" + t + " (" + std::to_string(cnt) + ")##vtag-" + t;
+                if (ImGui::Selectable(lbl.c_str(), VaultTagFilter == t)) VaultTagFilter = t;
+            }
+        } else {
+            ImGui::TextDisabled("No custom tags yet — select an item below to add tags");
+        }
+        ImGui::EndCombo();
+    }
 }
 
 inline void RebuildLeftItemsFromLiveSnapshot() {
@@ -1147,7 +1324,7 @@ inline void PollLiveInventory() {
                 NeedLiveInventoryRead = true;
                 Status = "Reading remaining inventory pages (" + std::to_string(LeftItems.size()) + " item(s) loaded)...";
             } else {
-                Status = "Live inventory ready (" + std::to_string(LeftItems.size()) + " item(s)). Drag placards between panes, then click Confirm Transfer.";
+                Status = "Live inventory ready (" + std::to_string(LeftItems.size()) + " item(s)).";
             }
         } else {
             Status = receipt.value("Status", std::string("Could not read live inventory."));
@@ -1569,7 +1746,7 @@ inline void ConfirmTransfer() {
             const std::string asset = ResolveAssetPath(w);
             if (asset.empty()) {
                 Status = "Cannot deliver '" + ResolveDisplayName(w)
-                    + "' live: its mod is not currently loaded (Asset path unresolved).";
+                    + "' live. No matching asset path was found.";
                 return;
             }
             validWithdraws.emplace_back(w, asset);
@@ -1688,7 +1865,7 @@ inline void SelectVaultDetails(const RVF::VaultEntry& entry) {
     Details.DepositedUtc = entry.DepositedUtc;
     const bool liveModReady = IsLiveModLoadedForEntry(entry);
     Details.Readiness = !Online ? "Offline (ready for offline save transfer)"
-        : (liveModReady ? "Ready for live delivery" : "Mod not currently loaded");
+        : (liveModReady ? "Ready for live delivery" : "Unverified in the item catalog");
     Details.CanStageSelected = true;
     Details.SelectedIsStaged = StagedWithdrawIds.contains(entry.VaultId);
 }
@@ -1784,6 +1961,22 @@ inline void RenderVaultAndRecovery() {
 
     const auto& allVaultMods = ViewCache.AllVaultMods;
     const auto& allVaultTagCounts = ViewCache.AllVaultTagCounts;
+    std::set<std::string> dragIdsNow;
+    if (!busy && (draggingDeposit || draggingVaultItem)) {
+        for (const auto& id : UnpackDragIds(activeDrag)) dragIdsNow.insert(id);
+    }
+    const std::set<std::string> none;
+    struct DragCard { ImVec2 a,b,clipMin,clipMax; };
+    std::vector<DragCard> draggedCards;
+    auto markCard = [&](ImDrawList* draw, ImVec2 a, ImVec2 b, bool dragging, bool staged, bool trash, Transfer action) {
+        if (dragging) draggedCards.push_back({a,b,draw->GetClipRectMin(),draw->GetClipRectMax()});
+        else if (trash || staged) TransferBorder(draw,a,b,trash ? Transfer::Trash : action);
+    };
+    auto hoveringPane = [&] {
+        return ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    };
+    const bool canReceive = !leftReadOnly && (livePlayer || saveSource);
+    const bool canTrashCharacter = livePlayer || (saveSource && saveSource->Writable && !saveCharIsLive);
     if (VaultTagFilter != "All" && !allVaultTagCounts.contains(VaultTagFilter)) VaultTagFilter = "All";
     if (VaultSourceFilter != "All" && VaultSourceFilter != "Base Game" && VaultSourceFilter != "All Modded"
         && !allVaultMods.contains(VaultSourceFilter)) VaultSourceFilter = "All";
@@ -1851,11 +2044,15 @@ inline void RenderVaultAndRecovery() {
         ImGui::EndPopup();
     }
 
-    ImGui::TextWrapped("Drag placards between your character (left), Vault (right), or Trash (bottom), or right-click any item — then click Confirm.");
+    ImGui::TextWrapped("Drag to preview. Click a pending item to undo. Confirm applies all staged changes.");
     if (!Status.empty()) ImGui::TextWrapped("%s%s", busy ? "Working · " : "", Status.c_str());
 
-    const float footerHeight = theme.Y(228.0f);
-    const float panesHeight = std::max(theme.Y(240.0f), ImGui::GetContentRegionAvail().y - footerHeight);
+    // Keep the top row reachable when previews and wrapped filters occupy the same pane.
+    // Details can scroll independently beneath the transfer controls.
+    const float availableHeight = ImGui::GetContentRegionAvail().y;
+    const float paneMin = theme.Y(354);
+    const float footerHeight = std::clamp(availableHeight-paneMin,theme.Y(100),theme.Y(228));
+    const float panesHeight = std::max(paneMin,availableHeight-footerHeight);
 
     // Two symmetric side-by-side placard panes
     if (ImGui::BeginTable("##rv-split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchSame, {0, panesHeight})) {
@@ -1869,12 +2066,10 @@ inline void RenderVaultAndRecovery() {
             const ImVec2 leftPaneMin = ImGui::GetWindowPos();
             const ImVec2 leftPaneSize = ImGui::GetWindowSize();
             const ImRect leftDropRect(leftPaneMin, {leftPaneMin.x + leftPaneSize.x, leftPaneMin.y + leftPaneSize.y});
-            if (draggingVaultItem && !busy && !leftReadOnly) {
-                ImGui::GetWindowDrawList()->AddRect(leftDropRect.Min, leftDropRect.Max,
-                    ImGui::GetColorU32(theme.accentHover), theme.X(theme.childRounding), 0, theme.X(2.5f));
-            }
-            if (!busy && !leftReadOnly && ImGui::BeginDragDropTargetCustom(leftDropRect, ImGui::GetID("##rv-drop-left-outer"))) {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
+            const bool overCharacter = draggingVaultItem && canReceive && !busy && hoveringPane();
+            if (overCharacter) TransferBorder(ImGui::GetForegroundDrawList(),leftDropRect.Min,leftDropRect.Max,Transfer::Withdraw);
+            if (!busy && canReceive && ImGui::BeginDragDropTargetCustom(leftDropRect, ImGui::GetID("##rv-drop-left-outer"))) {
+                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
                     for (const auto& vid : UnpackDragIds(payload)) {
                         StagedTrashVaultIds.erase(vid);
                         StagedWithdrawIds.insert(vid);
@@ -1945,9 +2140,11 @@ inline void RenderVaultAndRecovery() {
                 ImGui::TextDisabled("Offline character save (not loaded live): safe to transfer with Vault.");
             }
             ImGui::EndDisabled();
+            EnsureVaultViewCache();
+            TransferPreview(Transfer::Withdraw,busy,overCharacter ? dragIdsNow : none,false,"To character");
 
-            const float leftCatW = theme.X(118.0f);
-            ImGui::SetNextItemWidth(std::max(theme.X(100.0f), ImGui::GetContentRegionAvail().x - leftCatW - ImGui::GetStyle().ItemSpacing.x));
+            const float leftCatW = std::min(theme.X(118.0f),ImGui::GetContentRegionAvail().x*.30f);
+            ImGui::SetNextItemWidth(std::max(theme.X(32.0f), ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Pending").x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x - ImGui::GetStyle().ItemSpacing.x - leftCatW - ImGui::GetStyle().ItemSpacing.x));
             HelpyTextInput::InputTextWithHint("##rv-left-filter", "Search character items...", LeftSearch, sizeof(LeftSearch));
             ImGui::SameLine();
             ImGui::SetNextItemWidth(leftCatW);
@@ -1957,12 +2154,15 @@ inline void RenderVaultAndRecovery() {
                 }
                 ImGui::EndCombo();
             }
+            ImGui::SameLine();
+            ImGui::Checkbox("Pending##rv-left-pending",&LeftPendingOnly);
             const std::string qLeft = LowerAscii(LeftSearch);
 
             std::vector<std::size_t> visibleLeftIdx;
             visibleLeftIdx.reserve(LeftItems.size());
             for (std::size_t i = 0; i < LeftItems.size(); ++i) {
                 const auto& item = LeftItems[i];
+                if (LeftPendingOnly && !StagedDepositKeys.contains(item.Key) && !StagedTrashLeftKeys.contains(item.Key)) continue;
                 if (livePlayer) {
                     if (LiveGroupTab == "All") {
                         if (item.Equipped) continue;
@@ -2022,6 +2222,8 @@ inline void RenderVaultAndRecovery() {
             }
 
             if (ImGui::BeginChild("##rv-left-placards", {0, 0}, false)) {
+                if (visibleLeftIdx.empty() && !LeftItems.empty())
+                    ImGui::TextWrapped("No matching character items. Try another tab or clear the filters.");
                 const ImVec2 dropMin = ImGui::GetWindowPos();
                 const ImVec2 dropSize = ImGui::GetWindowSize();
                 const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -2056,12 +2258,13 @@ inline void RenderVaultAndRecovery() {
                             const ImVec2 a = ImGui::GetCursorScreenPos();
                             const ImVec2 b(a.x + cardW, a.y + cardH);
                             const bool clicked = ImGui::InvisibleButton("##left-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav);
+#if defined(HELPY_PREVIEW)
+                    HelpyPreviewHooks::Navigation["Card"+item.Key]={a.x,a.y,b.x,b.y};
+#endif
                             const bool hovered = ImGui::IsItemHovered();
 
-                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged || stagedTrash, hovered, leftFooterInset);
-                            if (stagedTrash) {
-                                draw->AddRect(a, b, ImGui::GetColorU32(theme.error), theme.X(theme.childRounding), 0, theme.X(2.0f));
-                            }
+                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected && !staged && !stagedTrash, hovered, leftFooterInset);
+                            markCard(draw,a,b,draggingDeposit && dragIdsNow.contains(item.Key),staged,stagedTrash,Transfer::Deposit);
                             const bool checkHovered = showLeftChecks && ItemGridPicker::SelectionCheck(
                                 {a.x + theme.X(6), b.y - theme.Y(42) + std::max(0.0f, (theme.Y(42) - ImGui::GetFrameHeight()) * 0.5f)},
                                 inMulti);
@@ -2101,7 +2304,7 @@ inline void RenderVaultAndRecovery() {
                                     ImGui::GetColorU32(theme.error), ImGui::GetColorU32(theme.onAccent));
                             } else if (staged) {
                                 DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "-> Vault",
-                                    ImGui::GetColorU32(theme.warning), ImGui::GetColorU32(theme.onAccent));
+                                    ImGui::GetColorU32(TransferColor(Transfer::Deposit)), ImGui::GetColorU32(theme.onAccent));
                             } else if (item.Equipped) {
                                 DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Eq",
                                     ImGui::GetColorU32(theme.panel), ImGui::GetColorU32(theme.textDisabled));
@@ -2274,8 +2477,8 @@ inline void RenderVaultAndRecovery() {
                 }
 
                 // Drop target on entire left placard viewport for Right -> Left withdrawals
-                if (!busy && !leftReadOnly && ImGui::BeginDragDropTargetCustom(ImRect(dropMin, {dropMin.x + dropSize.x, dropMin.y + dropSize.y}), ImGui::GetID("##rv-drop-left"))) {
-                    if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
+                if (!busy && canReceive && ImGui::BeginDragDropTargetCustom(ImRect(dropMin, {dropMin.x + dropSize.x, dropMin.y + dropSize.y}), ImGui::GetID("##rv-drop-left"))) {
+                    if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
                         for (const auto& vid : UnpackDragIds(payload)) {
                             StagedTrashVaultIds.erase(vid);
                             StagedWithdrawIds.insert(vid);
@@ -2294,12 +2497,10 @@ inline void RenderVaultAndRecovery() {
             const ImVec2 rightPaneMin = ImGui::GetWindowPos();
             const ImVec2 rightPaneSize = ImGui::GetWindowSize();
             const ImRect rightDropRect(rightPaneMin, {rightPaneMin.x + rightPaneSize.x, rightPaneMin.y + rightPaneSize.y});
-            if (draggingDeposit && !busy) {
-                ImGui::GetWindowDrawList()->AddRect(rightDropRect.Min, rightDropRect.Max,
-                    ImGui::GetColorU32(theme.warning), theme.X(theme.childRounding), 0, theme.X(2.5f));
-            }
+            const bool overVault = draggingDeposit && !busy && hoveringPane();
+            if (overVault) TransferBorder(ImGui::GetForegroundDrawList(),rightDropRect.Min,rightDropRect.Max,Transfer::Deposit);
             if (!busy && ImGui::BeginDragDropTargetCustom(rightDropRect, ImGui::GetID("##rv-drop-right-outer"))) {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT")) {
+                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
                     for (const auto& lkey : UnpackDragIds(payload)) {
                         StagedTrashLeftKeys.erase(lkey);
                         StagedDepositKeys.insert(lkey);
@@ -2307,6 +2508,8 @@ inline void RenderVaultAndRecovery() {
                 }
                 ImGui::EndDragDropTarget();
             }
+            TransferPreview(Transfer::Deposit,busy,overVault ? dragIdsNow : none,true,
+                "To Vault " + std::to_string(ActiveVaultBox+1));
             if (ImGui::BeginTabBar("##rv-right-tabs")) {
                 // ---------- TAB 1: NORMAL VAULT (PAGINATED 60-SLOT BOXES — NO PLACEHOLDER BOXES) ----------
                 const std::string vaultTabLabel = "Vault (" + std::to_string(Vault.Shared.Items.size()) + ")###rv-tab-vault";
@@ -2314,15 +2517,8 @@ inline void RenderVaultAndRecovery() {
                     const int boxCount = std::max(1, Vault.Shared.BoxCount);
                     ActiveVaultBox = std::clamp(ActiveVaultBox, 0, boxCount - 1);
 
-                    // Collect items belonging to ActiveVaultBox, sorted by Slot
-                    std::vector<std::size_t> boxItemIndices;
-                    for (std::size_t i = 0; i < Vault.Shared.Items.size(); ++i) {
-                        if (Vault.Shared.Items[i].Box == ActiveVaultBox) boxItemIndices.push_back(i);
-                    }
-                    std::sort(boxItemIndices.begin(), boxItemIndices.end(), [&](std::size_t a, std::size_t b) {
-                        return Vault.Shared.Items[a].Slot < Vault.Shared.Items[b].Slot;
-                    });
-                    const int usedInBox = static_cast<int>(boxItemIndices.size());
+                    const int usedInBox = static_cast<int>(std::count_if(Vault.Shared.Items.begin(),Vault.Shared.Items.end(),
+                        [](const auto& entry){ return entry.Box == ActiveVaultBox; }));
 
                     // Pagination controls + "+ New 60-Slot Box"
                     ImGui::BeginDisabled(busy || ActiveVaultBox <= 0);
@@ -2403,75 +2599,13 @@ inline void RenderVaultAndRecovery() {
                     }
                     ImGui::EndDisabled();
 
-                    ImGui::SetNextItemWidth(-1);
-                    HelpyTextInput::InputTextWithHint("##rv-right-filter", "Search Vault items, descriptions, tags, or character...", RightSearch, sizeof(RightSearch));
+                    VaultFilters();
                     const std::string qRight = LowerAscii(RightSearch);
-
-                    // Game filters (Category + Source/Mod) + Custom Tag filter bar
-                    {
-                        const bool anyFilter = HasActiveVaultFilters(qRight);
-                        const float clearW = anyFilter ? (theme.X(52.0f) + ImGui::GetStyle().ItemSpacing.x) : 0.0f;
-                        const float gap = ImGui::GetStyle().ItemSpacing.x;
-                        const float comboW = std::max(theme.X(72.0f), (ImGui::GetContentRegionAvail().x - clearW - gap * 2.0f) / 3.0f);
-
-                        ImGui::SetNextItemWidth(comboW);
-                        const std::string catPreview = VaultCategoryFilter == "All" ? "Category: All" : VaultCategoryFilter;
-                        if (ImGui::BeginCombo("##rv-vcat", catPreview.c_str())) {
-                            for (const char* cat : ItemCategory::Categories) {
-                                if (ImGui::Selectable(cat, VaultCategoryFilter == cat)) VaultCategoryFilter = cat;
-                            }
-                            ImGui::EndCombo();
-                        }
-
-                        ImGui::SameLine();
-                        ImGui::SetNextItemWidth(comboW);
-                        const std::string srcPreview = VaultSourceFilter == "All" ? "Source: All" : VaultSourceFilter;
-                        if (ImGui::BeginCombo("##rv-vsrc", srcPreview.c_str())) {
-                            if (ImGui::Selectable("All", VaultSourceFilter == "All")) VaultSourceFilter = "All";
-                            if (ImGui::Selectable("Base Game", VaultSourceFilter == "Base Game")) VaultSourceFilter = "Base Game";
-                            if (ImGui::Selectable("All Modded", VaultSourceFilter == "All Modded")) VaultSourceFilter = "All Modded";
-                            if (!allVaultMods.empty()) {
-                                ImGui::Separator();
-                                for (const auto& m : allVaultMods) {
-                                    if (ImGui::Selectable(m.c_str(), VaultSourceFilter == m)) VaultSourceFilter = m;
-                                }
-                            }
-                            ImGui::EndCombo();
-                        }
-
-                        ImGui::SameLine();
-                        ImGui::SetNextItemWidth(comboW);
-                        const std::string tagPreview = VaultTagFilter == "All" ? "Tag: All" : ("#" + VaultTagFilter);
-                        if (ImGui::BeginCombo("##rv-vtag", tagPreview.c_str())) {
-                            if (ImGui::Selectable("All Tags", VaultTagFilter == "All")) VaultTagFilter = "All";
-                            if (!allVaultTagCounts.empty()) {
-                                ImGui::Separator();
-                                for (const auto& [t, cnt] : allVaultTagCounts) {
-                                    const std::string lbl = "#" + t + " (" + std::to_string(cnt) + ")##vtag-" + t;
-                                    if (ImGui::Selectable(lbl.c_str(), VaultTagFilter == t)) VaultTagFilter = t;
-                                }
-                            } else {
-                                ImGui::TextDisabled("No custom tags yet — select an item below to add tags");
-                            }
-                            ImGui::EndCombo();
-                        }
-
-                        if (anyFilter) {
-                            ImGui::SameLine();
-                            if (HelpyImGuiTheme::SoftButton("Clear##rv-clear-filters")) {
-                                RightSearch[0] = '\0';
-                                VaultCategoryFilter = "All";
-                                VaultSourceFilter = "All";
-                                VaultTagFilter = "All";
-                            }
-                        }
-                    }
-
                     const std::string wantedTagLow = VaultTagFilter == "All" ? std::string{} : LowerAscii(VaultTagFilter);
-                    if (HasActiveVaultFilters(qRight)) {
+                    if (HasActiveVaultFilters(qRight) || StateFilter != VaultState::Any) {
                         std::map<int, int> matchesByBox;
                         for (std::size_t i = 0; i < Vault.Shared.Items.size(); ++i) {
-                            if (MatchesCachedVaultFilters(ViewCache.SharedCards[i], qRight, wantedTagLow))
+                            if (MatchesState(ViewCache.SharedCards[i],Vault.Shared.Items[i].VaultId) && MatchesCachedVaultFilters(ViewCache.SharedCards[i], qRight, wantedTagLow))
                                 ++matchesByBox[Vault.Shared.Items[i].Box];
                         }
                         if (!matchesByBox.empty()) {
@@ -2486,17 +2620,17 @@ inline void RenderVaultAndRecovery() {
                         }
                     }
 
-                    // Filter visible stored items in this box + gather staged incoming deposits as preview placards
+                    // Resolve box contents after navigation and jumps so visible cards match the new box.
                     std::vector<std::size_t> visibleBoxIndices;
-                    visibleBoxIndices.reserve(boxItemIndices.size());
-                    for (std::size_t itemIdx : boxItemIndices) {
+                    for (std::size_t itemIdx=0;itemIdx<Vault.Shared.Items.size();++itemIdx) {
+                        const auto& entry = Vault.Shared.Items[itemIdx];
+                        if (entry.Box != ActiveVaultBox || !MatchesState(ViewCache.SharedCards[itemIdx],entry.VaultId)) continue;
                         if (!MatchesCachedVaultFilters(ViewCache.SharedCards[itemIdx], qRight, wantedTagLow)) continue;
                         visibleBoxIndices.push_back(itemIdx);
                     }
-                    std::vector<std::size_t> stagedIncomingIdx;
-                    for (std::size_t i = 0; i < LeftItems.size(); ++i) {
-                        if (StagedDepositKeys.contains(LeftItems[i].Key)) stagedIncomingIdx.push_back(i);
-                    }
+                    std::sort(visibleBoxIndices.begin(),visibleBoxIndices.end(),[](auto a,auto b) {
+                        return Vault.Shared.Items[a].Slot < Vault.Shared.Items[b].Slot;
+                    });
 
                     if ((MultiSelectMode || SelectedVaultIds.size() > 1) && (!visibleBoxIndices.empty() || !SelectedVaultIds.empty())) {
                         ImGui::BeginDisabled(busy);
@@ -2531,11 +2665,12 @@ inline void RenderVaultAndRecovery() {
                         const float vaultFooterInset = showVaultChecks ? (ImGui::GetFrameHeight() + theme.X(12.0f)) : 0.0f;
                         auto* draw = ImGui::GetWindowDrawList();
 
-                        const std::size_t totalCards = visibleBoxIndices.size() + stagedIncomingIdx.size();
+                        const std::size_t totalCards = visibleBoxIndices.size();
                         if (totalCards == 0) {
                             ImGui::Spacing();
-                            ImGui::TextDisabled("%s is empty (0 / %d). Drag item placards here from the left to deposit them, or click Import Save to Vault above.",
-                                boxName.c_str(), RVF::SlotsPerBox);
+                            ImGui::TextWrapped("%s", HasActiveVaultFilters(qRight) || StateFilter != VaultState::Any
+                                ? "No matches in this box. Try another box or clear the filters."
+                                : "Empty box. Drag character items here to stage a deposit.");
                         } else {
                             ImGuiListClipper clip;
                             clip.Begin(static_cast<int>((totalCards + cols - 1) / cols), cardH + ImGui::GetStyle().ItemSpacing.y);
@@ -2549,7 +2684,7 @@ inline void RenderVaultAndRecovery() {
                                         const ImVec2 a = ImGui::GetCursorScreenPos();
                                         const ImVec2 b(a.x + cardW, a.y + cardH);
 
-                                        if (idx < visibleBoxIndices.size()) {
+                                        {
                                             const std::size_t entryIdx = visibleBoxIndices[idx];
                                             const RVF::VaultEntry* entry = &Vault.Shared.Items[entryIdx];
                                             const auto& card = ViewCache.SharedCards[entryIdx];
@@ -2568,12 +2703,13 @@ inline void RenderVaultAndRecovery() {
                                             const Json& placardRow = card.PlacardRow;
 
                                             const bool clicked = ImGui::InvisibleButton("##vault-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav);
+#if defined(HELPY_PREVIEW)
+                    HelpyPreviewHooks::Navigation["Card"+entry->VaultId]={a.x,a.y,b.x,b.y};
+#endif
                                             const bool hovered = ImGui::IsItemHovered();
 
-                                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged || stagedTrash, hovered, vaultFooterInset);
-                                            if (stagedTrash) {
-                                                draw->AddRect(a, b, ImGui::GetColorU32(theme.error), theme.X(theme.childRounding), 0, theme.X(2.0f));
-                                            }
+                                            ItemGridPicker::DrawPlacard(placardRow, a, b, selected && !staged && !stagedTrash, hovered, vaultFooterInset);
+                                            markCard(draw,a,b,draggingVaultItem && dragIdsNow.contains(entry->VaultId),staged,stagedTrash,Transfer::Withdraw);
                                             const bool checkHovered = showVaultChecks && ItemGridPicker::SelectionCheck(
                                                 {a.x + theme.X(6), b.y - theme.Y(42) + std::max(0.0f, (theme.Y(42) - ImGui::GetFrameHeight()) * 0.5f)},
                                                 inMulti);
@@ -2614,9 +2750,9 @@ inline void RenderVaultAndRecovery() {
                                                     ImGui::GetColorU32(theme.error), ImGui::GetColorU32(theme.onAccent));
                                             } else if (staged) {
                                                 DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "<- Claim",
-                                                    ImGui::GetColorU32(theme.accent), ImGui::GetColorU32(theme.onAccent));
-                                            } else if (Online && !readyLive) {
-                                                DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Mod missing",
+                                                    ImGui::GetColorU32(TransferColor(Transfer::Withdraw)), ImGui::GetColorU32(theme.onAccent));
+                                            } else if (Online && !readyLive && !CatalogByPath.empty() && cardW > theme.X(114)) {
+                                                DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Unverified",
                                                     ImGui::GetColorU32(theme.panel), ImGui::GetColorU32(theme.warning));
                                             } else if (!entry->CustomTags.empty()) {
                                                 std::string tagLbl = "#" + entry->CustomTags.front();
@@ -2818,37 +2954,9 @@ inline void RenderVaultAndRecovery() {
                                                 }
                                                 ImGui::TextDisabled("%s · Slot #%d", boxName.c_str(), entry->Slot + 1);
                                                 ImGui::Text("Origin: %s (%s)", entry->OriginCharacterName.c_str(), entry->OriginSection.c_str());
-                                                if (Online && !readyLive) ImGui::TextColored(theme.warning, "Mod not currently loaded");
+                                                if (Online && !readyLive) ImGui::TextColored(theme.warning, "Unverified in the item catalog");
                                                 ImGui::TextDisabled("Ctrl/Shift-click to multi-select · Drag to Character or Trash · Right-click for actions");
                                                 ImGui::PopTextWrapPos();
-                                                ImGui::EndTooltip();
-                                            }
-                                            ImGui::PopID();
-                                        } else {
-                                            // Staged incoming deposit preview placard (click/double-click to unstage)
-                                            const std::size_t incIdx = stagedIncomingIdx[idx - visibleBoxIndices.size()];
-                                            const LeftItem* incoming = &LeftItems[incIdx];
-                                            const auto& incCard = ViewCache.LeftCards[incIdx];
-                                            ImGui::PushID(("INC:" + incoming->Key).c_str());
-                                            QueuePlacardIcon(incCard.IconPath);
-                                            const Json& placardRow = incCard.PlacardRow;
-                                            if (ImGui::InvisibleButton("##vault-incoming", {cardW, cardH}, ImGuiButtonFlags_EnableNav)) {
-                                                SelectLeftDetails(*incoming, leftCharName, leftCharGuid);
-                                            }
-                                            const bool hovered = ImGui::IsItemHovered();
-                                            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !busy) {
-                                                StagedDepositKeys.erase(incoming->Key);
-                                            }
-                                            ItemGridPicker::DrawPlacard(placardRow, a, b, true, hovered);
-                                            draw->AddRect(a, b, ImGui::GetColorU32(theme.warning), theme.X(theme.childRounding), 0, theme.X(2.0f));
-                                            DrawCountOverlay(draw, a, cardW, incoming->Count);
-                                            DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Pending",
-                                                ImGui::GetColorU32(theme.warning), ImGui::GetColorU32(theme.onAccent));
-                                            if (hovered) {
-                                                ImGui::BeginTooltip();
-                                                ImGui::Text("%s  (\xC3\x97%d)", incoming->DisplayName.c_str(), incoming->Count);
-                                                ImGui::TextColored(theme.warning, "Staged to deposit into %s — click Confirm below", boxName.c_str());
-                                                ImGui::TextDisabled("Double-click to undo staging");
                                                 ImGui::EndTooltip();
                                             }
                                             ImGui::PopID();
@@ -2860,7 +2968,7 @@ inline void RenderVaultAndRecovery() {
 
                         // Drop target on entire Right Panel placard viewport for Left -> Right deposits
                         if (!busy && ImGui::BeginDragDropTargetCustom(ImRect(dropMin, {dropMin.x + dropSize.x, dropMin.y + dropSize.y}), ImGui::GetID("##rv-drop-vault"))) {
-                            if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT")) {
+                            if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
                                 for (const auto& lkey : UnpackDragIds(payload)) {
                                     StagedTrashLeftKeys.erase(lkey);
                                     StagedDepositKeys.insert(lkey);
@@ -2889,9 +2997,9 @@ inline void RenderVaultAndRecovery() {
                     }
                     ImGui::EndDisabled();
 
-                    ImGui::SetNextItemWidth(-1);
-                    HelpyTextInput::InputTextWithHint("##rv-rec-filter", "Search recovered items or character...", RightSearch, sizeof(RightSearch));
+                    VaultFilters();
                     const std::string qRec = LowerAscii(RightSearch);
+                    const std::string wantedTagLow = VaultTagFilter=="All" ? std::string{} : LowerAscii(VaultTagFilter);
 
                     if (ImGui::BeginChild("##rv-recovery-list", {0, 0}, false)) {
                         ImGui::TextDisabled("Recovered Mod Items & Rescued Loadout Gear (%zu)", Vault.RecoveryItems.size());
@@ -2899,13 +3007,13 @@ inline void RenderVaultAndRecovery() {
                         std::vector<std::size_t> visibleRecIdx;
                         visibleRecIdx.reserve(Vault.RecoveryItems.size());
                         for (std::size_t i = 0; i < Vault.RecoveryItems.size(); ++i) {
-                            if (!qRec.empty() && ViewCache.RecoveryCards[i].LowerHaystack.find(qRec) == std::string::npos)
-                                continue;
+                            if (!MatchesState(ViewCache.RecoveryCards[i],Vault.RecoveryItems[i].VaultId)
+                                || !MatchesCachedVaultFilters(ViewCache.RecoveryCards[i],qRec,wantedTagLow)) continue;
                             visibleRecIdx.push_back(i);
                         }
 
                         if (visibleRecIdx.empty()) {
-                            ImGui::TextDisabled("  No recovered or overflow mod items are waiting.");
+                            ImGui::TextDisabled("%s", Vault.RecoveryItems.empty() ? "No items awaiting recovery." : "No matches. Try clearing the filters.");
                         } else {
                             const float gap = ImGui::GetStyle().ItemSpacing.x;
                             const float availW = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -2948,10 +3056,8 @@ inline void RenderVaultAndRecovery() {
                                 const bool clicked = ImGui::InvisibleButton("##rec-placard", {cardW, cardH}, ImGuiButtonFlags_EnableNav);
                                 const bool hovered = ImGui::IsItemHovered();
 
-                                ItemGridPicker::DrawPlacard(placardRow, a, b, selected || staged || stagedTrash, hovered, recFooterInset);
-                                if (stagedTrash) {
-                                    draw->AddRect(a, b, ImGui::GetColorU32(theme.error), theme.X(theme.childRounding), 0, theme.X(2.0f));
-                                }
+                                ItemGridPicker::DrawPlacard(placardRow, a, b, selected && !staged && !stagedTrash, hovered, recFooterInset);
+                                markCard(draw,a,b,draggingVaultItem && dragIdsNow.contains(entry.VaultId),staged,stagedTrash,Transfer::Withdraw);
                                 const bool checkHovered = showRecChecks && ItemGridPicker::SelectionCheck(
                                     {a.x + theme.X(6), b.y - theme.Y(42) + std::max(0.0f, (theme.Y(42) - ImGui::GetFrameHeight()) * 0.5f)},
                                     inMulti);
@@ -2991,9 +3097,9 @@ inline void RenderVaultAndRecovery() {
                                         ImGui::GetColorU32(theme.error), ImGui::GetColorU32(theme.onAccent));
                                 } else if (staged) {
                                     DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "<- Claim",
-                                        ImGui::GetColorU32(theme.accent), ImGui::GetColorU32(theme.onAccent));
-                                } else if (Online && !readyLive) {
-                                    DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Missing mod",
+                                        ImGui::GetColorU32(TransferColor(Transfer::Withdraw)), ImGui::GetColorU32(theme.onAccent));
+                                } else if (Online && !readyLive && !CatalogByPath.empty() && cardW > theme.X(114)) {
+                                    DrawBadgePill(draw, {a.x + theme.X(6), a.y + theme.Y(6)}, "Unverified",
                                         ImGui::GetColorU32(theme.panel), ImGui::GetColorU32(theme.warning));
                                 }
 
@@ -3532,9 +3638,20 @@ inline void RenderVaultAndRecovery() {
             const ImVec2 tMin = ImGui::GetCursorScreenPos();
             const ImVec2 tMax(tMin.x + trashW, tMin.y + trashH);
             const bool trashClicked = ImGui::InvisibleButton("##rv-trash-dropzone", {trashW, trashH});
-            const bool trashHovered = ImGui::IsItemHovered();
-            const bool dragActive = !busy && (draggingDeposit || draggingVaultItem);
+#if defined(HELPY_PREVIEW)
+            HelpyPreviewHooks::Navigation["VaultTrash"]={tMin.x,tMin.y,tMax.x,tMax.y};
+#endif
+            const bool trashHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+            const bool dragActive = !busy && ((draggingDeposit && canTrashCharacter) || draggingVaultItem);
 
+            for (const auto& card : draggedCards) {
+                auto* overlay = ImGui::GetForegroundDrawList();
+                overlay->PushClipRect(card.clipMin,card.clipMax,true);
+                const auto move = dragActive && trashHovered ? Transfer::Trash :
+                    (draggingDeposit ? Transfer::Deposit : Transfer::Withdraw);
+                TransferBorder(overlay,card.a,card.b,move);
+                overlay->PopClipRect();
+            }
             auto* fDraw = ImGui::GetWindowDrawList();
             const ImVec4 fillVec = (dragActive && trashHovered)
                 ? ImVec4(theme.error.x, theme.error.y, theme.error.z, 0.30f)
@@ -3563,8 +3680,8 @@ inline void RenderVaultAndRecovery() {
                 Status = "Cleared items staged for Trash.";
             }
             if (!busy && ImGui::BeginDragDropTarget()) {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT")) {
-                    const bool canTrashLeft = livePlayer != nullptr || (saveSource && saveSource->Writable && !saveCharIsLive);
+                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_DEPOSIT", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
+                    const bool canTrashLeft = canTrashCharacter;
                     if (canTrashLeft) {
                         std::size_t added = 0;
                         for (const auto& lkey : UnpackDragIds(payload)) {
@@ -3576,7 +3693,7 @@ inline void RenderVaultAndRecovery() {
                         Status = "Cannot delete items from a read-only save mirror.";
                     }
                 }
-                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM")) {
+                if (const auto* payload = ImGui::AcceptDragDropPayload("RV_VAULT_ITEM", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
                     std::size_t added = 0;
                     for (const auto& vid : UnpackDragIds(payload)) {
                         StagedWithdrawIds.erase(vid);
@@ -3585,6 +3702,10 @@ inline void RenderVaultAndRecovery() {
                     if (added > 0) Status = "Staged " + std::to_string(StagedTrashLeftKeys.size() + StagedTrashVaultIds.size()) + " item(s) for Trash — click Confirm to delete.";
                 }
                 ImGui::EndDragDropTarget();
+            }
+            if (trashCount || (dragActive && trashHovered)) {
+                EnsureVaultViewCache();
+                TransferPreview(Transfer::Trash,busy,dragActive && trashHovered ? dragIdsNow : none,draggingDeposit,"Trash");
             }
         }
 
@@ -4711,18 +4832,20 @@ inline void RenderVaultHub() {
         "Live Players & Gear",
         "Vault Sync — Local LAN & Phone Pocket Relay"
     };
-    HelpyMenu::Categories("item-vault-sections", labels, VaultHubSection);
+    const bool compactHub = ImGui::GetContentRegionAvail().x < theme.X(1000);
+    if (compactHub) HelpyMenu::Tabs("item-vault-sections-small",labels,VaultHubSection,false);
+    else HelpyMenu::Categories("item-vault-sections", labels, VaultHubSection);
     auto surface = theme.panel;
     surface.w = std::max(0.94f, surface.w);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, surface);
     const int sec = std::clamp(VaultHubSection, 0, 2);
     ImGui::PushID(sec);
-    const bool noOuterScroll = (sec == 0 || sec == 2);
+    const bool noOuterScroll = sec == 2 || (sec == 0 && ImGui::GetContentRegionAvail().y >= theme.Y(510));
     const ImGuiWindowFlags panelFlags = noOuterScroll
         ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)
         : 0;
     if (HelpyImGuiTheme::BeginPanel("##item-vault-details", {0, 0}, true, panelFlags, true)) {
-        ImGui::SeparatorText(titles[static_cast<std::size_t>(sec)]);
+        if (!compactHub || sec!=0) ImGui::SeparatorText(titles[static_cast<std::size_t>(sec)]);
         switch (sec) {
         case 0: RenderVaultAndRecovery(); break;
         case 1:

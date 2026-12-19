@@ -4,6 +4,7 @@
 #include "Core/MapCanvas.h"
 #include "MapAreas.h"
 #include "RegionStreamPolicy.h"
+#include "DedicatedAdmission.h"
 #include "Runtime/RuneSchemaPluginApi.h"
 #include "Unreal/Hooks.hpp"
 
@@ -99,6 +100,9 @@ private:
     bool m_loadMapCompleted = false;
     bool m_syncTimerArmed = false;
     Streaming::Retry m_syncRetry;
+    AdmissionGate m_admission;
+    void StageAdmission(RC::Unreal::UWorld*,const std::vector<PS::MapAreas::Area>&,bool);
+    void ProbeAdmission(RC::Unreal::UWorld*);
     struct Watch {
         WeakRef volume;
         Streaming::Window window;

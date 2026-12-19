@@ -9,6 +9,7 @@
 #include "Generator/HelpyMapTexture.h"
 #include "Runtime/PluginHost.h"
 #include "Runtime/MapRegistry.h"
+#include "Utility/Logging.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
@@ -127,14 +128,17 @@ MapProjection::Projection Projection(UWorld* world) {
     if (original.Valid()) return original;
     throw std::runtime_error("The native Ashenfall map is not loaded in this world");
 }
-nlohmann::json LiveMapLayers(UWorld* world, bool renderImages) {
+nlohmann::json LiveMapLayers(UWorld* world, bool renderImages,const std::string& selected) {
     auto out = nlohmann::json::array();
     if (!world) return out;
     static std::unordered_map<std::string, nlohmann::json> renderedCache;
+    static std::unordered_map<std::string,std::chrono::steady_clock::time_point> failed;
+    if(renderedCache.size()>256)renderedCache.clear();
+    if(failed.size()>256)failed.clear();
     bool pendingImage = !renderImages;
     // Canvas overlays have no AMapBackground actor. Read the same authored
     // bounds independently so Helpy also works with both game views closed.
-    const auto imageFor=[&](const std::string& path)->std::string{
+    const auto imageFor=[&](const std::string& path,bool cooked=false)->std::string{
         auto& rendered=renderedCache[path];
         if(rendered.is_object()&&rendered.value("Status",std::string{})=="Ready"){
             const auto file=rendered.value("File",std::string{});
@@ -142,17 +146,37 @@ nlohmann::json LiveMapLayers(UWorld* world, bool renderImages) {
             if(!file.empty()&&std::filesystem::is_regular_file(file,ec))return file;
         }
         if(pendingImage)return {};
-        rendered=HelpyMapTexture::Render(world,path);
+        const auto now=std::chrono::steady_clock::now();
+        const auto previous=failed.find(path);
+        if(previous!=failed.end()&&now<previous->second)return {};
+        try{
+            rendered=HelpyMapTexture::Render(world,path,cooked);
+        }catch(const std::exception& error){
+            if(previous==failed.end())PS::ConsolidatedLog<RC::LogLevel::Normal>(
+                TEXT("[RuneSchema] [HELPY][MAP] Capture deferred for {} ({})\n"),PS::ToWideSafe(path.c_str()),PS::ToWideSafe(error.what()));
+            failed[path]=now+std::chrono::seconds(10);
+            return {};
+        }
         pendingImage=!rendered.is_object()||rendered.value("Status",std::string{})!="Ready";
-        return pendingImage?std::string{}:rendered.value("File",std::string{});
+        if(pendingImage)return {};
+        failed.erase(path);
+        if(cooked)PS::ConsolidatedLog<RC::LogLevel::Normal>(
+            TEXT("[RuneSchema] [HELPY][MAP] Cooked layer ready {} (cache hit {})\n"),PS::ToWideSafe(path.c_str()),rendered.value("CacheHit",false));
+        return rendered.value("File",std::string{});
     };
     std::set<std::string> authored;
     const auto worldPath=RC::to_string(world->GetPathName());
-    for(const auto& item:MapAreas::CollectMapLayers(MapRegistry::SnapshotAreas(),worldPath)){
+    const auto layers=MapAreas::CollectMapLayers(MapRegistry::SnapshotAreas(),worldPath);
+    // A selection is only a hint. Never load an object path supplied by the UI.
+    for(const auto& item:layers)if(item.Key==selected){
+        imageFor(item.Layer.Texture,true);
+        break;
+    }
+    for(const auto& item:layers){
         if(out.size()>=32)break;
         const auto& layer=item.Layer;
         try{
-            const auto file=imageFor(layer.Texture);
+            const auto file=imageFor(layer.Texture,true);
             if(file.empty())continue;
             authored.insert(layer.Texture);
             out.push_back({{"Texture",layer.Texture},{"File",file},
@@ -344,16 +368,33 @@ nlohmann::json Snapshot(UWorld* world,const nlohmann::json& players,const nlohma
         if(!world||!RC::to_string(world->GetPathName()).starts_with("/Game/Maps/World/L_World.")||cachedMap.empty())throw;
         alignment=MapProjection::Projection::From(cachedMap["Projection"]);cachedAlignment=true;
     }
-    if(!cachedAlignment&&readyImage.value("CachedReference",false)&&!cachedMap.empty()&&cachedMap.value("Projection",nlohmann::json::object())!=alignment.ToJson())readyImage=nlohmann::json::object();
-    // Imported/offline art must not suppress reading the installed build's texture.
-    if(!cachedAlignment&&(readyImage.value("CachedReference",false)||!readyImage.is_object()||readyImage.value("Status",std::string{})!="Ready"||!std::filesystem::is_regular_file(readyImage.value("File",std::string{}))))readyImage=HelpyMapTexture::Render(world,WorldTexture);
+    static std::chrono::steady_clock::time_point retryBase{};
+    const auto now=std::chrono::steady_clock::now();
+    const bool canFallback=!cachedMap.empty()&&world&&MapAreas::SameWorld(RC::to_string(world->GetPathName()),MapAreas::DefaultWorld);
+    // A cold or failed refresh of the stock image must not starve a selected
+    // cooked survey. Keep its own capture alive between map requests.
+    std::error_code ec;
+    if(!cachedAlignment&&now>=retryBase&&(!readyImage.is_object()||readyImage.value("CachedReference",false)||
+       readyImage.value("Status",std::string{})!="Ready"||!std::filesystem::is_regular_file(readyImage.value("File",std::string{}),ec))){
+        try{
+            readyImage=HelpyMapTexture::Render(world,WorldTexture);
+            retryBase={};
+        }catch(const std::exception& error){
+            if(retryBase==std::chrono::steady_clock::time_point{})PS::ConsolidatedLog<RC::LogLevel::Normal>(
+                TEXT("[RuneSchema] [HELPY][MAP] Mainland capture deferred ({})\n"),PS::ToWideSafe(error.what()));
+            retryBase=now+std::chrono::seconds(15);
+            readyImage=nlohmann::json::object();
+        }
+    }
     auto image=readyImage;
-    const bool renderLayers=image.value("Status",std::string{})=="Ready";
+    if(canFallback&&image.value("Status",std::string{})!="Ready")image=cachedMap.at("Image");
+    const auto selected=request.value("MapLayerKey",std::string{});
+    const bool renderLayers=image.value("Status",std::string{})=="Ready"||!selected.empty()||now<retryBase;
     // Host actions address controller identities. Clients still see replicated
     // pawn locations without pretending those pawn paths are authority handles.
     auto locations=players.empty()?PlayerLocations(world):players;
     const auto worldPath=RC::to_string(world->GetPathName());
-    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world,renderLayers)},{"LiveRegions",LiveRegions(world)},{"Terrain",SurveyTerrain(world,alignment,request)}};
+    return {{"BridgeVersion",1},{"World",worldPath},{"ScornedTravel",worldPath==ScornedTravel::World},{"CachedMapReference",cachedAlignment},{"Projection",alignment.ToJson()},{"Players",std::move(locations)},{"Image",std::move(image)},{"MapLayers",LiveMapLayers(world,renderLayers,selected)},{"LiveRegions",LiveRegions(world)},{"Terrain",SurveyTerrain(world,alignment,request)}};
 }
 nlohmann::json Buildings(const std::string& query,std::size_t offset){
     if(query.size()>256||offset>4096)throw std::runtime_error("Building search exceeds its bounds");

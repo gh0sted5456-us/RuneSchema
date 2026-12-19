@@ -156,6 +156,30 @@ int RunConfigSettings() {
     assert(!DecodeSettings("{}").npcDiagnostics.interactionTraceExport);
     assert(!DecodeSettings("{}").diagnosticJobs.enabled);
     assert(!DecodeSettings("{}").diagnostics.persistenceLedger);
+    assert(!DecodeSettings(R"({"advancedLogging":true})").diagnostics.performance);
+    assert(DecodeSettings("{}").network.dedicatedNetSpeed==1000000);
+    assert(DecodeSettings("{}").network.clientNetSpeed==1000000);
+    assert(DecodeSettings(R"({"network":{"dedicatedNetSpeed":0}})").network.clientNetSpeed==1000000);
+    for(int rate:{0,300000,1000000}){
+        const auto cfg=DecodeSettings(DecodeIniDocument("[network]\nclientNetSpeed = "+std::to_string(rate)+"\n").dump());
+        assert(cfg.network.clientNetSpeed==rate && cfg.network.dedicatedNetSpeed==1000000);
+        assert(DecodeSettings(DecodeIniDocument(EncodeIniDocument(SettingsDocument(cfg))).dump()).network.clientNetSpeed==rate);
+    }
+    for(int rate:{0,275000,1000000}){
+        const auto cfg=DecodeSettings(DecodeIniDocument("[network]\ndedicatedNetSpeed = "+std::to_string(rate)+"\n").dump());
+        assert(cfg.network.dedicatedNetSpeed==rate);
+        assert(DecodeSettings(DecodeIniDocument(EncodeIniDocument(SettingsDocument(cfg))).dump()).network.dedicatedNetSpeed==rate);
+    }
+    assert(DecodeSettings("{}").playerControl.buildingPieceGraceSeconds==2.5);
+    for(const auto delay:{0.,2.,2.5,3.,10.}){
+        PSConfigSettings cfg{};
+        cfg.diagnostics.performance=true;
+        cfg.playerControl.buildingPieceGraceSeconds=delay;
+        const auto back=DecodeSettings(DecodeIniDocument(EncodeIniDocument(SettingsDocument(cfg))).dump());
+        assert(back.playerControl.buildingPieceGraceSeconds==delay && back.diagnostics.performance && !back.advancedLogging);
+    }
+    Rejects([]{DecodeSettings(R"({"playerControl":{"buildingPieceGraceSeconds":-1}})");});
+    Rejects([]{DecodeSettings(R"({"playerControl":{"buildingPieceGraceSeconds":11}})");});
     assert(DecodeSettings("{}").diagnostics.largeRecipeWorkloadWarning);
     assert(DecodeSettings("{}").diagnostics.largeRecipeWarningThreshold == 50000);
     assert(!DecodeSettings(R"({"diagnostics":{"largeRecipeWorkloadWarning":false}})").diagnostics.largeRecipeWorkloadWarning);

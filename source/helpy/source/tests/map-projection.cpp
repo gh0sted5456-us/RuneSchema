@@ -168,10 +168,27 @@ static void CheckCookedIslands() {
         Registered.push_back(PS::MapAreas::AreaFrom(PS::MapAreas::ToJson(area)));
     const auto tab=ModTabAt({775000,475000});
     assert(IsModTab(tab) && ModArea(tab).Id=="East" && ModArea(tab).LandingLocation);
-    const auto& art=ArtworkFor(ModArea(tab));
+    const auto art=ArtworkFor(ModArea(tab));
     assert(art.Id=="West" && art.Image.empty() && art.ActiveLayer() && art.ActiveLayer()->Texture==texture);
     const auto uv=ImageBounds(art).Project(-1000,1000).ToUV({775000,475000});
     assert(uv.X==.875 && uv.Y==.75);
+    assert(RequestedLayer(tab)==art.Key() && ModArea(tab).Id=="East");
+    assert(RequestedLayer(OverviewTab).empty());
+    const auto whole=Frame(OverviewTab);
+    assert(whole.Contains(Mainland.Min) && whole.Contains({800000,500000}));
+    assert(RegionAt({775000,475000})==tab && !ContainsSurface({560000,400000}));
+    auto other=Registered.front();
+    other.World="/Game/OtherMaps/L_Pocket";
+    other.Min={2200000,2200000};other.Max={2300000,2300000};
+    other.Polygon.clear();Registered.push_back(other);
+    assert(!Frame(OverviewTab).Contains(other.Max) && RegionAt(other.Max)==OverviewTab);
+    Registered.pop_back();
+    const Json live={{"MapLayers",Json::array({nullptr,{{"Texture",texture},{"File",nullptr}},
+        {{"Texture",texture+"Old"},{"File","old.rsicon"}},{{"Texture",texture},{"File","actual.rsicon"}}})}};
+    assert(LayerFile(art,live)=="actual.rsicon");
+    assert(LayerFile(art,Json::object()).empty());
+    assert(PS::CookedMapImage::Filename(texture)!=PS::CookedMapImage::Filename(texture+"Old"));
+    assert(PS::CookedMapImage::WorkingSet>=2ull*(16ull+2048ull*2048ull*4ull));
     Registered.clear();
 }
 
@@ -190,6 +207,17 @@ static void CheckSharedArtwork() {
     const auto tab=FirstModTab+1;
     const auto& art=ArtworkFor(ModArea(tab));
     assert(art.Key()==root.Key() && art.Image==root.Image);
+    {
+        const auto world=Frame(OverviewTab).Project(-90000,90000);
+        PS::MapProjection::Viewport fit{960,400,world.HalfWidth/world.HalfHeight};
+        fit.FreePan=true;fit.Zoom=fit.FitZoom();fit.Clamp();
+        fit.Pan({25,-12});assert(fit.Center.X<.5 && fit.Center.Y>.5);
+        const auto expected=Mainland.Project(-100,100).Center;
+        const auto pixel=fit.ToPixel(world.ToUV(expected));
+        fit.ZoomAt(fit.Zoom*1.5,pixel);
+        const auto result=fit.WorldAt(world,pixel);
+        assert(result && std::abs(result->X-expected.X)<1e-6 && std::abs(result->Y-expected.Y)<1e-6);
+    }
     assert(ModTabAt({4000,3000})==tab && ModTabAt({1200,5000})==OverviewTab);
     assert(ModTabAt({4000,3000},tab,"/Game/Other")==OverviewTab);
     assert(RegisteredMirror({member.Title,member.Polygon,0}));

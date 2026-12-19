@@ -191,7 +191,7 @@ int main(){
         DestroyWindow(window);ImGui::DestroyContext();
     }
     {
-        auto preferences=PS::HelpyImGuiTheme::Theme{};preferences.runtimeTimeUnit=3;preferences.backgroundFile="Scene.png";preferences.backgroundStrength=.2f;
+        auto preferences=PS::HelpyImGuiTheme::Theme{};assert(!preferences.resourceDiagnostics);preferences.runtimeTimeUnit=3;preferences.backgroundFile="Scene.png";preferences.backgroundStrength=.2f;
         preferences.showFps=true;preferences.helpyFpsLimit=45;preferences.fpsRefreshMs=500;
         preferences.showGameFps=true;preferences.showCoordinates=true;preferences.showStartupProgress=false;preferences.fpsHotkey="F11";
         preferences.gameOverlay=true;preferences.overlayOpacity=.77f;preferences.diagnosticRegistryActivity=true;preferences.itemInternalNames=true;
@@ -217,7 +217,7 @@ int main(){
         assert(document["runtime"]["showStartupProgress"]==false&&PS::HelpyImGuiTheme::DefaultDocument()["runtime"]["showStartupProgress"]==true);
         assert(document["runtime"]["gameOverlay"]==true&&document["runtime"]["overlayOpacity"].get<float>()==.77f);
         assert(document["views"]["itemInternalNames"]==true&&!PS::HelpyImGuiTheme::DefaultDocument()["views"]["itemInternalNames"].get<bool>());
-        assert(document["monitoring"]["resources"]==false&&document["monitoring"]["gpu"]==false&&document["monitoring"]["ue4ss"]==false&&document["monitoring"]["playTimeReminders"]==false);
+        assert(document["monitoring"]["performanceOptIn"]==false&&document["monitoring"]["resources"]==false&&document["monitoring"]["gpu"]==false&&document["monitoring"]["ue4ss"]==false&&document["monitoring"]["playTimeReminders"]==false);
         assert(document["monitoring"]["startupResourceAlerts"]==true&&!PS::HelpyImGuiTheme::DefaultDocument()["monitoring"]["startupResourceAlerts"].get<bool>());
         assert(document["input"]["shortcut"]==2&&document["input"]["reserveGuide"]==false);
         assert(PS::HelpyImGuiTheme::DefaultDocument()["input"]["shortcut"]==1&&PS::HelpyImGuiTheme::DefaultDocument()["input"]["reserveGuide"]==true);

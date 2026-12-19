@@ -14,12 +14,21 @@
 #include <string>
 
 namespace PS {
-    // Normal rows always go to RuneSchema.log, even without advanced logging.
+    inline bool PerformanceDiagnosticsEnabled() {
+        return PSConfig::Get()->GetSettings().diagnostics.performance;
+    }
+    // Inspect format strings only. User-provided mod names never control routing.
+    inline bool PerformanceRow(std::wstring_view text) {
+        return text.starts_with(L"[PERF]") || text.starts_with(L"[RuneSchema] [PERF]") ||
+            text.starts_with(L"[RuneSchema] [NETWORK-ID-SYNC][OFFER] [PERF]");
+    }
+    // Non-profiling normal rows go to RuneSchema.log even without advanced logging.
     // Preserve the original UE4SS route if the file cannot accept the row.
     template <RC::Unreal::int32 level, bool announce=false, typename... Args>
     void ConsolidatedLog(RC::File::StringViewType content,Args&&... args) {
         constexpr bool urgent = level==RC::LogLevel::Error || level==RC::LogLevel::Warning;
         try {
+            if constexpr (!urgent) if (PerformanceRow(content) && !PerformanceDiagnosticsEnabled()) return;
             const auto row = std::vformat(content,std::make_wformat_args(args...));
             if (!DiagnosticLog::Write(row,urgent) || urgent || announce)
                 RC::Output::send<level>(STR("{}"),row);
@@ -97,7 +106,7 @@ namespace PS {
         }
         else
         {
-            if (!PS::PSConfig::Get()->IsDebugLoggingEnabled()) return;
+            if (PerformanceRow(content) ? !PerformanceDiagnosticsEnabled() : !PS::PSConfig::Get()->IsDebugLoggingEnabled()) return;
             auto formatted_log = std::format(STR("[RuneSchema] {}"), content);
             DiagnosticLog::Formatted(formatted_log,false,fmt_args...);
         }
