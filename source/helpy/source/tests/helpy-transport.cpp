@@ -280,6 +280,19 @@ int main(){
         assert(GuardedCalls[action]==1);
         assert(HostCalls[action]==before+(std::string_view(action)=="ModsRead"?2:1));
     }
+    {
+        auto policy=[&](unsigned generation,unsigned mask){
+            const auto message=json{{"Kind","restrictions"},{"Generation",generation},{"HelpyRestrictions",mask}}.dump();
+            uint32_t size=0;
+            assert(ToolsPush(&state,message.c_str(),nullptr,0,&size)==RS_PLUGIN_OK);
+        };
+        policy(41,0xFFFFFFFFu);
+        assert(PS::HonestPlay::DisplayMask==63u&&state.ToolsAvailable&&state.Players.size()==1);
+        policy(40,0);
+        assert(PS::HonestPlay::DisplayMask==63u);
+        policy(41,0);
+        assert(!PS::HonestPlay::DisplayMask&&state.ToolsAvailable);
+    }
     assert(state.ToolsGeneration==41&&state.ToolsAvailable&&state.Players.size()==1); // No bootstrap push required.
     const auto unchangedRevision=state.ToolsRevision;syncHost();syncHost();
     assert(state.ToolsRevision==unchangedRevision); // Heartbeats do not invalidate row/order caches.

@@ -30,9 +30,9 @@ preserved. This update does not restore previously reset characters.
 - Six core source-contract tests still fail: `structured-diagnostics-b3d5`,
   `dedicated-helpy-contract`, `placement-cache-regression`, `map-travel-contract`,
   `helpy-instant-open`, and `native-binding-resolution`. The same test executables
-  reproduce those failures against source text from both the previous hotfix and
-  Claude's incoming changes; these are not separately rebuilt baseline DLLs.
-  Their assertions remain intact.
+  reproduced those failures against the previous hotfix and the incoming
+  source changes. The comparison used source text with the original assertions.
+  No separate baseline DLLs were rebuilt.
 - Installed payloads on desktop Steam and Game Pass were read back and matched
   SHA-256 hashes. Game Pass loaded an existing character; the owner confirmed
   expected gear/progress and a new character skipped the opening cinematic.

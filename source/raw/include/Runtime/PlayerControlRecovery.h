@@ -3,6 +3,7 @@
 // An orphaned World Partition freeze needs independent cell activation and
 // sustained collision at this character before attempting a targeted repair.
 #include "Core/CustomZoneEntry.h"
+#include "Runtime/GroundReset.h"
 #include "Utility/Config.h"
 #include <atomic>
 #include <ranges>
@@ -363,8 +364,9 @@ inline std::optional<Readiness> ObservePlayer(UObject* controller, UObject* pawn
 
 inline std::optional<EntryGround::Sample> ProbeGroundBelowPawn(UObject* pawn, UWorld* world, double drop = EntryGround::MaxDrop,
                                                         double lift = 10.0, UObject** component = nullptr,
-                                                        bool centreOnly = false) noexcept {
+                                                        bool centreOnly = false, double* outRadius = nullptr) noexcept {
     if (component) *component=nullptr;
+    if (outRadius) *outRadius=0.0;
     try {
         auto* capsule = AH::GetObjectRef(pawn, TEXT("CapsuleComponent"));
         if (!Usable(capsule)) return {};
@@ -375,6 +377,7 @@ inline std::optional<EntryGround::Sample> ProbeGroundBelowPawn(UObject* pawn, UW
         rr.Invoke();
         const double actualRadius = rr.Result<float>();
         if (!(h >= 10 && h <= 500 && actualRadius >= 1 && actualRadius <= h)) return {};
+        if (outRadius) *outRadius = actualRadius;
         const double radius = centreOnly ? (std::min)(actualRadius,2.0) : actualRadius;
 
         auto* actor = static_cast<AActor*>(pawn);
@@ -510,6 +513,41 @@ struct CustomArrival {
     CustomEntry::SurfaceSupport contact{};
     WeakObjectHandle contactComponent;
     uint64_t nextContactVisibility=0;
+    EntryGround::LocalSupport deepSupport{};
+    WeakObjectHandle deepHit;
+    uint64_t nextLocalVisibility=0, readbackAt=0;
+    bool checkRelease=false;
+
+    bool LocalVisible(uint64_t now,UWorld* level,UObject* actor) {
+        if (now<nextLocalVisibility) return false;
+        nextLocalVisibility=now+1000;
+        auto required=LocalReady::LocalLevels(actor,RC::to_string(level->GetPathName()));
+        return !required.empty() && LocalReady::Visible(level,std::move(required));
+    }
+
+    // One observation after native movement has had time to resolve the overlap.
+    // No locker survives into this phase. Never reacquire or change movement.
+    void ReportRelease() const {
+        auto* ctrl=controller.Get();
+        auto* actor=pawn.Get();
+        auto* level=static_cast<UWorld*>(world.Get());
+        auto* move=movement.Get();
+        if (!Usable(ctrl) || !Usable(actor) || !Usable(level) || !Usable(move) ||
+            ctrl->GetWorld()!=level || actor->GetWorld()!=level ||
+            AH::GetObjectRef(ctrl,TEXT("Pawn"))!=actor ||
+            AH::GetObjectRef(actor,TEXT("Controller"))!=ctrl ||
+            AH::GetObjectRef(actor,TEXT("CharacterMovement"))!=move ||
+            !IsLocalGameplayController(ctrl)) return;
+        const auto net=Network::Detect(ctrl);
+        if (net.World!=level || !Network::HasLocalPresentation(net.Mode)) return;
+        UObject* surface=nullptr;
+        const auto floor=ProbeGroundBelowPawn(actor,level,EntryGround::MaxDrop,0.0,&surface);
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Saved floor readback mode={} hit={} same_component={} overlap={} gap_cm={}.\n"),
+            ReadMovementMode(move),bool(floor),surface && surface==deepHit.Get(),
+            floor && floor->penetrating,floor ? floor->feet-floor->floor : 0.0);
+    }
+
     EntryGround::Gate platform{};
     CustomEntry::BuildingGrace buildingGrace{};
     uint64_t buildingDelayMs=0;
@@ -538,7 +576,8 @@ struct CustomArrival {
     }
 
     bool StableSurface(uint64_t now,UWorld* level,UObject* actor,const std::string& path,
-                       bool loaded, const std::optional<EntryGround::Sample>& full, UObject* fullHit) noexcept {
+                       bool loaded, const std::optional<EntryGround::Sample>& full, UObject* fullHit,
+                       double radius = 0.0) noexcept {
         try {
             // The saved pose may overlap a surface or miss on the visibility
             // channel. Require two fresh, nonpenetrating Pawn contacts instead.
@@ -546,7 +585,6 @@ struct CustomArrival {
                 surfaceWait=reason;
                 contact={}; platform={}; contactComponent.Reset(); return false;
             };
-            if (!loaded) return reset(TEXT("world"));
             if (!full) return reset(TEXT("raised_miss"));
             if (full->penetrating) return reset(TEXT("raised_overlap"));
             const auto lift=CustomEntry::PlatformLift(*full);
@@ -564,12 +602,11 @@ struct CustomArrival {
                 ? ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift,&centreHit,true)
                 : std::optional<EntryGround::Sample>{};
             const bool paired=centre && centreHit==fullHit && CustomEntry::RaisedContact(*centre) &&
-                centre->x==full->x && centre->y==full->y && centre->feet==full->feet &&
-                std::abs(centre->floor-full->floor)<=2.0;
+                EntryGround::SlopeConsistent(*centre,*full,radius,2.0);
             bool ready=false;
             if (paired) {
                 platform={};
-                ready=contact.Ready(now,loaded,true,contactComponent.Get()==fullHit,same,centre,full);
+                ready=contact.Ready(now,true,true,contactComponent.Get()==fullHit,same,centre,full);
                 surfaceWait=TEXT("centre_samples");
             } else {
                 contact={};
@@ -590,7 +627,7 @@ struct CustomArrival {
             // A placed structure has independent collision. Local terrain may
             // still be streaming well below it. Never release on time alone.
             if (contactComponent.Get()!=fullHit || !Usable(fullHit)) return reset(TEXT("component_changed"));
-            if (buildingGrace.Allows(now,buildingDelayMs,ready,[&]{return BuildingFloor(fullHit,level);})) {
+            if (loaded && buildingGrace.Allows(now,buildingDelayMs,ready,[&]{return BuildingFloor(fullHit,level);})) {
                 PS::ConsolidatedLog<LogLevel::Normal>(
                     STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Stable building floor after {} ms (world_ready_ms={}, grace_ms={}, probe={}). Releasing entry hold.\n"),
                     now-acquired,now-*buildingGrace.since,buildingDelayMs,paired ? TEXT("centre") : TEXT("walking"));
@@ -616,7 +653,7 @@ struct CustomArrival {
     // blocking surface belongs to a currently visible registered attachment.
     bool StreamedFloor(uint64_t now, UWorld* level, UObject* actor, const std::string& path,
                        UObject* surface, const std::optional<EntryGround::Sample>& line,
-                       const std::optional<EntryGround::Sample>& retry) noexcept {
+                       const std::optional<EntryGround::Sample>& retry, double radius = 0.0) noexcept {
         try {
             if (!Usable(surface) || !line || !CustomEntry::RaisedContact(*line)) {
                 raised = {};
@@ -628,7 +665,7 @@ struct CustomArrival {
                 floorComponent.Assign(surface);
                 if (floorComponent.Get() != surface) return false;
             }
-            if (!raised.Ready(now,line,retry) || now < nextVisibility) return false;
+            if (!raised.Ready(now,line,retry,radius) || now < nextVisibility) return false;
             nextVisibility = now + 1000;
             return floorComponent.Get() == surface &&
                    LocalReady::Visible(level,LocalReady::LocalLevels(actor,path),surface);
@@ -712,7 +749,9 @@ struct CustomArrival {
         AH::FunctionCall travel(actor, teleport);
         travel.Invoke();
         if (travel.Result<bool>()) return false;
-        auto sample = ProbeGroundBelowPawn(actor, level, CustomEntry::LandingDrop);
+        UObject* sweepHit=nullptr;
+        double capsuleRadius=0.0;
+        auto sample = ProbeGroundBelowPawn(actor, level, CustomEntry::LandingDrop,CustomEntry::LandingRise,&sweepHit,false,&capsuleRadius);
         if (!acquired) {
             if (sample && sample->Supported(EntryGround::MaxDrop, CustomEntry::LandingRise) && mode == 1) return false;
             if (!Acquire(move, level, loc, now)) {
@@ -725,33 +764,106 @@ struct CustomArrival {
         UObject* surface = nullptr;
         const auto line = ProbeIslandFloor(actor,level,&surface);
         const auto elapsed = now-acquired;
-        const bool swept = support.Ready(now,sample);
-        const bool traced = terrain.Ready(now,line);
-        const auto native = loaded && !swept && !traced && elapsed>=1000 &&
+        using LocalSupport=EntryGround::LocalSupport;
+        const bool lineBelowFloor = line && !line->penetrating && line->floor > line->feet + 1.0;
+        const bool buriedOrHiddenFloor = sample && sample->penetrating && (!line || line->penetrating);
+        const bool embedded = lineBelowFloor || buriedOrHiddenFloor;
+        // When a newly streamed custom level spawns around an embedded capsule,
+        // locate the solid walkable floor above it (slope-aware, up to full height),
+        // confirm level visibility + 3 spaced samples, and seat on authority before release.
+        if (embedded) {
+            UObject *wideHit=nullptr, *coreHit=nullptr;
+            std::optional<EntryGround::Sample> wide;
+            double probeLift=0.0;
+            if (line && !line->penetrating && line->floor > line->feet &&
+                line->floor - line->feet <= LocalSupport::EntryLimit) {
+                probeLift = (line->floor - line->feet) +
+                            EntryGround::SlopeRise(capsuleRadius, line->normalZ) +
+                            LocalSupport::Clearance;
+                wide = ProbeGroundBelowPawn(actor,level,0.0,probeLift,&wideHit);
+            }
+            if (!wide || wide->penetrating) {
+                // Start clear of the maximum supported slope at the depth limit.
+                const double lastLift = LocalSupport::EntryLimit + EntryGround::SlopeRise(capsuleRadius,0.71) + LocalSupport::Clearance;
+                for (const double stepLift : {24.0, 64.0, 120.0, lastLift}) {
+                    if (stepLift <= probeLift) continue;
+                    wideHit = nullptr;
+                    auto candidate = ProbeGroundBelowPawn(actor,level,0.0,stepLift,&wideHit);
+                    if (candidate && !candidate->penetrating) {
+                        probeLift = stepLift;
+                        wide = candidate;
+                        break;
+                    }
+                }
+            }
+            const bool usableWide = wide && !wide->penetrating && UsableSurface(wideHit,level);
+            if (!usableWide || deepHit.Get()!=wideHit) {
+                deepSupport={};
+                deepHit.Reset();
+                if (usableWide) deepHit.Assign(wideHit);
+            }
+            if (usableWide && deepHit.Get()==wideHit) {
+                const auto core = ProbeGroundBelowPawn(actor,level,0.0,probeLift,&coreHit,true);
+                const bool usableCore = core && !core->penetrating && coreHit==wideHit && UsableSurface(coreHit,level);
+                if (!usableCore) deepSupport={};
+                const bool stable = usableCore &&
+                    deepSupport.ReadyEmbedded(now,wide,core,capsuleRadius,LocalSupport::EntryLimit);
+                surfaceWait = stable ? TEXT("local_level_visibility") : TEXT("embedded_floor");
+                const bool levelReady = stable && (LocalVisible(now,level,actor) ||
+                    (loaded && buildingGrace.Allows(now,buildingDelayMs,stable,[&]{return BuildingFloor(wideHit,level);})));
+                if (levelReady && deepHit.Get()==wideHit && UsableSurface(wideHit,level)) {
+                    const bool seated = PS::GroundReset::SeatCustomEntryPawn(ctrl,actor,*wide,*core,wideHit,capsuleRadius);
+                    PS::ConsolidatedLog<LogLevel::Normal>(
+                        STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Stable embedded floor after {} ms (rise_cm={:.1f}, probe_lift_cm={:.1f}, seated={}, loaded={}). Releasing entry hold.\n"),
+                        elapsed,wide->floor-wide->feet,probeLift,seated,loaded);
+                    checkRelease=true;
+                    return false;
+                }
+            } else {
+                surfaceWait = TEXT("embedded_probe");
+            }
+        } else {
+            deepSupport={};
+            deepHit.Reset();
+        }
+        const bool swept = !embedded && support.Ready(now,sample);
+        const bool traced = !embedded && terrain.Ready(now,line);
+        const auto native = !embedded && loaded && !swept && !traced && elapsed>=1000 &&
             !sample.value_or(EntryGround::Sample{}).penetrating && !line.value_or(EntryGround::Sample{}).penetrating
             ? ProbeWalkingFloor(actor,move,loc) : std::optional<EntryGround::Sample>{};
-        const bool walkable = walking.Ready(now,native);
-        if (swept || traced || walkable) {
-            const auto& hit = swept ? *sample : traced ? *line : *native;
+        const bool walkable = !embedded && walking.Ready(now,native);
+        const auto* hit=swept ? &*sample : traced ? &*line : walkable ? &*native : nullptr;
+        const bool distant=hit && LocalSupport::Distant(*hit);
+        bool accept=hit != nullptr;
+        if (accept && distant) {
+            accept=swept && traced && sweepHit==surface &&
+                   LocalSupport::AgreeBelow(*sample,*line,capsuleRadius) && UsableSurface(surface,level) &&
+                   LocalVisible(now,level,actor);
+        }
+        if (accept) {
             PS::ConsolidatedLog<LogLevel::Normal>(
                 STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Stable terrain after {} ms (capsule={}, terrain={}, walking_floor={}, loaded={}, rise_cm={}).\n"),
-                elapsed,swept,traced,walkable,loaded,hit.floor-hit.feet);
+                elapsed,swept,traced,walkable,loaded,hit->floor-hit->feet);
             return false;
         }
         // Both gates need the same raised full capsule in this sample. Keep
         // the centre sweep and the independent visibility trace separate.
         const auto path = RC::to_string(level->GetPathName());
         UObject* fullHit = nullptr;
-        const auto retry = loaded || (Usable(surface) && line && CustomEntry::RaisedContact(*line))
-            ? ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift,loaded ? &fullHit : nullptr)
+        const auto retry = !embedded && (loaded || (Usable(surface) && line && CustomEntry::RaisedContact(*line)))
+            ? ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift,&fullHit)
             : std::optional<EntryGround::Sample>{};
-        if (StreamedFloor(now,level,actor,path,surface,line,retry)) {
+        if (!embedded && StreamedFloor(now,level,actor,path,surface,line,retry,capsuleRadius)) {
             PS::ConsolidatedLog<LogLevel::Normal>(
                 STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Visible RegionBridge floor confirmed after {} ms (rise_cm={}, loaded={}). Releasing entry hold.\n"),
                 elapsed,line->floor-line->feet,loaded);
             return false;
         }
-        if (StableSurface(now,level,actor,path,loaded,retry,fullHit)) return false;
+        if (embedded) {
+            contact={};
+            platform={};
+            contactComponent.Reset();
+        } else if (StableSurface(now,level,actor,path,loaded,retry,fullHit,capsuleRadius)) return false;
         if (!reported && elapsed >= 6000) {
             reported = true;
             PS::ConsolidatedLog<LogLevel::Normal>(
@@ -786,7 +898,7 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
         if (MapRegistry::Areas.empty()) return;
     }
     for (const auto& entry : g_arrivals)
-        if (entry.pawn.Get() == pawn && entry.controller.Get() == controller) return;
+        if (!entry.readbackAt && entry.pawn.Get() == pawn && entry.controller.Get() == controller) return;
     if (Storefront::IsDedicatedServer() || !IsLocalGameplayController(controller)) {
         AH::FunctionCall authority(pawn, TEXT("/Script/Engine.Actor:HasAuthority"));
         authority.Invoke();
@@ -801,6 +913,11 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
             g_processingArrival = true;
             const auto now = GetTickCount64();
             std::erase_if(g_arrivals,[now](CustomArrival& entry) {
+                if (entry.readbackAt) {
+                    if (now<entry.readbackAt) return false;
+                    try { entry.ReportRelease(); } catch (...) {}
+                    return true;
+                }
                 try { if (entry.Pending(now)) return false; }
                 catch (...) {
                     PS::Log<LogLevel::Warning>(STR("[RuneSchema] [PLAYER-CONTROL][CUSTOM-ENTRY] Entry check unavailable. Restoring native handling.\n"));
@@ -808,7 +925,10 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
                 entry.releasing = true;
                 // Retain the token for a failed thaw without retrying every frame.
                 entry.next = now + EntryGround::IntervalMs;
-                return entry.Release();
+                if (!entry.Release()) return false;
+                if (!entry.checkRelease) return true;
+                entry.readbackAt=now+500;
+                return false;
             });
             g_processingArrival = false;
             if (g_arrivals.empty()) {
@@ -1331,13 +1451,22 @@ inline bool Visible(UWorld* world, std::vector<std::string> required, UObject* s
         auto* cls = stream->GetClassPrivate();
         auto* pkg = CastField<FNameProperty>(cls->GetPropertyByNameInChain(TEXT("PackageNameToLoad")));
         if (!Contract::Fits(pkg,cls->GetPropertiesSize()) || pkg->GetElementSize()!=sizeof(FName)) continue;
-        const auto name = ToLower(RC::to_string(pkg->ContainerPtrToValuePtr<FName>(stream)->ToString()));
+        std::string name = ToLower(RC::to_string(pkg->ContainerPtrToValuePtr<FName>(stream)->ToString()));
+        if (name.empty() || name == "none") {
+            try {
+                if (auto* fn = stream->GetFunctionByNameInChain(TEXT("GetWorldAssetPackageFName"))) {
+                    AH::FunctionCall getPkg(stream, fn);
+                    getPkg.Invoke();
+                    name = ToLower(RC::to_string(getPkg.Result<FName>().ToString()));
+                }
+            } catch (...) {}
+        }
         if (std::find(required.begin(),required.end(),name)==required.end()) continue;
         auto* level = AH::GetObjectRef(stream,TEXT("LoadedLevel"));
         auto* visible = Bit(level,TEXT("bIsVisible"));
         auto* wanted = Bit(stream,TEXT("bShouldBeVisible"));
         if (!visible || !wanted || !visible->GetPropertyValueInContainer(level) ||
-            !wanted->GetPropertyValueInContainer(stream)) return false;
+            !wanted->GetPropertyValueInContainer(stream)) continue;
         // An unrelated island or a persistent-world prop is not evidence for
         // this entry. Follow the hit component through its owner to the level.
         if (surface && !matched) {

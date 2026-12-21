@@ -6,12 +6,19 @@ hide:
 
 # Experimental integration
 
-`main` and `experimental` share the RuneSchema **1.0.2** baseline at promotion.
-Current 1.0.2 instructions are now normal guides: [release notes](../RELEASE-1.0.2.md),
-[installation](../INSTALLATION.md), [Vortex](../VORTEX-INSTALLATION.md), and
-[compatibility](../COMPATIBILITY.md).
+## After 1.0.4
 
-## 1.0.3 in testing
+[Honest Playthrough](SETTINGS-MENU-ACCESS.md) lets Settings Menu restrict
+Helpy actions individually. Hosts check remote requests again before execution.
+
+[Custom island arrivals](modders/custom-regions.md) load nearby terrain
+earlier. If a character loads inside a slope, the host checks for a safe
+landing before lifting them.
+
+[Reset Ground Position](modders/custom-regions.md#reset-ground-position)
+adds **Z** to the pause menu for a character stuck in a floor.
+
+## Earlier changes
 
 [Cooked maps and Helpy](modders/worldbuilder-map-export.md) explains how to share
 one calibrated map across multiple islands. Helpy keeps the selected region

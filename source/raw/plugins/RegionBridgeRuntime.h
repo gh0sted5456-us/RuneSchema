@@ -125,6 +125,7 @@ private:
 
     WeakRef m_entryProbeWorld;
     std::optional<std::array<double,3>> m_entryProbe;
+    uint64_t m_entryProbeRevision = 0;
     WeakRef m_syncedWorld;
     uint64_t m_syncedRevision = 0;
 

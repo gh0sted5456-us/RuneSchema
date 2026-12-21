@@ -837,6 +837,28 @@ bool IsLocalPlayerStillLoading(const RuneSchemaHostApi* host, UWorld* world, std
     return false;
 }
 
+std::vector<FVector> CollectLivePlayerPositions(const RuneSchemaHostApi* host, UWorld* world, const std::optional<FVector>& localSpawn) {
+    std::vector<FVector> positions;
+    if (localSpawn) positions.push_back(*localSpawn);
+    auto* charClass = ResolveClassByPathOrName(host, TEXT("/Script/Dominion.DominionPlayerCharacter"), TEXT("DominionPlayerCharacter"));
+    if (!charClass) return positions;
+    for (auto* pawn : HostGetObjectsOfClass(host, charClass)) {
+        if (!IsLiveObject(pawn) || !InWorld(pawn, world)) continue;
+        try {
+            FnCall location(host, pawn, TEXT("/Script/Engine.Actor:K2_GetActorLocation"));
+            location.Invoke();
+            const auto pos = location.RetVector();
+            const bool duplicate = std::any_of(positions.begin(), positions.end(), [&](const FVector& existing) {
+                return std::abs(existing.X() - pos.X()) <= 50.0 &&
+                       std::abs(existing.Y() - pos.Y()) <= 50.0 &&
+                       std::abs(existing.Z() - pos.Z()) <= 50.0;
+            });
+            if (!duplicate) positions.push_back(pos);
+        } catch (...) {}
+    }
+    return positions;
+}
+
 int RequestedDiscoveryId(const PS::MapAreas::Area& area) {
     if (area.RegionId && *area.RegionId != 0) return *area.RegionId;
     if (area.JournalRegionId && *area.JournalRegionId != 0) {
@@ -993,6 +1015,7 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_mountedTags.clear();
     m_entryProbeWorld.Reset();
     m_entryProbe.reset();
+    m_entryProbeRevision = 0;
     m_syncedWorld.Reset();
     m_syncedRevision = 0;
     m_admission.Invalidate(); // retain the launch deadline and terminal state across world resets
@@ -1126,7 +1149,7 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
                 m_loadMapCompleted = true;
                 m_oneShotResyncPending.store(true, std::memory_order_release);
                 if (auto* w = FindActiveGameplayWorld(m_host); IsLiveObject(w)) {
-                    ArmSyncTimer(w, 0.5f);
+                    ArmSyncTimer(w, 0.05f);
                 }
             },
             loadMapOpts);
@@ -1513,29 +1536,34 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     };
     // Travel may itself be the reason IsPlayerReady is false. Start just the
     // destination floor before waiting for the normal registration pass.
-    const bool newPosition=spawn && initial &&
-        (ResolveWeak(m_entryProbeWorld) != world || !m_entryProbe ||
-         std::abs((*m_entryProbe)[0] - spawn->X()) > 100.0 ||
-         std::abs((*m_entryProbe)[1] - spawn->Y()) > 100.0 ||
-         std::abs((*m_entryProbe)[2] - spawn->Z()) > 100.0);
+    const auto playerPositions = initial ? CollectLivePlayerPositions(m_host, world, spawn) : std::vector<FVector>{};
+    const bool hasEarlyPositions = initial && !playerPositions.empty();
     const bool duringTravel=loading && !initial && std::any_of(m_watches.begin(),m_watches.end(),
         [](const auto& item){return item.second.requested;});
-    if (newPosition || !m_earlySources.empty() || duringTravel) {
+    if (hasEarlyPositions || !m_earlySources.empty() || duringTravel) {
         uint64_t revision = 0;
         std::vector<PS::MapAreas::Area> candidates,nearby;
         if (!FetchRegisteredAreas(revision, candidates)) { RetrySync(world,false); return; }
+        const bool sameWorldProbe = ResolveWeak(m_entryProbeWorld) == world && m_entryProbeRevision == revision;
+        // An active travel watch can request terrain after the initial spawn list has gone away.
+        const bool checkPositions = hasEarlyPositions && (!sameWorldProbe || !m_entryProbe || playerPositions.size() > 1 ||
+            std::abs((*m_entryProbe)[0] - playerPositions.front().X()) > 50.0 ||
+            std::abs((*m_entryProbe)[1] - playerPositions.front().Y()) > 50.0 ||
+            std::abs((*m_entryProbe)[2] - playerPositions.front().Z()) > 50.0);
         // Keep the full snapshot intact while resolving shared terrain, independent of row order.
         for (const auto& area:candidates) {
             if (!PS::CustomEntry::HasTerrain(area) || !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
             const auto it=duringTravel ? m_watches.find(area.Key()) : m_watches.end();
-            if (earlyTarget(area,candidates) || (it!=m_watches.end() && it->second.requested) ||
-                (newPosition && PS::CustomEntry::Covers(area,worldPath,{spawn->X(),spawn->Y()},spawn->Z(),candidates)))
+            const bool coversPlayer = checkPositions && std::any_of(playerPositions.begin(), playerPositions.end(),
+                [&](const FVector& p) { return PS::CustomEntry::Covers(area,worldPath,{p.X(),p.Y()},p.Z(),candidates); });
+            if (earlyTarget(area,candidates) || (it!=m_watches.end() && it->second.requested) || coversPlayer)
                 nearby.push_back(area);
         }
         if (!nearby.empty() && !MountPakLevels(world,nearby)) { RetrySync(world,false); return; }
-        if (newPosition) {
+        if (checkPositions && playerPositions.size() == 1) {
             m_entryProbeWorld = MakeWeak(world);
-            m_entryProbe = std::array<double,3>{spawn->X(),spawn->Y(),spawn->Z()};
+            m_entryProbe = std::array<double,3>{playerPositions.front().X(),playerPositions.front().Y(),playerPositions.front().Z()};
+            m_entryProbeRevision = revision;
         }
         m_earlySources.clear();
         if (duringTravel) {
@@ -1544,7 +1572,7 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     }
     if (loading) {
         RequestResync();
-        ArmSyncTimer(world, 0.35f);
+        ArmSyncTimer(world, 0.1f);
         return;
     }
     if (m_localPlayerReadyAt == std::chrono::steady_clock::time_point{}) {
@@ -1554,7 +1582,7 @@ void RegionBridgeRuntime::SyncMountedRegions() {
         const auto sinceReady = std::chrono::steady_clock::now() - m_localPlayerReadyAt;
         if (sinceReady < std::chrono::milliseconds(1500)) {
             RequestResync();
-            ArmSyncTimer(world, 0.5f);
+            ArmSyncTimer(world, 0.2f);
             return;
         }
     }

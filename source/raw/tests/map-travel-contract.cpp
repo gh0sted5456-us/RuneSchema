@@ -16,7 +16,7 @@ int main(int argc,char** argv){try{
     Check(travel.contains("/Script/CoreUObject.Vector")&&travel.contains("/Script/CoreUObject.Rotator")&&travel.contains("Native teleport safety flags changed type"),"Coordinate and safety-flag semantics must be checked, not only their byte sizes");
     Check(travel.contains("Generation!=PS::SpawnToolRequests::Generation")&&travel.contains("GetObjectRef(controller,TEXT(\"Pawn\"))==pawnObject"),"World/possession changes must cancel stale jobs");
     Check(travel.contains("RF_Transient")&&travel.contains("bInReplicates\"),false")&&life.contains("ToolMapTravelReset(false)"),"Anchor must not persist/replicate or call the engine during shutdown");
-    Check(tools.find("ToolMapTravelPump(m_readyWorld)")<tools.find("SpawnToolRequests::Take()"),"Async travel must retain the mutation slot");
+    Check(tools.find("ToolMapTravelPump(m_readyWorld)")<tools.find("SpawnToolRequests::Take(&authorize)"),"Async travel must retain the mutation slot");
     Check(tools.contains("sampled<24")&&tools.contains("microseconds(1000)")&&tools.contains("PS::ResourceObservation::Near")&&tools.contains("ResourceRadiusMetres"),"Resource observations must stay budgeted and near connected players");
     Check(tools.find("Only the authoritative server may run spawn tools")<tools.find("ToolMapTravelBegin(world"),"Map travel must retain host authority");
     Check(tools.find("Only the authoritative server may run spawn tools")<tools.find("if(request->contains(\"TargetPlayer\"))"),"Party travel must not bypass the authoritative world gate");
@@ -34,7 +34,7 @@ int main(int argc,char** argv){try{
     Check(ui.contains("Data.ProbeWanted=Data.Operation!=2")&&ui.contains("previewReady=Data.Operation==2||"),"Repeated teleport selection still waits for a placement-only preview");
     Check(ui.contains("ImGui::IsMouseReleased(button)&&ImRect(min,max).Contains(io.MouseClickedPos[button])")
         &&ui.contains("const bool context=released(ImGuiMouseButton_Right)||")
-        &&ui.contains("const bool select=(released(ImGuiMouseButton_Left)&&!Data.Dragged)||")
+        &&ui.contains("const bool select=(released(ImGuiMouseButton_Left)&&!Data.Dragged&&!ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left))||")
         &&ui.contains("controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown,false)")
         &&ui.contains("controllerMap&&ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft,false)")
         &&ui.contains("if(context||select)")

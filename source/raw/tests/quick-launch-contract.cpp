@@ -1,4 +1,5 @@
 #include "Core/EntryGround.h"
+#include "Core/GroundReset.h"
 #include "Core/LocalWorldReadiness.h"
 #include <limits>
 #include <filesystem>
@@ -9,6 +10,55 @@
 #include <string>
 #include "Core/QuickLaunchStartup.h"
 static void Need(bool value,const char* message){if(!value){std::fprintf(stderr, "%s\n", message);std::exit(1);}}
+static void CheckGroundReset() {
+    using namespace PS::GroundReset;
+    Key z;
+    Need(!z.Press(true,true) && !z.Press(true,false) && z.Press(true,true) &&
+         !z.Press(true,true),"only a fresh Z press in the pause menu");
+    Need(!z.Press(true,false) && !z.Press(false,true) && !z.Press(true,true) &&
+         !z.Press(true,false) && z.Press(true,true),"focus or modifier change cannot trigger a held key");
+    for (double depth : {0.5, 10., 24.759, 52.761, 64.}) {
+        Sample s{1076700.,-1815100.,-202.,-202.+depth,1.,false};
+        auto rise=Rise(s,s,s,true,true);
+        Need(rise && std::abs(*rise-depth-3.)<0.0001,"manual correction clears the measured floor by 3 cm");
+        Need(!Rise(s,s,s,false,true) && !Rise(s,s,s,true,false),"require existing overlap on the same floor");
+        auto bad=s; bad.normalZ=0.3;
+        Need(!Rise(s,bad,s,true,true),"wall is not a floor");
+        bad=s; bad.penetrating=true;
+        Need(!Rise(s,s,bad,true,true),"raised query still obstructed");
+        bad=s; bad.x+=1.;
+        Need(!Rise(bad,s,s,true,true),"reject a moved pawn");
+    }
+    for (double depth : {-20.,0.,64.1,500.,std::numeric_limits<double>::quiet_NaN()}) {
+        Sample s{0.,0.,0.,depth,1.,false};
+        Need(!Rise(s,s,s,true,true),"never lower, move a clear player or escape through a ceiling");
+    }
+    const Sample s{1.,2.,0.,30.,1.,false};
+    auto full=s,centre=s; full.floor+=2.; centre.floor-=1.;
+    Need(!Rise(s,full,centre,true,true),"all probes must agree with each other");
+    Need(Rise(s,full,s,true,true)==35.,"leave clearance over highest contact");
+    // Walkable 30-degree slope (normalZ = 0.866, radius = 36 cm): full capsule sits ~5.57 cm above centre.
+    {
+        const double nZ=0.8660254, r=36.0;
+        const double slope=PS::EntryGround::SlopeRise(r,nZ);
+        Need(slope>5.5 && slope<5.65,"exact slope capsule rise on 30-degree hill");
+        Sample centreSlope{100.,200.,0.,30.,nZ,false};
+        Sample wideSlope=centreSlope; wideSlope.floor+=slope;
+        auto slopeRise=Rise(centreSlope,wideSlope,centreSlope,true,true,r);
+        Need(slopeRise && std::abs(*slopeRise-(30.+slope+3.))<0.01,"manual reset supports walkable slopes");
+        auto entryLift=EntryRise(wideSlope,centreSlope,true,r);
+        Need(entryLift && std::abs(*entryLift-(30.+slope+3.))<0.01,"custom entry seating clears uphill capsule edge");
+        Sample deepCentre{100.,200.,0.,150.,nZ,false};
+        Sample deepWide=deepCentre; deepWide.floor+=slope;
+        auto deepLift=EntryRise(deepWide,deepCentre,true,r);
+        Need(deepLift && std::abs(*deepLift-(150.+slope+3.))<0.01,"custom entry seating handles deep embeds up to 180 cm");
+        Sample tooDeep{100.,200.,0.,181.,1.,false};
+        Need(!EntryRise(tooDeep,tooDeep,true,r),"reject embeds above full-height cap");
+        Sample cliff=centreSlope; cliff.floor+=slope+3.;
+        Need(!EntryRise(cliff,centreSlope,true,r),"reject discontinuous cliff/step beyond slope tolerance");
+        Need(!EntryRise(wideSlope,centreSlope,false,r),"never seat when capsule is not overlapping");
+    }
+}
 static void CheckLocalLanding() {
     using namespace PS::EntryGround;
     using PS::Network::Role;
@@ -242,8 +292,80 @@ static void CheckEntryGround() {
     Need(!authority.Observe(19000, mainland) && !authority.Observe(19200, mainland) &&
          authority.Observe(19400, mainland), "authority checks require their own full streak");
 }
+static void CheckSavedFloor() {
+    using namespace PS::EntryGround;
+    // Recorded Game Pass visibility heights. Successful raised contacts are simulated.
+    for (double rise : {24.75921703412496,52.76093613255034,0.5,18.999,19.,19.01,64.0}) {
+        Sample line{1024,2048,0,rise,.99,false}, body=line, core=line;
+        body.floor+=rise==64 ? -.1 : .1;
+        Need(LocalSupport::Lift(line)==rise+6,"lift must preserve 6 cm clearance");
+        LocalSupport support;
+        auto check=[&](int t,bool same=true){
+            if (!same) support={};
+            return support.ReadyEmbedded(t,body,core);
+        };
+        Need(!check(0) && !check(100) && !check(200) && check(400),"three distinct observations");
+        Need(!check(600,false) && !check(800),"a new component must earn its own samples");
+        body.penetrating=true;
+        Need(!check(1000),"overlapping full capsule");
+        body.penetrating=false;
+        Need(!check(1200) && !check(1400) && check(1600),"fresh streak after overlap");
+        core.floor-=3;
+        Need(!check(1800),"disagreeing centre sweep");
+        core=line;
+        Need(!check(2000) && !check(2200) && check(2400),"fresh streak after disagreement");
+        core.x+=.1;
+        Need(!check(2600),"different pawn position");
+        core=line;
+        core.normalZ=.69;
+        Need(!check(2800),"steep centre contact");
+        core=line;
+        Need(!check(3000) && !check(3200) && !check(4600) && !check(4800) && check(5000),
+             "a loading hitch must interrupt the streak");
+        Need(!support.ReadyEmbedded(5200,{},core) && !support.ReadyEmbedded(5400,body,{}),
+             "both raised contacts are required");
+        line.penetrating=true;
+        Need(!LocalSupport::Lift(line),"overlapping visibility trace");
+        line.penetrating=false;
+        line.normalZ=.5;
+        Need(!LocalSupport::Lift(line),"steep visibility trace");
+    }
+    for (double z : {-200.,-50.,0.,64.01,200.,std::numeric_limits<double>::quiet_NaN()})
+        Need(!LocalSupport::Lift(Sample{0,0,0,z,1,false}),"manual lift requires a positive depth within its limit");
+    Need(!LocalSupport::Lift({}),"missing visibility trace");
+    Sample base{0,0,100,60,1,false}, trace=base;
+    Need(!LocalSupport::Distant(base),"nearby platform threshold");
+    base.floor=58;
+    Need(LocalSupport::Distant(base) && LocalSupport::AgreeBelow(base,trace),"2 cm distant agreement");
+    trace.floor=61;
+    Need(!LocalSupport::AgreeBelow(base,trace),"conflicting distant landings");
+    trace=base;
+    trace.feet+=1;
+    Need(!LocalSupport::AgreeBelow(base,trace),"pawn moved between distant queries");
+    // Slope-aware and deep embedded custom-region support (flat and 30-degree hill, up to 180 cm).
+    {
+        const double nZ=0.8660254, r=36.0;
+        const double slope=SlopeRise(r,nZ);
+        for (double depth : {7.05, 24.76, 52.76, 120.0, 180.0}) {
+            Sample core{500.,-900.,0.,depth,nZ,false};
+            Sample wide=core; wide.floor+=slope;
+            LocalSupport emb;
+            Need(!emb.ReadyEmbedded(0,wide,core,r) && !emb.ReadyEmbedded(200,wide,core,r) &&
+                 emb.ReadyEmbedded(400,wide,core,r),"embedded floor confirms after three spaced samples on slope");
+            auto steep=wide; steep.normalZ=0.69;
+            Need(!emb.ReadyEmbedded(600,steep,core,r),"reject non-walkable wall");
+            auto pen=wide; pen.penetrating=true;
+            Need(!emb.ReadyEmbedded(800,pen,core,r),"reject penetrating raised sweep");
+        }
+        Sample above{0,0,100,100,1.,false};
+        LocalSupport flat;
+        Need(!flat.ReadyEmbedded(0,above,above,r),"zero-rise floor is not embedded");
+    }
+}
 int main(int argc,char** argv){
+    CheckSavedFloor();
     CheckEntryGround();
+    CheckGroundReset();
     CheckLocalLanding();
     CheckWorldReadiness();
     PS::QuickLaunchStartup::Gate gate;gate.Arm(5000);
@@ -253,6 +375,18 @@ int main(int argc,char** argv){
     PS::QuickLaunchStartup::Gate late;late.Arm(0);Need(late.Due(6000,true,false,false)&&!late.Due(6500,true,false,false)&&late.Due(8000,true,false,false),"slow frontends must back off instead of repeatedly scanning native slots");
     Need(argc==2,"source/raw root required");const std::filesystem::path root=argv[1];
     const auto read=[](const std::filesystem::path& path){std::ifstream stream(path,std::ios::binary);Need(bool(stream),"contract source unavailable");return std::string(std::istreambuf_iterator<char>(stream),{});};
+    const auto reset=read(root/"src/Runtime/GroundReset.inl");
+    const auto server=read(root/"src/Loader/SpawnTools.inl");
+    for(const char* check:{"WBP_PauseMenuScreen_C","bIsActive","Widget:IsVisible","key.Press(eligible,Down('Z'))",
+            "Actor:HasAuthority","IsMounted","IsTeleporting","FatalDamagePending","UsableSurface",
+            "original!=surface","CapsuleBlocked","target(before.X(),before.Y(),before.Z()+rise)",
+            "after.Z()-target.Z()","iteration.RemoveSelf()","Request(screen)",
+            "SeatCustomEntryPawn","EntryRise(","[CUSTOM-ENTRY][SEATED]"})
+        Need(reset.contains(check),"pause and custom-entry seating must retain ownership, collision and readback checks");
+    Need(reset.contains(R"key(transport("ResetGround",R"({"Action":"ResetGround"}))key") &&
+         server.contains("request.size()!=2") && server.contains("GroundReset::ResetOwnedPawn(controller,player)") &&
+         server.find("lastUnlock[peerKey]=now")<server.find("GroundReset::ResetOwnedPawn"),
+         "remote reset takes no position or target and shares movement request throttling");
     auto control=read(root/"include/Runtime/PlayerControlRecovery.h");
     std::erase(control,'\r'); // Match the same source contract in LF and CRLF checkouts.
     for(const char* unsafe:{"Client_NotifyTeleportWithDelayComplete","Client_OnEveryCellsLoadedForTheFirstTime",
@@ -329,9 +463,9 @@ int main(int argc,char** argv){
          "custom entries must cover the first falling frame before normal recovery");
     Need(contains("LocalReady::Visible(level,LocalReady::LocalLevels(actor,path),surface)") &&
          contains("owner==level") && contains("if (required.empty()) return matched;") &&
-         contains("floorComponent.Get() != surface") && contains("raised.Ready(now,line,retry)") &&
-         contains("StreamedFloor(now,level,actor,path,surface,line,retry)") &&
-         contains("StableSurface(now,level,actor,path,loaded,retry,fullHit)") &&
+         contains("floorComponent.Get() != surface") && contains("raised.Ready(now,line,retry,radius)") &&
+         contains("StreamedFloor(now,level,actor,path,surface,line,retry,capsuleRadius)") &&
+         contains("StableSurface(now,level,actor,path,loaded,retry,fullHit,capsuleRadius)") &&
          contains("if (!Usable(fullHit)) return reset") &&
          contains("if (!UsableSurface(fullHit,level)) return reset") &&
          contains("ProbeWalkingFloor(actor,move,loc,*lift,&walked)") &&
@@ -342,12 +476,26 @@ int main(int argc,char** argv){
          contains("actor->IsA(building)") && contains("playerControl.buildingPieceGraceSeconds") &&
          contains("LocalReady::Visible(level,LocalReady::LocalLevels(actor,path))"),
          "raised recovery requires the same blocking component and visible local RegionBridge level");
+    const auto report=control.substr(control.find("void ReportRelease()"),control.find("EntryGround::Gate platform")-control.find("void ReportRelease()"));
+    Need(contains("Network::HasLocalPresentation(net.Mode)") &&
+         contains("deepSupport.ReadyEmbedded(now,wide,core,capsuleRadius,LocalSupport::EntryLimit)") &&
+         contains("PS::GroundReset::SeatCustomEntryPawn(ctrl,actor,*wide,*core,wideHit,capsuleRadius)") &&
+         contains("coreHit==wideHit") && reset.contains("original!=support") &&
+         reset.contains("before.Z()-half!=full.feet") &&
+         contains("LocalVisible(now,level,actor)") &&
+         contains("swept && traced && sweepHit==surface") && contains("!embedded && (loaded"),
+         "embedded custom-region recovery must verify solid slope-aware ground, level visibility and authoritative seating");
+    Need(control.find("if (!entry.Release()) return false;") < control.find("entry.readbackAt=now+500") &&
+         contains("if (!entry.checkRelease) return true;") && contains("if (now<entry.readbackAt) return false;") &&
+         report.contains("ReadMovementMode(move)") && report.contains("ProbeGroundBelowPawn") &&
+         !report.contains("SetMovementMode") && !report.contains("FreezeCharacter") && !report.contains("Acquire("),
+         "the delayed sample must only observe native movement after release");
     const std::string sweepCall="ProbeGroundBelowPawn(actor,level,0.0,CustomEntry::RetryLift";
     const auto center=control.find(sweepCall);
     const auto full=control.find(sweepCall,center+1);
     Need(center<full && full!=control.npos && control.find(sweepCall,full+1)==control.npos &&
          contains("CustomEntry::RetryLift,&centreHit,true)") &&
-         contains("CustomEntry::RetryLift,loaded ? &fullHit : nullptr)") &&
+         contains("CustomEntry::RetryLift,&fullHit)") &&
          contains("coverage.Contains(MapRegistry::Revision.load()"),
          "one centre and one shared full sweep per sample, with registry invalidation");
     const auto watchdog=control.find("g_freezeGuardTick = Hook::RegisterEngineTickPostCallback",guard);

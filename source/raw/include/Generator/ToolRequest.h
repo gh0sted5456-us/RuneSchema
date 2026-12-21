@@ -110,13 +110,15 @@ template<> struct ToolRequest<SpawnToolTag> {
     static std::optional<std::string> TakeSearchHint() {
         std::lock_guard lock(Mutex);auto value=std::move(SearchHint);SearchHint.reset();return value;
     }
-    static bool TrySubmit(nlohmann::json request) {
+    // Bound by the server, never reconstructed from the client JSON.
+    inline static std::function<void()> PendingGuard;
+    static bool TrySubmit(nlohmann::json request, std::function<void()> guard={}) {
         if(RemoteSubmit)return RemoteSubmit(std::move(request));
         CatalogMap retired;
         const auto status=std::make_shared<const nlohmann::json>("Queued for the game thread.");
         std::lock_guard lock(Mutex);
         if(!Available||Pending||InFlight)return false;
-        Pending=std::move(request);Waiting=true;
+        Pending=std::move(request);PendingGuard=std::move(guard);Waiting=true;
         for(const auto* key:{"GrantResults","SpawnResult","CloneResult","CloneSource","CloneAppearance","ItemDetails",
                 "RecipeExportResult","ItemOverrideExportResult","KitMetadata","NativeContracts","DeveloperContracts",
                 "CartValidation","ServerControl","RecipeWorkspaceCatalog","RecipeWorkspaceSource","JournalCatalog",
@@ -147,10 +149,11 @@ template<> struct ToolRequest<SpawnToolTag> {
             ++Revision;
         }
     }
-    static std::optional<nlohmann::json> Take() {
+    static std::optional<nlohmann::json> Take(std::function<void()>* guard=nullptr) {
         if(!Waiting.load())return {};
         std::lock_guard lock(Mutex);
-        if(!Pending||InFlight)return {};
+        if(!Pending||InFlight||(PendingGuard&&!guard))return {};
+        if(guard)*guard=std::move(PendingGuard);
         auto value=std::move(Pending);Pending.reset();InFlight=true;
         ActiveRequest=value->value("_RequestId",uint64_t{});return value;
     }
@@ -271,7 +274,7 @@ template<> struct ToolRequest<SpawnToolTag> {
         CatalogMap catalog;
         decltype(Completed) receipts;
         uint64_t revision=0;{
-        std::lock_guard lock(Mutex);Pending.reset();PendingMapGround.reset();SearchHint.reset();Waiting=false;InFlight=false;ActiveRequest=0;
+        std::lock_guard lock(Mutex);Pending.reset();PendingGuard={};PendingMapGround.reset();SearchHint.reset();Waiting=false;InFlight=false;ActiveRequest=0;
         NetworkCompletion={};NetworkCompletionId=0;
         CancelRequested=true;Completed.swap(receipts);QuickCatalogData.swap(catalog);PendingPlayerRoles=false;NextPlayerRoles={};++Generation;
         Result.swap(replacement);revision=++Revision;}

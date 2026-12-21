@@ -163,6 +163,64 @@ public:
         return ++count >= 3 && now - first >= duration;
     }
 };
+
+// Exact vertical offset between a capsule of radius r resting on a walkable
+// plane with normal Z and the plane height at the capsule's centre axis.
+inline double SlopeRise(double radius, double normalZ) noexcept {
+    if (!std::isfinite(radius) || radius <= 0.0 ||
+        !std::isfinite(normalZ) || normalZ < 0.71 || normalZ >= 1.0)
+        return 0.0;
+    return radius * (1.0 - normalZ) / normalZ;
+}
+
+inline bool SlopeConsistent(const Sample& centre, const Sample& wide,
+                            double radius = 0.0, double tolerance = 2.0) noexcept {
+    if (centre.x != wide.x || centre.y != wide.y || centre.feet != wide.feet) return false;
+    const double minNormal = centre.normalZ < wide.normalZ ? centre.normalZ : wide.normalZ;
+    const double slope = SlopeRise(radius, minNormal);
+    const double delta = wide.floor - centre.floor;
+    return delta >= -tolerance && delta <= slope + tolerance;
+}
+
+// A saved position in a streamed world can predate the first blocking heightfield.
+// Measure safe support above an embedded capsule, accounting for walkable slopes.
+struct LocalSupport {
+    static constexpr double Limit=64.0;
+    static constexpr double EntryLimit=180.0;
+    static constexpr double Clearance=6.0;
+    Gate gate{};
+
+    static bool Distant(const Sample& hit) noexcept {
+        return hit.feet-hit.floor > MaxDrop;
+    }
+    static bool AgreeBelow(const Sample& sweep, const Sample& line, double radius = 0.0) noexcept {
+        // The caller already established two stable, walkable hits.
+        return SlopeConsistent(line, sweep, radius, 2.0);
+    }
+    static std::optional<double> Lift(const std::optional<Sample>& line, double radius = 0.0) noexcept {
+        if (!line || !line->Supported(0,Limit)) return {};
+        const double rise=line->floor-line->feet;
+        if (rise<=0.0) return {};
+        return rise+SlopeRise(radius,line->normalZ)+Clearance;
+    }
+    bool ReadyEmbedded(std::uint64_t now,const std::optional<Sample>& full,
+                       const std::optional<Sample>& centre,double radius = 0.0,
+                       double limit = EntryLimit) noexcept {
+        if (!full || !centre) {
+            gate={};
+            return false;
+        }
+        const double minNormal=full->normalZ<centre->normalZ ? full->normalZ : centre->normalZ;
+        const double maxFloor=limit+SlopeRise(radius,minNormal);
+        if (!full->Supported(0,maxFloor) || !centre->Supported(0,maxFloor) ||
+            full->floor<=full->feet || !SlopeConsistent(*centre,*full,radius,2.0)) {
+            gate={};
+            return false;
+        }
+        return gate.Observe(now,full,0,0,maxFloor);
+    }
+};
+
 // Keep evidence separate across readiness, freeze and input-mode changes.
 // A stalled load needs *continuous* activation and support, even after a hitch.
 class RecoveryGate {

@@ -1,6 +1,7 @@
 // Included in DragonWildsSpawnLoader.cpp, on the game thread only.
 namespace {
     struct ToolMapTravelJob {
+        std::function<void()> Authorize;
         PS::WeakObjectHandle World,Controller,Pawn,Anchor,Source,Service;
         PS::MapProjection::Projection Projection;PS::MapProjection::Point Point;
         PS::MapLanding::Position Landing;PS::MapTravel::Gate Gate;
@@ -167,7 +168,7 @@ namespace {
             ||rotation->GetStruct()->GetPathName()!=TEXT("/Script/CoreUObject.Rotator"))throw std::runtime_error("Native teleport coordinate types changed");
         return function;
     }
-    void ToolMapTravelBegin(UWorld* world,UObject* controller,AActor* pawn,const PS::MapProjection::Projection& projection,PS::MapProjection::Point point,bool nearby,std::optional<double> groundHint={},std::optional<double> authoredFloor={},bool directCoordinates=false){
+    void ToolMapTravelBegin(std::function<void()> authorize,UWorld* world,UObject* controller,AActor* pawn,const PS::MapProjection::Projection& projection,PS::MapProjection::Point point,bool nearby,std::optional<double> groundHint={},std::optional<double> authoredFloor={},bool directCoordinates=false){
         if(g_mapTravel)throw std::runtime_error("A map journey is already active");
         if(!world||!controller||!pawn||!projection.Contains(point)||pawn->GetWorld()!=world)throw std::runtime_error("Map travel has no valid player/world");
         auto* playerClass=ActorHelper::ResolveClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
@@ -187,7 +188,7 @@ namespace {
         auto* anchorClass=ActorHelper::ResolveClass(TEXT("/Script/Engine.TargetPoint"));
         auto* sourceClass=ActorHelper::ResolveClass(TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent"));
         if(!anchorClass||!sourceClass)throw std::runtime_error("Destination streaming support is unavailable");
-        ToolMapTravelJob job;job.World=PS::WeakObject(world);job.Controller=PS::WeakObject(controller);job.Pawn=PS::WeakObject(pawn);job.Service=PS::WeakObject(service);
+        ToolMapTravelJob job;job.Authorize=std::move(authorize);job.World=PS::WeakObject(world);job.Controller=PS::WeakObject(controller);job.Pawn=PS::WeakObject(pawn);job.Service=PS::WeakObject(service);
         job.Point=point;job.Projection=projection;job.Radius=radius;job.HalfHeight=halfHeight;job.NearMarker=nearby;job.AuthoredFloor=authoredFloor;job.GroundHint=groundHint;job.DirectCoordinates=directCoordinates;
         job.Gate=PS::MapTravel::Gate(ToolMapTravelTime());job.Generation=PS::SpawnToolRequests::Generation.load();g_mapTravel=std::move(job);
         try{
@@ -320,6 +321,7 @@ namespace {
                 job.LastGroundError=error.what();job.GroundProbe={};job.TerrainReference.reset();job.DirectSurface.reset();job.TerrainIgnored.clear();job.Candidate++;
                 job.Next=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);return true;
             }
+            if(job.Authorize)job.Authorize(); // Policy can change while terrain streams.
             PS::SpawnToolRequests::Progress("Ground verified; starting native travel...",{{"MapPoint",{{"GroundAvailable",true},{"Location",{job.Landing.X,job.Landing.Y,job.GroundZ}}}}});
             if(ToolMapTravelTeleporting(pawn)){ToolMapTravelFinish("Another native journey started while preparing this destination; no additional teleport issued.");return true;}
             auto* service=job.Service.Get();if(!ToolMapTravelAlive(service))throw std::runtime_error("Native teleport service changed before departure");

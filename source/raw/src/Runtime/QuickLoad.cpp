@@ -9,6 +9,7 @@
 #include "Runtime/NativeExecutableDiscovery.h"
 #include "Runtime/NativePersistenceRecovery.h"
 #include "Runtime/PlayerControlRecovery.h"
+#include "GroundReset.inl"
 #include "Runtime/RegionRevealGuard.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/ReflectedContract.h"
@@ -220,6 +221,7 @@ void Initialize(){
         if(mapHook==Hook::ERROR_ID)PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][SESSION-POLICY][HOOK-UNAVAILABLE] Server world startup is unchanged; tolerant policy will be retried at character loading.\n"));
         return;
     }
+    GroundReset::Start();
     possessHook=PS::ProcessEventDispatch::Add(PS::ProcessEventDispatch::Phase::Post,{TEXT("HandlePossessedPawnChanged")},"QuickLoadPossession",[](Hook::TCallbackIterationData<void>&,UObject*,UFunction* fn,void* params){
         if(!requested||!fn||!params)return;
         static const FName possession(TEXT("HandlePossessedPawnChanged"),FNAME_Find);
@@ -240,6 +242,7 @@ void WakeProbe()noexcept{
 }
 void Shutdown()noexcept{
     RegionRevealGuard::Shutdown();
+    GroundReset::Shutdown();
     PlayerControlRecovery::Shutdown();
     NativePersistenceRecovery::ReleaseSessionPolicy(currentController.Get());loadingHook.reset();
     Hook::GlobalCallbackId activeTick=Hook::ERROR_ID;

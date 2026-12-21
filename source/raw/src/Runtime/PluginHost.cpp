@@ -61,6 +61,18 @@
 #include "SDK/Helper/PropertyHelper.h"
 #include "SDK/DragonWildsSignatures.h"
 #include <windows.h>
+#include "Runtime/HelpyRestrictions.h"
+
+namespace {
+std::mutex RestrictionsPushMutex;
+std::function<void(uint32_t)> RestrictionsPush;
+}
+extern "C" __declspec(dllexport) void __cdecl RuneSchema_SetHelpyRestrictionsV1(uint32_t mask) noexcept {
+    try {
+        std::lock_guard lock(RestrictionsPushMutex);
+        if(RestrictionsPush)RestrictionsPush(mask & PS::HonestPlay::All);
+    }catch(...){} // Never unwind into Settings Menu. The action guard is independent.
+}
 #include <algorithm>
 #include <mutex>
 #include "Core/GameplayEventFeed.h"
@@ -91,6 +103,7 @@ thread_local const PluginServerRequest::Serving* CurrentServing=nullptr;
 std::mutex EventGate;HelpyDesktop::Server* EventDesktop=nullptr;std::unordered_map<std::string,PluginEvents::Bucket> EventBuckets;
 thread_local const char* ActiveOwner=nullptr;
 std::atomic<bool> DesktopBridgeReady=false;
+std::atomic<bool> AwaitingSettingsMenu=false;
 bool Token(const char* value){return value&&PluginCatalog::Token(value);}
 int32_t JsonResponse(const nlohmann::json& value,char* response,uint32_t capacity,uint32_t* size) {
     if(!size)return RS_PLUGIN_INVALID_ARGUMENT;
@@ -145,7 +158,8 @@ int32_t RS_PLUGIN_CALL CoreTools(void*,const char* requestJson,char* response,ui
         if(action=="HelpyProfileChanged"){
             const auto code=JsonResponse({{"Accepted",true}},response,capacity,size);if(code==RS_PLUGIN_OK&&SpawnToolRequests::PushUpdate)SpawnToolRequests::PushUpdate("profile",nlohmann::json::object(),0);return code;
         }
-        if(action=="DesktopBridgeStatus")result={{"Ready",DesktopBridgeReady.load()}};
+        if(action=="DesktopBridgeStatus")result={{"Ready",DesktopBridgeReady.load()},
+            {"BlockAutoLaunch",AwaitingSettingsMenu.load()||bool(HonestPlay::LocalMask()&HonestPlay::AutoLaunch)}};
         else if(action=="HelpyModMenuRead")result=HelpyModMenu::Read(request.value("Revision",~uint64_t{}));
         else if(action=="HelpyModMenuWrite"){
             if(!size)return RS_PLUGIN_INVALID_ARGUMENT;
@@ -246,6 +260,7 @@ int32_t RS_PLUGIN_CALL CoreTools(void*,const char* requestJson,char* response,ui
                 }
                 result["Snapshot"]=SpawnToolRequests::CatalogSnapshot(std::move(base),catalog,category);
             }
+            result["HelpyRestrictions"]=HonestPlay::LocalMask();
         } else if(action=="Submit") result={{"Accepted",SpawnToolRequests::TrySubmit(request.at("Request"))}};
         else if(action=="QuerySubmit") result={{"Accepted",HelpyQueryService::Submit(request.at("Request"))}};
         else if(action=="MapGroundSubmit") result={{"Accepted",SpawnToolRequests::SubmitMapGround(request.at("Request"))}};
@@ -533,11 +548,16 @@ void CompatibilityNotice(const std::string& message) {
     else Log<RC::LogLevel::Verbose>(TEXT("Plugin compatibility: {}\n"),ToWideSafe(message.c_str()));
 }
 }
-struct PluginHost::State { std::vector<Loaded> LoadedPlugins;std::vector<std::string> Messages;std::unordered_set<std::string> SelectedIds;HelpyDesktop::Server Desktop,Automation;std::atomic<bool> UnrealReady=false;bool BootstrapStarted=false;RC::Unreal::Hook::GlobalCallbackId OwnedInit=RC::Unreal::Hook::ERROR_ID; };
+struct PluginHost::State { std::vector<Loaded> LoadedPlugins;std::vector<std::string> Messages;std::unordered_set<std::string> SelectedIds;HelpyDesktop::Server Desktop,Automation;std::atomic<bool> UnrealReady=false;bool BootstrapStarted=false;RC::Unreal::Hook::GlobalCallbackId OwnedInit=RC::Unreal::Hook::ERROR_ID,LaunchInit=RC::Unreal::Hook::ERROR_ID; };
 PluginHost::PluginHost():m_state(std::make_unique<State>()){}
 PluginHost::~PluginHost(){Shutdown();}
 void PluginHost::Load(const std::filesystem::path& root) {
     Shutdown();
+    HonestPlay::Configure(root);
+    // Settings Menu initializes its host in on_unreal_init, potentially after
+    // RuneSchema. Leave the pipe available and defer only the automatic launch.
+    std::error_code providerError;
+    AwaitingSettingsMenu=std::filesystem::is_regular_file(root.parent_path()/L"SettingsMenu"/L"dlls"/L"main.dll",providerError);
     {std::scoped_lock lock(Gate);Services.insert_or_assign("runeschema.tools",Service{"RuneSchema.Core",CoreTools,nullptr});
         Services.insert_or_assign("runeschema.discovery",Service{"RuneSchema.Core",CoreDiscovery,nullptr});
         Services.insert_or_assign("runeschema.mapping",Service{"RuneSchema.Core",CoreMapping,nullptr});
@@ -699,7 +719,8 @@ void PluginHost::StartDesktop(){
         try{if(!DesktopBridgeReady)DesktopBridgeReady=m_state->Desktop.Start(root,[](const nlohmann::json& request){return DesktopCall(request,true);},[]{HelpyActivity::Visible=false;HelpyActivity::CaptureInput=false;HelpyActivity::DesktopContactMs=0;});}catch(...){m_state->Desktop.Stop();DesktopBridgeReady=false;}
         if(DesktopBridgeReady){std::scoped_lock lock(EventGate);EventDesktop=&m_state->Desktop;}
         if(!DesktopBridgeReady)HostLog(RS_LOG_WARNING,"RuneSchema.Helpy","[RS-UI-002] Helpy game bridge unavailable; the application can still browse its cache offline.");
-        else try{(void)Call("RuneSchema.Core","helpy.desktop.launch","{}");}catch(...){} // Older bridges launch at their normal Unreal-init phase.
+        else if(!AwaitingSettingsMenu&&!(HonestPlay::LocalMask()&HonestPlay::AutoLaunch))
+            try{(void)Call("RuneSchema.Core","helpy.desktop.launch","{}");}catch(...){} // Older bridges launch at their normal Unreal-init phase.
     }
 }
 void PluginHost::OnUnrealInit(){
@@ -722,12 +743,35 @@ void PluginHost::OnUnrealInit(){
     catch(...){m_state->Messages.push_back(plugin.Manifest.Id+": Unreal initialization threw an exception");PS::CodedLog<RC::LogLevel::Error>(PS::Diagnostics::Id::PluginUnrealFailed,TEXT("Plugin {}: Unreal initialization threw an exception.\n"),PS::ToWideSafe(plugin.Manifest.Id));}
 }
     SpawnToolRequests::PushUpdate=[this](const char* kind,const nlohmann::json& payload,uint64_t revision){
-        const auto message=nlohmann::json{{"Kind",kind},{"Revision",revision},{"Payload",payload},
+        auto envelope=nlohmann::json{{"Kind",kind},{"Revision",revision},{"Payload",payload},
             {"Available",SpawnToolRequests::Available.load()},{"Waiting",SpawnToolRequests::Waiting.load()},
-            {"Generation",SpawnToolRequests::Generation.load()}}.dump();
+            {"Generation",SpawnToolRequests::Generation.load()}};
+        if(std::string_view(kind)=="bootstrap")envelope["HelpyRestrictions"]=HonestPlay::LocalMask();
+        const auto message=envelope.dump();
         uint32_t ignored=0;CallService("RuneSchema.Core","helpy.tools.push",message.c_str(),nullptr,0,&ignored);
         if(DesktopBridgeReady)m_state->Desktop.Push(message);
     };
+    {
+        std::lock_guard lock(RestrictionsPushMutex);
+        RestrictionsPush=[this](uint32_t mask){
+            if(DesktopBridgeReady)m_state->Desktop.Push(nlohmann::json{
+                {"Kind","restrictions"},{"Generation",SpawnToolRequests::Generation.load()},
+                {"HelpyRestrictions",mask}}.dump());
+        };
+    }
+    if(DesktopBridgeReady&&AwaitingSettingsMenu&&m_state->LaunchInit==RC::Unreal::Hook::ERROR_ID){
+        RC::Unreal::Hook::FCallbackOptions options{};
+        options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("HelpyStartupPolicy");
+        m_state->LaunchInit=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto& iteration,auto*,float,bool){
+            iteration.RemoveSelf();
+            m_state->LaunchInit=RC::Unreal::Hook::ERROR_ID;
+            AwaitingSettingsMenu=false;
+            const auto mask=HonestPlay::LocalMask();
+            RuneSchema_SetHelpyRestrictionsV1(mask);
+            if(!(mask&HonestPlay::AutoLaunch))
+                try{(void)Call("RuneSchema.Core","helpy.desktop.launch","{}");}catch(...){}
+        },options);
+    }
     // Mod-owned plugins re-enter OnUnrealInit; the bootstrap push and local services start once per session.
     if(!std::exchange(m_state->BootstrapStarted,true)){
     MapRegistry::SetChangeListener([]{
@@ -744,6 +788,11 @@ void PluginHost::OnUnrealInit(){
     m_state->UnrealReady.store(true,std::memory_order_release);
 }
 void PluginHost::Shutdown() noexcept {
+    {std::lock_guard lock(RestrictionsPushMutex);RestrictionsPush={};}
+    if(m_state&&m_state->LaunchInit!=RC::Unreal::Hook::ERROR_ID){
+        RC::Unreal::Hook::UnregisterCallback(m_state->LaunchInit);
+        m_state->LaunchInit=RC::Unreal::Hook::ERROR_ID;
+    }
     MapRegistry::SetChangeListener({});
     if(m_state){m_state->UnrealReady.store(false,std::memory_order_release);m_state->BootstrapStarted=false;}
     if(m_state&&m_state->OwnedInit!=RC::Unreal::Hook::ERROR_ID){RC::Unreal::Hook::UnregisterCallback(m_state->OwnedInit);m_state->OwnedInit=RC::Unreal::Hook::ERROR_ID;}

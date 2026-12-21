@@ -4,6 +4,7 @@
 #include "RSSavesVaultSettings.h"
 #include "RSSavesWorldStore.h"
 #include "Runtime/HelpyDeliveryGate.h"
+#include "Runtime/HelpyRestrictions.h"
 #include "Generator/AssetSearch.h"
 #include "Generator/SaveReport.h"
 #include "Generator/ItemCatalogMetadata.h"

@@ -21,7 +21,7 @@ int main(int argc,char** argv){
     const auto passive=tools.find("PS::SlowWork::Measure(\"helpy.catalog.passive\"",background);
     const auto pump=tools.find("PumpItemCatalog(PS::HelpyActivity::BackgroundAllowed())",passive);
     Check(budget<reads && reads<waiting && waiting<background && background<passive && passive<pump &&
-          pump<tools.find("auto request=PS::SpawnToolRequests::Take()",pump) && pump!=tools.npos &&
+          pump<tools.find("auto request=PS::SpawnToolRequests::Take(&authorize)",pump) && pump!=tools.npos &&
           items.contains("if(!passiveRefresh||!ItemRefreshPending||!BrowsePolicy.PassiveRefresh)return;"),
           "Read requests may run during mutations. Passive refresh still requires visibility, idle mutation queue and frame budget.");
     Check(items.contains("ItemPages,ItemPreviewPages")&&items.contains("ItemRefreshPending&&!ItemRefreshPumping"),"A stale-scope presentation cache must survive bounded background refresh without evicting strict-scope read state");
@@ -30,7 +30,9 @@ int main(int argc,char** argv){
     Check(items.contains("CookedAssets::MetadataSnapshot()")&&items.contains("F2Catalog::MountedCandidate")&&!items.contains("IsDedicatedServer"),"Mounted item/armor discovery must not depend on client rendering");
     const auto mounted=catalog.substr(catalog.find("ToolMountedDefinitionHints()"),catalog.find("struct ToolCatalogIndex")-catalog.find("ToolMountedDefinitionHints()"));
     Check(mounted.find("CookedAssets::TryEnsure()")<mounted.find("generation=current;"),"Starting registries must not seal an empty AI/NPC/resource list");
-    Check(tools.contains("Only the authoritative server may run spawn tools")&&tools.contains("ToolMapTravelBegin(world"),"Travel and world mutations must retain server authority");
+    Check(tools.contains("Only the authoritative server may run spawn tools")&&tools.contains("ToolMapTravelBegin(std::move(authorize),world,selected,pawn") &&
+          tools.contains("PS::HonestPlay::Require(needed,&name)") && tools.contains("if(authorize)authorize();") &&
+          travel.contains("if(job.Authorize)job.Authorize();") && travel.find("if(job.Authorize)")<travel.find("job.Gate.Commit("),"Travel and world mutations must retain server authority");
     Check(!travel.contains("GetFirstLocalPlayer")&&travel.contains("TeleportationSubsystem:TeleportWithParams"),"Dedicated travel must use the selected player and native service, not a local viewport");
     const auto policy=Read(root/"raw/include/Runtime/PluginCatalog.h");
     Check(host.contains("Storefront::IsDedicatedServer() && !PluginCatalog::DedicatedEligible(manifest)") &&

@@ -3507,7 +3507,8 @@ void HelpyStandaloneWindow::ThreadMain() {
             }
             if(msg.hwnd==nullptr&&msg.message==ToggleMessage) {
                 if(HelpyBindingPicker::Active())continue;
-                if(m_nativeOverlay.Wanted()||(m_visible.load()&&!IsIconic(m_hwnd)))ClosePopup();else OpenPopup();
+                if(m_nativeOverlay.Wanted()||(m_visible.load()&&!IsIconic(m_hwnd)))ClosePopup();
+                else if(!(HonestPlay::DisplayMask.load()&HonestPlay::Hotkey))OpenPopup();
                 continue;
             }
             if(msg.hwnd==nullptr&&msg.message==StopMessage){done=true;break;}

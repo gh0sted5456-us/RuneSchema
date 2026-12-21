@@ -109,14 +109,14 @@ inline bool PlatformPair(const EntryGround::Sample& full,
 struct StreamedSupport {
     EntryGround::Gate gate{};
     bool Ready(std::uint64_t now, const std::optional<EntryGround::Sample>& line,
-               const std::optional<EntryGround::Sample>& sweep) noexcept {
+               const std::optional<EntryGround::Sample>& sweep, double radius = 0.0) noexcept {
         if (!line || !sweep || !RaisedContact(*line) || !RaisedContact(*sweep) ||
-            line->x != sweep->x || line->y != sweep->y || line->feet != sweep->feet ||
-            std::abs(line->floor - sweep->floor) > 2.0) {
+            !EntryGround::SlopeConsistent(*line, *sweep, radius, 2.0)) {
             gate = {};
             return false;
         }
-        return gate.Observe(now,sweep,0,0,RetryLift);
+        const double maxRise = RetryLift + EntryGround::SlopeRise(radius, sweep->normalZ);
+        return gate.Observe(now,sweep,0,0,maxRise);
     }
 };
 // A floor can belong to another streamed level or a saved actor. Judge the

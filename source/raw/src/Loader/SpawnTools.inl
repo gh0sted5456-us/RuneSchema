@@ -270,10 +270,15 @@ namespace {
 
 void DragonWildsSpawnLoader::HandleNetworkHelpyMarks(UObject* player,const std::string& payload){if(m_markRelay)m_markRelay->Receive(player,payload);}
 
+static uint32_t HelpyCapabilities(const nlohmann::json& request,const std::string& action){
+    const bool vault=action=="GiveItems"&&request.value("_Source",std::string{})=="HelpyRecoveryVault";
+    return PS::HonestPlay::Required(action,vault,action!="CreateClone"||request.value("Give",true));
+}
+
 std::string DragonWildsSpawnLoader::HandleNetworkHelpyAuthority(UObject* player,const std::string& action,const std::string& payload) {
     if(!player || !player->GetWorld() || !GetGameMode(player->GetWorld()))
         throw std::runtime_error("Helpy authority request did not arrive in an authoritative world");
-    if(action!="GiveItems" && action!="MapTeleport" && action!="HelpyRemoteAccess" && action!="Spawn" && action!="Players" && action!="InventoryMarks" && action!="NativeServerAdmin" && action!="DestroyItem" && action!="SetSkillLevel" && action!="UnlockMovement")
+    if(action!="GiveItems" && action!="MapTeleport" && action!="HelpyRemoteAccess" && action!="Spawn" && action!="Players" && action!="InventoryMarks" && action!="NativeServerAdmin" && action!="DestroyItem" && action!="SetSkillLevel" && action!="UnlockMovement" && action!="ResetGround")
         throw std::runtime_error("Helpy authority action is not permitted");
     if(payload.empty() || payload.size()>256*1024)
         throw std::runtime_error("Helpy authority payload exceeds the safe bound");
@@ -293,17 +298,20 @@ std::string DragonWildsSpawnLoader::HandleNetworkHelpyAuthority(UObject* player,
     const PS::WeakObjectHandle controllerIdentity(controller);
     const auto identity=[](const auto& value){return std::to_string(value.ObjectIndex)+":"+std::to_string(value.ObjectSerialNumber);};
     const auto peerKey=identity(controllerIdentity)+"|"+playerGuid,worldKey=identity(worldIdentity);
-    if(action=="UnlockMovement"){
+    if(action=="UnlockMovement" || action=="ResetGround"){
         // Any player may ask the server to release its OWN pawn (validated above: player is
         // the controller's current pawn). No Helpy authorization is required, and the
         // server still refuses when terrain collision under the character is not loaded.
         if(payload.size()>512)throw std::runtime_error("Movement unlock request exceeds its size limit");
+        if(action=="ResetGround" && (request.size()!=2 || request.value("_BridgeRevision",int64_t{})<=0))
+            throw std::runtime_error("Ground reset accepts only the owning player's request.");
         static std::map<std::string,std::chrono::steady_clock::time_point> lastUnlock;
         const auto now=std::chrono::steady_clock::now();
         if(lastUnlock.size()>512)lastUnlock.clear();
         if(const auto at=lastUnlock.find(peerKey);at!=lastUnlock.end()&&now-at->second<std::chrono::seconds(2))
             throw std::runtime_error("Movement unlock was requested too quickly; retrying shortly.");
         lastUnlock[peerKey]=now;
+        if(action=="ResetGround") return PS::GroundReset::ResetOwnedPawn(controller,player);
         return PS::PlayerControlRecovery::ServerUnlockOwnedPawn(controller,player);
     }
     if(action=="NativeServerAdmin"){
@@ -313,6 +321,29 @@ std::string DragonWildsSpawnLoader::HandleNetworkHelpyAuthority(UObject* player,
         PublishHelpyResult(player,revision,result);
         PS::Log<LogLevel::Normal>(STR("[SERVER-CONTROL] Native administration operation '{}' completed; no account credentials were logged.\n"),PS::ToWideSafe(request.at("Operation").get<std::string>()));
         return "Native administration result sent to the requesting owner connection.";
+    }
+    // Capture the requesting connection before overwriting _Source. A remote
+    // request can never supply a player name or select the local host bypass.
+    std::function<void()> authorize;
+    if(const auto needed=HelpyCapabilities(request,action)){
+        authorize=[needed,peerIdentity,controllerIdentity,worldIdentity]{
+            auto* owner=controllerIdentity.Get();
+            auto* pawn=peerIdentity.Get();
+            if(!owner||!pawn||!worldIdentity.Get()||owner->GetWorld()!=worldIdentity.Get()||
+               ActorHelper::GetObjectRef(owner,TEXT("Pawn"))!=pawn||
+               ActorHelper::GetObjectRef(pawn,TEXT("Controller"))!=owner)
+                throw std::runtime_error("Helpy requester changed during the operation.");
+            std::string name;
+            if(auto* state=ActorHelper::GetObjectRef(owner,TEXT("PlayerState"))){
+                ActorHelper::FunctionCall call(state,TEXT("/Script/Engine.PlayerState:GetPlayerName"));
+                call.Invoke();
+                const auto value=call.Result<FString>();const auto& chars=value.GetCharArray();
+                if(chars.Num()>1&&chars.Num()<256&&chars.GetData()&&chars.GetData()[chars.Num()-1]==0)
+                    name=RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1));
+            }
+            PS::HonestPlay::Require(needed,&name);
+        };
+        authorize();
     }
     const auto isAllowlisted=[&]{
         const auto normalize=[](std::string_view value){std::string out;for(const unsigned char c:value)if(std::isxdigit(c))out.push_back(static_cast<char>(std::toupper(c)));return out;};
@@ -470,7 +501,7 @@ std::string DragonWildsSpawnLoader::HandleNetworkHelpyAuthority(UObject* player,
     request["_RequestId"]=(uint64_t{1}<<63)|++m_networkToolSequence;
     const auto bridgeRevision=request.value("_BridgeRevision",int64_t{});
     const auto queuedId=request.at("_RequestId").get<uint64_t>();
-    if(!PS::SpawnToolRequests::TrySubmit(std::move(request)))
+    if(!PS::SpawnToolRequests::TrySubmit(std::move(request),std::move(authorize)))
         throw std::runtime_error("Helpy server command queue is busy; retry after the active command completes");
     if(PublishHelpyResult&&bridgeRevision>0&&(action=="GiveItems"||action=="MapTeleport"||action=="DestroyItem")){
         const auto reply=PublishHelpyResult;
@@ -787,12 +818,16 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             work.Started();PS::SlowWork::Measure("helpy.catalog.passive",[]{PS::AssetSearch::PumpItemCatalog(PS::HelpyActivity::BackgroundAllowed());});
         }
     }
-    auto request=PS::SpawnToolRequests::Take();if(!request)return;
+    std::function<void()> authorize;
+    auto request=PS::SpawnToolRequests::Take(&authorize);if(!request)return;
     const bool f2Spawn=request->value("_Source",std::string{}).starts_with("Helpy")&&request->value("Action",std::string{})=="Spawn";
     const auto requestId=request->value("_RequestId",uint64_t{});
     const char* spawnStage="recipient selection";
     try {
         const auto action=request->at("Action").get<std::string>();
+        if(!authorize)if(const auto needed=HelpyCapabilities(*request,action))
+            authorize=[needed]{PS::HonestPlay::Require(needed);};
+        if(authorize)authorize();
         if(action=="SetSkillLevel"){
             if(!m_readyWorld||!IsWorldStillLoaded(m_readyWorld)||request->value("Generation",uint64_t{})!=PS::SpawnToolRequests::CurrentGeneration())throw std::runtime_error("World changed; refresh the selected character before saving skills");
             auto* controller=FindLocalPlayerController();const auto edit=PS::CharacterSkillEdit::Parse(*request);
@@ -1398,7 +1433,7 @@ void DragonWildsSpawnLoader::PumpSpawnTools(PS::WorkSlice& work) {
             }
             const bool scorned=request->value("ScornedEntrance",false);
             const auto authoredFloor=scorned?std::optional<double>{(projection.MinZ+projection.MaxZ)*.5}:std::nullopt;
-            ToolMapTravelBegin(world,selected,pawn,projection,point,!scorned&&request->value("NearMarker",false),height,authoredFloor,!scorned&&request->value("DirectCoordinates",false));return;
+            ToolMapTravelBegin(std::move(authorize),world,selected,pawn,projection,point,!scorned&&request->value("NearMarker",false),height,authoredFloor,!scorned&&request->value("DirectCoordinates",false));return;
         }
         if(action=="DismissHelpyNpcs"||(action=="Spawn"&&request->value("NPC",false))) {
             auto* npcs=DragonWildsNpcLoader::HelpyInstance;

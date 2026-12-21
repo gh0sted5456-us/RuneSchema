@@ -312,12 +312,14 @@ json SaveEditorOperation(const std::string& op,const json& args){
     if(op=="SaveEditorSkills"||op=="SaveEditorSkillSet"){
         auto result=CharacterNativeData::Skills(characterEditor.Session.Draft());
         if(op=="SaveEditorSkillSet"){
+            PS::HonestPlay::Require(PS::HonestPlay::Cheats);
             const auto id=args.at("Id").get<std::string>();const int level=args.at("Level").get<int>();const json* selected=nullptr;for(const auto& row:result.at("Items"))if(row.at("Id")==id){if(selected)throw std::runtime_error("Duplicate saved skill identity");selected=&row;}
             if(!selected||!selected->value("Resolved",false)||level<1||level>selected->at("MaxLevel").get<int>())throw std::runtime_error("Choose a resolved skill and a level within its native maximum");
             characterEditor.Session.SetSkillLevel(id,level,args.at("Revision").get<uint64_t>(),result.at("Thresholds"),selected->at("MaxLevel"));result=CharacterNativeData::Skills(characterEditor.Session.Draft());
         }result["Revision"]=characterEditor.Session.Revision();return result;
     }
     if(op=="SaveEditorAddItem"){
+        PS::HonestPlay::Require(PS::HonestPlay::Delivery);
         if(!args.value("Confirm",false))throw std::runtime_error("Confirm the addition before staging");
         HelpyDeliveryGate::Require(characterEditor.Session.CharacterGuid(),""); // Adding items to a paused character is a delivery too.
         if(args.value("Personal",false))throw std::runtime_error("Personal storage insertion requires a separately verified native capacity; existing storage remains editable and removable.");
@@ -331,7 +333,10 @@ json SaveEditorOperation(const std::string& op,const json& args){
     }
     if(op=="SaveEditorStack"){
         const auto pointer=args.at("Pointer").get<std::string>();json rows=json::array({{{"PersistenceID",characterEditor.Session.ItemIdentity(pointer)}}});
-        if(const auto& item=characterEditor.Session.Draft().at(json::json_pointer(pointer));item.is_object()&&args.at("Count").get<int64_t>()>item.value("Count",int64_t{}))HelpyDeliveryGate::Require(characterEditor.Session.CharacterGuid(),"");
+        if(const auto& item=characterEditor.Session.Draft().at(json::json_pointer(pointer));item.is_object()&&args.at("Count").get<int64_t>()>item.value("Count",int64_t{})){
+            PS::HonestPlay::Require(PS::HonestPlay::Delivery);
+            HelpyDeliveryGate::Require(characterEditor.Session.CharacterGuid(),"");
+        }
         try{Resolve(rows,TEXT("/Script/Dominion.ItemData"),true);}catch(...){} // Unknown metadata can never authorize a stack increase.
         characterEditor.Session.SetCount(pointer,args.at("Count").get<int64_t>(),args.at("Revision").get<uint64_t>(),rows[0].value("MaxStackSize",int64_t{}));
     }

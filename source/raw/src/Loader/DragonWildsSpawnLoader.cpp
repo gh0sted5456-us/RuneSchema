@@ -19,6 +19,7 @@
 #include "SDK/Helper/NativeInventoryMarks.h"
 #include "SDK/Helper/InventoryMarkRelay.h"
 #include "Runtime/PlayerControlRecovery.h"
+#include "Runtime/GroundReset.h"
 #include "SDK/Helper/PlayerLoadoutPresentation.h"
 #include "SDK/Helper/ResourceObservation.h"
 #include "SDK/Helper/ReflectedContract.h"
@@ -132,6 +133,7 @@ using namespace DragonWilds::SpawnRuntime;
 #include "Core/ConfigFiles.h"
 #include "SDK/Structs/Custom/FManagedStruct.h"
 #include <Windows.h>
+#include "Runtime/HelpyRestrictions.h"
 #include "Loader/DragonWildsBlueprintModLoader.h"
 #include "Loader/PlayerAttributeNames.h"
 #include "Core/JsonPatchDirective.h"

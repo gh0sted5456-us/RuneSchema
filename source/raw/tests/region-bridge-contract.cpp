@@ -276,6 +276,8 @@ int main(int argc, char** argv) {
     const auto early=runtimeSrc.find("if (earlyTarget(area,candidates)");
     const auto mounting=runtimeSrc.find("MountPakLevels(world,nearby)",early);
     assert(early!=runtimeSrc.npos && mounting!=runtimeSrc.npos && runtimeSrc.find("if (loading)",mounting)!=runtimeSrc.npos);
+    assert(runtimeSrc.find("checkPositions = hasEarlyPositions && (") < runtimeSrc.find("playerPositions.front()"));
+    assert(runtimeSrc.contains("CollectLivePlayerPositions") && runtimeSrc.contains("m_entryProbeRevision == revision"));
     assert(runtimeSrc.contains("ClearWatches();") && runtimeSrc.contains("WatchApproach(world,key"));
     assert(runtimeSrc.contains("SyncMapLayers(world, areas)") && runtimeSrc.contains("MountPakLevels(world, immediate)"));
 

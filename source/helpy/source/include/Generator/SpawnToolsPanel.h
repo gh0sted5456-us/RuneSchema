@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/HelpyRestrictions.h"
 #include "Generator/HelpyTextInput.h"
 #include "Core/ProcessExitFuture.h"
 #include "Core/RuneSchemaProfile.h"
@@ -157,6 +158,7 @@ inline bool SubmitNextCartRecipient(uint64_t id){
 // Helpy delivery flags, checked before anything is queued; the core checks again when it
 // delivers. Only the player's own character can be refused.
 inline std::optional<std::string> DeliveryRefusal(const nlohmann::json& snapshot,const std::vector<std::string>& paths){
+    if(auto reason=HonestPlay::Blocked(HonestPlay::Delivery))return std::string(reason);
     const auto local=DeliveryStatus::LocalGuid(snapshot);if(local.empty())return std::nullopt;
     for(const auto& path:paths)if(const auto* player=CurrentCartPlayer(snapshot,path)){
         const auto status=DeliveryStatus::For(ItemPresentation::Text(*player,"Guid"),local,true);
@@ -239,6 +241,7 @@ inline bool SelectQuickSendPlayer(const std::string& path){
     if(guid!=selected){guid=selected;HelpyImGuiTheme::SaveCurrent();}return true;
 }
 inline bool DeliverRowsToVault(const std::vector<std::pair<nlohmann::json,int>>& items,const std::string& originSection,std::string& statusOut){
+    if(auto reason=HonestPlay::Blocked(HonestPlay::Vault|HonestPlay::Delivery)){statusOut=reason;return false;}
     if(items.empty()){statusOut="No items selected to send to Vault.";return false;}
     const auto localGuid=DeliveryStatus::LocalGuid(UiSnapshot);
     if(!localGuid.empty()){
@@ -349,13 +352,14 @@ inline void RenderQuickSend(){
     if(!current)ImGui::TextWrapped("The world changed. Close this panel and select the item again.");
     else if(!SpawnToolRequests::IsAvailable())ImGui::TextWrapped("Connect to a game to send this item.");
     if(!QuickSend.Error.empty())ImGui::TextWrapped("%s",QuickSend.Error.c_str());
-    ImGui::BeginDisabled(!current||!chosen||!SpawnToolRequests::IsAvailable()||DirectGiveId||ItemGridPicker::SharedCart.Delivery());
+    if(auto reason=HonestPlay::Blocked(HonestPlay::Delivery|HonestPlay::Vault))ImGui::TextWrapped("%s",reason);
+    ImGui::BeginDisabled(HonestPlay::Blocked(HonestPlay::Delivery)||!current||!chosen||!SpawnToolRequests::IsAvailable()||DirectGiveId||ItemGridPicker::SharedCart.Delivery());
     if(HelpyImGuiTheme::SoftButton("Send item")){if(SubmitQuickSend())ImGui::CloseCurrentPopup();}
 #if defined(HELPY_PREVIEW)
     HelpyPreviewHooks::QuickSendSubmit=HelpyPreviewHooks::LastRect();
 #endif
     ImGui::EndDisabled();ImGui::SameLine();
-    ImGui::BeginDisabled(DirectGiveId||ItemGridPicker::SharedCart.Delivery());
+    ImGui::BeginDisabled(HonestPlay::Blocked(HonestPlay::Vault|HonestPlay::Delivery)||DirectGiveId||ItemGridPicker::SharedCart.Delivery());
     if(HelpyImGuiTheme::SoftButton("Send to Vault")){
         std::string msg;
         if(DeliverRowsToVault({{QuickSend.Row,QuickSend.Quantity}},"Helpy Quick Send",msg)){
@@ -654,7 +658,7 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
         if(ImGui::BeginPopup("##cart-more")){
             if(ImGui::MenuItem("Clear cart",nullptr,false,!empty&&!delivering))ItemGridPicker::ClearSharedCart();
             ImGui::Separator();
-            const bool ready=!EffectiveCartRecipients().empty()&&live&&!delivering&&!DirectGiveId&&!empty&&!CartNeedsReview;
+            const bool ready=!HonestPlay::Blocked(HonestPlay::Delivery)&&!EffectiveCartRecipients().empty()&&live&&!delivering&&!DirectGiveId&&!empty&&!CartNeedsReview;
             if(ImGui::MenuItem("Give one of each",nullptr,false,ready))deliver(1);
             if(ImGui::MenuItem("Give half stacks",nullptr,false,ready))deliver(2);
             if(ImGui::MenuItem("Give full stacks",nullptr,false,ready))deliver(3);
@@ -840,7 +844,8 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
         if(ImGui::IsItemHovered())PS::HelpyImGuiTheme::Tooltip("Opt-in native equipment transfer. One new equipment instance per item type; empty slots only. Non-equipment stays in inventory. Equip errors never repeat delivery.");
         if(CartNeedsReview){ImGui::Checkbox("I checked affected inventories",&CartReviewAcknowledged);ImGui::SameLine();ImGui::BeginDisabled(!CartReviewAcknowledged);if(HelpyImGuiTheme::SoftButton("Allow a new delivery")){CartNeedsReview=false;CartReviewAcknowledged=false;ItemGridPicker::CartStatus="Cart unlocked after inventory review. Quantities are per selected player.";}ImGui::EndDisabled();}
         const auto recipientsNow=EffectiveCartRecipients();
-        const bool giveDisabled=recipientsNow.empty()||!live||delivering||DirectGiveId||empty||CartNeedsReview;
+        if(auto reason=HonestPlay::Blocked(HonestPlay::Delivery|HonestPlay::Vault))ImGui::TextWrapped("%s",reason);
+        const bool giveDisabled=HonestPlay::Blocked(HonestPlay::Delivery)||recipientsNow.empty()||!live||delivering||DirectGiveId||empty||CartNeedsReview;
         ImGui::BeginDisabled(giveDisabled);
         if(!cart.Selection().empty()&&HelpyImGuiTheme::SoftButton("Give selected",ImVec2(-1,0)))deliver(0,true);
         ImGui::PushStyleColor(ImGuiCol_Button,theme.accent);ImGui::PushStyleColor(ImGuiCol_ButtonHovered,theme.accentHover);ImGui::PushStyleColor(ImGuiCol_ButtonActive,theme.accentActive);ImGui::PushStyleColor(ImGuiCol_Text,theme.onAccent);
@@ -857,7 +862,7 @@ inline void RenderCartDock(ImVec2 size,const std::function<void()>& recipient) {
                 :"Wait for the active delivery to finish.";
             HelpyImGuiTheme::Tooltip("%s",why);
         }
-        ImGui::BeginDisabled(delivering||DirectGiveId||empty||CartNeedsReview);
+        ImGui::BeginDisabled(HonestPlay::Blocked(HonestPlay::Vault|HonestPlay::Delivery)||delivering||DirectGiveId||empty||CartNeedsReview);
         if(HelpyImGuiTheme::SoftButton(cart.Selection().empty()?"Send to Vault":"Send selected to Vault",ImVec2(-1,0))){
             const bool selectedOnly=!cart.Selection().empty();
             std::vector<std::pair<nlohmann::json,int>> rows;

@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/HelpyRestrictions.h"
 #include "Generator/HelpyTextInput.h"
 #include "Core/ProcessExitFuture.h"
 #include "Generator/HelpyImGuiTheme.h"
@@ -1385,7 +1386,8 @@ inline void DirectCoordinatesModal(){
 
     const MapProjection::Point destPt{Data.DirectCoordsX,Data.DirectCoordsY};
     const bool canLocate=coordsValid&&CanShowPointOnMap(destPt);
-    const bool canTeleport=coordsValid&&authority&&!targetPlayerPath.empty()&&SpawnToolRequests::IsAvailable()&&!SpawnToolRequests::IsWaiting()&&!Data.SpawnPending;
+    if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Teleport))ImGui::TextWrapped("%s",reason);
+    const bool canTeleport=!PS::HonestPlay::Blocked(PS::HonestPlay::Teleport)&&coordsValid&&authority&&!targetPlayerPath.empty()&&SpawnToolRequests::IsAvailable()&&!SpawnToolRequests::IsWaiting()&&!Data.SpawnPending;
 
     ImGui::BeginDisabled(!canTeleport);
     if(HelpyImGuiTheme::SoftButton("Teleport to coordinates",ImVec2(-1,0))){
@@ -1550,7 +1552,9 @@ inline void PlacePopup(){
     const bool destinationReady=Data.Operation==2||groundReady;
     const bool entranceReady=!Data.ScornedEntrance||Data.Snapshot.value("ScornedTravel",false);
     const bool previewReady=Data.Operation==2||(!Data.ProbePending&&!Data.ProbeWanted&&!Data.BuildingsPending);
-    const bool ready=authority&&destinationReady&&entranceReady&&Data.Projection.Valid()&&choice&&!SpawnToolsPanel::SelectedPlayer.empty()&&!SpawnToolRequests::IsWaiting()&&!Data.SpawnPending&&previewReady;
+    const auto lockReason=PS::HonestPlay::Blocked(Data.Operation==2?PS::HonestPlay::Teleport:PS::HonestPlay::Cheats);
+    if(lockReason)ImGui::TextWrapped("%s",lockReason);
+    const bool ready=!lockReason&&authority&&destinationReady&&entranceReady&&Data.Projection.Valid()&&choice&&!SpawnToolsPanel::SelectedPlayer.empty()&&!SpawnToolRequests::IsWaiting()&&!Data.SpawnPending&&previewReady;
     if(Data.Operation==1&&!ready){const auto reason=BuildingMenu::BlockedReason(authority,groundReady,Data.Projection.Valid(),choice,!SpawnToolsPanel::SelectedPlayer.empty(),SpawnToolRequests::IsWaiting(),!previewReady||Data.SpawnPending);ImGui::PushStyleColor(ImGuiCol_Text,t.warning);ImGui::TextWrapped("%s",reason.c_str());ImGui::PopStyleColor();}
     if(Data.Operation==1&&!groundReady&&!Data.ProbePending&&!Data.ProbeWanted&&HelpyImGuiTheme::SoftButton("Retry ground")){Data.Ground=Json::object();Data.ProbeWanted=true;}
     if(SpawnToolRequests::IsWaiting())ImGui::TextDisabled("Finishing the current runtime request...");
@@ -1701,7 +1705,7 @@ inline void Party(ImVec2 mapMin,ImVec2 mapMax,bool detached=false,ImVec2 dockSiz
                 Data.Status="Copied "+RuneSchemaProfile::Name(row)+"'s coordinates ("+share+").";
             }
             std::string blocked;try{MapParty::Travel(Data.Snapshot,path,false,Data.Generation,1);}catch(const std::exception& error){blocked=error.what();}
-            const bool runtimeReady=Data.Snapshot.value("CanBuildAndTeleport",false)&&Data.Snapshot.value("PartyTravelVersion",0)>=2&&!Data.SpawnPending&&!SpawnToolRequests::IsWaiting()&&SpawnToolRequests::IsAvailable();
+            const bool runtimeReady=!PS::HonestPlay::Blocked(PS::HonestPlay::Teleport)&&Data.Snapshot.value("CanBuildAndTeleport",false)&&Data.Snapshot.value("PartyTravelVersion",0)>=2&&!Data.SpawnPending&&!SpawnToolRequests::IsWaiting()&&SpawnToolRequests::IsAvailable();
             const bool ready=blocked.empty()&&runtimeReady;const auto* local=MapParty::Local(Data.Snapshot);
             if(ImGui::MenuItem("Teleport to",nullptr,false,ready)){Data.PartyTarget=path;Data.PartyRecall=false;PlanPartyTravel(ItemPresentation::Text(*local,"Path"),path);}
 #if defined(HELPY_PREVIEW)
@@ -1740,6 +1744,7 @@ inline void Party(ImVec2 mapMin,ImVec2 mapMax,bool detached=false,ImVec2 dockSiz
         else ImGui::TextWrapped("Teleport %s to %s?",name.c_str(),target?ItemPresentation::Text(*target,"Name").c_str():"Disconnected player");
         ImGui::TextWrapped("The host checks current identities and a safe landing before departure.");
         std::string blocked;Json request;try{request=PartyRequest();}catch(const std::exception& error){blocked=error.what();}
+        if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Teleport))blocked=reason;
         if(!blocked.empty())ImGui::TextWrapped("%s",blocked.c_str());
         ImGui::BeginDisabled(!blocked.empty()||Data.SpawnPending||SpawnToolRequests::IsWaiting()||!SpawnToolRequests::IsAvailable());
         if(HelpyImGuiTheme::SoftButton("Confirm")){

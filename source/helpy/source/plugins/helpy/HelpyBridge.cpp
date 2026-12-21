@@ -30,7 +30,7 @@ int32_t StartDesktop(State* state){
     const auto plugin=PS::RuntimePaths::HelpyFromBinary(image);PS::HelpyPaths::Configure(plugin);PS::HelpySettings::Configure(plugin);PS::HelpySettings::EnsureLoaded();
     if(!PS::HelpySettings::IsEnabled()||!PS::HelpySettings::StartAlongsideGame())return RS_PLUGIN_OK;
     nlohmann::json environment,bridge;if(ReadCore(state,{{"Action","Environment"}},environment))PS::HelpyEnvironment::Configure(environment);
-    state->Ready=ReadCore(state,{{"Action","DesktopBridgeStatus"}},bridge)&&bridge.value("Ready",false);if(!state->Ready)return RS_PLUGIN_OK;
+    state->Ready=ReadCore(state,{{"Action","DesktopBridgeStatus"}},bridge)&&bridge.value("Ready",false);if(!state->Ready||bridge.value("BlockAutoLaunch",false))return RS_PLUGIN_OK;
     USEROBJECTFLAGS flags{};DWORD bytes=0;if(!GetUserObjectInformationW(GetProcessWindowStation(),UOI_FLAGS,&flags,sizeof(flags),&bytes)||!(flags.dwFlags&WSF_VISIBLE))return RS_PLUGIN_OK;
     if(!std::filesystem::is_regular_file(PS::RuntimePaths::HelpyBinary(PS::RuntimePaths::ModFromHelpy(plugin),"Helpy.exe")))throw std::runtime_error("Helpy.exe is missing. Install the matching application beside the bridge DLL.");
     const std::string platform=PS::HelpyEnvironment::Server()?"server":PS::HelpyEnvironment::Current==PS::HelpyEnvironment::Kind::GamePass?"gamepass":PS::HelpyEnvironment::Current==PS::HelpyEnvironment::Kind::Epic?"epic":"steam";

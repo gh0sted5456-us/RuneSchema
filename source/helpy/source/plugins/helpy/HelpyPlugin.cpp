@@ -23,6 +23,7 @@
 #include "Generator/LazyCatalog.h"
 #include "Generator/AuthoringClient.h"
 #include "Generator/ToolRequest.h"
+#include "Core/HelpyRestrictions.h"
 #include "Runtime/HelpySettings.h"
 #include "Generator/RuneSchemaSettingsPanel.h"
 #include "Runtime/HelpyPaths.h"
@@ -189,7 +190,7 @@ int32_t RS_PLUGIN_CALL DesktopConnection(void* context,const char* input,char*,u
     try{const auto value=nlohmann::json::parse(input);const auto pid=value.at("Pid").get<uint32_t>();
         PS::PluginRuntimeServices::GameProcessId=pid;
         ++PS::PluginRuntimeServices::ConnectionEpoch;
-        {std::lock_guard lock(state->ToolsMutex);++state->ConnectionEpoch;state->PushActive=false;ResetToolsSession(state);state->ToolsAvailable=false;state->ToolsWaiting=false;state->ToolsGeneration=1;++state->ToolsRevision;}
+        {std::lock_guard lock(state->ToolsMutex);++state->ConnectionEpoch;PS::HonestPlay::DisplayMask=0;state->PushActive=false;ResetToolsSession(state);state->ToolsAvailable=false;state->ToolsWaiting=false;state->ToolsGeneration=1;++state->ToolsRevision;}
         PS::PluginRuntimeServices::ConnectionChanged=true;PS::LazyCatalog::BackendSignal(1);*size=0;return RS_PLUGIN_OK;
     }catch(...){return RS_PLUGIN_INVALID_ARGUMENT;}
 }
@@ -212,6 +213,9 @@ int32_t RS_PLUGIN_CALL ToolsPush(void* context,const char* requestJson,char*,uin
             std::lock_guard lock(state->ToolsMutex);
             if(generation<state->ToolsGeneration.load()){*size=0;return RS_PLUGIN_OK;}
             if(generation!=state->ToolsGeneration.load())ResetToolsSession(state);
+            if(message.contains("HelpyRestrictions"))
+                PS::HonestPlay::DisplayMask=message.at("HelpyRestrictions").get<uint32_t>()&PS::HonestPlay::All;
+            if(kind=="restrictions"){++state->ToolsRevision;*size=0;return RS_PLUGIN_OK;}
             state->PushActive=true;
             state->ToolsAvailable=message.value("Available",false);state->ToolsWaiting=message.value("Waiting",false);
             state->ToolsGeneration=generation;if(kind!="icon")++state->ToolsRevision;
@@ -402,6 +406,8 @@ void SyncHost(State* state,bool force=false,bool metadata=false) {
     std::lock_guard lock(state->ToolsMutex);
     const auto generation=reply.value("Generation",state->ToolsGeneration.load());
     if(generation<state->ToolsGeneration.load())return;
+    if(state->ReadingConnection==state->ConnectionEpoch.load()&&state->ReadingRevision==state->ToolsRevision&&reply.contains("HelpyRestrictions"))
+        PS::HonestPlay::DisplayMask=reply.at("HelpyRestrictions").get<uint32_t>()&PS::HonestPlay::All;
     if(metadata){
         const bool newWorld=generation!=state->ToolsGeneration.load();if(newWorld)ResetToolsSession(state);
         bool changed=newWorld||state->ToolsAvailable.load()!=reply.value("Available",false)||state->ToolsWaiting.load()!=reply.value("Waiting",false);

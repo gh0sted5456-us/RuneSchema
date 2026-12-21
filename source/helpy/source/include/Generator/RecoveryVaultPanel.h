@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/HelpyRestrictions.h"
 // Native ImGui two-pane placard drag-and-drop Vault workspace inside Helpy (matching GE / Live Inventory placard style).
 // Left panel: Active live player inventory OR any Steam/Epic, Xbox/Game Pass, or Portable Mirror character save.
 // Right panel (identical placard grid, no empty placeholder boxes):
@@ -1417,6 +1418,7 @@ inline void BrowseAndImportSaveFileToVault(const fs::path& root) {
     dlg.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
     if (!GetOpenFileNameW(&dlg)) return;
     try {
+        if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Vault|PS::HonestPlay::Delivery)){Status=reason;return;}
         const auto res = RVF::ImportSaveFileToVault(root, fs::path(fileBuf), ActiveVaultBox,
             [&](RVF::VaultEntry& e) { EnrichImportedEntry(root, e); });
         if (res.Imported > 0) {
@@ -1545,6 +1547,11 @@ inline void AdvanceLiveTransfer() {
         }
     }
 
+    // Always settle the previous native receipt before honoring a newly applied lock.
+    if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Vault |
+            (LiveTransfer.PendingWithdraws.empty()?0u:PS::HonestPlay::Delivery))){
+        LiveTransfer={};RefreshAll();Status=reason;return;
+    }
     // 2. Submit next Deposit (VaultTakeItem -> deposit into recovery-vault.json)
     while (LiveTransfer.DepositCursor < LiveTransfer.PendingDeposits.size()) {
         if (SpawnToolRequests::IsWaiting()) {
@@ -1693,6 +1700,8 @@ inline void AdvanceLiveTransfer() {
 }
 
 inline void ConfirmTransfer() {
+    if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Vault |
+            (StagedWithdrawIds.empty()?0u:PS::HonestPlay::Delivery))){Status=reason;return;}
     if (LiveTransfer.Active) return;
     if (StagedDepositKeys.empty() && StagedWithdrawIds.empty()
         && StagedTrashLeftKeys.empty() && StagedTrashVaultIds.empty()) return;
@@ -1905,6 +1914,9 @@ inline void RenderVaultAndRecovery() {
     PollAsyncVaultWorkers(root);
 
     const bool busy = LiveTransfer.Active || LiveInvReqId != 0;
+    const auto vaultLock=PS::HonestPlay::Blocked(PS::HonestPlay::Vault);
+    const auto addLock=PS::HonestPlay::Blocked(PS::HonestPlay::Vault|PS::HonestPlay::Delivery);
+    if(addLock)ImGui::TextWrapped("%s",addLock);
 
     // Periodically pick up newly indexed LazyCatalog rows, GameStopped state & external recovery-vault.json updates (e.g. Helpy Cart -> Vault)
     const auto now = std::chrono::steady_clock::now();
@@ -1994,6 +2006,7 @@ inline void RenderVaultAndRecovery() {
         ShellExecuteW(nullptr, L"open", root.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
     ImGui::SameLine();
+    ImGui::BeginDisabled(addLock!=nullptr);
     if (HelpyImGuiTheme::SoftButton("Import Save to Vault...##rv-import-save-btn")) {
         SaveSources = RVF::DiscoverSaveSources(root);
         ImGui::OpenPopup("##rv-import-save-popup");
@@ -2001,6 +2014,7 @@ inline void RenderVaultAndRecovery() {
     if (ImGui::IsItemHovered()) {
         HelpyImGuiTheme::Tooltip("Copy all inventory items from any Steam, Game Pass, or backup character save directly into your Vault");
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
     HelpyImGuiTheme::Toggle("Select multiple##rv-multi-toggle", &MultiSelectMode);
     if (SelectedLeftKeys.size() > 1 || SelectedVaultIds.size() > 1) {
@@ -2009,7 +2023,7 @@ inline void RenderVaultAndRecovery() {
     }
     ImGui::EndDisabled();
 
-    if (ImGui::BeginPopup("##rv-import-save-popup")) {
+    if (!addLock && ImGui::BeginPopup("##rv-import-save-popup")) {
         ImGui::TextUnformatted("Import Character Save Inventory into Vault");
         ImGui::TextDisabled("Copies all items into Box %d+ without modifying the source save file.", ActiveVaultBox + 1);
         ImGui::Separator();
@@ -2184,7 +2198,7 @@ inline void RenderVaultAndRecovery() {
                 ImGui::BeginDisabled(busy);
                 bool needSameLine = false;
                 if (saveSource && !LeftItems.empty()) {
-                    if (ImGui::SmallButton("Import Copy of Save -> Vault##rv-imp-cur-save")) {
+                    if (!addLock && ImGui::SmallButton("Import Copy of Save -> Vault##rv-imp-cur-save")) {
                         try {
                             const auto res = RVF::ImportSaveSourceToVault(root, *saveSource, ActiveVaultBox,
                                 [&](RVF::VaultEntry& e) { EnrichImportedEntry(root, e); });
@@ -2373,7 +2387,7 @@ inline void RenderVaultAndRecovery() {
                                     const std::string copyLbl = multiCtx
                                         ? ("Import Copy (" + std::to_string(targetItems.size()) + ") -> Vault")
                                         : "Import Copy -> Vault";
-                                    if (ImGui::MenuItem(copyLbl.c_str())) {
+                                    if (ImGui::MenuItem(copyLbl.c_str(),nullptr,false,!addLock)) {
                                         try {
                                             std::vector<RVF::VaultEntry> copies;
                                             copies.reserve(targetItems.size());
@@ -2593,7 +2607,7 @@ inline void RenderVaultAndRecovery() {
                         ImGui::EndPopup();
                     }
                     ImGui::SameLine();
-                    ImGui::BeginDisabled(busy);
+                    ImGui::BeginDisabled(busy||addLock);
                     if (HelpyImGuiTheme::SoftButton("+ Add Items##rv-add-items-btn")) {
                         AddItemsModalOpen = true;
                     }
@@ -3617,7 +3631,7 @@ inline void RenderVaultAndRecovery() {
         ImGui::EndDisabled();
 
         ImGui::SameLine(0.0f, btnGap);
-        ImGui::BeginDisabled(busy || !hasStaged);
+        ImGui::BeginDisabled(busy || !hasStaged || vaultLock || (!StagedWithdrawIds.empty() && addLock));
         if (hasStaged) {
             const ImVec4 cCol = (trashCount > 0 && depCount == 0 && witCount == 0)
                 ? ImVec4(theme.error.x, theme.error.y, theme.error.z, 0.42f)
@@ -4068,6 +4082,7 @@ inline void RenderVaultAndRecovery() {
         });
 
         const auto depositCandidate = [&](const CandidateItem& item) {
+            if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Vault|PS::HonestPlay::Delivery)){Status=reason;return;}
             try {
                 const int qty = std::clamp(AddItemsQuantity, 1, 10000);
                 RVF::VaultEntry ve;

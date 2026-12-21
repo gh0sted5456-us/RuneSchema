@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/HelpyRestrictions.h"
 #include "Generator/HelpyTextInput.h"
 #include "Generator/HelpyImGuiTheme.h"
 #include "Core/SpawnPresentation.h"
@@ -159,7 +160,7 @@ inline void Render(const nlohmann::json& snapshot,uint64_t revision,bool resourc
     }
     const bool allowed=chosen&&chosen->value("Available",true)&&(!npc||(s.Permanent?chosen->value("PermanentAllowed",false):chosen->value("TemporaryAllowed",false)));
     if(chosen&&!allowed)ImGui::TextWrapped("%s",chosen->value(s.Permanent?"PermanentReason":"TemporaryReason",chosen->value("Reason",std::string("Not currently supported"))).c_str());
-    ImGui::Separator();ImGui::Checkbox("Confirm this placement",&s.Confirmed);ImGui::BeginDisabled(!s.Confirmed||!allowed||player.empty()||SpawnToolRequests::IsWaiting());
+    ImGui::Separator();ImGui::Checkbox("Confirm this placement",&s.Confirmed);if(auto reason=PS::HonestPlay::Blocked(PS::HonestPlay::Cheats))ImGui::TextWrapped("%s",reason);ImGui::BeginDisabled(PS::HonestPlay::Blocked(PS::HonestPlay::Cheats)||!s.Confirmed||!allowed||player.empty()||SpawnToolRequests::IsWaiting());
     if(HelpyImGuiTheme::SoftButton(s.Permanent?"Spawn & install":"Spawn now",{-1,0})){
         nlohmann::json request={{"Action","Spawn"},{"_Source","HelpyStandalone"},{"Player",player},{"Definition",s.Selected},{"Class",chosen->value("Class",std::string{})},{"Name",s.Name},{"Scale",s.Scale},{"Permanent",s.Permanent},{"NPC",npc},{"Resource",resource},{"Count",npc?1:s.Count},{"Distance",5.0},{"PlacementMode","Radius"},{"PlacementRadius",s.Radius},{"Yaw",s.Yaw},{"Height",s.Height}};
         if(npc)request["DurationSeconds"]=s.Permanent?0:HelpyNodes::DefaultDuration;if(!resource&&!npc&&s.OverridePower)request["PowerLevel"]=s.Power;SpawnToolRequests::Submit(std::move(request));s.Confirmed=false;
