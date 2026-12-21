@@ -191,7 +191,7 @@ private:
     bool HandleCoordinatorCallback(const RC::Unreal::FName& fnName);
 
     void SyncMountedRegions();
-    bool MountPakLevels(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas);
+    bool MountPakLevels(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas, bool prioritize = false);
     bool SyncMapRegions(RC::Unreal::UWorld* world, uint64_t currentRevision, const std::vector<PS::MapAreas::Area>& areas);
     void DestroySpawnedRegions(RC::Unreal::UWorld* expectedWorld);
     size_t EnrollWeatherTags(RC::Unreal::UWorld* world);

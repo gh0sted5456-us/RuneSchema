@@ -493,16 +493,18 @@ inline std::optional<EntryGround::Sample> ProbeWalkingFloor(UObject* actor,UObje
 
 namespace LocalReady {
 inline std::vector<std::string> LocalLevels(UObject* pawn, const std::string& path);
+inline std::vector<std::string> LocalLevelsAt(const std::string& path, double x, double y, std::optional<double> z = {});
 inline bool Visible(UWorld* world, std::vector<std::string> required, UObject* surface = nullptr);
+inline bool LoadedFloor(UWorld* world, std::vector<std::string> required, UObject* surface);
 }
 
 // Transient per-pawn entry protection. Game thread only. No persistent
 // world scan and no changes to gravity, damage, teleport or readiness flags.
 struct CustomArrival {
     WeakObjectHandle controller, pawn, world, movement, locker;
-    uint64_t armed = 0, next = 0, acquired = 0;
+    uint64_t armed = 0, next = 0, acquired = 0, teleportSeenAt = 0;
     CustomEntry::Support support{};
-    bool reported = false, releasing = false;
+    bool reported = false, releasing = false, sawTeleport = false;
     CustomEntry::Support terrain{};
     CustomEntry::Support walking{};
     CustomEntry::Coverage coverage{};
@@ -518,11 +520,13 @@ struct CustomArrival {
     uint64_t nextLocalVisibility=0, readbackAt=0;
     bool checkRelease=false;
 
-    bool LocalVisible(uint64_t now,UWorld* level,UObject* actor) {
+    bool LocalVisible(uint64_t now,UWorld* level,UObject* actor,UObject* surface = nullptr) {
         if (now<nextLocalVisibility) return false;
-        nextLocalVisibility=now+1000;
+        nextLocalVisibility=now+500;
         auto required=LocalReady::LocalLevels(actor,RC::to_string(level->GetPathName()));
-        return !required.empty() && LocalReady::Visible(level,std::move(required));
+        if (required.empty()) return false;
+        if (surface && LocalReady::LoadedFloor(level,required,surface)) return true;
+        return LocalReady::Visible(level,std::move(required));
     }
 
     // One observation after native movement has had time to resolve the overlap.
@@ -730,6 +734,20 @@ struct CustomArrival {
         if (!Usable(move) || (acquired && (movement.Get() != move || !Usable(locker.Get())))) return false;
         const auto mode = ReadMovementMode(move);
         if (mode < 0 || mode > 3 || FatalDamagePending(actor)) return false;
+        auto* teleport = actor->GetFunctionByNameInChain(TEXT("IsTeleporting"));
+        if (!teleport) return false;
+        AH::FunctionCall travel(actor, teleport);
+        travel.Invoke();
+        if (travel.Result<bool>()) {
+            // Never hold our entry locker while a native teleport is active.
+            // If we haven't acquired yet (e.g. mid-session travel from the mainland into
+            // a custom island), keep monitoring passively until travel finishes.
+            if (acquired || now - armed >= 60000) return false;
+            sawTeleport = true;
+            teleportSeenAt = now;
+            next = now + EntryGround::IntervalMs;
+            return true;
+        }
         const auto loc = AH::GetActorLocation(static_cast<AActor*>(actor));
         const bool inside = coverage.Contains(MapRegistry::Revision.load(),loc.X(),loc.Y(),loc.Z(),[&] {
             const auto path = RC::to_string(level->GetPathName());
@@ -740,15 +758,20 @@ struct CustomArrival {
             return false;
         });
         if (!inside) {
-            // Possession may precede placement at the saved coordinates.
-            return !acquired && now - armed < CustomEntry::SearchMs &&
-                (mode == 0 || !ReadBool(actor, TEXT("bWorldLoadedAroundCharacter"), true));
+            // Possession or departure freeze may precede placement at the island coordinates.
+            if (acquired || now - armed >= 60000) return false;
+            bool frozen = false;
+            if (auto* frozenFn = move->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
+                try {
+                    AH::FunctionCall fq(move, frozenFn);
+                    fq.Invoke();
+                    frozen = fq.Result<bool>();
+                } catch (...) {}
+            }
+            const uint64_t searchAnchor = sawTeleport ? teleportSeenAt : armed;
+            return now - searchAnchor < CustomEntry::SearchMs &&
+                (mode == 0 || frozen || !ReadBool(actor, TEXT("bWorldLoadedAroundCharacter"), true));
         }
-        auto* teleport = actor->GetFunctionByNameInChain(TEXT("IsTeleporting"));
-        if (!teleport) return false;
-        AH::FunctionCall travel(actor, teleport);
-        travel.Invoke();
-        if (travel.Result<bool>()) return false;
         UObject* sweepHit=nullptr;
         double capsuleRadius=0.0;
         auto sample = ProbeGroundBelowPawn(actor, level, CustomEntry::LandingDrop,CustomEntry::LandingRise,&sweepHit,false,&capsuleRadius);
@@ -809,7 +832,7 @@ struct CustomArrival {
                 const bool stable = usableCore &&
                     deepSupport.ReadyEmbedded(now,wide,core,capsuleRadius,LocalSupport::EntryLimit);
                 surfaceWait = stable ? TEXT("local_level_visibility") : TEXT("embedded_floor");
-                const bool levelReady = stable && (LocalVisible(now,level,actor) ||
+                const bool levelReady = stable && (LocalVisible(now,level,actor,wideHit) ||
                     (loaded && buildingGrace.Allows(now,buildingDelayMs,stable,[&]{return BuildingFloor(wideHit,level);})));
                 if (levelReady && deepHit.Get()==wideHit && UsableSurface(wideHit,level)) {
                     const bool seated = PS::GroundReset::SeatCustomEntryPawn(ctrl,actor,*wide,*core,wideHit,capsuleRadius);
@@ -838,7 +861,7 @@ struct CustomArrival {
         if (accept && distant) {
             accept=swept && traced && sweepHit==surface &&
                    LocalSupport::AgreeBelow(*sample,*line,capsuleRadius) && UsableSurface(surface,level) &&
-                   LocalVisible(now,level,actor);
+                   LocalVisible(now,level,actor,surface);
         }
         if (accept) {
             PS::ConsolidatedLog<LogLevel::Normal>(
@@ -1417,18 +1440,79 @@ inline bool Completed(UObject* pawn, UWorld* world) {
 }
 
 // Work on a value snapshot. Never call engine functions under the registry lock.
-inline std::vector<std::string> LocalLevels(UObject* pawn, const std::string& path) {
-    const auto pos = AH::GetActorLocation(static_cast<AActor*>(pawn));
+inline std::vector<std::string> LocalLevelsAt(const std::string& path, double x, double y, std::optional<double> z) {
     std::vector<std::string> packages;
     std::lock_guard lock(MapRegistry::Lock);
     for (const auto& [key,area] : MapRegistry::Areas) {
-        if (!CustomEntry::Covers(area,path,{pos.X(),pos.Y()},pos.Z(),std::views::values(MapRegistry::Areas))) continue;
+        bool covered = false;
+        if (z) {
+            covered = CustomEntry::Covers(area,path,{x,y},*z,std::views::values(MapRegistry::Areas));
+        } else if (CustomEntry::HasTerrain(area) && !path.empty() && MapAreas::SameWorld(area.World,path)) {
+            if (area.Contains({x,y})) covered = true;
+            else if (area.Mainland->Layer && !area.Group.empty()) {
+                for (const auto& member : std::views::values(MapRegistry::Areas)) {
+                    if (member.Contains({x,y}) && CustomEntry::SharesFloor(area,member,std::views::values(MapRegistry::Areas))) {
+                        covered = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!covered) continue;
         const auto& region = *area.Mainland;
         if (!region.Level.empty()) packages.push_back(ToLower(MapAreas::NormalizeMainlandLevelPackage(region.Level)));
         for (const auto& item : region.Levels)
             packages.push_back(ToLower(MapAreas::NormalizeMainlandLevelPackage(item.Level)));
     }
     return packages;
+}
+
+inline std::vector<std::string> LocalLevels(UObject* pawn, const std::string& path) {
+    const auto pos = AH::GetActorLocation(static_cast<AActor*>(pawn));
+    return LocalLevelsAt(path, pos.X(), pos.Y(), pos.Z());
+}
+
+// Fast path during incremental AddToWorld: when the blocking floor component
+// directly supporting the player already belongs to the requested custom
+// level's LoadedLevel (with bShouldBeVisible=true), we do not need to hold the
+// player waiting for unrelated distant actors/foliage to finish registering.
+inline bool LoadedFloor(UWorld* world, std::vector<std::string> required, UObject* surface) {
+    if (!Usable(surface) || required.empty() || required.size()>128) return false;
+    auto* type = world->GetClassPrivate();
+    auto* field = CastField<FArrayProperty>(type->GetPropertyByNameInChain(TEXT("StreamingLevels")));
+    if (!Contract::Fits(field,type->GetPropertiesSize())) return false;
+    auto* inner = CastField<FObjectProperty>(field->GetInner());
+    if (!inner || inner->GetElementSize()!=sizeof(UObject*) || !inner->GetPropertyClass() ||
+        inner->GetPropertyClass()->GetPathName()!=TEXT("/Script/Engine.LevelStreaming")) return false;
+    FScriptArrayHelper levels(field,field->ContainerPtrToValuePtr<void>(world));
+    if (levels.Num()<1 || levels.Num()>4096) return false;
+    for (int i=0; i<levels.Num(); ++i) {
+        auto* stream = inner->GetObjectPropertyValue(levels.GetRawPtr(i));
+        if (!Usable(stream) || !stream->IsA(inner->GetPropertyClass().Get())) continue;
+        auto* cls = stream->GetClassPrivate();
+        auto* pkg = CastField<FNameProperty>(cls->GetPropertyByNameInChain(TEXT("PackageNameToLoad")));
+        if (!Contract::Fits(pkg,cls->GetPropertiesSize()) || pkg->GetElementSize()!=sizeof(FName)) continue;
+        std::string name = ToLower(RC::to_string(pkg->ContainerPtrToValuePtr<FName>(stream)->ToString()));
+        if (name.empty() || name == "none") {
+            try {
+                if (auto* fn = stream->GetFunctionByNameInChain(TEXT("GetWorldAssetPackageFName"))) {
+                    AH::FunctionCall getPkg(stream, fn);
+                    getPkg.Invoke();
+                    name = ToLower(RC::to_string(getPkg.Result<FName>().ToString()));
+                }
+            } catch (...) {}
+        }
+        if (std::find(required.begin(),required.end(),name)==required.end()) continue;
+        auto* wanted = Bit(stream,TEXT("bShouldBeVisible"));
+        auto* level = AH::GetObjectRef(stream,TEXT("LoadedLevel"));
+        if (!wanted || !wanted->GetPropertyValueInContainer(stream) || !Usable(level)) continue;
+        auto* owner = surface;
+        for (int depth=0; depth<8 && Usable(owner); ++depth) {
+            if (owner==level) return true;
+            owner=owner->GetOuterPrivate();
+        }
+    }
+    return false;
 }
 
 // World Partition completion by itself says nothing about explicitly mounted
@@ -1767,6 +1851,10 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchd
             pwn = g_pendingPawn.Get();
             world = static_cast<UWorld*>(g_pendingWorld.Get());
             if (!Usable(ctrl) || !Usable(pwn) || !Usable(world)) return finish();
+            if (HoldingArrival(pwn)) {
+                g_armedAtMs = now;
+                return;
+            }
             generation = g_generation;
             elapsed = now - g_armedAtMs;
             normalDelay = g_watchdogOnly ? 3000 : 1500;
@@ -1945,7 +2033,7 @@ inline void Start() noexcept {
                 }
                 if (Detail::Usable(ctrl) && Detail::Usable(pawn)) {
                     if (!pcClass || !pawnClass || !ctrl->IsA(pcClass) || !pawn->IsA(pawnClass)) return;
-                    if (!isFreeze) Detail::WatchArrival(ctrl, pawn);
+                    Detail::WatchArrival(ctrl, pawn);
                     if (!Storefront::IsDedicatedServer()) Detail::ArmSettleCheck(ctrl, pawn, isFreeze);
                 }
             } catch (...) {}

@@ -231,7 +231,13 @@ namespace {
             const bool cancelled=PS::SpawnToolRequests::CancelRequested.exchange(false);
             if(cancelled&&!job.Gate.Committed){ToolMapTravelFinish("Map travel cancelled before departure; the player was not moved.");return true;}
             ActorHelper::FunctionCall completed(source,TEXT("/Script/Engine.WorldPartitionStreamingSourceComponent:IsStreamingCompleted"));completed.Invoke();
-            const bool streamingReady=completed.Result<bool>();
+            bool streamingReady=completed.Result<bool>();
+            if(streamingReady&&!job.Gate.Committed){
+                const auto customLevels=PS::PlayerControlRecovery::Detail::LocalReady::LocalLevelsAt(
+                    RC::to_string(activeWorld->GetPathName()),job.Point.X,job.Point.Y);
+                if(!customLevels.empty()&&!PS::PlayerControlRecovery::Detail::LocalReady::Visible(activeWorld,customLevels))
+                    streamingReady=false;
+            }
             const auto step=job.Gate.Poll(ToolMapTravelTime(),valid,streamingReady);
             if(step==PS::MapTravel::Gate::Step::Expired){ToolMapTravelFinish(job.Gate.Committed?"Native map travel did not confirm arrival within 60 seconds. Check the player in game before retrying; no second teleport was issued.":"Destination did not become collision-ready within 30 seconds; the player was not moved. "+job.LastGroundError);return true;}
             if(step==PS::MapTravel::Gate::Step::Invalidated){ToolMapTravelFinish("Map travel was invalidated before completion.");return true;}
@@ -366,6 +372,7 @@ namespace {
             // never inferred from this acceptance Boolean alone.
             if(named)ToolMapTravelProgress("Travelling","Dragon Gate travel in progress; waiting for confirmed arrival...");
             teleport.Invoke();if(!teleport.Result<bool>()){ToolMapTravelFinish("The game's native travel service rejected this destination; no fallback position jump was attempted.");return true;}
+            try{PS::PlayerControlRecovery::Detail::WatchArrival(controller,pawn);}catch(...){}
             ToolMapTravelProgress("Travelling","Native travel in progress; waiting for confirmed arrival...");
         }catch(const std::exception& error){ToolMapTravelFinish(std::string("Map travel stopped: ")+error.what());}
         catch(...){ToolMapTravelFinish("Map travel stopped after an unexpected native error; check the player before retrying.");}

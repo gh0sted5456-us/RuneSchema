@@ -46,13 +46,16 @@ constexpr const TCHAR* WorldMapSubsystemClassPath = TEXT("/Script/Dominion.World
 constexpr const TCHAR* RegionBridgeVolumeClassPath = TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeVolume.BP_RegionBridgeVolume_C");
 constexpr const TCHAR* RegionBridgeCoordinatorClassPath = TEXT("/RuneSchemaRegionBridge/Blueprints/BP_RegionBridgeCoordinator.BP_RegionBridgeCoordinator_C");
 constexpr const TCHAR* RegionWeatherActorClassPath = TEXT("/Script/Dominion.RegionSpecificGlobalWeatherActor");
+constexpr const TCHAR* WeatherSubsystemClassPath = TEXT("/Script/Dominion.WeatherSubsystem");
+constexpr const TCHAR* DynamicRegionalWeatherClassPath = TEXT("/Script/Dominion.DynamicRegionalWeather");
+constexpr const TCHAR* StaticRegionalWeatherClassPath = TEXT("/Script/Dominion.StaticRegionalWeather");
+constexpr const TCHAR* DynamicWeatherProfileClassPath = TEXT("/Script/Dominion.DynamicWeatherProfile");
 constexpr const TCHAR* UtilitySpellVisualizerClassPath = TEXT("/Script/Dominion.UtilitySpellPlacementVisualizer");
 constexpr const TCHAR* BuildStructureVisualizerClassPath = TEXT("/Script/Dominion.SpellPlacementVisualizer_BuildStructure");
 constexpr const TCHAR* CellBuildingManagerClassPath = TEXT("/Script/Dominion.CellBuildingManager");
 constexpr const TCHAR* MapBackgroundClassPath = TEXT("/Script/MinimapPlugin.MapBackground");
 constexpr const TCHAR* StockLandmassTexturePath = TEXT("/Game/Art/UI/Map/T_WorldMap_Landmass.T_WorldMap_Landmass");
 constexpr const TCHAR* GameplayTagLibraryClassPath = TEXT("/Script/GameplayTags.BlueprintGameplayTagLibrary");
-constexpr const char* DefaultRegisteredRegionTag = "Location.Region.Brynmoor.Swamp";
 
 constexpr uint8_t SplineSpaceLocal = 0;
 constexpr uint8_t SplineSpaceWorld = 1;
@@ -636,12 +639,172 @@ bool WriteGameplayTagProp(UObject* owner, const TCHAR* propName, const std::stri
 }
 
 std::string MapWeatherProfileToEnumName(const std::string& profile) {
-    if (profile == "clear") return "Sunny";
-    if (profile == "overcast") return "Cloudy";
-    if (profile == "rain") return "Rain_Heavy";
-    if (profile == "storm") return "Rain_LightningStorm";
-    if (profile == "snow") return "Snow";
+    const auto p = ToLowerAscii(profile);
+    if (p == "clear" || p == "sunny") return "Sunny";
+    if (p == "overcast" || p == "cloudy") return "Cloudy";
+    if (p == "rain_light") return "Rain_Light";
+    if (p == "rain" || p == "rain_heavy") return "Rain_Heavy";
+    if (p == "rain_storm") return "Rain_Storm";
+    if (p == "storm" || p == "lightning" || p == "rain_lightningstorm") return "Rain_LightningStorm";
+    if (p == "fog") return "Fog";
+    if (p == "sandstorm") return "Sandstorm";
     return {};
+}
+
+std::string ReadEnumBareName(void* container, FProperty* prop) {
+    if (!container || !prop) return {};
+    UEnum* enumObj = nullptr;
+    int64_t val = -1;
+    if (auto* enumProp = CastField<FEnumProperty>(prop)) {
+        enumObj = enumProp->GetEnum();
+        if (auto* numProp = enumProp->GetUnderlyingProperty()) {
+            val = numProp->GetSignedIntPropertyValue(prop->ContainerPtrToValuePtr<void>(container));
+        }
+    } else if (auto* byteProp = CastField<FByteProperty>(prop)) {
+        enumObj = byteProp->GetEnum();
+        val = byteProp->GetPropertyValue(prop->ContainerPtrToValuePtr<void>(container));
+    }
+    if (!enumObj || val < 0) return {};
+    for (const auto& pair : enumObj->GetEnumNames()) {
+        if (pair.Value != val) continue;
+        auto nameStr = ToLowerAscii(RC::to_string(pair.Key.ToString()));
+        if (const auto sep = nameStr.rfind("::"); sep != std::string::npos) {
+            nameStr = nameStr.substr(sep + 2);
+        }
+        return nameStr;
+    }
+    return {};
+}
+
+bool WriteEnumByBareName(void* container, FProperty* prop, const std::string& wantedRaw) {
+    if (!container || !prop || wantedRaw.empty()) return false;
+    const auto wanted = ToLowerAscii(wantedRaw);
+    UEnum* enumObj = nullptr;
+    if (auto* enumProp = CastField<FEnumProperty>(prop)) enumObj = enumProp->GetEnum();
+    else if (auto* byteProp = CastField<FByteProperty>(prop)) enumObj = byteProp->GetEnum();
+    if (!enumObj) return false;
+    for (const auto& pair : enumObj->GetEnumNames()) {
+        auto nameStr = ToLowerAscii(RC::to_string(pair.Key.ToString()));
+        if (const auto sep = nameStr.rfind("::"); sep != std::string::npos) {
+            nameStr = nameStr.substr(sep + 2);
+        }
+        if (nameStr != wanted) continue;
+        if (auto* enumProp = CastField<FEnumProperty>(prop)) {
+            if (auto* numProp = enumProp->GetUnderlyingProperty()) {
+                numProp->SetIntPropertyValue(prop->ContainerPtrToValuePtr<void>(container), static_cast<int64_t>(pair.Value));
+                return true;
+            }
+        } else if (auto* byteProp = CastField<FByteProperty>(prop)) {
+            byteProp->SetPropertyValue(prop->ContainerPtrToValuePtr<void>(container), static_cast<uint8_t>(pair.Value));
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string FirstRegisteredRegionTagInContainer(const RuneSchemaHostApi* host, UObject* owner, FStructProperty* containerProp) {
+    if (!owner || !containerProp || !containerProp->GetStruct()) return {};
+    void* containerPtr = containerProp->ContainerPtrToValuePtr<void>(owner);
+    if (!containerPtr) return {};
+    auto* tagsArr = CastField<FArrayProperty>(FindProp(containerProp->GetStruct().Get(), TEXT("GameplayTags")));
+    if (!tagsArr) return {};
+    auto* innerStructProp = CastField<FStructProperty>(tagsArr->GetInner());
+    if (!innerStructProp || !innerStructProp->GetStruct()) return {};
+    auto* nameProp = CastField<FNameProperty>(FindProp(innerStructProp->GetStruct().Get(), TEXT("TagName")));
+    if (!nameProp) return {};
+    std::string matched;
+    UECustom::FScriptArrayHelper helper(tagsArr->ContainerPtrToValuePtr<void>(containerPtr), tagsArr);
+    helper.ForEachElement([&](void* elem) {
+        if (!matched.empty() || !elem) return;
+        const FName fn = nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(elem));
+        if (fn == NAME_None) return;
+        const auto tag = RC::to_string(fn.ToString());
+        if (IsGameplayTagRegisteredUnder(host, tag, "Location.Region")) matched = tag;
+    });
+    return matched;
+}
+
+void RemoveTagFromGameplayTagContainer(UObject* owner, FStructProperty* containerProp, const std::string& tagName) {
+    if (!owner || !containerProp || !containerProp->GetStruct() || tagName.empty()) return;
+    void* containerPtr = containerProp->ContainerPtrToValuePtr<void>(owner);
+    if (!containerPtr) return;
+    auto* tagsArr = CastField<FArrayProperty>(FindProp(containerProp->GetStruct().Get(), TEXT("GameplayTags")));
+    if (!tagsArr) return;
+    auto* innerStructProp = CastField<FStructProperty>(tagsArr->GetInner());
+    if (!innerStructProp || !innerStructProp->GetStruct()) return;
+    auto* nameProp = CastField<FNameProperty>(FindProp(innerStructProp->GetStruct().Get(), TEXT("TagName")));
+    if (!nameProp) return;
+    const FName wanted(RC::to_generic_string(tagName), FNAME_Find);
+    if (wanted == NAME_None) return;
+    std::vector<FName> kept;
+    bool removed = false;
+    UECustom::FScriptArrayHelper helper(tagsArr->ContainerPtrToValuePtr<void>(containerPtr), tagsArr);
+    helper.ForEachElement([&](void* elem) {
+        if (!elem) return;
+        const FName cur = nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(elem));
+        if (cur == wanted) removed = true;
+        else kept.push_back(cur);
+    });
+    if (!removed) return;
+    helper.Empty();
+    for (const FName& tag : kept) {
+        UECustom::FManagedValue newElem;
+        helper.InitializeValue(newElem);
+        nameProp->SetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(newElem.GetData()), tag);
+        helper.Add(newElem);
+    }
+}
+
+int64_t ScoreDynamicWeatherProfile(UObject* profile, const std::string& wantedLower, int64_t baseScore, int64_t scale) {
+    if (!IsLiveObject(profile) || wantedLower.empty()) return 0;
+    auto* entriesProp = CastField<FArrayProperty>(FindProp(profile->GetClassPrivate(), TEXT("WeatherEntries")));
+    if (!entriesProp) return 0;
+    auto* elemStruct = CastField<FStructProperty>(entriesProp->GetInner());
+    if (!elemStruct || !elemStruct->GetStruct()) return 0;
+    auto* provideProp = FindProp(elemStruct->GetStruct().Get(), TEXT("WeatherToProvide"));
+    auto* weightProp = CastField<FNumericProperty>(FindProp(elemStruct->GetStruct().Get(), TEXT("WeightedProbability")));
+    if (!provideProp) return 0;
+    int64_t matchWeight = 0;
+    int64_t totalWeight = 0;
+    UECustom::FScriptArrayHelper helper(entriesProp->ContainerPtrToValuePtr<void>(profile), entriesProp);
+    helper.ForEachElement([&](void* elem) {
+        if (!elem) return;
+        const int64_t weight = weightProp
+            ? std::max<int64_t>(1, weightProp->GetSignedIntPropertyValue(weightProp->ContainerPtrToValuePtr<void>(elem)))
+            : 1;
+        totalWeight += weight;
+        if (ReadEnumBareName(elem, provideProp) == wantedLower) matchWeight += weight;
+    });
+    if (matchWeight <= 0 || totalWeight <= 0) return 0;
+    return baseScore + (matchWeight * scale) / totalWeight;
+}
+
+int64_t ScoreWeatherEntryForType(UObject* w, const std::string& wantedLower) {
+    if (!IsLiveObject(w) || wantedLower.empty()) return 0;
+    // Dynamic entries are scored strictly from their authored WeatherProfile / AlternativeWeatherProfile
+    // simulation tables — never from transient current WeatherType state.
+    if (FindProp(w->GetClassPrivate(), TEXT("WeatherProfile")) != nullptr) {
+        if (auto* profile = GetObjectProp(w, TEXT("WeatherProfile")); IsLiveObject(profile)) {
+            if (const int64_t primaryScore = ScoreDynamicWeatherProfile(profile, wantedLower, 10000, 10000); primaryScore > 0) {
+                return primaryScore;
+            }
+        }
+        double altChance = 0.0;
+        if (auto* chanceProp = CastField<FNumericProperty>(FindProp(w->GetClassPrivate(), TEXT("DailyChanceOfUsingAlternativeProfile")))) {
+            altChance = chanceProp->GetFloatingPointPropertyValue(chanceProp->ContainerPtrToValuePtr<void>(w));
+        }
+        if (altChance > 0.0) {
+            if (auto* altProfile = GetObjectProp(w, TEXT("AlternativeWeatherProfile")); IsLiveObject(altProfile)) {
+                return ScoreDynamicWeatherProfile(altProfile, wantedLower, 1000, 1000);
+            }
+        }
+        return 0;
+    }
+    // Static entries have a fixed authored WeatherType.
+    if (auto* typeProp = FindProp(w->GetClassPrivate(), TEXT("WeatherType"))) {
+        if (ReadEnumBareName(w, typeProp) == wantedLower) return 100000;
+    }
+    return 0;
 }
 
 UObject* FindMatchingWeatherEntry(
@@ -662,35 +825,17 @@ UObject* FindMatchingWeatherEntry(
     };
     auto matchByType = [&](const std::string& wantedRaw) -> UObject* {
         if (wantedRaw.empty()) return nullptr;
-        const auto wantedType = ToLowerAscii(wantedRaw);
+        const auto wantedLower = ToLowerAscii(wantedRaw);
+        UObject* best = nullptr;
+        int64_t bestScore = 0;
         for (auto* w : weatherEntries) {
-            auto* typeProp = FindProp(w->GetClassPrivate(), TEXT("WeatherType"));
-            if (!typeProp) continue;
-            UEnum* enumObj = nullptr;
-            int64_t val = -1;
-            if (auto* enumProp = CastField<FEnumProperty>(typeProp)) {
-                enumObj = enumProp->GetEnum();
-                if (auto* numProp = enumProp->GetUnderlyingProperty()) {
-                    val = numProp->GetSignedIntPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
-                }
-            } else if (auto* byteProp = CastField<FByteProperty>(typeProp)) {
-                enumObj = byteProp->GetEnum();
-                val = byteProp->GetPropertyValue(typeProp->ContainerPtrToValuePtr<void>(w));
-            }
-            if (enumObj && val >= 0) {
-                for (const auto& pair : enumObj->GetEnumNames()) {
-                    if (pair.Value == val) {
-                        auto nameStr = ToLowerAscii(RC::to_string(pair.Key.ToString()));
-                        if (const auto sep = nameStr.rfind("::"); sep != std::string::npos) {
-                            nameStr = nameStr.substr(sep + 2);
-                        }
-                        if (nameStr == wantedType) return w;
-                        break;
-                    }
-                }
+            const int64_t s = ScoreWeatherEntryForType(w, wantedLower);
+            if (s > bestScore) {
+                bestScore = s;
+                best = w;
             }
         }
-        return nullptr;
+        return best;
     };
 
     if (auto* byTag = matchByTag(weatherTag)) return byTag;
@@ -705,6 +850,70 @@ UObject* FindMatchingWeatherEntry(
     if (!weatherTag.empty() || !weatherType.empty() || (!weatherProfile.empty() && weatherProfile != "dynamic")
         || !fallbackWeatherTag.empty()) return nullptr;
     return weatherEntries.front();
+}
+
+std::string ResolveNativeRegionTag(
+    const RuneSchemaHostApi* host,
+    UWorld* world,
+    const std::string& effectiveTag,
+    const std::string& weatherTag,
+    const std::string& weatherProfile,
+    const std::string& weatherType,
+    const std::string& fallbackWeatherTag,
+    const std::string& weatherProfileAsset)
+{
+    if (!effectiveTag.empty() && IsGameplayTagRegisteredUnder(host, effectiveTag, "Location.Region"))
+        return effectiveTag;
+    // A region with its own cooked UDynamicWeatherProfile keeps its own tag so EnrollWeatherTags
+    // can construct a dedicated UDynamicRegionalWeather and match RegionTags by exact FName.
+    if (!effectiveTag.empty() && !weatherProfileAsset.empty())
+        return effectiveTag;
+    if (!weatherTag.empty() && IsGameplayTagRegisteredUnder(host, weatherTag, "Location.Region"))
+        return weatherTag;
+    if (!fallbackWeatherTag.empty() && IsGameplayTagRegisteredUnder(host, fallbackWeatherTag, "Location.Region"))
+        return fallbackWeatherTag;
+    // If a specific weather profile/type was requested (e.g. "storm" -> Stormtouched Highlands),
+    // borrow that matching weather entry's registered vanilla Location.Region.* tag.
+    if (world && (!weatherType.empty() || (!weatherProfile.empty() && weatherProfile != "dynamic"))) {
+        if (auto* weatherActorClass = ResolveClassByPathOrName(host, RegionWeatherActorClassPath, TEXT("RegionSpecificGlobalWeatherActor"))) {
+            auto* weathersProp = CastField<FArrayProperty>(FindProp(weatherActorClass, TEXT("Weathers")));
+            auto* elemObjProp = weathersProp ? CastField<FObjectPropertyBase>(weathersProp->GetInner()) : nullptr;
+            if (weathersProp && elemObjProp) {
+                for (auto* actor : HostGetObjectsOfClass(host, weatherActorClass)) {
+                    if (!IsLiveObject(actor) || !InWorld(actor, world)) continue;
+                    std::vector<UObject*> entries;
+                    UECustom::FScriptArrayHelper helper(weathersProp->ContainerPtrToValuePtr<void>(actor), weathersProp);
+                    helper.ForEachElement([&](void* elem) {
+                        if (!elem || elemObjProp->GetElementSize() != sizeof(UObject*)) return;
+                        if (auto* obj = *static_cast<UObject**>(elem); IsLiveObject(obj)) entries.push_back(obj);
+                    });
+                    if (auto* match = FindMatchingWeatherEntry(entries, weatherTag, weatherProfile, weatherType, fallbackWeatherTag)) {
+                        if (auto* tagsProp = CastField<FStructProperty>(FindProp(match->GetClassPrivate(), TEXT("RegionTags")))) {
+                            const auto tag = FirstRegisteredRegionTagInContainer(host, match, tagsProp);
+                            if (!tag.empty()) return tag;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // No registered tag or matching weather entry found: leave MapRegionTag empty so the world's
+    // neutral default weather applies rather than borrowing an unrelated vanilla biome.
+    return {};
+}
+
+UObject* LoadAssetObjectSafe(const RuneSchemaHostApi* host, const std::string& objectPath) {
+    if (objectPath.empty()) return nullptr;
+    const auto wide = RC::to_generic_string(objectPath);
+    if (auto* existing = HostFindObject(host, wide.c_str()); IsLiveObject(existing)) return existing;
+    auto* ksl = HostFindObject(host, TEXT("/Script/Engine.Default__KismetSystemLibrary"));
+    if (!ksl) return nullptr;
+    try {
+        FnCall load(host, ksl, TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset_Blocking"));
+        load.SoftObject(TEXT("Asset"), wide.c_str()).Invoke();
+        if (auto* obj = load.RetObj(); IsLiveObject(obj)) return obj;
+    } catch (...) {}
+    return HostFindObject(host, wide.c_str());
 }
 
 void EnsureNegativeSignedArea2D(std::vector<FVector>& worldVerts, std::vector<FVector>& localVerts) {
@@ -1559,7 +1768,7 @@ void RegionBridgeRuntime::SyncMountedRegions() {
             if (earlyTarget(area,candidates) || (it!=m_watches.end() && it->second.requested) || coversPlayer)
                 nearby.push_back(area);
         }
-        if (!nearby.empty() && !MountPakLevels(world,nearby)) { RetrySync(world,false); return; }
+        if (!nearby.empty() && !MountPakLevels(world,nearby,true)) { RetrySync(world,false); return; }
         if (checkPositions && playerPositions.size() == 1) {
             m_entryProbeWorld = MakeWeak(world);
             m_entryProbe = std::array<double,3>{playerPositions.front().X(),playerPositions.front().Y(),playerPositions.front().Z()};
@@ -1644,11 +1853,14 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     for (const auto& area : areas) {
         if (!PS::MapAreas::SameWorld(area.World, worldPath)) continue;
         if (IsFarBounds(area)) anyFarRegion = true;
-        if (!area.RegionTag.empty()) {
-            const std::string nativeTag = IsGameplayTagRegisteredUnder(m_host, area.RegionTag, "Location.Region")
-                ? area.RegionTag : std::string(DefaultRegisteredRegionTag);
+        if (!area.RegionTag.empty() || !area.RegionBridge.WeatherProfileAsset.empty()) {
+            const std::string effectiveTag = area.RegionTag.empty() ? ("Location.Region." + area.Id) : area.RegionTag;
+            const std::string nativeTag = ResolveNativeRegionTag(
+                m_host, world, effectiveTag, area.WeatherTag,
+                area.RegionBridge.WeatherProfile, area.WeatherType,
+                area.RegionBridge.WeatherFallbackTag, area.RegionBridge.WeatherProfileAsset);
             m_mountedTags.push_back(MountedRegionTag{
-                area.Key(), area.RegionTag, nativeTag, area.WeatherTag, area.WeatherType,
+                area.Key(), effectiveTag, nativeTag, area.WeatherTag, area.WeatherType,
                 area.EnableFarSystems, area.RegionBridge
             });
         }
@@ -1672,7 +1884,7 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     StageAdmission(world,areas,complete);
 }
 
-bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas) {
+bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas, bool prioritize) {
     const auto worldPath = Discovery::WorldPath(RC::to_string(world->GetPathName()));
     if (ResolveWeak(m_mountedWorld) != world) {
         m_mountedRequests.clear();
@@ -1708,7 +1920,20 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
         const auto pkg = PS::MapAreas::NormalizeMainlandLevelPackage(rawPkg);
         if (pkg.empty()) return;
         const auto lowerPkg = ToLowerAscii(pkg);
-        if (!m_mountedRequests.insert(lowerPkg).second) return;
+        if (!m_mountedRequests.insert(lowerPkg).second) {
+            // If an active player enters or teleports into an already-queued level
+            // before it finishes streaming, elevate its priority to accelerate arrival.
+            if (prioritize && !m_reportedVisible.contains(lowerPkg)) {
+                if (const auto it = m_streamHandles.find(lowerPkg); it != m_streamHandles.end()) {
+                    if (auto* existing = ResolveWeak(it->second); IsLiveObject(existing)) {
+                        try {
+                            FnCall(m_host, existing, TEXT("/Script/Engine.LevelStreaming:SetPriority")).Int32(TEXT("NewPriority"), 100).Invoke();
+                        } catch (...) {}
+                    }
+                }
+            }
+            return;
+        }
 
         try {
             auto* library = HostFindObject(m_host, TEXT("/Script/Engine.Default__LevelStreamingDynamic"));
@@ -1726,9 +1951,14 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
             if (!load.OutBool(TEXT("bOutSuccess")) || !IsLiveObject(handleObj)) {
                 throw std::runtime_error("Unreal rejected the cooked level reference");
             }
-            // Normal background priority (0) so vanilla World Partition cells are never preempted.
+            // Normal background priority (0) so vanilla World Partition cells are never preempted;
+            // elevate priority when a live player is actively spawning or travelling into this zone.
             try {
-                FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetPriority")).Int32(TEXT("NewPriority"), 0).Invoke();
+                if (prioritize) {
+                    FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetPriority")).Int32(TEXT("NewPriority"), 100).Invoke();
+                } else {
+                    FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetPriority")).Int32(TEXT("NewPriority"), 0).Invoke();
+                }
                 FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetShouldBeLoaded")).Bool(TEXT("bInShouldBeLoaded"), true).Invoke();
                 FnCall(m_host, handleObj, TEXT("/Script/Engine.LevelStreaming:SetShouldBeVisible")).Bool(TEXT("bInShouldBeVisible"), true).Invoke();
             } catch (...) {}
@@ -1974,8 +2204,10 @@ bool RegionBridgeRuntime::SyncMapRegions(UWorld* world, uint64_t currentRevision
             const double cz = spawnClass != mapRegionClass ? 100000.0 :
                 (area.LandingLocation ? (*area.LandingLocation)[2] : (area.MinZ + area.MaxZ) * 0.5);
             const std::string effectiveTag = area.RegionTag.empty() ? ("Location.Region." + area.Id) : area.RegionTag;
-            const std::string nativeTag = IsGameplayTagRegisteredUnder(m_host, effectiveTag, "Location.Region")
-                ? effectiveTag : std::string(DefaultRegisteredRegionTag);
+            const std::string nativeTag = ResolveNativeRegionTag(
+                m_host, world, effectiveTag, area.WeatherTag,
+                area.RegionBridge.WeatherProfile, area.WeatherType,
+                area.RegionBridge.WeatherFallbackTag, area.RegionBridge.WeatherProfileAsset);
 
             std::vector<FVector> worldVerts, localVerts;
             if (area.Polygon.size() >= 3) {
@@ -1999,7 +2231,7 @@ bool RegionBridgeRuntime::SyncMapRegions(UWorld* world, uint64_t currentRevision
                 a->SetFlags(RF_Transient);
                 SetBoolProp(a, TEXT("bSkipSpudStore"), true);
                 SetTextProp(a, TEXT("RegionName"), area.Title);
-                WriteGameplayTagProp(a, TEXT("MapRegionTag"), nativeTag);
+                if (!nativeTag.empty()) WriteGameplayTagProp(a, TEXT("MapRegionTag"), nativeTag);
                 if (idProp) idProp->SetPropertyValue(idProp->ContainerPtrToValuePtr<void>(a), regionId);
                 if (powerProp) powerProp->SetPropertyValue(powerProp->ContainerPtrToValuePtr<void>(a), area.PowerLevel);
                 if (auto* spline = GetObjectProp(a, TEXT("BoundarySpline")); IsLiveObject(spline)) {
@@ -2034,36 +2266,260 @@ bool RegionBridgeRuntime::SyncMapRegions(UWorld* world, uint64_t currentRevision
 }
 
 size_t RegionBridgeRuntime::EnrollWeatherTags(UWorld* world) {
-    if (!world || m_mountedTags.empty()) return 0;
+    if (!world) return 0;
     auto* weatherActorClass = ResolveClassByPathOrName(m_host, RegionWeatherActorClassPath, TEXT("RegionSpecificGlobalWeatherActor"));
     if (!weatherActorClass) return 0;
     auto* weathersProp = CastField<FArrayProperty>(FindProp(weatherActorClass, TEXT("Weathers")));
     auto* elemObjProp = weathersProp ? CastField<FObjectPropertyBase>(weathersProp->GetInner()) : nullptr;
-    if (!weathersProp || !elemObjProp) return 0;
+    if (!weathersProp || !elemObjProp || elemObjProp->GetElementSize() != sizeof(UObject*)) return 0;
 
-    size_t enrolled = 0;
-    for (auto* actor : HostGetObjectsOfClass(m_host, weatherActorClass)) {
-        if (!IsLiveObject(actor) || !InWorld(actor, world)) continue;
-        std::vector<UObject*> weatherEntries;
+    // Collect LoadedLevel objects belonging to our mounted cooked .umap streams so we
+    // recognize cooked weather actors baked directly inside mod levels.
+    std::set<UObject*> mountedLevels;
+    if (ResolveWeak(m_mountedWorld) == world) {
+        for (const auto& [pkg, ref] : m_streamHandles) {
+            if (auto* stream = ResolveWeak(ref); IsLiveObject(stream)) {
+                if (auto* lvl = GetObjectProp(stream, TEXT("LoadedLevel")); IsLiveObject(lvl)) {
+                    mountedLevels.insert(lvl);
+                }
+            }
+        }
+    }
+
+    auto readEntries = [&](UObject* actor) {
+        std::vector<UObject*> entries;
         UECustom::FScriptArrayHelper helper(weathersProp->ContainerPtrToValuePtr<void>(actor), weathersProp);
         helper.ForEachElement([&](void* elem) {
-            if (!elem || elemObjProp->GetElementSize() != sizeof(UObject*)) return;
-            if (auto* obj = *static_cast<UObject**>(elem); IsLiveObject(obj)) weatherEntries.push_back(obj);
+            if (!elem) return;
+            if (auto* obj = *static_cast<UObject**>(elem); IsLiveObject(obj)) entries.push_back(obj);
         });
+        return entries;
+    };
+
+    // Pass 1: Discover cooked weather actors inside mounted mod levels, ensure they are
+    // registered with UWeatherSubsystem, and record any tags they already own so mainland
+    // weather enrollment never clobbers cooked region weather.
+    std::set<std::string> cookedOwnedTags;
+    std::vector<UObject*> targetWeatherActors;
+    auto* weatherSubClass = ResolveClassByPathOrName(m_host, WeatherSubsystemClassPath, TEXT("WeatherSubsystem"));
+    UObject* weatherSub = weatherSubClass ? FindWorldSubsystem(m_host, world, weatherSubClass) : nullptr;
+    auto* providersSetProp = weatherSub ? CastField<FSetProperty>(FindProp(weatherSub->GetClassPrivate(), TEXT("WeatherProviders"))) : nullptr;
+    for (auto* actor : HostGetObjectsOfClass(m_host, weatherActorClass)) {
+        if (!IsLiveObject(actor)) continue;
+        UObject* outerLevel = actor->GetOuterPrivate();
+        const bool fromMountedMod = IsLiveObject(outerLevel) && mountedLevels.contains(outerLevel);
+        if (!fromMountedMod && !InWorld(actor, world)) continue;
+        if (fromMountedMod) {
+            // Ensure cooked mod ARegionSpecificGlobalWeatherActor is registered with UWeatherSubsystem.
+            if (weatherSub && providersSetProp) {
+                try {
+                    UECustom::FScriptSetHelper providers(providersSetProp, providersSetProp->ContainerPtrToValuePtr<void>(weatherSub));
+                    if (!providers.Contains(&actor)) {
+                        providers.Add(&actor);
+                        LogInfo(std::format("Registered cooked RegionSpecificGlobalWeatherActor '{}' with WeatherSubsystem.",
+                            RC::to_string(actor->GetName())));
+                    }
+                } catch (...) {}
+            }
+            for (auto* w : readEntries(actor)) {
+                auto* tagsProp = CastField<FStructProperty>(FindProp(w->GetClassPrivate(), TEXT("RegionTags")));
+                if (!tagsProp || !tagsProp->GetStruct()) continue;
+                void* containerPtr = tagsProp->ContainerPtrToValuePtr<void>(w);
+                auto* tagsArr = CastField<FArrayProperty>(FindProp(tagsProp->GetStruct().Get(), TEXT("GameplayTags")));
+                auto* innerStruct = tagsArr ? CastField<FStructProperty>(tagsArr->GetInner()) : nullptr;
+                auto* nameProp = (innerStruct && innerStruct->GetStruct())
+                    ? CastField<FNameProperty>(FindProp(innerStruct->GetStruct().Get(), TEXT("TagName"))) : nullptr;
+                if (!tagsArr || !nameProp) continue;
+                UECustom::FScriptArrayHelper helper(tagsArr->ContainerPtrToValuePtr<void>(containerPtr), tagsArr);
+                helper.ForEachElement([&](void* elem) {
+                    if (!elem) return;
+                    const FName fn = nameProp->GetPropertyValue(nameProp->ContainerPtrToValuePtr<void>(elem));
+                    if (fn != NAME_None) cookedOwnedTags.insert(RC::to_string(fn.ToString()));
+                });
+            }
+        } else {
+            targetWeatherActors.push_back(actor);
+        }
+    }
+
+    if (m_mountedTags.empty() || targetWeatherActors.empty()) return cookedOwnedTags.size();
+
+    auto* dynWeatherClass = ResolveClassByPathOrName(m_host, DynamicRegionalWeatherClassPath, TEXT("DynamicRegionalWeather"));
+    auto* staticWeatherClass = ResolveClassByPathOrName(m_host, StaticRegionalWeatherClassPath, TEXT("StaticRegionalWeather"));
+    auto* dynProfileClass = ResolveClassByPathOrName(m_host, DynamicWeatherProfileClassPath, TEXT("DynamicWeatherProfile"));
+
+    size_t enrolled = 0;
+    for (auto* actor : targetWeatherActors) {
+        auto weatherEntries = readEntries(actor);
         if (weatherEntries.empty()) continue;
+
+        auto appendWeatherObject = [&](UObject* obj) {
+            UECustom::FScriptArrayHelper helper(weathersProp->ContainerPtrToValuePtr<void>(actor), weathersProp);
+            UECustom::FManagedValue newElem;
+            helper.InitializeValue(newElem);
+            *reinterpret_cast<UObject**>(newElem.GetData()) = obj;
+            helper.Add(newElem);
+            weatherEntries.push_back(obj);
+        };
+
+        auto detachTagFromOthers = [&](const std::string& tag, UObject* keep) {
+            for (auto* other : weatherEntries) {
+                if (other == keep) continue;
+                if (auto* tags = CastField<FStructProperty>(FindProp(other->GetClassPrivate(), TEXT("RegionTags")))) {
+                    RemoveTagFromGameplayTagContainer(other, tags, tag);
+                }
+            }
+        };
 
         for (const auto& reg : m_mountedTags) {
             if (!reg.EnableFarSystems || !reg.Bridge.WeatherEnabled || reg.RegionTag.empty()) continue;
+            if (cookedOwnedTags.contains(reg.RegionTag)) {
+                ++enrolled;
+                continue;
+            }
+            if (reg.NativeMapRegionTag.empty()) {
+                continue;
+            }
+            if (reg.NativeMapRegionTag != reg.RegionTag) {
+                // RegionTag is not in UGameplayTagsManager; MapRegionTag already carries the
+                // resolved native weather tag (WeatherTag / WeatherProfile match / Fallback).
+                if (UObject* chosen = FindMatchingWeatherEntry(
+                        weatherEntries, reg.WeatherTag, reg.Bridge.WeatherProfile,
+                        reg.WeatherType, reg.Bridge.WeatherFallbackTag)) {
+                    auto* tagsProp = CastField<FStructProperty>(FindProp(chosen->GetClassPrivate(), TEXT("RegionTags")));
+                    if (tagsProp && GameplayTagContainerHasTag(chosen, tagsProp, reg.NativeMapRegionTag)) ++enrolled;
+                }
+                continue;
+            }
+
+            // 1. Cooked UDynamicWeatherProfile asset -> construct a dedicated UDynamicRegionalWeather
+            //    so cooked content gets its own independent weather simulation like Stormtouched Highlands.
+            if (!reg.Bridge.WeatherProfileAsset.empty() && dynWeatherClass && dynProfileClass) {
+                auto* profileObj = LoadAssetObjectSafe(m_host, reg.Bridge.WeatherProfileAsset);
+                if (IsLiveObject(profileObj) && profileObj->IsA(dynProfileClass)) {
+                    UObject* existing = nullptr;
+                    for (auto* w : weatherEntries) {
+                        if (!w->IsA(dynWeatherClass)) continue;
+                        auto* tags = CastField<FStructProperty>(FindProp(w->GetClassPrivate(), TEXT("RegionTags")));
+                        if (tags && GameplayTagContainerHasTag(w, tags, reg.RegionTag) &&
+                            GetObjectProp(w, TEXT("WeatherProfile")) == profileObj) {
+                            existing = w;
+                            break;
+                        }
+                    }
+                    if (existing) {
+                        ++enrolled;
+                        continue;
+                    }
+                    try {
+                        FStaticConstructObjectParameters params(dynWeatherClass, actor);
+                        params.SetFlags = RF_Transient;
+                        auto* dyn = UObjectGlobals::StaticConstructObject<UObject*>(params);
+                        if (IsLiveObject(dyn)) {
+                            SetObjectProp(dyn, TEXT("WeatherProfile"), profileObj);
+                            if (!reg.Bridge.WeatherAlternativeProfileAsset.empty()) {
+                                if (auto* altObj = LoadAssetObjectSafe(m_host, reg.Bridge.WeatherAlternativeProfileAsset);
+                                    IsLiveObject(altObj) && altObj->IsA(dynProfileClass)) {
+                                    SetObjectProp(dyn, TEXT("AlternativeWeatherProfile"), altObj);
+                                }
+                            }
+                            if (auto* chanceProp = CastField<FNumericProperty>(FindProp(dyn->GetClassPrivate(), TEXT("DailyChanceOfUsingAlternativeProfile")))) {
+                                chanceProp->SetFloatingPointPropertyValue(
+                                    chanceProp->ContainerPtrToValuePtr<void>(dyn), reg.Bridge.WeatherAlternativeChance);
+                            }
+                            if (auto* minDayProp = CastField<FNumericProperty>(FindProp(dyn->GetClassPrivate(), TEXT("MinWeatherDayNumToUseAlternativeProfile")))) {
+                                minDayProp->SetIntPropertyValue(
+                                    minDayProp->ContainerPtrToValuePtr<void>(dyn), static_cast<int64_t>(reg.Bridge.WeatherAlternativeMinDay));
+                            }
+                            if (auto* persistProp = CastField<FStrProperty>(FindProp(dyn->GetClassPrivate(), TEXT("PersistenceName")))) {
+                                const auto persistStr = RC::to_generic_string("RSWeather_" + reg.Key);
+                                FString fs(persistStr.c_str());
+                                persistProp->SetPropertyValue(persistProp->ContainerPtrToValuePtr<void>(dyn), fs);
+                            }
+                            // Seed initial WeatherType from the profile's first simulation entry if available.
+                            if (auto* entriesProp = CastField<FArrayProperty>(FindProp(profileObj->GetClassPrivate(), TEXT("WeatherEntries")))) {
+                                if (auto* elemStruct = CastField<FStructProperty>(entriesProp->GetInner()); elemStruct && elemStruct->GetStruct()) {
+                                    auto* provideProp = FindProp(elemStruct->GetStruct().Get(), TEXT("WeatherToProvide"));
+                                    auto* wtProp = FindProp(dyn->GetClassPrivate(), TEXT("WeatherType"));
+                                    if (provideProp && wtProp) {
+                                        std::string initialType;
+                                        UECustom::FScriptArrayHelper eh(entriesProp->ContainerPtrToValuePtr<void>(profileObj), entriesProp);
+                                        eh.ForEachElement([&](void* elem) {
+                                            if (initialType.empty() && elem) initialType = ReadEnumBareName(elem, provideProp);
+                                        });
+                                        if (!initialType.empty()) WriteEnumByBareName(dyn, wtProp, initialType);
+                                    }
+                                }
+                            }
+                            if (auto* tagsProp = CastField<FStructProperty>(FindProp(dyn->GetClassPrivate(), TEXT("RegionTags")))) {
+                                detachTagFromOthers(reg.RegionTag, dyn);
+                                AppendTagToGameplayTagContainer(dyn, tagsProp, reg.RegionTag);
+                            }
+                            appendWeatherObject(dyn);
+                            ++enrolled;
+                            LogInfo(std::format("Enrolled custom UDynamicRegionalWeather for '{}' using profile '{}'.",
+                                reg.RegionTag, reg.Bridge.WeatherProfileAsset));
+                            continue;
+                        }
+                    } catch (const std::exception& e) {
+                        LogWarn(std::format("Could not create custom UDynamicRegionalWeather for '{}': {}", reg.RegionTag, e.what()));
+                    }
+                } else {
+                    LogWarn(std::format("WeatherProfileAsset '{}' for '{}' could not be loaded as UDynamicWeatherProfile.",
+                        reg.Bridge.WeatherProfileAsset, reg.RegionTag));
+                }
+            }
+
+            // 2. Explicit static weather type (without a dynamic vanilla WeatherTag override) ->
+            //    construct a dedicated UStaticRegionalWeather if no existing entry matches cleanly.
+            const std::string staticEnum = !reg.WeatherType.empty()
+                ? reg.WeatherType
+                : ((!reg.Bridge.WeatherProfile.empty() && reg.Bridge.WeatherProfile != "dynamic")
+                    ? MapWeatherProfileToEnumName(reg.Bridge.WeatherProfile) : std::string{});
+            if (reg.WeatherTag.empty() && !staticEnum.empty() && staticWeatherClass) {
+                UObject* existingStatic = nullptr;
+                for (auto* w : weatherEntries) {
+                    if (!w->IsA(staticWeatherClass)) continue;
+                    auto* wtProp = FindProp(w->GetClassPrivate(), TEXT("WeatherType"));
+                    auto* tags = CastField<FStructProperty>(FindProp(w->GetClassPrivate(), TEXT("RegionTags")));
+                    if (wtProp && tags && ReadEnumBareName(w, wtProp) == ToLowerAscii(staticEnum) &&
+                        GameplayTagContainerHasTag(w, tags, reg.RegionTag)) {
+                        existingStatic = w;
+                        break;
+                    }
+                }
+                if (existingStatic) {
+                    ++enrolled;
+                    continue;
+                }
+                // Prefer enrolling into a matching dynamic vanilla profile if WeatherFallbackTag was
+                // explicitly set to a vanilla region; otherwise create a dedicated static weather entry.
+                if (reg.Bridge.WeatherFallbackTag.empty()) {
+                    try {
+                        FStaticConstructObjectParameters params(staticWeatherClass, actor);
+                        params.SetFlags = RF_Transient;
+                        auto* stat = UObjectGlobals::StaticConstructObject<UObject*>(params);
+                        auto* wtProp = IsLiveObject(stat) ? FindProp(stat->GetClassPrivate(), TEXT("WeatherType")) : nullptr;
+                        auto* tagsProp = IsLiveObject(stat) ? CastField<FStructProperty>(FindProp(stat->GetClassPrivate(), TEXT("RegionTags"))) : nullptr;
+                        if (wtProp && tagsProp && WriteEnumByBareName(stat, wtProp, staticEnum)) {
+                            detachTagFromOthers(reg.RegionTag, stat);
+                            AppendTagToGameplayTagContainer(stat, tagsProp, reg.RegionTag);
+                            appendWeatherObject(stat);
+                            ++enrolled;
+                            LogInfo(std::format("Enrolled custom UStaticRegionalWeather ({}) for '{}'.", staticEnum, reg.RegionTag));
+                            continue;
+                        }
+                    } catch (...) {}
+                }
+            }
+
+            // 3. Share an existing vanilla regional weather entry (e.g. WeatherTag="Location.Region.StormtouchedHighlands").
             UObject* chosen = FindMatchingWeatherEntry(
                 weatherEntries, reg.WeatherTag, reg.Bridge.WeatherProfile,
                 reg.WeatherType, reg.Bridge.WeatherFallbackTag);
             if (!chosen) continue;
             auto* tagsProp = CastField<FStructProperty>(FindProp(chosen->GetClassPrivate(), TEXT("RegionTags")));
             if (!tagsProp) continue;
-            if (reg.NativeMapRegionTag != reg.RegionTag) {
-                if (GameplayTagContainerHasTag(chosen, tagsProp, reg.NativeMapRegionTag)) ++enrolled;
-                continue;
-            }
             const bool alreadyBound = std::any_of(weatherEntries.begin(), weatherEntries.end(), [&](UObject* other) {
                 if (other == chosen) return false;
                 auto* tags = CastField<FStructProperty>(FindProp(other->GetClassPrivate(), TEXT("RegionTags")));

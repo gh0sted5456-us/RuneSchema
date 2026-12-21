@@ -87,6 +87,10 @@ struct RegionBridgeConfig {
     bool WeatherEnabled=true;
     std::string WeatherProfile;
     std::string WeatherFallbackTag;
+    std::string WeatherProfileAsset;
+    std::string WeatherAlternativeProfileAsset;
+    double WeatherAlternativeChance=0.0;
+    int32_t WeatherAlternativeMinDay=0;
     bool UtilityMagicEnabled=true;
     bool GroundSafetyEnabled=true;
     double GroundSafetyTraceUpCm=500.0;
@@ -482,6 +486,12 @@ inline Area ParseArea(const Json& body,const std::string& owner){
     if(!area.WeatherTag.empty()&&!TagName(area.WeatherTag))throw std::runtime_error("WeatherTag must be a GameplayTag path such as Location.Region.Brynmoor.Swamp");
     area.WeatherType=Text(body,"WeatherType",64);
     if(!area.WeatherType.empty()&&!Id(area.WeatherType))throw std::runtime_error("WeatherType must be a valid EWeatherType name such as Rain_Heavy");
+    const auto topWeatherProfileAsset=Text(body,"WeatherProfileAsset",512);
+    if(!topWeatherProfileAsset.empty()){
+        if(!ObjectPath(topWeatherProfileAsset))throw std::runtime_error("WeatherProfileAsset must be a cooked UDynamicWeatherProfile object path");
+        area.RegionBridge.HasOverrides=true;
+        area.RegionBridge.WeatherProfileAsset=topWeatherProfileAsset;
+    }
     area.Description=Text(body,"Description",512);
     area.MapTexture=Text(body,"MapTexture",512);
     if(!area.MapTexture.empty()&&!ObjectPath(area.MapTexture))throw std::runtime_error("MapTexture must be a cooked object path such as /MyMod/UI/T_MyMap.T_MyMap");
@@ -592,20 +602,41 @@ inline Area ParseArea(const Json& body,const std::string& owner){
             if(!w.is_object())throw std::runtime_error("RegionBridge.Weather must be an object");
             for(const auto& [k,_]:w.items()){
                 if(k.starts_with('$'))continue;
-                if(k!="Enabled"&&k!="Profile"&&k!="FallbackWeatherTag")
+                if(k!="Enabled"&&k!="Profile"&&k!="FallbackWeatherTag"&&
+                   k!="ProfileAsset"&&k!="AlternativeProfileAsset"&&
+                   k!="AlternativeChance"&&k!="AlternativeMinDay")
                     throw std::runtime_error("RegionBridge.Weather has unknown field '"+k+"'");
             }
             requireBool(w,"Enabled",cfg.WeatherEnabled);
             if(w.contains("Profile")&&!w["Profile"].is_null()){
                 if(!w["Profile"].is_string())throw std::runtime_error("RegionBridge.Weather.Profile must be text");
                 const auto prof=w["Profile"].get<std::string>();
-                if(prof!="dynamic"&&prof!="clear"&&prof!="overcast"&&prof!="rain"&&prof!="storm"&&prof!="snow")
-                    throw std::runtime_error("RegionBridge.Weather.Profile must be dynamic, clear, overcast, rain, storm, or snow");
+                if(prof!="dynamic"&&prof!="clear"&&prof!="sunny"&&prof!="overcast"&&prof!="cloudy"&&
+                   prof!="rain_light"&&prof!="rain"&&prof!="rain_heavy"&&prof!="rain_storm"&&
+                   prof!="storm"&&prof!="lightning"&&prof!="fog"&&prof!="sandstorm")
+                    throw std::runtime_error("RegionBridge.Weather.Profile must be a supported weather profile");
                 cfg.WeatherProfile=prof;
             }
             cfg.WeatherFallbackTag=Text(w,"FallbackWeatherTag",128);
             if(!cfg.WeatherFallbackTag.empty()&&!TagName(cfg.WeatherFallbackTag))
                 throw std::runtime_error("RegionBridge.Weather.FallbackWeatherTag must be a GameplayTag path");
+            const auto profileAsset=Text(w,"ProfileAsset",512);
+            if(!profileAsset.empty()){
+                if(!ObjectPath(profileAsset))throw std::runtime_error("RegionBridge.Weather.ProfileAsset must be a cooked UDynamicWeatherProfile object path");
+                cfg.WeatherProfileAsset=profileAsset;
+            }
+            const auto altAsset=Text(w,"AlternativeProfileAsset",512);
+            if(!altAsset.empty()){
+                if(!ObjectPath(altAsset))throw std::runtime_error("RegionBridge.Weather.AlternativeProfileAsset must be a cooked UDynamicWeatherProfile object path");
+                cfg.WeatherAlternativeProfileAsset=altAsset;
+            }
+            requireRange(w,"AlternativeChance",0.0,1.0,cfg.WeatherAlternativeChance);
+            if(w.contains("AlternativeMinDay")&&!w["AlternativeMinDay"].is_null()){
+                if(!w["AlternativeMinDay"].is_number_integer())throw std::runtime_error("RegionBridge.Weather.AlternativeMinDay must be an integer");
+                const auto day=w["AlternativeMinDay"].get<int64_t>();
+                if(day<0||day>100000)throw std::runtime_error("RegionBridge.Weather.AlternativeMinDay is out of range");
+                cfg.WeatherAlternativeMinDay=static_cast<int32_t>(day);
+            }
         }
         if(rb.contains("UtilityMagic")&&!rb["UtilityMagic"].is_null()){
             const auto& um=rb["UtilityMagic"];
@@ -806,6 +837,10 @@ inline Json ToJson(const Area& area){
         Json weather={{"Enabled",c.WeatherEnabled}};
         if(!c.WeatherProfile.empty())weather["Profile"]=c.WeatherProfile;
         if(!c.WeatherFallbackTag.empty())weather["FallbackWeatherTag"]=c.WeatherFallbackTag;
+        if(!c.WeatherProfileAsset.empty())weather["ProfileAsset"]=c.WeatherProfileAsset;
+        if(!c.WeatherAlternativeProfileAsset.empty())weather["AlternativeProfileAsset"]=c.WeatherAlternativeProfileAsset;
+        if(c.WeatherAlternativeChance>0.0)weather["AlternativeChance"]=c.WeatherAlternativeChance;
+        if(c.WeatherAlternativeMinDay>0)weather["AlternativeMinDay"]=c.WeatherAlternativeMinDay;
         out["RegionBridge"]={
             {"NavMesh",{{"Enabled",c.NavMeshEnabled},{"BoundsMode",c.NavMeshBoundsMode},{"GenRadiusCm",c.NavMeshGenRadiusCm},{"RemRadiusCm",c.NavMeshRemRadiusCm},{"HysteresisM",c.NavMeshHysteresisM}}},
             {"Weather",std::move(weather)},

@@ -238,6 +238,40 @@ int main(){
         assert(bridgeRoundTrip.RegionBridge.HasOverrides&&bridgeRoundTrip.RegionBridge.NavMeshBoundsMode=="regionBounds"&&!bridgeRoundTrip.RegionBridge.AllowBuilding);
         assert(Rejects({{"Id","BadBridge"},{"Min",{0,0}},{"Max",{5000,5000}},{"RegionBridge",{{"NavMesh",{{"BoundsMode","invalid"}}}}}}));
         assert(Rejects({{"Id","BadWeather"},{"Min",{0,0}},{"Max",{5000,5000}},{"RegionBridge",{{"Weather",{{"Profile","tornado"}}}}}}));
+        // Cooked UDynamicWeatherProfile asset + extended weather profiles round-trip cleanly.
+        {
+            const json stormRegion={
+                {"StormIsle",{
+                    {"Title","Storm Isle"},
+                    {"RegionTag","Location.Region.OuterIsles.StormIsle"},
+                    {"WeatherProfileAsset","/Game/Mods/OuterIsles/Weather/DA_Weather_StormIsle.DA_Weather_StormIsle"},
+                    {"Min",{750000,-2320000}},{"Max",{820000,-2250000}},
+                    {"RegionBridge",{
+                        {"Weather",{
+                            {"Enabled",true},
+                            {"Profile","sandstorm"},
+                            {"AlternativeProfileAsset","/Game/Mods/OuterIsles/Weather/DA_Weather_StormAlt.DA_Weather_StormAlt"},
+                            {"AlternativeChance",0.35},
+                            {"AlternativeMinDay",3}
+                        }}
+                    }}
+                }}
+            };
+            const auto parsedStorm=PS::RegionDefinitions::ParseDocument(stormRegion,"OuterIsles");
+            assert(parsedStorm.Areas.size()==1);
+            const auto& sw=parsedStorm.Areas[0].RegionBridge;
+            assert(sw.WeatherProfile=="sandstorm");
+            assert(sw.WeatherProfileAsset=="/Game/Mods/OuterIsles/Weather/DA_Weather_StormIsle.DA_Weather_StormIsle");
+            assert(sw.WeatherAlternativeProfileAsset=="/Game/Mods/OuterIsles/Weather/DA_Weather_StormAlt.DA_Weather_StormAlt");
+            assert(std::abs(sw.WeatherAlternativeChance-0.35)<1e-9 && sw.WeatherAlternativeMinDay==3);
+            const auto rtStorm=A::AreaFrom(A::ToJson(parsedStorm.Areas[0]));
+            assert(rtStorm.RegionBridge.WeatherProfileAsset==sw.WeatherProfileAsset);
+            assert(rtStorm.RegionBridge.WeatherAlternativeProfileAsset==sw.WeatherAlternativeProfileAsset);
+            assert(std::abs(rtStorm.RegionBridge.WeatherAlternativeChance-0.35)<1e-9 && rtStorm.RegionBridge.WeatherAlternativeMinDay==3);
+            assert(Rejects({{"Id","BadAsset"},{"Min",{0,0}},{"Max",{5000,5000}},{"WeatherProfileAsset","relative/bad.uasset"}}));
+            assert(Rejects({{"Id","BadChance"},{"Min",{0,0}},{"Max",{5000,5000}},{"RegionBridge",{{"Weather",{{"AlternativeChance",1.5}}}}}}));
+            assert(Rejects({{"Id","UnsupportedSnow"},{"Min",{0,0}},{"Max",{5000,5000}},{"RegionBridge",{{"Weather",{{"Profile","snow"}}}}}}));
+        }
 
         // CookedWorldConfig: mod.json table discovery + FGameplayTagTableRow parsing + out-of-order RegionBridge merge + loose override precedence.
         const auto tables=PS::CookedWorldConfig::ExtractCookedConfigTablesFromModJson({

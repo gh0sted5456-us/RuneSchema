@@ -2,6 +2,7 @@
 #include "Core/RegionLegacyLuaMigration.h"
 #include "Helpers/String.hpp"
 #include "RegionDefinitions.h"
+#include "Runtime/GameplayTagAutoEnroll.h"
 #include "Runtime/HostServices.h"
 #include "Runtime/MapRegistry.h"
 #include "Runtime/PluginHost.h"
@@ -199,6 +200,22 @@ namespace DragonWilds {
 
     void DragonWildsRegionLoader::OnFinalizeLoad(const EEngineLifecyclePhase& engineLifecyclePhase) {
         if (engineLifecyclePhase != EEngineLifecyclePhase::PostEngineInit) return;
+        if (m_loadedRegions > 0) {
+            std::map<std::string, std::string> regionTags;
+            {
+                std::lock_guard lock(PS::MapRegistry::Lock);
+                for (const auto& [key, area] : PS::MapRegistry::Areas) {
+                    if (!area.RegionTag.empty()) {
+                        regionTags.try_emplace(area.RegionTag, "RuneSchema custom region " + key);
+                    }
+                }
+            }
+            if (!regionTags.empty()) {
+                PS::GameplayTagAutoEnroll::EnsureRegistered(regionTags, [](const std::string& msg) {
+                    PS::RoutineLog("regions", STR("[regions.gameplay-tags] {}\n"), PS::ToWideSafe(msg));
+                });
+            }
+        }
         if (m_loadedRegions || m_errorCount) {
             PS::LoaderSummary("regions", m_loadedRegions, m_loadedRegions, 0, 0, m_errorCount);
         }

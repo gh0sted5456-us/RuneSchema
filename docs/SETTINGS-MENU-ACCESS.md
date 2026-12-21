@@ -1,18 +1,13 @@
-!!! info "0.9.0.7HF hotfix prerelease"
-    This integration requires [RuneSchema 0.9.0.7HF and the paired Settings Menu build](https://github.com/gh0sted5456-us/RuneSchema/blob/experimental/docs/RELEASE-0.9.0.7HF.md) together.
-    Signed-request, persistence and configuration tests pass locally. A real
-    dedicated-server PIN unlock, restart and rejoin remain to be tested.
-
 # Settings Menu PIN and saved Helpy access
 
-A successful server PIN unlock in Settings Menu grants full RuneSchema/Helpy
+With the host integration enabled, a successful server PIN unlock grants RuneSchema/Helpy
 authorization to the connected character. There is no second Helpy PIN prompt.
 RuneSchema saves that character in its existing authorized-player list in the
 server's `settings/settings.ini`, so authorization survives a server restart.
 Settings Menu's server PIN remains its own credential; this link does not copy
 the PIN into RuneSchema.
 
-PIN approval is administrator approval for Helpy. An authorized character can use
+An active [Honest Playthrough policy](#honest-playthrough-in-helpy) can still restrict actions. An authorized character can use
 the existing server-backed Helpy tools and manage RuneSchema player authorization.
 Native game ownership and native game Admin changes keep their separate owner
 checks. Item identities, quantities, delivery flags and transfer receipts still
@@ -54,3 +49,40 @@ boolean, string and number literals. The updated Settings Menu preserves those
 types and unrelated private fields. The whole RuneSchema settings file is never
 mirrored to clients. Existing RuneSchema settings are retained; the template
 does not replace a player's settings file.
+
+## Honest Playthrough in Helpy
+
+This feature requires a RuneSchema build newer than the 1.0.4 download and a
+Settings Menu provider with the V1 Helpy exports. Existing server access and
+[delivery flags](HELPY-DELIVERY-FLAGS.md) still apply.
+
+Open **Settings Menu → World → Lockdown & Admin** to manage Helpy restrictions
+and unlock or re-lock the session. PIN entry stays in Settings Menu.
+The policy lets you restrict individual actions while still browsing the map,
+inventory and item catalogue.
+
+| Setting | Effect while locked |
+| --- | --- |
+| Vault | Blocks deposits, withdrawals, imports and adding items to the Vault. |
+| Item delivery | Blocks direct grants, cart deliveries, item additions and larger stacks in the save editor. Vault withdrawals and creating new Vault items also need delivery permission. |
+| Teleport | Blocks map, coordinate, island and party travel through Helpy. |
+| Cheats | Blocks Helpy actor and building spawns, building imports, skill edits and gear changes. |
+| Auto-launch | Prevents the game from starting Helpy automatically when the local provider reports the lock at startup. |
+| Hotkey | Prevents opening Helpy with the keyboard or controller shortcut. It still lets you close the window. |
+
+The last two settings need a provider that implements the additional startup
+and shortcut bits. A server policy received on join cannot undo an earlier
+desktop launch. Neither option changes manual desktop startup.
+
+### Multiplayer and recovery
+
+The host checks the requesting player again when a queued operation runs.
+Travel also checks permission after terrain preparation. A local unlock alone
+does not grant remote access. The server must recognize the requesting player's
+unlock or admin exception. A pending Vault transfer accounts for confirmed
+changes before stopping further requests.
+
+A standalone Helpy session with no game attached has no active world policy.
+These controls apply to Helpy. They do not prevent external save edits,
+govern other mods' rewards, or block normal gameplay and movement recovery.
+Missing or older Settings Menu installations keep their existing behavior.

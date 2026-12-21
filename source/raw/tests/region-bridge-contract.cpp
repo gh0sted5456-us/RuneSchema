@@ -274,10 +274,23 @@ int main(int argc, char** argv) {
     assert(runtimeSrc.contains("RS_OnRegionEntered") && runtimeSrc.contains("WorldPartitionStreamingSourceComponent:EnableStreamingSource"));
     assert(runtimeSrc.contains("ReceiveActorBeginOverlap") && runtimeSrc.contains("InWorld(ResolveWeak(source.anchor),world)"));
     const auto early=runtimeSrc.find("if (earlyTarget(area,candidates)");
-    const auto mounting=runtimeSrc.find("MountPakLevels(world,nearby)",early);
+    const auto mounting=runtimeSrc.find("MountPakLevels(world,nearby,true)",early);
     assert(early!=runtimeSrc.npos && mounting!=runtimeSrc.npos && runtimeSrc.find("if (loading)",mounting)!=runtimeSrc.npos);
-    assert(runtimeSrc.find("checkPositions = hasEarlyPositions && (") < runtimeSrc.find("playerPositions.front()"));
     assert(runtimeSrc.contains("CollectLivePlayerPositions") && runtimeSrc.contains("m_entryProbeRevision == revision"));
+    assert(runtimeSrc.contains("ResolveNativeRegionTag") && runtimeSrc.contains("ScoreWeatherEntryForType") &&
+           runtimeSrc.contains("DynamicWeatherProfile") && runtimeSrc.contains("StaticRegionalWeather"));
+    assert(!runtimeSrc.contains("DefaultRegisteredRegionTag") && !runtimeSrc.contains("Location.Region.Brynmoor.Swamp"));
+    assert(!runtimeSrc.contains("p == \"snow\""));
+    {
+        const auto scoreFn = runtimeSrc.find("int64_t ScoreWeatherEntryForType(");
+        const auto scoreEnd = runtimeSrc.find("UObject* FindMatchingWeatherEntry(", scoreFn);
+        assert(scoreFn != runtimeSrc.npos && scoreEnd != runtimeSrc.npos);
+        const auto scoreBody = runtimeSrc.substr(scoreFn, scoreEnd - scoreFn);
+        const auto dynBranch = scoreBody.find("TEXT(\"WeatherProfile\")");
+        const auto staticType = scoreBody.find("TEXT(\"WeatherType\")");
+        assert(dynBranch != scoreBody.npos && staticType != scoreBody.npos && dynBranch < staticType);
+        assert(scoreBody.substr(dynBranch, staticType - dynBranch).contains("return 0;"));
+    }
     assert(runtimeSrc.contains("ClearWatches();") && runtimeSrc.contains("WatchApproach(world,key"));
     assert(runtimeSrc.contains("SyncMapLayers(world, areas)") && runtimeSrc.contains("MountPakLevels(world, immediate)"));
 

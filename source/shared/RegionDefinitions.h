@@ -21,8 +21,8 @@ struct Document {
 };
 
 namespace Detail {
-inline constexpr std::array<std::string_view, 31> AllowedAreaKeys{{
-    "Id", "Title", "Group", "RegionTag", "WeatherTag", "WeatherType",
+inline constexpr std::array<std::string_view, 32> AllowedAreaKeys{{
+    "Id", "Title", "Group", "RegionTag", "WeatherTag", "WeatherType", "WeatherProfileAsset",
     "Description", "World", "Min", "Max", "MinZ", "MaxZ", "Overview", "Polygon",
     "Image", "MapTexture", "MapLayer", "LandingLocation", "TeleportTargetName",
     "QuestRegion", "JournalMapRegion", "JournalRegionId",

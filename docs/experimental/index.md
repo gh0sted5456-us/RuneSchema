@@ -8,15 +8,12 @@ hide:
 
 ## After 1.0.4
 
-[Honest Playthrough](SETTINGS-MENU-ACCESS.md) lets Settings Menu restrict
-Helpy actions individually. Hosts check remote requests again before execution.
+The following changes are in the main source tree. The 1.0.4 download is unchanged.
 
-[Custom island arrivals](modders/custom-regions.md) load nearby terrain
-earlier. If a character loads inside a slope, the host checks for a safe
-landing before lifting them.
-
-[Reset Ground Position](modders/custom-regions.md#reset-ground-position)
-adds **Z** to the pause menu for a character stuck in a floor.
+- [Honest Playthrough](../SETTINGS-MENU-ACCESS.md#honest-playthrough-in-helpy) lets hosts restrict individual Helpy actions.
+- [Saved island arrivals](../modders/custom-regions.md#saved-island-arrivals) prioritize occupied terrain and check the floor after travel.
+- [Reset Ground Position](../modders/custom-regions.md#reset-ground-position) adds **Z** to the pause menu for a character stuck in a floor.
+- [Cooked weather profiles](../modders/custom-regions.md#cooked-weather-profiles) let region authors supply primary and alternative weather assets.
 
 ## Earlier changes
 

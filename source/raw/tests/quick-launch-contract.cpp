@@ -482,7 +482,7 @@ int main(int argc,char** argv){
          contains("PS::GroundReset::SeatCustomEntryPawn(ctrl,actor,*wide,*core,wideHit,capsuleRadius)") &&
          contains("coreHit==wideHit") && reset.contains("original!=support") &&
          reset.contains("before.Z()-half!=full.feet") &&
-         contains("LocalVisible(now,level,actor)") &&
+         contains("LocalVisible(now,level,actor,wideHit)") &&
          contains("swept && traced && sweepHit==surface") && contains("!embedded && (loaded"),
          "embedded custom-region recovery must verify solid slope-aware ground, level visibility and authoritative seating");
     Need(control.find("if (!entry.Release()) return false;") < control.find("entry.readbackAt=now+500") &&
@@ -502,15 +502,25 @@ int main(int argc,char** argv){
     Need(watchdog!=control.npos && control.find("g_lastFreezeCheckMs.load(",watchdog) <
          control.find("std::lock_guard lk(g_mutex)",watchdog),"idle frames skip the watchdog mutex");
     Need(contains("locker = WeakObject(token)") && contains("entry.Release()") &&
-         contains("if (travel.Result<bool>()) return false;") && contains("support.Ready(now,sample)") &&
+         contains("if (acquired || now - armed >= 60000) return false;") && contains("support.Ready(now,sample)") &&
+         contains("LocalReady::LoadedFloor(level,required,surface)") &&
          contains("if (g_arrivals.empty())") && !contains("SetFallDamageImmune"),
-         "entry hold uses a scoped native locker and leaves travel and fall damage alone");
+         "entry hold uses a scoped native locker, supports loaded custom floors and leaves travel and fall damage alone");
+    {
+        const auto pending = control.find("bool Pending(uint64_t now)");
+        const auto tpCheck = control.find("if (travel.Result<bool>())", pending);
+        const auto outside = control.find("if (!inside)", pending);
+        Need(pending != control.npos && tpCheck != control.npos && outside != control.npos &&
+             tpCheck < outside && control.find("teleportSeenAt", tpCheck) < outside &&
+             control.find("IsCharacterFrozen", outside) != control.npos,
+             "mid-travel arrival monitoring must check IsTeleporting before !inside and preserve post-teleport search window");
+    }
     const auto region=read(root/"plugins/RegionBridgeRuntime.cpp");
-    const auto early=region.find("MountPakLevels(world,nearby)");
+    const auto early=region.find("MountPakLevels(world,nearby,true)");
     Need(early!=region.npos && region.find("CustomEntry::Covers")<early &&
          early<region.find("if (loading)",early) && region.find("MountPakLevels(world, immediate)",early)!=region.npos &&
          region.find("!m_mountedRequests.insert(lowerPkg).second")!=region.npos,
-         "the saved level should stream before local readiness without duplicate mounts");
+         "the saved level should stream at elevated priority before local readiness without duplicate mounts");
     const auto ui=read(root/"../helpy/source/include/Generator/RuneSchemaSettingsPanel.h");
     Need(ui.find("ImGui::RadioButton(\"Normal\"")!=ui.npos&&ui.find("ImGui::RadioButton(\"Quick Launch\"")!=ui.npos,"launch selector must offer Normal and Quick Launch as exclusive circular controls");
     Need(ui.find("ImGui::TreeNode(\"Advanced\")")<ui.find("HelpyImGuiTheme::Toggle(\"Vanilla Load\""),"Vanilla Load belongs under Advanced");
