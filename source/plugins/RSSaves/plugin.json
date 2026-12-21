@@ -3,7 +3,7 @@
   "Id": "RSSaves",
   "Name": "RSSaves",
   "Version": "1.4.0",
-  "BuiltForRuneSchema": "1.0.4",
+  "BuiltForRuneSchema": "1.0.5",
   "ServerCompatible": true,
   "EntryPoint": "RSSaves.dll",
   "Capabilities": ["saves.character-sections"]

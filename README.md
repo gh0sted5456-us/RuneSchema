@@ -15,7 +15,7 @@ live diagnostics.
 
 **[Documentation Website](https://gh0sted5456-us.github.io/RuneSchema/)** ·
 **[Releases & Downloads](https://github.com/gh0sted5456-us/RuneSchema/releases)** ·
-**[1.0.2 Release Notes](docs/RELEASE-1.0.2.md)** ·
+**[1.0.5 Release Notes](docs/RELEASE-1.0.5.md)** ·
 **[Report a Bug](https://github.com/gh0sted5456-us/RuneSchema/issues/new/choose)**
 
 ## Get started
@@ -31,12 +31,12 @@ live diagnostics.
 
 Use the **GitHub Releases** archives for installable packages. Source commits
 on `main` or `experimental` can be newer than the latest published ZIP.
-RuneSchema **1.0.2** on `main` and `experimental` requires **UE4SS v4.0.0 or newer**.
+RuneSchema **1.0.5** on `main` and `experimental` requires **UE4SS v4.0.0 or newer**.
 
 ## Branch model & documentation channels
 
-- **`main` (`1.0.2`)** — Stable 1.0.2 runtime and normal documentation.
-- **`experimental` (`1.0.2`)** — Same 1.0.2 baseline at promotion, with future
+- **`main` (`1.0.5`)** — Stable 1.0.5 runtime and normal documentation.
+- **`experimental` (`1.0.5`)** — Same 1.0.5 baseline at promotion, with future
   work and explicitly marked previews in the [Experimental area](https://gh0sted5456-us.github.io/RuneSchema/experimental/).
 
 See [Contributing](CONTRIBUTING.md) for source contributions and

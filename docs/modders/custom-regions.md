@@ -104,7 +104,7 @@ Override any individual subsystem per region with a `RegionBridge` block:
 
 ### Cooked weather profiles
 
-With a build newer than the 1.0.4 download, you can give a region its own
+Starting with RuneSchema 1.0.5, you can give a region its own
 dynamic weather. Register a unique `Location.Region.*` gameplay tag for the
 region and cook the referenced `UDynamicWeatherProfile` assets with the mod.
 RegionBridge also preserves the tags of regional weather actors placed in
@@ -180,7 +180,7 @@ Once declared in `regions/*.jsonc`, use your region's `Id` cleanly everywhere el
 
 ## Saved island arrivals
 
-These recovery changes require a build newer than the 1.0.4 download.
+These recovery changes require RuneSchema 1.0.5 or newer.
 Occupied islands take priority over background loading. Helpy checks that
 the custom levels covering the requested destination are visible before
 probing for a landing. The arrival check waits for native travel to finish

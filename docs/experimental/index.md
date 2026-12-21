@@ -6,9 +6,9 @@ hide:
 
 # Experimental integration
 
-## After 1.0.4
+## Promoted in 1.0.5
 
-The following changes are in the main source tree. The 1.0.4 download is unchanged.
+These features are included in [RuneSchema 1.0.5](../RELEASE-1.0.5.md).
 
 - [Honest Playthrough](../SETTINGS-MENU-ACCESS.md#honest-playthrough-in-helpy) lets hosts restrict individual Helpy actions.
 - [Saved island arrivals](../modders/custom-regions.md#saved-island-arrivals) prioritize occupied terrain and check the floor after travel.

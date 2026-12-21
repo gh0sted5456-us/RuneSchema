@@ -52,7 +52,7 @@ does not replace a player's settings file.
 
 ## Honest Playthrough in Helpy
 
-This feature requires a RuneSchema build newer than the 1.0.4 download and a
+This feature requires RuneSchema 1.0.5 or newer and a
 Settings Menu provider with the V1 Helpy exports. Existing server access and
 [delivery flags](HELPY-DELIVERY-FLAGS.md) still apply.
 
