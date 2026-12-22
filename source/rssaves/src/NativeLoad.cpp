@@ -36,21 +36,6 @@ IdentityRecord ReadIdentity(std::string_view bytes) {
     return {Identity(std::string(text, sqlite3_column_bytes(stmt, 0))), sqlite3_column_int64(stmt, 1)};
 }
 
-bool SameNativeFields(std::string_view a, std::string_view b) {
-    sqlite3* raw = nullptr;
-    const auto opened=sqlite3_open(":memory:", &raw);
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-    Require(opened == SQLITE_OK, "native comparison unavailable");
-    sqlite3_stmt* stmt = nullptr;
-    Require(sqlite3_prepare_v2(db.get(),
-        "SELECT json_remove(?1,'$.J4SSaves') = json_remove(?2,'$.J4SSaves')", -1, &stmt, nullptr) == SQLITE_OK,
-        "native comparison unavailable");
-    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(stmt, sqlite3_finalize);
-    Require(sqlite3_bind_text(stmt, 1, a.data(), static_cast<int>(a.size()), SQLITE_STATIC) == SQLITE_OK &&
-            sqlite3_bind_text(stmt, 2, b.data(), static_cast<int>(b.size()), SQLITE_STATIC) == SQLITE_OK &&
-            sqlite3_step(stmt) == SQLITE_ROW, "native comparison unavailable");
-    return sqlite3_column_int(stmt, 0) != 0;
-}
 }
 
 NativeLoad LoadPrimary(const char* journal, const char* sections, std::string_view bytes,
@@ -78,8 +63,9 @@ NativeLoad LoadPrimary(const char* journal, const char* sections, std::string_vi
     if (failed)
         Require(previous && previous->generation >= identity.generation,
                 "no complete native primary copy can recover this load without rolling back newer progress");
-    const bool primary = failed || (previous && previous->generation > identity.generation)
-        || (previous && previous->generation == identity.generation && !SameNativeFields(bytes, retained.payload));
+    // A successful full native read owns the character. The journal is a
+    // recovery source for failed reads, never a competing save clock.
+    const bool primary = failed;
     auto selected = primary ? retained.payload : std::string(bytes);
     auto current = primary ? *previous : *incoming;
     auto envelope = current.section;
@@ -93,7 +79,8 @@ NativeLoad LoadPrimary(const char* journal, const char* sections, std::string_vi
     Require(Inspect(complete).guid == identity.guid, "native primary load changed the character GUID");
     if (retained.payload != complete || retained.schema != current.version) {
         int64_t revision = 0;
-        Require(WriteNative(journal, identity.guid, retained.revision, current.version, complete, revision) == Status::Ok,
+        Require(WriteNative(journal, identity.guid, retained.revision, current.version, complete, revision,
+                            previous && !primary && current.generation <= previous->generation) == Status::Ok,
                 "cannot retain complete native primary load");
     }
     return {complete, complete != bytes || !providerSucceeded, primary, identity.guid, current.generation};

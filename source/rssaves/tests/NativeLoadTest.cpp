@@ -38,7 +38,9 @@ int main(int argc, char** argv) { try {
     RememberPrimaryLoad(a,Inspect(result.document).generation);
     Require(PrimaryLoadGeneration(a)==2 && !PrimaryLoadGeneration(b),"effective save generation crossed characters");
     auto old = LoadPrimary(journal.c_str(), mods.c_str(), Save(1), true);
-    Require(old.recovered && old.document == result.document, "newer J4SSaves primary did not replace older native data");
+    Require(!old.recovered && Inspect(old.document).generation==1 && old.document.find("656C66")!=old.document.npos,
+            "valid native read lost its own counter or mod data");
+    result = LoadPrimary(journal.c_str(), mods.c_str(), Save(2), true);
     auto failed = LoadPrimary(journal.c_str(), mods.c_str(), Save(2), false);
     Require(failed.recovered && failed.document == result.document, "verified primary did not replace a failed provider read");
     auto incomplete = Save(2); incomplete.replace(incomplete.find("GameProgress"), 12, "BrokenFields");
@@ -46,8 +48,8 @@ int main(int argc, char** argv) { try {
         "verified identity could not recover a rejected native record");
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), Save(3), false);});
     auto sameGenDiverged = LoadPrimary(journal.c_str(), mods.c_str(), Save(2,a,99), true);
-    Require(sameGenDiverged.recovered && sameGenDiverged.document == result.document,
-        "same-generation divergence did not prefer RSSaves authoritative primary copy");
+    Require(!sameGenDiverged.recovered && sameGenDiverged.document.find("99")!=std::string::npos &&
+            sameGenDiverged.document != result.document, "native same-generation edit was reverted");
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), Save(2,b), false);});
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), "broken JSON", false);});
     Reject([&]{LoadPrimary(journal.c_str(), mods.c_str(), "{}", false);});

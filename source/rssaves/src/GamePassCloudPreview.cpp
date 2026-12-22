@@ -2,6 +2,7 @@
 #include "BypassRestore.h"
 #include "ProgressRetention.h"
 #include "NativeLoadHook.h"
+#include "NativeCommit.h"
 #include "NativeSaveJson.h"
 #include "PortableExport.h"
 #include "XboxBlobDispatch.h"
@@ -60,7 +61,25 @@ std::atomic<uint64_t> traceSequence{0};
 std::unordered_map<void*, void*> pendingCommits; // async block -> update, under receiptMutex
 std::unordered_map<void*, std::string> pendingBypassClears; // update -> char_guid to ClearBypass on confirmed commit, under receiptMutex
 
+void Log(std::string_view message) noexcept;
+// Xbox retains the buffer through Close and may complete asynchronously.
+// The commit result, not Submit or Close, establishes which write succeeded.
+std::unordered_map<void*, NativeCommit> pendingNative; // journalMutex
+
+void FinishNative(void* update, bool succeeded) noexcept {
+    try {
+        std::lock_guard lock(journalMutex);
+        auto item = pendingNative.extract(update);
+        if (!item) return;
+        if (!succeeded) { Log("Xbox write failed, previous RSSaves copy retained"); return; }
+        const auto& write = item.mapped();
+        write.Confirm(journal.c_str(), *write.bytes);
+        Log(std::format("Xbox native commit verified: previous={} SaveCount={}", write.previous, write.generation));
+    } catch (const std::exception& e) { Log(e.what()); }
+}
+
 void ResolvePendingBypassClear(void* update, bool succeeded) noexcept {
+    FinishNative(update, succeeded);
     std::string guid;
     try {
         std::lock_guard lock(receiptMutex);
@@ -161,6 +180,7 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
     bool characterSave = false;
     bool primaryOwned = false, primaryFailed = false;
     std::string characterGuid, bypassRestored;
+    std::optional<NativeCommit> nativeWrite;
     try {
         if (data && count >= 512 && data[0] == '{') {
             const std::string_view input(reinterpret_cast<const char*>(data), count);
@@ -212,7 +232,6 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                     }
                 }
                 if (!owned && primaryOwned) {
-                    std::string draft;
                     // After Save Bypass entered this character, bring back its unaffected progress first, then
                     // monotonically retain unlocked progress and annotate held items from RSSaves's authoritative copy.
                     auto applied = ApplyPendingBypassRestore(modDatabase, character.guid, input,
@@ -233,11 +252,11 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                     {
                         std::lock_guard lock(journalMutex);
                         const bool companion = ReadPortableSettings().companionSections;
-                        draft = CarryGamePassSection(journal.c_str(), source, modDatabase.c_str(), companion);
+                        nativeWrite = StageGamePassSection(journal.c_str(), source, modDatabase.c_str(), companion);
                     }
-                    if (draft.empty() && !restored.empty()) draft = std::move(restored);
-                    if (!draft.empty()) {
+                    {
                         generation = character.generation;
+                        const auto& draft = *nativeWrite->bytes;
                         // Receipt bookkeeping never changes what is saved: on failure, no receipt.
                         try {
                             stagedEnvelope = Inspect(draft).section;
@@ -248,10 +267,16 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
                         const auto receipt = Receipt(character);
                         Evidence("native-" + receipt + ".json", input);
                         Evidence("candidate-" + receipt + ".json", draft);
-                        auto bytes = std::make_shared<const std::string>(std::move(draft));
+                        auto bytes = nativeWrite->bytes;
                         std::lock_guard lock(bufferMutex);
                         if (updates.size() < 16 && updates.try_emplace(update, bytes).second)
                             owned = std::move(bytes);
+                        if (owned && receiptsActive.load()) {
+                            std::lock_guard journalLock(journalMutex);
+                            if (pendingNative.size() < 32 || pendingNative.contains(update))
+                                pendingNative.insert_or_assign(update, std::move(*nativeWrite));
+                            else Log("Xbox commit tracking busy, native save continues pending readback");
+                        }
                         if (!owned) { primaryFailed=true;Log("Native character save held: pending primary writes are busy"); }
                     }
                 }
@@ -300,6 +325,7 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
     }
     const auto result = originalWrite(api, update, name,
         reinterpret_cast<const uint8_t*>(owned->data()), owned->size());
+    if (FAILED(result) && nativeWrite) FinishNative(update, false);
     const bool stagedReceipt = !transferWrite && SUCCEEDED(result) && !stagedGuid.empty();
     // Defer clearing the bypass record until XGameSaveSubmitUpdate commits (or immediately if commit observers are unavailable).
     recordBypassClear(result);
@@ -788,7 +814,7 @@ std::string GamePassSaveResult(std::string_view controllerPath, bool success) {
         }
         Require(staged->guid == guid, "Game Pass save result names a different character");
         const auto status = saves::RecordEmbedded(modDatabase.c_str(), guid, static_cast<int>(j4s::SaveRuntime::GamePass),
-                                                  staged->generation, staged->envelope);
+                                                  staged->generation, staged->envelope, /*verifiedNative=*/true);
         Log(std::format("Game Pass save receipt for generation {}: {}", staged->generation, saves::Name(status)));
         return status == saves::Status::Ok ? "receipt recorded" : std::string("no receipt: ") + saves::Name(status);
     } catch (const std::exception& e) {

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <string>
 #include <vector>
+#include <utility>
 #include <array>
 #include <cmath>
 #include <algorithm>
@@ -17,31 +18,26 @@ namespace RuneSchema::RegionBridge {
 struct AdmissionGate {
     using Clock = std::chrono::steady_clock;
     using Point = std::array<double,3>;
-    struct Site { std::string key; Point at; };
+    struct Site {
+        std::string key;
+        Point at;
+        std::vector<std::string> packages;
+        bool operator==(const Site&) const = default;
+    };
     enum class Action { Wait, Release, Expired, Idle };
     std::vector<Site> sites;
     std::string reason;
     size_t cursor=0;
-    static constexpr char package[]="/game/mods/outerisles/world/l_gladearchipelago";
-    static constexpr const char* expected[]={"GladeArchipelago","OuterIslesCinderfall",
-        "OuterIslesSunspire","OuterIslesAmberStrand","OuterIslesWispfen","OuterIslesBriarKey",
-        "OuterIslesWindward","OuterIslesReedbank","OuterIslesVeilfall"};
     static bool ValidToken(std::wstring_view token) {
         return token.size()==32 && token.find_first_not_of(L"0123456789abcdef")==token.npos;
     }
-    static bool Owner(std::string_view value) {
-        constexpr std::string_view required="outerisles";
-        return value.size()==required.size() && std::equal(value.begin(),value.end(),required.begin(),
-            [](char a,char b){ return (a>='A' && a<='Z'?a-'A'+'a':a)==b; });
-    }
     std::wstring eventName;
-    static constexpr size_t count=std::size(expected);
     struct Landing {
         Clock::time_point first{};
         bool passed=false, confirmed=false;
         std::string failure;
     };
-    std::array<Landing,count> landings{};
+    std::vector<Landing> landings;
     Clock::time_point deadline{}, nextReport{};
     bool configured=false, active=false;
     bool Signal() const {
@@ -58,7 +54,7 @@ struct AdmissionGate {
     }
     void ResetChecks() {
         cursor=0;
-        landings={};
+        landings.assign(sites.size(), Landing{});
     }
     void Begin(Clock::time_point now) {
         active=true;
@@ -67,21 +63,37 @@ struct AdmissionGate {
         nextReport={};
         deadline=now+std::chrono::seconds(150);
     }
-    void Invalidate() { ResetChecks(); sites.clear(); }
+    void Invalidate() { sites.clear(); ResetChecks(); }
+    void SetSites(std::vector<Site> next) {
+        if (next==sites) return;
+        sites=std::move(next);
+        ResetChecks();
+        reason.clear();
+    }
+    void StreamLost(const std::string& package) {
+        for (size_t i=0;i<sites.size();++i) {
+            const auto& deps=sites[i].packages;
+            if (std::find(deps.begin(),deps.end(),package)!=deps.end()) landings[i]={};
+        }
+    }
     size_t Passed() const {
         return std::count_if(landings.begin(),landings.end(),[](const Landing& l){return l.passed;});
     }
     std::string Progress() const {
-        std::string result=std::to_string(Passed())+"/9 passed";
-        for(const auto& l:landings) if(!l.failure.empty()) result+=" | "+l.failure;
+        std::string result=std::to_string(Passed())+"/"+std::to_string(sites.size())+" passed";
+        size_t shown=0;
+        for(const auto& l:landings) if(!l.failure.empty()) {
+            if (++shown>4) { result+=" | ..."; break; }
+            result+=" | "+l.failure;
+        }
         return result;
     }
-    // A shared stream loss invalidates every result. A local failure affects
+    // A world loss invalidates every result. A local failure affects
     // only this landing. Recheck even successful sites while any is pending.
-    Action Step(Clock::time_point now,bool streamReady,const std::string& failure) {
+    Action Step(Clock::time_point now,bool worldReady,const std::string& failure) {
         if (!active) return Action::Idle;
         if (now>=deadline) { active=false; return Action::Expired; }
-        if (!streamReady || sites.size()!=count) {
+        if (!worldReady || sites.empty() || landings.size()!=sites.size()) {
             ResetChecks();
             return Action::Wait;
         }
@@ -98,7 +110,7 @@ struct AdmissionGate {
         }
         // Decide only at a full sweep boundary, after every site has been
         // revisited. Never combine stale successes from disjoint sweeps.
-        if (++cursor<count) return Action::Wait;
+        if (++cursor<sites.size()) return Action::Wait;
         cursor=0;
         if (!std::all_of(landings.begin(),landings.end(),[](const Landing& l){return l.confirmed;}))
             return Action::Wait;

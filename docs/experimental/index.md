@@ -6,6 +6,10 @@ hide:
 
 # Experimental integration
 
+## Promoted in 1.0.6
+
+[Custom landings](../modders/custom-regions.md#custom-landings-on-dedicated-servers) covers region packs and shared terrain. See the [1.0.6 notes](../RELEASE-1.0.6.md) for native character saves and recovery.
+
 ## Promoted in 1.0.5
 
 These features are included in [RuneSchema 1.0.5](../RELEASE-1.0.5.md).

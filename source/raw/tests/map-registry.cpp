@@ -65,7 +65,12 @@ int main(){
         snapshot=R::Snapshot();assert(snapshot["Areas"].size()==1&&snapshot["Markers"].empty()&&R::Revision.load()>before);
 
         // Limits.
-        for(size_t i=0;i<A::MaxAreas;++i){json body=isle;body["Id"]="Area"+std::to_string(i);(void)R::Exchange({{"Op","RegisterArea"},{"Owner","Bulk"},{"Body",body}});}
+        for(size_t i=snapshot["Areas"].size();i<A::MaxAreas;++i){
+            json body=isle;
+            body["Id"]="Area"+std::to_string(i);
+            assert(R::Exchange({{"Op","RegisterArea"},{"Owner","Bulk"},{"Body",body}}).value("Accepted",false));
+        }
+        assert(R::Snapshot()["Areas"].size()==A::MaxAreas);
         const auto full=R::Exchange({{"Op","RegisterArea"},{"Owner","Late"},{"Body",isle}});
         assert(!full.value("Accepted",true));
         assert(!R::Exchange({{"Op","Nope"},{"Owner","Late"}}).value("Accepted",true));

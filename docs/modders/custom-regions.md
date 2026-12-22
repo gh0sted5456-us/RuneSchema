@@ -169,6 +169,56 @@ Once declared in `regions/*.jsonc`, use your region's `Id` cleanly everywhere el
 
 ---
 
+## Custom landings on dedicated servers
+
+RuneSchema 1.0.6 checks each registered destination independently. Keep the core, RegionBridge and Helpy on the same build.
+
+### Add a landing
+
+1. Give each region its own ID within its mod. Define a finite
+   `LandingLocation` in Unreal centimetres inside its horizontal and vertical
+   bounds. Pick a spot with walkable ground, room to stand and a local path.
+2. For an independent land mass, declare its cooked terrain in
+   `$MainlandAttachment.Level` or `$MainlandAttachment.Levels`. Each listed
+   package must load and become visible.
+3. For several islands on one level, declare the terrain once. Give the
+   root an attachment layer whose bounds contain the other regions. Use the
+   same mod owner, world and nonempty `Group`. Each sibling needs
+   `SpawnNativeRegion` enabled and no attachment or map layer of its own.
+   A sibling matching two terrain roots is ambiguous and blocks confirmation.
+
+A terrain root can serve other landings without declaring a landing of its own.
+Map-only entries and regions without a landing are skipped. Check the reported
+total against your intended number of destinations. The check cannot detect
+an omitted region definition.
+
+### Check the server log
+
+Look for `[ISLES][CHECKING]` followed by the registered landing count.
+The server checks one site per timer callback. It verifies loaded terrain,
+floor collision, capsule clearance, navigation projection and a short path.
+Each site must pass twice at least 750 ms apart. A failed probe resets that
+site. Losing a shared level invalidates all its dependent sites. Registration
+changes trigger a new check while startup is active.
+
+`[ISLES][READY]` reports the number that passed. Startup checks end after
+success or a 150-second timeout. Normal server advertising and login timing
+remain under game control. The optional Outer Isles launcher still requires
+its original terrain package before receiving a signal.
+
+### Capacity and weather
+
+The registry and creature visit tracking support up to 256
+areas across all mods. The registry message must still fit the 16 MiB
+plugin limit. The game has 64 native discovery bits shared with official
+regions. Extra terrain does not create extra discovery bits or increase the
+navigation tile pool.
+
+For a fixed sunny region, use `WeatherType` set to `Sunny` and
+`RegionBridge.Weather.Profile` set to `sunny`. Give the region a unique
+`Location.Region.*` tag. Omit `WeatherTag`, `FallbackWeatherTag` and
+dynamic profile assets for this override. The game still controls time of day.
+
 ## Testing Checklist
 
 1. Enable `[loaderLogging] regions = true` in `settings.ini` to confirm region registration, `RegionID` bit allocation, and `RegionBridge` enrollment.

@@ -49,12 +49,10 @@ void RememberGamePassSection(const char* database, std::string_view document, co
     WriteJournal(database, current, journal, document);
 }
 
-std::string CarryGamePassSection(const char* database, std::string_view document, const char* modDatabase, bool companion) {
+NativeCommit StageGamePassSection(const char* database, std::string_view document, const char* modDatabase, bool companion) {
     Require(document.size() <= maxDocument, "Game Pass document exceeds the blob limit");
     const auto current = Inspect(document);
     const auto journal = ReadJournal(database, current);
-    Require(!journal.entry.revision || journal.previous.generation <= current.generation,
-            "Game Pass journal is newer than the outgoing save");
     const bool bothTagged = !current.section.empty() && !journal.previous.section.empty();
     Require(!bothTagged || current.section == journal.previous.section ||
             (modDatabase && current.opaqueSection == journal.previous.opaqueSection), "Game Pass save has conflicting mod data");
@@ -71,7 +69,7 @@ std::string CarryGamePassSection(const char* database, std::string_view document
                                          companion ? SectionSync::Companion : SectionSync::Embed) == Status::Ok,
                              "cannot merge Game Pass mod sections");
     auto merged = WithModSection(document, current, section);
-    WriteJournal(database, current, journal, merged);
-    return merged == document ? std::string{} : merged;
+    return StageNative(current, journal.entry.revision, journal.entry.revision ? journal.previous.generation : -1,
+                       std::move(merged));
 }
 }

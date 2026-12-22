@@ -864,6 +864,15 @@ std::string ResolveNativeRegionTag(
 {
     if (!effectiveTag.empty() && IsGameplayTagRegisteredUnder(host, effectiveTag, "Location.Region"))
         return effectiveTag;
+    // An explicit static forecast must keep its own exact tag, even when runtime
+    // tag registration is unavailable. A matching dynamic provider can change at
+    // any moment. MapRegionTag and RegionTags both store the same FName.
+    const bool exactStatic = !weatherType.empty() && weatherTag.empty() &&
+        fallbackWeatherTag.empty() && weatherProfileAsset.empty() &&
+        ToLowerAscii(MapWeatherProfileToEnumName(weatherProfile)) == ToLowerAscii(weatherType);
+    if (exactStatic && effectiveTag.starts_with("Location.Region.") &&
+        effectiveTag.size() > sizeof("Location.Region.") - 1)
+        return effectiveTag;
     // A region with its own cooked UDynamicWeatherProfile keeps its own tag so EnrollWeatherTags
     // can construct a dedicated UDynamicRegionalWeather and match RegionTags by exact FName.
     if (!effectiveTag.empty() && !weatherProfileAsset.empty())
@@ -1159,7 +1168,8 @@ void RegionBridgeRuntime::RefreshVerboseSetting() noexcept {
     } catch (...) {}
 }
 
-bool RegionBridgeRuntime::FetchRegisteredAreas(uint64_t& revisionOut, std::vector<PS::MapAreas::Area>& areasOut) const {
+bool RegionBridgeRuntime::FetchRegisteredAreas(uint64_t& revisionOut, std::vector<PS::MapAreas::Area>& areasOut, bool* parsedAll) const {
+    if (parsedAll) *parsedAll=false;
     revisionOut = 0;
     areasOut.clear();
     if (!m_host || !m_host->CallService) return false;
@@ -1183,6 +1193,9 @@ bool RegionBridgeRuntime::FetchRegisteredAreas(uint64_t& revisionOut, std::vecto
                     areasOut.push_back(PS::MapAreas::ParseArea(row, owner));
                 } catch (...) {}
             }
+            // A partial snapshot can still drive ordinary mounting. Never report
+            // every landing ready after silently skipping a malformed row.
+            if (parsedAll) *parsedAll=areasOut.size()==doc["Areas"].size();
         }
         return true;
     } catch (...) {
@@ -1552,52 +1565,45 @@ void RegionBridgeRuntime::HandleDemand(UObject* object, UFunction* fn, void* arg
     }
 }
 
-// Dedicated opt-in only. The launcher owns transport admission before process creation.
-// Never wait on the game thread. The already coalesced coordinator timer drives probes.
+// Dedicated startup diagnostics use the existing coordinator timer. Only the
+// opt-in launcher's event can notify a transport controller.
 void RegionBridgeRuntime::StageAdmission(UWorld* world,
     const std::vector<PS::MapAreas::Area>& areas, bool complete) {
     auto& gate=m_admission;
+    if (gate.configured && !gate.active) return;
     if (!gate.configured) {
         wchar_t token[33]{};
         const bool external=GetEnvironmentVariableW(L"RUNESCHEMA_ISLES_GATE",token,33)==32 &&
                             AdmissionGate::ValidToken(token);
-        // A regular dedicated launch reports readiness only when this mod is mounted.
-        // No external controller or game-wide login policy is implied by that report.
-        if (!external && !m_mountedQueued.contains(AdmissionGate::package)) return;
-        gate.configured=true;
+        if (!external && m_mountedQueued.empty()) return;
         auto* lib=HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary"));
         FnCall dedicated(m_host,lib,TEXT("/Script/Engine.KismetSystemLibrary:IsDedicatedServer"));
         dedicated.Obj(TEXT("WorldContextObject"),world).Invoke();
-        if (!dedicated.RetBool()) return;
+        if (!dedicated.RetBool()) { gate.configured=true; return; }
         if (external) gate.eventName=std::wstring(L"Local\\RuneSchema.Isles.")+token;
+    }
+    const auto path=Discovery::WorldPath(RC::to_string(world->GetPathName()));
+    auto plan=Streaming::PlanLandings(areas,path);
+    if (!gate.configured) {
+        if (gate.eventName.empty() && plan.sites.empty() && plan.error.empty()) return;
+        gate.configured=true;
         gate.Begin(AdmissionGate::Clock::now());
-        LogInfo(external ? "[ISLES][CHECKING] Dedicated Outer Isles startup checks enabled."
-                         : "[ISLES][CHECKING] Verifying nine landings. Native join timing is unchanged.");
     }
-    if (!gate.active) return;
-    const auto worldPath=Discovery::WorldPath(RC::to_string(world->GetPathName()));
-    const auto& expected=AdmissionGate::expected;
-    std::vector<AdmissionGate::Site> sites;
-    if (complete) for (const auto id:expected) {
-        const PS::MapAreas::Area* match=nullptr;
-        for (const auto& area:areas) {
-            if (area.Id!=id || !AdmissionGate::Owner(area.Owner) ||
-                !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
-            if (match) { match=nullptr; break; }
-            match=&area;
+    // A different mod alone must never satisfy a legacy Outer Isles launcher.
+    if (!gate.eventName.empty() && std::none_of(plan.sites.begin(),plan.sites.end(),[](const auto& site){
+        return std::find(site.packages.begin(),site.packages.end(),
+            "/game/mods/outerisles/world/l_gladearchipelago")!=site.packages.end();
+    }) && plan.error.empty()) plan.error="waiting for launcher terrain";
+    if (!complete || !plan.error.empty()) {
+        gate.Invalidate();
+        if (!plan.error.empty() && gate.reason!=plan.error) {
+            LogWarn("[ISLES][WAIT] "+plan.error);
+            gate.reason=plan.error;
         }
-        if (!match || !match->LandingLocation || !AdmissionGate::Valid(*match->LandingLocation)) break;
-        if (sites.empty() && (!match->Mainland ||
-            ToLowerAscii(PS::MapAreas::NormalizeMainlandLevelPackage(match->Mainland->Level))!=gate.package)) break;
-        if (!match->Contains({(*match->LandingLocation)[0],(*match->LandingLocation)[1]}) ||
-            (*match->LandingLocation)[2]<match->MinZ || (*match->LandingLocation)[2]>match->MaxZ) break;
-        sites.push_back({id,*match->LandingLocation});
-    }
-    if (sites.size()!=std::size(expected)) gate.Invalidate();
-    else {
-        if (sites.size()!=gate.sites.size() || !std::equal(sites.begin(),sites.end(),gate.sites.begin(),
-            [](const auto& a,const auto& b){return a.key==b.key && a.at==b.at;})) gate.Invalidate();
-        gate.sites=std::move(sites);
+    } else {
+        if (plan.sites!=gate.sites && !plan.sites.empty())
+            LogInfo(std::format("[ISLES][CHECKING] Verifying {} registered landings. Native join timing is unchanged.",plan.sites.size()));
+        gate.SetSites(std::move(plan.sites));
     }
     ProbeAdmission(world);
 }
@@ -1606,23 +1612,29 @@ void RegionBridgeRuntime::ProbeAdmission(UWorld* world) {
     auto& gate=m_admission;
     if (!gate.active || !IsLiveObject(world) || ResolveWeak(m_syncedWorld)!=world) return;
     std::string reason;
-    bool streamReady=false;
+    const bool worldReady=!gate.sites.empty() && ResolveWeak(m_mountedWorld)==world;
+    std::string_view checking;
     try {
-        if (gate.sites.empty()) reason="region registration";
-        else if (ResolveWeak(m_mountedWorld)!=world || !m_mountedQueued.contains(gate.package) ||
-                 !m_streamHandles.contains(gate.package)) reason="archipelago handle";
-        else {
-            const auto& weak=m_streamHandles.at(gate.package);
-            auto* stream=ResolveWeak(weak);
-            if (!IsLiveObject(stream)) throw std::runtime_error("missing archipelago stream");
+        if (!worldReady) reason="region registration";
+        else for (const auto& pkg:gate.sites.at(gate.cursor).packages) {
+            checking=pkg;
+            const auto it=m_streamHandles.find(pkg);
+            auto* stream=it==m_streamHandles.end() ? nullptr : ResolveWeak(it->second);
+            if (!m_mountedQueued.contains(pkg) || !IsLiveObject(stream)) {
+                reason="missing stream "+pkg;
+                break;
+            }
             FnCall visible(m_host,stream,TEXT("/Script/Engine.LevelStreaming:IsLevelVisible"));
             visible.Invoke();
             FnCall loaded(m_host,stream,TEXT("/Script/Engine.LevelStreaming:IsLevelLoaded"));
             loaded.Invoke();
-            if (!loaded.CheckedBool() || !visible.CheckedBool()) reason="archipelago visibility";
+            if (!loaded.CheckedBool() || !visible.CheckedBool()) {
+                reason="stream not visible "+pkg;
+                break;
+            }
+            checking={};
         }
         if (reason.empty()) {
-            streamReady=true;
             auto* lib=HostFindObject(m_host,TEXT("/Script/Engine.Default__KismetSystemLibrary"));
             auto* nav=HostFindObject(m_host,TEXT("/Script/NavigationSystem.Default__NavigationSystemV1"));
             // The world-wide navigation build flag can stay set for unrelated cells.
@@ -1671,41 +1683,42 @@ void RegionBridgeRuntime::ProbeAdmission(UWorld* world) {
             } while(false);
         }
     } catch(const std::exception& e) {
-        reason=std::string("probe error ")+(streamReady ? gate.sites.at(gate.cursor).key+" " : "")+e.what();
+        reason=std::string("probe error ")+(worldReady ? gate.sites.at(gate.cursor).key+" " : "")+e.what();
     }
+    if (!checking.empty()) gate.StreamLost(std::string(checking));
     if (m_oneShotResyncPending.load(std::memory_order_acquire)) {
         gate.Invalidate();
         ArmSyncTimer(world,0.05f);
         return;
     }
     const auto now=AdmissionGate::Clock::now();
-    const auto action=gate.Step(now,streamReady,reason);
+    const auto action=gate.Step(now,worldReady,reason);
     if (action==AdmissionGate::Action::Wait && gate.cursor==0) {
-        const bool confirming=streamReady && gate.Passed()==AdmissionGate::count;
-        const auto progress=streamReady ? gate.Progress() : reason;
+        const bool confirming=worldReady && gate.Passed()==gate.sites.size();
+        const auto progress=worldReady ? gate.Progress() : reason;
         if (progress!=gate.reason && (confirming || now>=gate.nextReport)) {
             gate.reason=progress;
             gate.nextReport=now+std::chrono::seconds(3);
-            if (confirming) LogInfo("[ISLES][CHECKING] 9/9 landings passed once. Confirming stability.");
+            if (confirming) LogInfo("[ISLES][CHECKING] "+progress+" once. Confirming stability.");
             else LogInfo("[ISLES][WAIT] "+progress);
         }
     }
     switch(action) {
     case AdmissionGate::Action::Wait:
-        ArmSyncTimer(world,streamReady?0.1f:(gate.sites.empty()?1.f:0.5f));
+        ArmSyncTimer(world,worldReady ? (gate.sites.size()>32 ? 0.05f : 0.1f) : 1.f);
         if (!m_syncTimerArmed) {
             gate.Invalidate();
             RequestResync();
         }
         break;
     case AdmissionGate::Action::Expired:
-        LogWarn("[ISLES][TIMEOUT] Could not confirm all nine landings twice. "+
-                (streamReady ? gate.Progress() : reason));
+        LogWarn("[ISLES][TIMEOUT] Could not confirm all registered landings twice. "+
+                (worldReady ? gate.Progress() : reason));
         break;
     case AdmissionGate::Action::Release: {
         if (!gate.eventName.empty() && !gate.Signal())
             LogWarn("[ISLES][SIGNAL FAILED] No startup release sent.");
-        else LogInfo("[ISLES][READY] 9/9 landings passed twice. Terrain, clearance, navigation and local paths verified.");
+        else LogInfo("[ISLES][READY] "+gate.Progress()+" twice. Terrain, clearance, navigation and local paths verified.");
         break;
     }
     default:break;
@@ -1798,7 +1811,8 @@ void RegionBridgeRuntime::SyncMountedRegions() {
 
     uint64_t currentRevision = 0;
     std::vector<PS::MapAreas::Area> areas;
-    if (!FetchRegisteredAreas(currentRevision, areas)) { RetrySync(world,false); return; }
+    bool parsedAll=false;
+    if (!FetchRegisteredAreas(currentRevision, areas, &parsedAll)) { RetrySync(world,false); return; }
 
     if (ResolveWeak(m_syncedWorld)!=world) ClearWatches();
     m_syncedWorld = MakeWeak(world);
@@ -1881,7 +1895,7 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     if (local) SyncMapLayers(world, areas);
     const bool complete=mounted && registered && (!needsCell || m_farBuildCellEnsured);
     RetrySync(world,complete);
-    StageAdmission(world,areas,complete);
+    StageAdmission(world,areas,complete && parsedAll);
 }
 
 bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::MapAreas::Area>& areas, bool prioritize) {
@@ -2359,6 +2373,9 @@ size_t RegionBridgeRuntime::EnrollWeatherTags(UWorld* world) {
             helper.InitializeValue(newElem);
             *reinterpret_cast<UObject**>(newElem.GetData()) = obj;
             helper.Add(newElem);
+            const auto updated=readEntries(actor);
+            if (std::find(updated.begin(),updated.end(),obj)==updated.end())
+                throw std::runtime_error("weather entry was not retained");
             weatherEntries.push_back(obj);
         };
 
@@ -2451,11 +2468,13 @@ size_t RegionBridgeRuntime::EnrollWeatherTags(UWorld* world) {
                                     }
                                 }
                             }
-                            if (auto* tagsProp = CastField<FStructProperty>(FindProp(dyn->GetClassPrivate(), TEXT("RegionTags")))) {
-                                detachTagFromOthers(reg.RegionTag, dyn);
-                                AppendTagToGameplayTagContainer(dyn, tagsProp, reg.RegionTag);
-                            }
+                            auto* tagsProp = CastField<FStructProperty>(FindProp(dyn->GetClassPrivate(), TEXT("RegionTags")));
+                            if (!tagsProp) throw std::runtime_error("weather tags unavailable");
+                            AppendTagToGameplayTagContainer(dyn, tagsProp, reg.RegionTag);
+                            if (!GameplayTagContainerHasTag(dyn, tagsProp, reg.RegionTag))
+                                throw std::runtime_error("weather tag was not retained");
                             appendWeatherObject(dyn);
+                            detachTagFromOthers(reg.RegionTag, dyn);
                             ++enrolled;
                             LogInfo(std::format("Enrolled custom UDynamicRegionalWeather for '{}' using profile '{}'.",
                                 reg.RegionTag, reg.Bridge.WeatherProfileAsset));
@@ -2501,15 +2520,17 @@ size_t RegionBridgeRuntime::EnrollWeatherTags(UWorld* world) {
                         auto* stat = UObjectGlobals::StaticConstructObject<UObject*>(params);
                         auto* wtProp = IsLiveObject(stat) ? FindProp(stat->GetClassPrivate(), TEXT("WeatherType")) : nullptr;
                         auto* tagsProp = IsLiveObject(stat) ? CastField<FStructProperty>(FindProp(stat->GetClassPrivate(), TEXT("RegionTags"))) : nullptr;
-                        if (wtProp && tagsProp && WriteEnumByBareName(stat, wtProp, staticEnum)) {
-                            detachTagFromOthers(reg.RegionTag, stat);
-                            AppendTagToGameplayTagContainer(stat, tagsProp, reg.RegionTag);
+                        if (wtProp && tagsProp && WriteEnumByBareName(stat, wtProp, staticEnum) &&
+                            AppendTagToGameplayTagContainer(stat, tagsProp, reg.RegionTag) &&
+                            GameplayTagContainerHasTag(stat, tagsProp, reg.RegionTag)) {
                             appendWeatherObject(stat);
+                            detachTagFromOthers(reg.RegionTag, stat);
                             ++enrolled;
                             LogInfo(std::format("Enrolled custom UStaticRegionalWeather ({}) for '{}'.", staticEnum, reg.RegionTag));
                             continue;
                         }
                     } catch (...) {}
+                    LogWarn(std::format("Static weather creation failed for '{}' ({}).", reg.RegionTag, staticEnum));
                 }
             }
 

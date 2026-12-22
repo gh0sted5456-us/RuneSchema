@@ -43,7 +43,7 @@ An area is a rectangle in world coordinates (the same X and Y the game uses, in 
 | `MinZ`, `MaxZ` | no | The height range searched for ground when travelling there. Defaults to -90000 and 90000. |
 | `Overview` | no | `false` keeps a far-away area off the overview; it still gets its own tab. Defaults to `true`. |
 
-Registering the same `Id` again replaces the area. The map holds up to 64 areas in total.
+Registering the same `Id` again replaces the area. RuneSchema 1.0.6 supports up to 256 registered areas in total. Official and custom regions share the game’s 64 discovery bits. See [custom landings](modders/custom-regions.md#custom-landings-on-dedicated-servers) for streaming and navigation checks.
 
 ## Markers
 

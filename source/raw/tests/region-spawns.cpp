@@ -278,14 +278,27 @@ int main(int argc,char** argv) {
     Check(v.Zones.empty(),"wrong or unavailable world");
     v.Add(island,"/Game/Maps/World/L_World");
     const auto point=v.Mask({1050000,-1800000},std::nullopt);
-    Check(point && v.Mask({1100000,-1800000},0)==point,"polygon interior and edge");
-    Check(!v.Mask({1190000,-1710000},0),"outside polygon");
-    Check(!v.Mask({1050000,-1800000},11000),"wrong height");
-    Check(!v.Mask({NAN,-1800000},0),"invalid position");
+    Check(point.any() && v.Mask({1100000,-1800000},0)==point,"polygon interior and edge");
+    Check(v.Mask({1190000,-1710000},0).none(),"outside polygon");
+    Check(v.Mask({1050000,-1800000},11000).none(),"wrong height");
+    Check(v.Mask({NAN,-1800000},0).none(),"invalid position");
+    Visits many;
+    for (size_t i=0;i<PS::MapAreas::MaxAreas;++i) {
+        auto a=island;
+        a.Polygon.clear();
+        a.Min={double(i)*2000,0}; a.Max={a.Min.X+1000,1000};
+        many.Add(a,world);
+    }
+    for (size_t i:{0,63,64,128,255}) {
+        auto m=many.Mask({double(i)*2000+500,500},0);
+        Check(m.count()==1 && m.test(i),"unique spawn mask beyond 64 areas");
+    }
+    many.Visit({128500,500},0);
+    Check(many.Occupied.count()==1 && many.Occupied.test(64),"visiting area 65 must not activate area 1");
     const auto empty=v;
     v.Visit({1050000,-1800000},-12000);
     v.Visit({1190000,-1710000},0);
-    Check(!v.Occupied,"visitors outside playable volume");
+    Check(v.Occupied.none(),"visitors outside playable volume");
     auto other=island;
     other.Min={0,0};other.Max={500,500};other.Polygon.clear();
     v.Add(other,world);v.Visit({100,100},0);
@@ -297,7 +310,7 @@ int main(int argc,char** argv) {
         Check(!v.Eligible(point,OwnsGameplay(role),false,false,false),"client authoring");
     Check(!v.Eligible(point,true,true,false,false),"cell-owned");
     Check(!v.Eligible(point,true,false,false,true),"failed placement");
-    Check(!v.Eligible(0,true,false,false,false),"unregistered point");
+    Check(!v.Eligible({},true,false,false,false),"unregistered point");
     PS::Grounding::Retry ground;
     ground.Missed();
     Check(!ground.PlacementReady(),"missing collision bypassed");

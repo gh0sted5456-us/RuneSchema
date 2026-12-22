@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RSNetworking",
   "Name": "RSNetworking",
-  "Version": "1.0.5",
-  "BuiltForRuneSchema": "1.0.5",
+  "Version": "1.0.6",
+  "BuiltForRuneSchema": "1.0.6",
   "EntryPoint": "RuneSchema.Multiplayer.dll",
   "ConsoleMessage": "RuneSchema networking bridge content is available.",
   "Capabilities": [

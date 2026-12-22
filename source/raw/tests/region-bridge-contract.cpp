@@ -209,6 +209,47 @@ int main(int argc, char** argv) {
             middle.Min={1111822,-2052946}; middle.Max={1200415,-1913443};
             middle.Polygon.clear();
             std::vector<PS::MapAreas::Area> rows{north,root,middle};
+            {
+                auto terrain=root;
+                terrain.LandingLocation={{1080000,-1800000,100}};
+                auto satellite=north;
+                satellite.LandingLocation={{1054112,-2105494,0}};
+                auto other=terrain;
+                other.Owner="AnotherMod";
+                other.Mainland->Level="/Game/Mods/AnotherMod/Island.Island";
+                other.Mainland->Levels.push_back({"/Game/Mods/AnotherMod/Extra"});
+                auto marker=satellite;
+                marker.Owner="Unrelated";
+                auto remote=terrain;
+                remote.World="/Game/Maps/Remote";
+                auto maps=std::vector{terrain,other,satellite,marker,remote,middle};
+                auto plan=PlanLandings(maps,terrain.World);
+                assert(plan.error.empty() && plan.sites.size()==3);
+                assert(plan.sites.front().key==other.Key() && plan.sites.front().packages.size()==2);
+                assert(plan.sites[1].packages==plan.sites[2].packages);
+                std::reverse(maps.begin(),maps.end());
+                assert(PlanLandings(maps,terrain.World).sites==plan.sites);
+                auto overlap=terrain;
+                overlap.Id="Overlap";
+                maps.push_back(overlap);
+                assert(!PlanLandings(maps,terrain.World).error.empty());
+                maps.pop_back();
+                maps.push_back(satellite);
+                assert(!PlanLandings(maps,terrain.World).error.empty());
+                maps.pop_back();
+                maps.push_back(marker);
+                maps.back().Mainland=terrain.Mainland;
+                assert(!PlanLandings(maps,terrain.World).error.empty());
+                for (size_t n:{9,12,13,65,256}) {
+                    maps={terrain};
+                    for (size_t i=1;i<n;++i) {
+                        satellite.Id="East"+std::to_string(i);
+                        maps.push_back(satellite);
+                    }
+                    auto expanded=PlanLandings(maps,terrain.World);
+                    assert(expanded.error.empty() && expanded.sites.size()==n);
+                }
+            }
             const auto group=DistantWindow(root,rows);
             assert(group && !w->Near(1054112,-2105494) && !w->Near(1156503,-1984733));
             assert(!WaitForVisit(*group,true,false,1054112,-2105494));
@@ -279,6 +320,15 @@ int main(int argc, char** argv) {
     assert(runtimeSrc.contains("CollectLivePlayerPositions") && runtimeSrc.contains("m_entryProbeRevision == revision"));
     assert(runtimeSrc.contains("ResolveNativeRegionTag") && runtimeSrc.contains("ScoreWeatherEntryForType") &&
            runtimeSrc.contains("DynamicWeatherProfile") && runtimeSrc.contains("StaticRegionalWeather"));
+    const auto exact = runtimeSrc.find("if (exactStatic && effectiveTag.starts_with");
+    assert(exact != runtimeSrc.npos && exact < runtimeSrc.find("borrow that matching weather entry"));
+    for (std::string kind:{"stat","dyn"}) {
+        auto verify=runtimeSrc.find("GameplayTagContainerHasTag("+kind+", tagsProp, reg.RegionTag)");
+        auto append=runtimeSrc.find("appendWeatherObject("+kind+");");
+        auto detach=runtimeSrc.find("detachTagFromOthers(reg.RegionTag, "+kind+");");
+        assert(verify<append && append<detach && detach!=runtimeSrc.npos);
+    }
+    assert(runtimeSrc.contains("StageAdmission(world,areas,complete && parsedAll)"));
     assert(!runtimeSrc.contains("DefaultRegisteredRegionTag") && !runtimeSrc.contains("Location.Region.Brynmoor.Swamp"));
     assert(!runtimeSrc.contains("p == \"snow\""));
     {

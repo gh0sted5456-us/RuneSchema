@@ -324,7 +324,7 @@ int LuaPrepareGamePassImport(const Lua& lua) {
 // on_lua_start and Shutdown is uninstall_mod.
 const RuneSchemaHostApi* host = nullptr;
 constexpr RuneSchemaPluginDescriptor descriptor{
-    sizeof(RuneSchemaPluginDescriptor), RUNESCHEMA_PLUGIN_API_VERSION, "RSSaves", "RSSaves", "1.4.0"};
+    sizeof(RuneSchemaPluginDescriptor), RUNESCHEMA_PLUGIN_API_VERSION, "RSSaves", "RSSaves", "1.4.2"};
 std::atomic<bool> ownScriptStarted = false;
 std::once_flag decided;
 std::atomic<bool> standingDown = false;

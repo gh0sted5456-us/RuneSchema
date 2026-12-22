@@ -21,7 +21,7 @@ namespace PS::MapAreas {
 using Json=nlohmann::json;
 using MapProjection::Point;
 
-inline constexpr size_t MaxAreas=64,MaxMarkers=4096,MaxMarkersPerOwner=1024;
+inline constexpr size_t MaxAreas=256,MaxMarkers=4096,MaxMarkersPerOwner=1024;
 inline constexpr double MaxCoordinate=10000000,MinSize=1000,MaxSize=2000000;
 inline constexpr std::string_view DefaultWorld="/Game/Maps/World/L_World.L_World";
 

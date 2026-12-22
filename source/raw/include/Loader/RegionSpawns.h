@@ -1,6 +1,7 @@
 #pragma once
 #include "MapAreas.h"
 #include <optional>
+#include <bitset>
 
 namespace DragonWilds::RegionSpawns {
 using PS::MapAreas::Point;
@@ -31,24 +32,24 @@ struct Zone {
 };
 
 struct Visits {
-    static_assert(PS::MapAreas::MaxAreas <= 64);
+    using Membership = std::bitset<PS::MapAreas::MaxAreas>;
     std::vector<Zone> Zones;
-    uint64_t Occupied = 0;
+    Membership Occupied;
 
     void Add(const PS::MapAreas::Area& area, std::string_view world) {
         if (!world.empty() && PS::MapAreas::SameWorld(area.World,world)
             && Zones.size() < PS::MapAreas::MaxAreas)
             Zones.push_back({area.Min,area.Max,area.MinZ,area.MaxZ,area.Polygon});
     }
-    uint64_t Mask(Point xy, std::optional<double> z) const {
-        uint64_t mask = 0;
+    Membership Mask(Point xy, std::optional<double> z) const {
+        Membership mask;
         for (size_t i=0; i<Zones.size(); ++i)
-            if (Zones[i].Contains(xy,z)) mask |= uint64_t{1} << i;
+            if (Zones[i].Contains(xy,z)) mask.set(i);
         return mask;
     }
     void Visit(Point xy, double z) { Occupied |= Mask(xy,z); }
-    bool Eligible(uint64_t membership, bool authoritative, bool cellShown, bool placed, bool failed) const {
-        return authoritative && !cellShown && !placed && !failed && (Occupied & membership) != 0;
+    bool Eligible(const Membership& membership, bool authoritative, bool cellShown, bool placed, bool failed) const {
+        return authoritative && !cellShown && !placed && !failed && (Occupied & membership).any();
     }
 };
 }

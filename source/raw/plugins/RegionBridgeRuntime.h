@@ -180,7 +180,7 @@ private:
     void LogWarn(const std::string& msg) const noexcept;
 
     void RefreshVerboseSetting() noexcept;
-    bool FetchRegisteredAreas(uint64_t& revisionOut, std::vector<PS::MapAreas::Area>& areasOut) const;
+    bool FetchRegisteredAreas(uint64_t& revisionOut, std::vector<PS::MapAreas::Area>& areasOut, bool* parsedAll=nullptr) const;
 
     void InstallLifecycleHooks();
     void ResetWorldState() noexcept;

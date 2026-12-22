@@ -4,7 +4,7 @@
 #  - from source/raw/core (the contract-test build): builds the save store and its tests.
 
 add_library(RSSavesStore STATIC
-    src/Store.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp src/BypassRestore.cpp)
+    src/Store.cpp src/NativeCommit.cpp src/GamePassCarry.cpp src/GamePassTransfer.cpp src/NativeLoad.cpp src/SkillRetention.cpp src/LoadoutRetry.cpp src/BypassRestore.cpp)
 target_include_directories(RSSavesStore PUBLIC src "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 target_compile_features(RSSavesStore PUBLIC cxx_std_23)
 target_compile_definitions(RSSavesStore PUBLIC _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
@@ -44,6 +44,8 @@ if(RSSAVES_LUA)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/BlueprintSectionsTest.lua" "${CMAKE_CURRENT_SOURCE_DIR}/src/BlueprintSections.lua")
     add_test(NAME rssaves-native-loading-policy COMMAND "${RSSAVES_LUA}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/NativeLoadingTest.lua" "${CMAKE_CURRENT_SOURCE_DIR}/src/NativeLoading.lua")
+    add_test(NAME rssaves-multiplayer-disk COMMAND "${RSSAVES_LUA}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/MultiplayerDiskTest.lua" "${CMAKE_CURRENT_SOURCE_DIR}/src/SteamCloudPreview.lua")
     add_test(NAME rssaves-skip-intro COMMAND "${RSSAVES_LUA}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/SkipIntroTest.lua" "${CMAKE_CURRENT_SOURCE_DIR}/src/SkipIntro.lua")
 endif()
@@ -67,6 +69,8 @@ rssaves_test(rssaves-save-store tests/StoreTest.cpp)
 add_test(NAME rssaves-save-store COMMAND rssaves-save-store "${RSSAVES_TEST_ROOT}/test-data")
 rssaves_test(rssaves-save-store-delete tests/StoreDeleteTest.cpp)
 add_test(NAME rssaves-save-store-delete COMMAND rssaves-save-store-delete "${RSSAVES_TEST_ROOT}/test-data")
+rssaves_test(rssaves-multiplayer tests/MultiplayerSaveTest.cpp)
+add_test(NAME rssaves-multiplayer COMMAND rssaves-multiplayer "${RSSAVES_TEST_ROOT}/multiplayer-test")
 rssaves_test(rssaves-gamepass-carry tests/GamePassCarryTest.cpp)
 add_test(NAME rssaves-gamepass-carry COMMAND rssaves-gamepass-carry "${RSSAVES_TEST_ROOT}/wingdk-carry-test")
 rssaves_test(rssaves-gamepass-transfer tests/GamePassTransferTest.cpp)

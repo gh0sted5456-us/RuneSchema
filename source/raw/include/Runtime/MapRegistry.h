@@ -53,7 +53,7 @@ inline Json RegisterParsedArea(MapAreas::Area area){
     {
         std::lock_guard lock(Lock);
         const auto key=area.Key();replaced=Areas.contains(key);
-        if(!replaced&&Areas.size()>=MapAreas::MaxAreas)throw std::runtime_error("The map already has 64 registered areas");
+        if(!replaced&&Areas.size()>=MapAreas::MaxAreas)throw std::runtime_error("The map already has "+std::to_string(MapAreas::MaxAreas)+" registered areas");
         Areas[key]=std::move(area);rev=++Revision;
     }
     NotifyChanged();

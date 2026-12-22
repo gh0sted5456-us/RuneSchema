@@ -3332,7 +3332,7 @@ namespace DragonWilds {
             {
                 // Do not turn a reload into unconditional activation of distant points.
                 if (!spawn.bCellActivated && reloadRegions.Mask(
-                        {spawn.AuthoredLocation.X(),spawn.AuthoredLocation.Y()},spawn.GroundReferenceZ)) continue;
+                        {spawn.AuthoredLocation.X(),spawn.AuthoredLocation.Y()},spawn.GroundReferenceZ).any()) continue;
                 spawn.bCellActivated = true;
             }
 
@@ -4285,7 +4285,7 @@ namespace DragonWilds {
             return visits.Mask({spawn.AuthoredLocation.X(),spawn.AuthoredLocation.Y()},spawn.GroundReferenceZ);
         };
         if (std::none_of(m_spawns.begin(),m_spawns.end(),[&](const auto& spawn) {
-            return pending(spawn) && membership(spawn);
+            return pending(spawn) && membership(spawn).any();
         })) return;
 
         auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(
@@ -4308,9 +4308,9 @@ namespace DragonWilds {
                 visits.Visit({pos.X(),pos.Y()},pos.Z());
             } catch (const std::exception&) { continue; } // Possession can change during travel.
         }
-        if (!visits.Occupied) return;
+        if (visits.Occupied.none()) return;
         if (!m_readyWorld && std::none_of(m_spawns.begin(),m_spawns.end(),[&](const SpawnInfo& spawn) {
-            return pending(spawn) && (membership(spawn) & visits.Occupied);
+            return pending(spawn) && (membership(spawn) & visits.Occupied).any();
         })) return;
         if (!m_readyWorld) {
             const std::vector<UECustom::FBox> noCells;

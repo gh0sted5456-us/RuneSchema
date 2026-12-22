@@ -1,5 +1,6 @@
 #pragma once
 #include "MapAreas.h"
+#include "DedicatedAdmission.h"
 #include "Core/CustomZoneEntry.h"
 #include <algorithm>
 #include <span>
@@ -56,6 +57,51 @@ inline bool WaitForVisit(const Window& w, bool standalone, bool requested,
                          double playerX, double playerY) noexcept {
     return standalone && !requested && std::isfinite(playerX) && std::isfinite(playerY)
         && !w.Near(playerX,playerY);
+}
+
+// Only registered terrain has a streaming handle. Reuse the same layer,
+// group and owner boundaries as character recovery for satellite landings.
+struct LandingPlan {
+    std::vector<AdmissionGate::Site> sites;
+    std::string error;
+};
+inline LandingPlan PlanLandings(std::span<const PS::MapAreas::Area> areas, std::string_view world) {
+    LandingPlan plan;
+    for (const auto& area:areas) {
+        if (!area.LandingLocation || !PS::MapAreas::SameWorld(area.World,world)) continue;
+        const auto* root=PS::CustomEntry::HasTerrain(area) ? &area : nullptr;
+        if (!root && !area.Group.empty()) {
+            for (const auto& candidate:areas) {
+                if (!PS::CustomEntry::SharedMember(candidate,area)) continue;
+                if (root) return {{}, "ambiguous terrain for "+area.Key()};
+                root=&candidate;
+            }
+        }
+        if (!root) continue;
+        const auto& at=*area.LandingLocation;
+        if (!AdmissionGate::Valid(at) || !area.Contains({at[0],at[1]}) ||
+            at[2]<area.MinZ || at[2]>area.MaxZ)
+            return {{}, "invalid landing for "+area.Key()};
+        AdmissionGate::Site site{area.Key(),at,{}};
+        auto add=[&](const auto& level){
+            auto pkg=PS::MapAreas::NormalizeMainlandLevelPackage(level);
+            if (!PS::MapAreas::OwnedMainlandPackage(pkg,area.Owner)) return false;
+            for (auto& c:pkg) if (c>='A' && c<='Z') c=static_cast<char>(c-'A'+'a');
+            site.packages.push_back(std::move(pkg));
+            return true;
+        };
+        const auto& att=*root->Mainland;
+        if ((!att.Level.empty() && !add(att.Level)) ||
+            !std::all_of(att.Levels.begin(),att.Levels.end(),[&](const auto& e){return add(e.Level);}))
+            return {{}, "invalid terrain package for "+area.Key()};
+        std::sort(site.packages.begin(),site.packages.end());
+        site.packages.erase(std::unique(site.packages.begin(),site.packages.end()),site.packages.end());
+        plan.sites.push_back(std::move(site));
+    }
+    std::sort(plan.sites.begin(),plan.sites.end(),[](const auto& a,const auto& b){return a.key<b.key;});
+    for (size_t i=1;i<plan.sites.size();++i)
+        if (plan.sites[i-1].key==plan.sites[i].key) return {{}, "duplicate landing "+plan.sites[i].key};
+    return plan;
 }
 
 // Only actual failures get follow-up passes. Waiting for possession never

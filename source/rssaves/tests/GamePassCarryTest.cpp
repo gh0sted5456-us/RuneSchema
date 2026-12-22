@@ -21,6 +21,13 @@ std::string Save(int generation, std::string_view modSection = {}, std::string_v
     return bytes + "}\n";
 }
 
+// Simulate the Xbox success callback for tests of completed saves.
+std::string CarryGamePassSection(const char* db, std::string_view bytes, const char* mods=nullptr, bool companion=false) {
+    const auto pending = StageGamePassSection(db, bytes, mods, companion);
+    pending.Confirm(db, *pending.bytes);
+    return *pending.bytes == bytes ? std::string{} : *pending.bytes;
+}
+
 template<typename Operation>
 void Reject(Operation run) {
     try { run(); }
@@ -56,7 +63,8 @@ int main(int argc, char** argv) {
 
         const auto different = R"({"format":1,"mods":{"other":{"schema":4}}})";
         RememberGamePassSection(database.c_str(), Save(13, different));
-        Reject([&] { CarryGamePassSection(database.c_str(), Save(16)); });
+        const auto lower = StageGamePassSection(database.c_str(), Save(16));
+        Require(*lower.bytes == Save(16,section), "staging changed native counter or lost the mod envelope");
         Reject([&] { RememberGamePassSection(database.c_str(), Save(17, different)); });
         Reject([&] { CarryGamePassSection(database.c_str(), Save(18, different)); });
         Require(CarryGamePassSection(database.c_str(), Save(18)) == Save(18, section), "conflict lost saved mod data");

@@ -2,8 +2,8 @@
   "SchemaVersion": 1,
   "Id": "RSSaves",
   "Name": "RSSaves",
-  "Version": "1.4.0",
-  "BuiltForRuneSchema": "1.0.5",
+  "Version": "1.4.2",
+  "BuiltForRuneSchema": "1.0.6",
   "ServerCompatible": true,
   "EntryPoint": "RSSaves.dll",
   "Capabilities": ["saves.character-sections"]

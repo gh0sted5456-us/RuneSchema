@@ -25,6 +25,13 @@ Enable **Keep a shareable character JSON** and **Allow a linked saves folder**.
 For manual settings, use `{"PortableJson":true,"FollowSaveFolderLink":true}`.
 Keep the target separate from live Steam and Xbox save folders.
 
+### Can a lower save counter block a normal character save?
+
+No. RSSaves 1.4.2 accepts the game's native counter on Steam and Game Pass,
+including dedicated-server sessions. A successful native read takes priority
+over the previous journal copy. See [native recovery](SAVE-DESIGN.md) for
+the retained revisions and confirmation rules.
+
 ### Which copy wins if both games export the same character?
 
 The higher save generation wins. A same-generation conflict keeps the

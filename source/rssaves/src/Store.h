@@ -35,10 +35,10 @@ Status SyncSections(const char* database, std::string_view character, std::strin
 // Native save receipts. RecordEmbedded is called only after the game acknowledged a native save of
 // the character on disk and J4SSaves read that save back. It records which section revisions the save
 // embedded, per character and runtime (1 Steam, 2 Game Pass), and replaces the previous receipt for
-// that character and runtime. A generation that is not newer is refused with Conflict and changes
-// nothing. A store commit, queue or companion copy never records a receipt.
+// that character and runtime. Only verified native completions may supersede
+// a higher counter. Other receipts must still advance monotonically.
 Status RecordEmbedded(const char* database, std::string_view character, int runtime,
-                      std::int64_t generation, std::string_view envelope);
+                      std::int64_t generation, std::string_view envelope, bool verifiedNative = false);
 // The revision of owner in the latest acknowledged native save of character on runtime, and that
 // save's generation. Missing when there is no receipt yet (generation 0), or when the latest
 // acknowledged save does not embed owner (generation set, revision 0), for example in companion mode.
@@ -48,5 +48,5 @@ Status ReadEmbedded(const char* database, std::string_view character, int runtim
 // The native document is opaque. The game adapter validates its identity and version.
 Status ReadNative(const char* database, std::string_view character, Section& result);
 Status WriteNative(const char* database, std::string_view character, std::int64_t expected,
-                   int schema, std::string_view document, std::int64_t& revision);
+                   int schema, std::string_view document, std::int64_t& revision, bool preservePrevious = false);
 }

@@ -1,4 +1,5 @@
 #include "Store.h"
+#include "NativeCommit.h"
 #include "BypassRestore.h"
 #include "ProgressRetention.h"
 #include "NativeLoadHook.h"
@@ -82,15 +83,6 @@ int Prepare(const Lua& lua) {
         auto old = Inspect(original, /*allowNewCharacter=*/true);
         Require(old.guid == ControllerGuid(controller), "active character differs from the slot");
         fs::create_directories(fs::u8path(databasePath).parent_path());
-        if (const auto loaded=PrimaryLoadGeneration(old.guid);loaded&&*loaded>old.generation) {
-            saves::Section primary;
-            Require(saves::ReadNative(databasePath.c_str(),old.guid,primary)==saves::Status::Ok,
-                    "loaded primary save baseline unavailable");
-            const auto effective=Inspect(primary.payload);
-            Require(effective.guid==old.guid&&effective.generation==*loaded,
-                    "loaded primary save baseline changed");
-            original=primary.payload;old=effective;
-        }
         if (!old.section.empty()) {
             saves::Section journal;
             const auto status = saves::ReadNative(databasePath.c_str(), old.guid, journal);
@@ -137,18 +129,17 @@ int Import(const Lua& lua) {
     return 1;
 }
 
-std::string Merge(std::string_view bytes, const Document& current, const Document& previous) {
-    Require(current.guid == previous.guid &&
-            previous.generation < std::numeric_limits<int64_t>::max() &&
-            current.generation >= previous.generation, "save did not advance or preserve the same character");
-
+NativeCommit Merge(std::string_view bytes, const Document& current, const Document& previous) {
+    Require(current.guid == previous.guid, "save changed character");
+    int64_t priorCount = -1;
     saves::Section stored;
     const auto status = saves::ReadNative(databasePath.c_str(), current.guid, stored);
     Require(status == saves::Status::Ok || status == saves::Status::Missing, "local save journal unavailable");
     auto section = previous.section;
     if (status == saves::Status::Ok) {
         const auto prior = Inspect(stored.payload);
-        Require(prior.guid == current.guid && prior.generation <= current.generation, "local save journal is newer");
+        Require(prior.guid == current.guid, "Steam journal GUID differs");
+        priorCount = prior.generation;
         if (section.empty()) section = prior.section;
     }
     if (section.empty()) section = current.section;
@@ -158,11 +149,7 @@ std::string Merge(std::string_view bytes, const Document& current, const Documen
     Require(saves::SyncSections(databasePath.c_str(), current.guid, section, mode) == saves::Status::Ok,
             "cannot merge Steam mod sections");
     auto draft = WithModSection(bytes, current, section);
-    int64_t revision = 0;
-    Require(saves::WriteNative(databasePath.c_str(), current.guid, stored.revision, current.version, draft, revision) ==
-            saves::Status::Ok, "cannot journal complete save");
-
-    return draft;
+    return StageNative(current, stored.revision, priorCount, std::move(draft));
 }
 
 void PreserveNative(std::string_view bytes, const Document& current) {
@@ -198,7 +185,7 @@ bool IsCharacterSaveTarget(const fs::path& target) {
     const auto parent = target.parent_path().filename().wstring();
     return _wcsicmp(ext.c_str(), L".json") == 0 && _wcsicmp(parent.c_str(), L"SaveCharacters") == 0;
 }
-bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept {
+bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination, std::optional<NativeCommit>& write, std::string& clearAfterMove) noexcept {
     if (!source || !destination) return true;
     // Mirror Steam SPUD world saves to %LOCALAPPDATA%\J4SSaves\worlds\ (read-only, never blocks native save).
     try {
@@ -260,17 +247,8 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             LoadLog(std::string("Save Bypass / progress retention skipped; the save is written as the game made it: ") + e.what());
         }
         const auto current = Inspect(source);
-        Document baseline = hasPending ? pending.previous : current;
-        if (!hasPending) {
-            saves::Section stored;
-            if (saves::ReadNative(databasePath.c_str(), current.guid, stored) == saves::Status::Ok) {
-                try {
-                    const auto prior = Inspect(stored.payload);
-                    if (prior.guid == current.guid && prior.generation <= current.generation) baseline = prior;
-                } catch (...) {}
-            }
-        }
-        auto draft = Merge(source, current, baseline);
+        auto stage = Merge(source, current, hasPending ? pending.previous : current);
+        const auto& draft = *stage.bytes;
         if (draft != raw) {
             PreserveNative(raw, current);
             if (ReadSlot(OpenSlot(staged)) != raw) return false;
@@ -292,12 +270,12 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
             }
         }
         if (hasPending) {
-            pending.precommitted = std::move(draft);
+            pending.precommitted = draft;
             // Defer ClearBypass until Complete() verifies the final file on disk so a failed MoveFile/ReplaceFile never drops the backup.
             if (!bypassGuid.empty()) pending.bypassGuid = std::move(bypassGuid);
-        } else if (!bypassGuid.empty()) {
-            try { saves::native::ClearBypass(databasePath, bypassGuid); } catch (...) {}
         }
+        if (!hasPending) clearAfterMove = std::move(bypassGuid);
+        write = std::move(stage);
     } catch (const std::exception& e) {
         if (!matchedPrimary) return true;
         LoadLog(std::string("Native character save held; existing slot retained: ")+e.what());
@@ -310,29 +288,36 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination) noexcept
     return true;
 }
 
-BOOL WINAPI Move(const wchar_t* source, const wchar_t* target) {
-    const auto last = GetLastError();
-    if (!BeforeFinalMove(source, target)) { SetLastError(ERROR_WRITE_FAULT); return FALSE; }
-    SetLastError(last);
-    return moveFile(source, target);
-}
-
-BOOL WINAPI MoveEx(const wchar_t* source, const wchar_t* target, DWORD flags) {
-    const auto last = GetLastError();
-    if (!(flags & MOVEFILE_DELAY_UNTIL_REBOOT) && !BeforeFinalMove(source, target)) {
-        SetLastError(ERROR_WRITE_FAULT);
-        return FALSE;
+template<class MoveAction>
+BOOL FinalMove(const wchar_t* source, const wchar_t* target, MoveAction move) {
+    const auto incoming = GetLastError();
+    std::optional<NativeCommit> write;
+    std::string clearAfterMove;
+    if (!BeforeFinalMove(source, target, write, clearAfterMove)) { SetLastError(ERROR_WRITE_FAULT); return FALSE; }
+    SetLastError(incoming);
+    const BOOL ok = move();
+    const auto result = GetLastError();
+    if (ok && write) {
+        try {
+            write->Confirm(databasePath.c_str(), ReadSlot(OpenSlot(NativePath(target))));
+            if (!clearAfterMove.empty()) saves::native::ClearBypass(databasePath, clearAfterMove);
+            LoadLog("Steam native commit verified: previous=" + std::to_string(write->previous) +
+                    " SaveCount=" + std::to_string(write->generation));
+        } catch (const std::exception& e) { LoadLog(e.what()); }
     }
-    SetLastError(last);
-    return moveFileEx(source, target, flags);
+    SetLastError(result);
+    return ok;
 }
-
+BOOL WINAPI Move(const wchar_t* source, const wchar_t* target) {
+    return FinalMove(source, target, [&]{ return moveFile(source, target); });
+}
+BOOL WINAPI MoveEx(const wchar_t* source, const wchar_t* target, DWORD flags) {
+    if (flags & MOVEFILE_DELAY_UNTIL_REBOOT) return moveFileEx(source, target, flags);
+    return FinalMove(source, target, [&]{ return moveFileEx(source, target, flags); });
+}
 BOOL WINAPI Replace(const wchar_t* target, const wchar_t* source, const wchar_t* backup,
                     DWORD flags, LPVOID exclude, LPVOID reserved) {
-    const auto last = GetLastError();
-    if (!BeforeFinalMove(source, target)) { SetLastError(ERROR_WRITE_FAULT); return FALSE; }
-    SetLastError(last);
-    return replaceFile(target, source, backup, flags, exclude, reserved);
+    return FinalMove(source, target, [&]{ return replaceFile(target, source, backup, flags, exclude, reserved); });
 }
 
 // Returns which of the three final-move imports could not be hooked (empty when all three are). Installed once,
@@ -354,14 +339,11 @@ const std::string& InstallFinalMoveHooks() {
 }
 #endif
 
-// The game acknowledged this save on disk and J4SSaves read the final file back. Record which
-// section revisions it embedded. Anything that is not the prepared character's next generation is
-// left unconfirmed. Returns an empty string, or why no receipt was recorded.
+// Only called after a matched positive game acknowledgment and final file readback.
 std::string RecordReceipt(const Document& written, const Document& previous) {
-    if (written.guid != previous.guid || previous.generation == std::numeric_limits<int64_t>::max() ||
-        written.generation != previous.generation + 1) return "; save receipt not recorded: unexpected character or generation";
+    if (written.guid != previous.guid) return "; save receipt not recorded: unexpected character";
     const auto status = saves::RecordEmbedded(databasePath.c_str(), written.guid,
-                                              static_cast<int>(j4s::SaveRuntime::Steam), written.generation, written.section);
+                                              static_cast<int>(j4s::SaveRuntime::Steam), written.generation, written.section, /*verifiedNative=*/true);
     return status == saves::Status::Ok ? std::string{} : std::string("; save receipt not recorded: ") + saves::Name(status);
 }
 
@@ -396,7 +378,8 @@ int Complete(const Lua& lua) {
         }
         const auto fallbackBypassGuid = std::move(applied.bypassGuidToClear);
         const auto mergeCurrent = source == bytes ? current : Inspect(source);
-        const auto draft = Merge(source, mergeCurrent, saved.previous);
+        const auto stage = Merge(source, mergeCurrent, saved.previous);
+        const auto& draft = *stage.bytes;
 
         if (draft != bytes) {
             PreserveNative(bytes, current);
@@ -404,6 +387,7 @@ int Complete(const Lua& lua) {
             Publish(saved.slot, draft, PublishMode::Replace);
             Require(ReadSlot(OpenSlot(saved.slot)) == draft, "published save readback differs");
         }
+        stage.Confirm(databasePath.c_str(), ReadSlot(OpenSlot(saved.slot)));
         if (!fallbackBypassGuid.empty()) try { saves::native::ClearBypass(databasePath, fallbackBypassGuid); } catch (...) {}
         const auto receipt = RecordReceipt(draft == bytes ? current : Inspect(draft), saved.previous);
         ExportPortable(databasePath, draft, current, ReadPortableSettings());

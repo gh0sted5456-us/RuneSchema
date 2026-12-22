@@ -1,14 +1,16 @@
 # Downloads & release channels
 
-RuneSchema **1.0.5** is the promoted release on `main`.
-The experimental branch starts from the same 1.0.5 release.
+RuneSchema **1.0.6** is the promoted release on `main`.
+The experimental branch starts from the same 1.0.6 release.
 It requires **UE4SS v4.0.0 or newer**. Install the stock UE4SS host and matching
 store setup separately; keep RuneSchema, Helpy and bundled plugins together.
 
 | Channel | Version | Purpose |
 | --- | --- | --- |
-| [Main source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) | **1.0.5** | Stable runtime and normal guides. |
-| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.5** | Same baseline at promotion. Future changes are tested here. |
+| [Main source](https://github.com/gh0sted5456-us/RuneSchema/tree/main) | **1.0.6** | Stable runtime and normal guides. |
+| [Experimental source](https://github.com/gh0sted5456-us/RuneSchema/tree/experimental) | **1.0.6** | Same baseline at promotion. Future changes are tested here. |
+
+[Read the 1.0.6 changes](RELEASE-1.0.6.md). The source branches have advanced to 1.0.6. The latest published GitHub packages are still 1.0.5.
 
 [Download 1.0.5](https://github.com/gh0sted5456-us/RuneSchema/releases/tag/v1.0.5){ .md-button .md-button--primary }
 
@@ -19,8 +21,8 @@ both contain the complete `RuneSchema` folder. The standard
 archives contain source rather than compiled DLLs. The build-dependencies ZIP
 is for compiling the project, not installation in a game.
 
-[1.0.5 notes](RELEASE-1.0.5.md) · [Install](INSTALLATION.md) ·
-[Vortex](VORTEX-INSTALLATION.md) · [Manual layout](RUNTIME-LAYOUT.md)
+[1.0.5 notes](RELEASE-1.0.5.md) Â· [Install](INSTALLATION.md) Â·
+[Vortex](VORTEX-INSTALLATION.md) Â· [Manual layout](RUNTIME-LAYOUT.md)
 
 ## Before updating
 

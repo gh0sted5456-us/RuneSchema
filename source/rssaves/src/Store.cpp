@@ -182,7 +182,8 @@ Status ReadEntry(const char* path, std::string_view character, std::string_view 
 }
 
 Status WriteEntry(const char* path, std::string_view character, std::string_view owner, bool native,
-                  std::int64_t expected, int schema, std::string_view payload, std::int64_t& revision) {
+                  std::int64_t expected, int schema, std::string_view payload, std::int64_t& revision,
+                  bool preservePrevious = false) {
     revision = 0;
     const auto key = CharacterKey(character);
     const auto maxSize = native ? std::numeric_limits<int>::max() : maxPayload;
@@ -200,6 +201,23 @@ Status WriteEntry(const char* path, std::string_view character, std::string_view
                 "schema INTEGER NOT NULL CHECK(schema BETWEEN 1 AND 2147483647),"
                 "revision INTEGER NOT NULL CHECK(revision > 0),"
                 "payload BLOB NOT NULL CHECK(length(payload) > 0)) WITHOUT ROWID");
+        }
+        if (native && expected && preservePrevious) {
+            // SaveCount can restart on a dedicated world. Retain the displaced
+            // character in the same transaction as the confirmed replacement.
+            Execute(database.get(), "CREATE TABLE IF NOT EXISTS native_recovery("
+                "character TEXT NOT NULL, revision INTEGER NOT NULL, schema INTEGER NOT NULL,"
+                "payload BLOB NOT NULL, PRIMARY KEY(character,revision)) WITHOUT ROWID");
+            auto save = Prepare(database.get(), "INSERT INTO native_recovery(character,revision,schema,payload) "
+                "SELECT character,revision,schema,payload FROM native_characters WHERE character=?1 AND revision=?2");
+            Check(sqlite3_bind_text(save.get(),1,key->c_str(),-1,SQLITE_STATIC));
+            Check(sqlite3_bind_int64(save.get(),2,expected));
+            Check(sqlite3_step(save.get()),SQLITE_DONE);
+            if (sqlite3_changes(database.get()) != 1) return Status::Conflict;
+            auto trim = Prepare(database.get(), "DELETE FROM native_recovery WHERE character=?1 AND revision NOT IN "
+                "(SELECT revision FROM native_recovery WHERE character=?1 ORDER BY revision DESC LIMIT 4)");
+            Check(sqlite3_bind_text(trim.get(),1,key->c_str(),-1,SQLITE_STATIC));
+            Check(sqlite3_step(trim.get()),SQLITE_DONE);
         }
         const char* insert = native ?
             "INSERT OR IGNORE INTO native_characters(character,schema,revision,payload) VALUES(?1,?3,1,?4)" :
@@ -468,7 +486,7 @@ bool ValidRuntime(int runtime) { return runtime == 1 || runtime == 2; }
 }
 
 Status RecordEmbedded(const char* path, std::string_view character, int runtime,
-                      std::int64_t generation, std::string_view envelope) {
+                      std::int64_t generation, std::string_view envelope, bool verifiedNative) {
     const auto key = CharacterKey(character);
     if (!key || !ValidRuntime(runtime) || generation < 0 || envelope.size() > native::maxDocument) return Status::Invalid;
     const std::string_view base = envelope.empty() ? R"({"format":1,"mods":{}})" : envelope;
@@ -491,7 +509,7 @@ Status RecordEmbedded(const char* path, std::string_view character, int runtime,
             Check(sqlite3_bind_text(prior.get(), 1, key->c_str(), -1, SQLITE_STATIC));
             Check(sqlite3_bind_int(prior.get(), 2, runtime));
             const int step = sqlite3_step(prior.get());
-            if (step == SQLITE_ROW && sqlite3_column_int64(prior.get(), 0) >= generation) return Status::Conflict;
+            if (!verifiedNative && step == SQLITE_ROW && sqlite3_column_int64(prior.get(), 0) >= generation) return Status::Conflict;
             if (step != SQLITE_ROW) Check(step, SQLITE_DONE);
         }
         auto shape = Prepare(database.get(),
@@ -590,7 +608,7 @@ Status ReadNative(const char* path, std::string_view character, Section& result)
 }
 
 Status WriteNative(const char* path, std::string_view character, std::int64_t expected,
-                   int schema, std::string_view document, std::int64_t& revision) {
-    return WriteEntry(path, character, {}, true, expected, schema, document, revision);
+                   int schema, std::string_view document, std::int64_t& revision, bool preservePrevious) {
+    return WriteEntry(path, character, {}, true, expected, schema, document, revision, preservePrevious);
 }
 }
