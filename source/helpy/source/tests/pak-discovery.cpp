@@ -88,6 +88,13 @@ int main(int argc,char** argv)try{
     assert(withTags.Complete&&withTags.Packages==mounted.Packages);
     const auto noRegistry=P::ReadMountedPackages(roots,"RSDragonwilds",&absent);
     assert(noRegistry.Complete&&noRegistry.Packages.empty());
+    const auto matchItems=[](std::string_view dir,std::string_view leaf){
+        return dir.find("/Items/")!=std::string_view::npos&&leaf=="Stone.uasset";
+    };
+    const auto predicateOnly=P::ReadMountedPackages(roots,"RSDragonwilds",nullptr,matchItems);
+    assert(predicateOnly.Complete&&predicateOnly.Packages==std::set<std::string>{"/game/items/stone"});
+    const auto predicateCombined=P::ReadMountedPackages(roots,"RSDragonwilds",&absent,matchItems);
+    assert(predicateCombined.Complete&&predicateCombined.Packages==std::set<std::string>{"/game/items/stone"});
     companion.back()^=1;
     Write(tagFile,companion);
     assert(!P::ReadMountedPackages(roots,"RSDragonwilds",&absent).Complete);

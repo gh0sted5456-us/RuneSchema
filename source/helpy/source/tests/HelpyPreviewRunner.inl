@@ -2956,7 +2956,7 @@ int HelpyStandaloneWindow::Preview(const std::filesystem::path& output,bool capt
                 HelpyStartupProgress::Started-=std::chrono::seconds(4);RenderFrame();captureStartup("native-startup-runeschema.png");
                 // Loaded: the last frame shows the ready label, then the indicator leaves.
                 HelpyStartupProgress::Finished=true;HelpyStartupProgress::FinishedAt=HelpyStartupProgress::Clock::now()-std::chrono::milliseconds(600);RenderFrame();captureStartup("native-startup-ready.png");
-                if(HelpyPreviewHooks::StartupLabel!=HelpyBranding::ReadyLabel)throw std::runtime_error("The loaded startup frame must read "+std::string(HelpyBranding::ReadyLabel));
+                if(HelpyPreviewHooks::StartupLabel!=HelpyEnvironment::HudReadyLabel)throw std::runtime_error("The loaded startup frame must read "+HelpyEnvironment::HudReadyLabel);
                 HelpyStartupProgress::FinishedAt=HelpyStartupProgress::Clock::now()-std::chrono::seconds(3);if(HelpyStartupProgress::Visible())throw std::runtime_error("The ready frame must leave after its hold");
                 HelpyStartupProgress::Finished=false;HelpyStartupProgress::Pid=0;HelpyImGuiTheme::Current.showStartupProgress=startupEnabled;
                 m_nativeOverlay.Shutdown();DiagnosticFeed=priorFeed;

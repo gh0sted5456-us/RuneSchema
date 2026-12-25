@@ -1,10 +1,12 @@
 #include "Core/RuneSchemaDataRoot.h"
 #include "Loader/SkillPerkIndex.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "Loader/SpellBookSkillOrderFix.h"
 #include "Loader/UtilitySpellRuntime.h"
 #include "Loader/MountRuntime.h"
 #include "Utility/NativeFunctionHook.h"
 #include <Windows.h>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <cctype>
@@ -13,6 +15,7 @@
 #include <fstream>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
@@ -101,6 +104,49 @@ namespace DragonWilds {
     namespace {
         constexpr std::size_t CharacterSaveLimit = 8 * 1024 * 1024;
         constexpr std::size_t CharacterBackupRetention = 5;
+        thread_local std::unordered_map<UObject*, std::string>* ActiveStartupObjectPathCache = nullptr;
+
+        struct TransparentWideHash {
+            using is_transparent = void;
+            std::size_t operator()(std::wstring_view value) const noexcept {
+                return std::hash<std::wstring_view>{}(value);
+            }
+            std::size_t operator()(const RC::StringType& value) const noexcept {
+                return std::hash<std::wstring_view>{}(value);
+            }
+        };
+        struct TransparentWideEqual {
+            using is_transparent = void;
+            bool operator()(std::wstring_view a, std::wstring_view b) const noexcept { return a == b; }
+        };
+
+        std::wstring_view FStringView(const FString* value) noexcept {
+            if (!value) return {};
+            const auto& chars = value->GetCharArray();
+            if (chars.Num() <= 1 || !chars.GetData()) return {};
+            const auto count = static_cast<std::size_t>(chars.Num() - 1);
+            return std::wstring_view(chars.GetData(), count);
+        }
+
+        std::string FStringViewToUtf8(std::wstring_view wide) {
+            if (wide.empty()) return {};
+            std::string out;
+            out.reserve(wide.size());
+            bool pureAscii = true;
+            for (const wchar_t ch : wide) {
+                if (static_cast<std::uint16_t>(ch) >= 0x80u) {
+                    pureAscii = false;
+                    break;
+                }
+                out.push_back(static_cast<char>(ch));
+            }
+            if (pureAscii) return out;
+            return RC::to_string(RC::StringType(wide));
+        }
+
+        std::string FStringToUtf8(const FString* value) {
+            return FStringViewToUtf8(FStringView(value));
+        }
 
         struct NetworkRegistryAudit {
             bool Valid = false;
@@ -114,7 +160,38 @@ namespace DragonWilds {
             std::string Detail;
         };
 
-        NetworkRegistryAudit AuditNetworkRegistry(UObject* subsystem)
+        const std::string& CachedObjectPath(UObject* object,
+            std::unordered_map<UObject*, std::string>* pathCache,
+            std::string& scratch)
+        {
+            if (!pathCache)
+            {
+                scratch = RC::to_string(object->GetPathName());
+                return scratch;
+            }
+            auto [it, inserted] = pathCache->try_emplace(object);
+            if (inserted)
+                it->second = RC::to_string(object->GetPathName());
+            return it->second;
+        }
+
+        bool InsertIntoMapHelper(UECustom::FScriptMapHelper& helper,
+            const FString& key, UObject* value)
+        {
+            UECustom::FManagedValue pair;
+            helper.InitializePair(pair);
+            *static_cast<FString*>(helper.GetKeyPtr(pair.GetData())) = key;
+            *static_cast<UObject**>(helper.GetValuePtr(pair.GetData())) = value;
+            helper.Add(pair);
+            auto* stored = helper.FindValue(&key);
+            UObject* existingValue = nullptr;
+            if (stored) std::memcpy(&existingValue, stored, sizeof(existingValue));
+            return existingValue == value;
+        }
+
+        NetworkRegistryAudit AuditNetworkRegistry(UObject* subsystem,
+            std::unordered_map<UObject*, std::string>* pathCache = nullptr,
+            bool includeOrdered = true)
         {
             NetworkRegistryAudit result;
             if (!subsystem || !subsystem->GetClassPrivate())
@@ -148,9 +225,10 @@ namespace DragonWilds {
             const auto count = static_cast<std::size_t>(entries.Num());
             const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
             orderedPaths.reserve(count);
-            result.OrderedObjects.reserve(count);
+            if (includeOrdered) result.OrderedObjects.reserve(count);
             std::unordered_set<UObject*> seen;
             seen.reserve(count);
+            std::string pathScratch;
             for (int32 index = 0; index < entries.Num(); ++index)
             {
                 UObject* object = nullptr;
@@ -173,29 +251,16 @@ namespace DragonWilds {
                     result.Detail = "network registry forward/reverse IDs disagree";
                     return result;
                 }
-                orderedPaths.push_back(RC::to_string(object->GetPathName()));
+                orderedPaths.push_back(CachedObjectPath(object, pathCache, pathScratch));
                 PS::NetworkIdentityPlan::NormalizeItemPath(orderedPaths.back(), subsystemPath);
-                result.OrderedObjects.push_back(object);
+                if (includeOrdered) result.OrderedObjects.push_back(object);
             }
 
+            // Since all `count` entries in NetIdToData are distinct and each maps to its exact index
+            // in DataToNetIdMap, confirming DataToNetIdMap has exactly `count` entries proves a bijection.
             std::size_t reverseCount = 0;
-            bool reverseValid = true;
-            reverse.ForEachPair([&](void* keyPtr, void* valuePtr) {
-                ++reverseCount;
-                UObject* object = nullptr;
-                std::uint16_t id = 0;
-                std::memcpy(&object, keyPtr, sizeof(object));
-                std::memcpy(&id, valuePtr, sizeof(id));
-                if (!object || id >= entries.Num())
-                {
-                    reverseValid = false;
-                    return;
-                }
-                UObject* roundTrip = nullptr;
-                std::memcpy(&roundTrip, entries.GetRawPtr(id), sizeof(roundTrip));
-                reverseValid = reverseValid && roundTrip == object;
-            });
-            if (!reverseValid || reverseCount != orderedPaths.size())
+            reverse.ForEachPair([&](void*, void*) { ++reverseCount; });
+            if (reverseCount != orderedPaths.size())
             {
                 result.Detail = "network registry reverse map has extra or invalid entries";
                 return result;
@@ -206,7 +271,7 @@ namespace DragonWilds {
             result.Count = orderedPaths.size();
             result.Objects = std::move(seen);
             result.Fingerprint = PS::NetworkIdentityPlan::Fingerprint(orderedPaths);
-            result.OrderedPaths = std::move(orderedPaths);
+            if (includeOrdered) result.OrderedPaths = std::move(orderedPaths);
             return result;
         }
 
@@ -539,7 +604,16 @@ namespace DragonWilds {
     static std::string RegistryFingerprint(
         const PS::SaveCleanup::RegistrySnapshot& snapshot)
     {
-        std::string result=std::to_string(snapshot.ItemsComplete)+std::to_string(snapshot.RecipesComplete)+std::to_string(snapshot.QuestsComplete)+std::to_string(snapshot.JournalsComplete)+":"+std::to_string(snapshot.QuestCompletedState.value_or(-1));
+        std::string result;
+        result.reserve(2 * 1024 * 1024);
+        const auto appendInt = [&](std::size_t value) {
+            char buf[32];
+            const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+            if (ec == std::errc{}) result.append(buf, ptr);
+        };
+        result += std::to_string(snapshot.ItemsComplete) + std::to_string(snapshot.RecipesComplete)
+            + std::to_string(snapshot.QuestsComplete) + std::to_string(snapshot.JournalsComplete)
+            + ":" + std::to_string(snapshot.QuestCompletedState.value_or(-1));
         const auto append = [&](char label,
             const std::unordered_set<std::string>& values) {
             std::vector<std::string_view> sorted;
@@ -547,11 +621,11 @@ namespace DragonWilds {
             for (const auto& value : values) sorted.push_back(value);
             std::ranges::sort(sorted);
             result.push_back(label);
-            result += std::to_string(sorted.size());
+            appendInt(sorted.size());
             result.push_back(':');
             for (const auto value : sorted)
             {
-                result += std::to_string(value.size());
+                appendInt(value.size());
                 result.push_back('=');
                 result.append(value);
             }
@@ -657,12 +731,24 @@ namespace DragonWilds {
         m_pruner.PrepareForStartup();
         m_registrationThread=GetCurrentThreadId();
         if (!ResolveBindings()) return;
+        PropertyHelper::ReferenceCacheScope propertyCache;
 
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
         PS::Log<LogLevel::Normal>(STR(
             "[COMBAT-REGISTRY][FALLBACK-SETTINGS] enabled={} additional_weapons={} manifest_melee={} ranged_equipment={} initial_world_mutation={}; persistence registries are unaffected.\n"),
             combat.enabled, combat.additionalWeapons, combat.manifestMelee,
             combat.rangedEquipment, combat.initialWorldMutation);
+
+        // Share one UObject* -> UTF-8 path cache across PreloadMountedPersistenceAssets and all RegisterAll passes.
+        std::unordered_map<UObject*, std::string> startupPathCache;
+        startupPathCache.reserve(98304);
+        struct ScopedStartupPathCache {
+            std::unordered_map<UObject*, std::string>* Previous;
+            explicit ScopedStartupPathCache(std::unordered_map<UObject*, std::string>* cur)
+                : Previous(ActiveStartupObjectPathCache) { ActiveStartupObjectPathCache = cur; }
+            ~ScopedStartupPathCache() { ActiveStartupObjectPathCache = Previous; }
+        } scopedPathCache{&startupPathCache};
+
         PreloadMountedPersistenceAssets();
         const auto discovered=std::chrono::steady_clock::now();
         PS::StartupTrace::Mark("data registrar discovery complete");
@@ -693,10 +779,35 @@ namespace DragonWilds {
         const auto cleaned=std::chrono::steady_clock::now();
         PS::StartupTrace::Mark("data registrar cleanup deferred to world entry");
         const auto milliseconds=[](auto start,auto end){return std::chrono::duration_cast<std::chrono::milliseconds>(end-start).count();};
+        const auto totalMs = milliseconds(began, cleaned);
         PS::ConsolidatedLog<LogLevel::Normal>(STR(
             "[RuneSchema] [PERF][REGISTRY] discovery_ms={} registration_ms={} confirmation_ms={} cleanup_ms={} total_ms={}; required startup work only, not total game loading.\n"),
             milliseconds(began,discovered),milliseconds(discovered,registered),
-            milliseconds(registered,confirmed),milliseconds(confirmed,cleaned),milliseconds(began,cleaned));
+            milliseconds(registered,confirmed),milliseconds(confirmed,cleaned),totalMs);
+        if (totalMs >= 2000) {
+            PS::ConsolidatedLog<LogLevel::Normal>(STR(
+                "[RuneSchema] [summary] Timing (DataRegistrar): discovery={}ms, registration={}ms, confirmation={}ms, total={}ms.\n"),
+                milliseconds(began,discovered),milliseconds(discovered,registered),
+                milliseconds(registered,confirmed),totalMs);
+        }
+        if (const auto published = PS::SaveCleanup::ReadRegistry()) {
+            PS::ConsolidatedLog<LogLevel::Normal>(STR(
+                "[RuneSchema] [REGISTRY][HEALTH] certified={} items={}({}) recipes={}({}) quests={}({}) journal={}({}) skills={}({}) spells={}({}) mounts={}({}) buildings={}({}) pending_declarations={} enrollment_healthy={}.\n"),
+                published->AnyCleanable(),
+                published->Items.size(), published->ItemsComplete ? TEXT("ok") : TEXT("off"),
+                published->Recipes.size(), published->RecipesComplete ? TEXT("ok") : TEXT("off"),
+                published->Quests.size(), published->QuestsComplete ? TEXT("ok") : TEXT("off"),
+                published->Journals.size(), published->JournalsComplete ? TEXT("ok") : TEXT("off"),
+                published->Skills.size(), published->SkillsComplete ? TEXT("ok") : TEXT("off"),
+                published->Spells.size(), published->SpellsComplete ? TEXT("ok") : TEXT("off"),
+                published->Mounts.size(), published->MountsComplete ? TEXT("ok") : TEXT("off"),
+                published->Buildings.size(), published->BuildingsComplete ? TEXT("ok") : TEXT("off"),
+                PS::RegistryEnrollment::PendingCount(), PS::RegistryEnrollment::Healthy());
+        } else {
+            PS::ConsolidatedLog<LogLevel::Warning>(STR(
+                "[RuneSchema] [REGISTRY][HEALTH] certified=false pending_declarations={} enrollment_healthy={}; automatic character cleanup deferred.\n"),
+                PS::RegistryEnrollment::PendingCount(), PS::RegistryEnrollment::Healthy());
+        }
         PS::Log<LogLevel::Normal>(STR(
             "[REGISTRY][LIFECYCLE][SEALED] Startup registration completed once for this game execution; world transitions are read-only.\n"));
     }
@@ -910,19 +1021,12 @@ namespace DragonWilds {
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
         const auto manifests = PS::CookedPakRegistryManifest::ReadPublished();
         PS::RecipeBatchWork::References<RC::StringType,PS::WeakObjectHandle> references;
-        std::unordered_set<UClass*> indexedClasses;
         std::size_t indexedObjects=0;
-        if(!manifests.empty())for(const auto& binding:m_bindings)if(binding.DataClass&&indexedClasses.insert(binding.DataClass).second){
-            try{
-                TArray<UObject*> loaded;
-                UECustom::UObjectGlobals::GetObjectsOfClass(binding.DataClass,loaded,true);
-                for(auto* object:loaded){
-                    if(indexedObjects>=262144)break;
-                    if(!object||object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
-                    references.Remember(object->GetPathName(),PS::WeakObjectHandle(object));++indexedObjects;
-                }
-            }catch(...){/* Live lookup remains the fallback for a partial snapshot. */}
-        }
+        ScopedAsyncPrefetcher manifestPrefetcher;
+        constexpr std::size_t ManifestPrefetchWindow = 128;
+        // StaticFindObject checks Unreal's native O(1) hash table directly for both
+        // manifest lanes and mounted mod candidates, avoiding an eager 70k-object
+        // GetPathName() + WeakObjectHandle pre-index over vanilla assets.
         for (const auto& manifest : manifests)
         {
             const auto collectAttackLane = [&](const std::string& lane,
@@ -1073,11 +1177,26 @@ namespace DragonWilds {
                 }
 
                 std::vector<UObject*> resolvedObjects;
+                resolvedObjects.reserve(lane.Paths.size());
                 bool valid = true;
                 std::string failedPath;
-                for (const auto& path : lane.Paths)
+                std::vector<RC::StringType> widePaths;
+                widePaths.reserve(lane.Paths.size());
+                for (const auto& path : lane.Paths) widePaths.push_back(PS::ToWideSafe(path.c_str()));
+                std::size_t prefetchCursor = 0;
+                const auto advancePrefetch = [&](std::size_t currentIndex) {
+                    if (!manifestPrefetcher.Ready()) return;
+                    const std::size_t target = std::min(widePaths.size(), currentIndex + ManifestPrefetchWindow);
+                    while (prefetchCursor < target) {
+                        manifestPrefetcher.Queue(widePaths[prefetchCursor++]);
+                    }
+                };
+                advancePrefetch(0);
+                for (std::size_t pathIndex = 0; pathIndex < lane.Paths.size(); ++pathIndex)
                 {
-                    const auto widePath = PS::ToWideSafe(path.c_str());
+                    advancePrefetch(pathIndex + 1);
+                    const auto& path = lane.Paths[pathIndex];
+                    const auto& widePath = widePaths[pathIndex];
                     auto* object=references.Resolve(widePath,
                         [&]{return UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,widePath.c_str(),false);},
                         [&]{return ActorHelper::ResolveObject(widePath);},
@@ -1172,12 +1291,24 @@ namespace DragonWilds {
         // leaving enough headroom for the native registry and other mods.
         constexpr std::size_t MaxPersistencePreloads = 32768;
         constexpr std::size_t PersistenceLoadTranche = 512;
-        std::vector<FAssetData*> candidates;
+        struct CandidateAsset {
+            FAssetData* Asset{};
+            std::string AssetClass;
+            std::string Path;
+        };
+        std::vector<CandidateAsset> candidates;
         candidates.reserve(1024);
         std::unordered_set<std::string> candidatePaths;
         std::unordered_map<std::string, std::size_t> mountedClassCounts;
         std::unordered_map<std::string, std::size_t> registryRootCounts;
         std::unordered_map<std::string, bool> persistenceClassCache;
+        struct ClassCacheEntry {
+            bool Match = false;
+            std::string Name;
+            std::size_t Count = 0;
+        };
+        std::unordered_map<FName, ClassCacheEntry> persistenceClassByFName;
+        persistenceClassByFName.reserve(512);
         const auto isPersistenceClass = [&](FAssetData& asset, const std::string& assetClass) -> bool {
             if (assetClass.empty() || assetClass == "<missing>") return false;
             if (IsPersistenceAssetClass(assetClass)) return true;
@@ -1209,8 +1340,9 @@ namespace DragonWilds {
             persistenceClassCache.emplace(assetClass, match);
             return match;
         };
-        struct Directory {std::string Root;bool Mounted=false;};
+        struct Directory {std::string Root;bool Mounted=false;std::size_t Count=0;};
         std::unordered_map<FName,Directory> directories;
+        directories.reserve(4096);
         std::size_t mountedRecords = 0;
         std::size_t unreadableRecords = 0;
         for (auto& asset : assets)
@@ -1220,8 +1352,8 @@ namespace DragonWilds {
                 // PackagePath is the registry's containing directory. Convert it
                 // once per directory instead of formatting every package name.
                 const auto directoryName=asset.PackagePath();
-                const Directory* directory=nullptr;
-                Directory fallback;
+                bool isMounted=false;
+                std::string package;
                 if(directoryName!=NAME_None)
                 {
                     auto found=directories.find(directoryName);
@@ -1235,29 +1367,62 @@ namespace DragonWilds {
                         entry.Mounted=PS::AssetPreload::IsMountedPackage(path,roots);
                         found=directories.emplace(directoryName,std::move(entry)).first;
                     }
-                    directory=&found->second;
+                    ++found->second.Count;
+                    isMounted=found->second.Mounted;
                 }
                 else
                 {
-                    const auto package=RC::to_string(asset.PackageName().ToString());
-                    if(package.size()>1&&package.front()=='/')fallback.Root=LowerAscii(package.substr(1,package.find('/',1)-1));
-                    fallback.Mounted=PS::AssetPreload::IsMountedPackage(package,roots);
-                    directory=&fallback;
+                    package=RC::to_string(asset.PackageName().ToString());
+                    if(package.size()>1&&package.front()=='/')
+                    {
+                        const auto root=LowerAscii(package.substr(1,package.find('/',1)-1));
+                        if(!root.empty()&&(registryRootCounts.contains(root)||registryRootCounts.size()<256))
+                            ++registryRootCounts[root];
+                    }
+                    isMounted=PS::AssetPreload::IsMountedPackage(package,roots);
                 }
-                if(!directory->Root.empty()&&(registryRootCounts.contains(directory->Root)||registryRootCounts.size()<256))
-                    ++registryRootCounts[directory->Root];
-                if(!directory->Mounted)continue;
-                const auto package=RC::to_string(asset.PackageName().ToString());
-                if(!PS::AssetPreload::IsMountedPackage(package,roots))continue;
+                if(!isMounted)continue;
                 ++mountedRecords;
-                auto assetClass = AssetClassName(asset);
-                if (assetClass.empty()) assetClass = "<missing>";
-                ++mountedClassCounts[assetClass];
-                if (!isPersistenceClass(asset, assetClass)) continue;
-                const auto name = RC::to_string(asset.AssetName().ToString());
-                if (name.empty() || !candidatePaths.emplace(package + "." + name).second)
+                const auto classFName = asset.AssetClassPath().GetAssetName();
+                bool persistenceMatch = false;
+                std::string assetClass;
+                if (classFName != NAME_None)
+                {
+                    auto [classIt, classInserted] = persistenceClassByFName.try_emplace(classFName);
+                    if (classInserted)
+                    {
+                        auto nameStr = AssetClassName(asset);
+                        if (nameStr.empty()) nameStr = "<missing>";
+                        const bool matched = isPersistenceClass(asset, nameStr);
+                        classIt->second = {matched, std::move(nameStr), 0};
+                    }
+                    ++classIt->second.Count;
+                    persistenceMatch = classIt->second.Match;
+                    if (!persistenceMatch) continue;
+                    assetClass = classIt->second.Name;
+                }
+                else
+                {
+                    assetClass = AssetClassName(asset);
+                    if (assetClass.empty()) assetClass = "<missing>";
+                    ++mountedClassCounts[assetClass];
+                    if (!isPersistenceClass(asset, assetClass)) continue;
+                }
+                if(package.empty())
+                {
+                    package=FStringViewToUtf8(asset.PackageName().ToString());
+                    if(!PS::AssetPreload::IsMountedPackage(package,roots))continue;
+                }
+                const auto name = FStringViewToUtf8(asset.AssetName().ToString());
+                if (name.empty()) continue;
+                std::string fullPath;
+                fullPath.reserve(package.size() + 1 + name.size());
+                fullPath.append(package);
+                fullPath.push_back('.');
+                fullPath.append(name);
+                if (!candidatePaths.emplace(fullPath).second)
                     continue;
-                candidates.push_back(&asset);
+                candidates.push_back({&asset, std::move(assetClass), std::move(fullPath)});
             }
             catch (...)
             {
@@ -1281,6 +1446,18 @@ namespace DragonWilds {
         const auto discovered = candidates.size();
         if (!discovered)
         {
+            for (const auto& [className, entry] : persistenceClassByFName)
+            {
+                (void)className;
+                if (entry.Count) mountedClassCounts[entry.Name] += entry.Count;
+            }
+            for (const auto& [dirName, entry] : directories)
+            {
+                (void)dirName;
+                if (!entry.Root.empty()
+                    && (registryRootCounts.contains(entry.Root) || registryRootCounts.size() < 256))
+                    registryRootCounts[entry.Root] += entry.Count;
+            }
             std::vector<std::pair<std::string, std::size_t>> classes(
                 mountedClassCounts.begin(), mountedClassCounts.end());
             std::ranges::sort(classes, [](const auto& left, const auto& right) {
@@ -1326,11 +1503,10 @@ namespace DragonWilds {
                 trancheStart + PersistenceLoadTranche);
             for (auto index = trancheStart; index < trancheEnd; ++index)
             {
-                auto& asset = *candidates[index];
-                const auto assetClass = AssetClassName(asset);
-                const auto package = RC::to_string(asset.PackageName().ToString());
-                const auto name = RC::to_string(asset.AssetName().ToString());
-                const auto path = package + "." + name;
+                const auto& candidate = candidates[index];
+                auto& asset = *candidate.Asset;
+                const auto& assetClass = candidate.AssetClass;
+                const auto& path = candidate.Path;
                 const auto widePath = PS::ToWideSafe(path.c_str());
                 auto* object = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
                     nullptr, nullptr, widePath.c_str(), false);
@@ -1360,6 +1536,12 @@ namespace DragonWilds {
 
         const auto finished=std::chrono::steady_clock::now();
         const auto ms=[](auto from,auto to){return std::chrono::duration_cast<std::chrono::milliseconds>(to-from).count();};
+        const auto discoveryTotalMs = ms(started, finished);
+        if (discoveryTotalMs >= 1000)
+            PS::ConsolidatedLog<LogLevel::Normal>(STR(
+                "[RuneSchema] [summary] Timing (Discovery): manifests={}ms, query={}ms, scan={}ms, load={}ms (records={}, mounted={}, candidates={}, newly_loaded={}, already_loaded={}, prefetch_ctx={}, prefetched={}).\n"),
+                ms(started,manifestsComplete),ms(manifestsComplete,queryComplete),ms(queryComplete,scanComplete),ms(scanComplete,finished),
+                assets.Num(),mountedRecords,discovered,loaded,alreadyLoaded,manifestPrefetcher.Ready(),manifestPrefetcher.Queued());
         PS::Log<LogLevel::Normal>(STR(
             "[PERF][REGISTRY][DISCOVERY] manifests_ms={} query_ms={} scan_ms={} load_ms={} directories={} registry_records={}; all required candidates remain validated.\n"),
             ms(started,manifestsComplete),ms(manifestsComplete,queryComplete),ms(queryComplete,scanComplete),ms(scanComplete,finished),directories.size(),assets.Num());
@@ -1416,6 +1598,7 @@ namespace DragonWilds {
         m_initialCombatFallbackAttempted = false;
         m_registryStatusReported.clear();
         m_registryWaitingReported.clear();
+        m_publishedOwnerFingerprints.clear();
         m_registrySummaryReported = false;
         PS::NetworkIdentityState::Reset();
         PS::SaveCleanup::PublishRegistry({});
@@ -1645,14 +1828,14 @@ namespace DragonWilds {
                     const auto text=[&](const TCHAR* field){
                         auto* property=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),field));
                         if(!property||property->GetArrayDim()!=1)throw std::runtime_error("Native family identity field changed");
-                        const auto value=property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object));const auto& chars=value.GetCharArray();
+                        const auto* value=property->ContainerPtrToValuePtr<FString>(object);const auto& chars=value->GetCharArray();
                         if(chars.Num()<2||chars.Num()>1025||!chars.GetData()||chars.GetData()[chars.Num()-1]!=0)throw std::runtime_error("Native family identity is empty or malformed");
-                        return RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1));
+                        return FStringToUtf8(value);
                     };
                     identities.push_back({text(TEXT("PersistenceID")),text(TEXT("InternalName")),RC::to_string(object->GetName()),path,objects.size()});objects.push_back(object);
                 }
                 const auto ordered=PS::NativeDataFamilies::Order(std::move(identities));
-                TArray<UObject*> subsystems;UECustom::UObjectGlobals::GetObjectsOfClass(subsystemType,subsystems,true);std::size_t enrolled=0;
+                const auto subsystems=BootClassSnapshot::Objects(subsystemType);std::size_t enrolled=0;
                 for(auto* subsystem:subsystems){
                     const auto invalid=static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization);
                     if(!subsystem||subsystem->HasAnyFlags(invalid))continue;
@@ -1660,14 +1843,14 @@ namespace DragonWilds {
                     auto* instance=subsystem->GetOuterPrivate();
                     // Validate all aliases against this instance before the first asset commits.
                     for(const auto& record:ordered)QuestRegistry::NativeRegistry::RegisterFamily(subsystem,instance,objects[record.SourceIndex],family,false);
-                    const auto before=AuditNetworkRegistry(subsystem);if(!before.Valid)throw std::runtime_error("Existing native network identities do not round-trip: "+before.Detail);
+                    const auto before=AuditNetworkRegistry(subsystem,ActiveStartupObjectPathCache,/*includeOrdered=*/false);if(!before.Valid)throw std::runtime_error("Existing native network identities do not round-trip: "+before.Detail);
                     const auto key="network:"+laneName+":"+family.Subsystem;
                     auto& sync=m_networkSyncLanes[key];
                     if(sync.Subsystem.Get()!=subsystem){
                         sync={};sync.Subsystem.Assign(subsystem);sync.PrefixCount=before.Count;sync.PrefixFingerprint=before.Fingerprint;
                     }
                     for(const auto& record:ordered)QuestRegistry::NativeRegistry::RegisterFamily(subsystem,instance,objects[record.SourceIndex],family);
-                    const auto after=AuditNetworkRegistry(subsystem);if(!after.Valid)throw std::runtime_error("Native family network verification failed: "+after.Detail);
+                    const auto after=AuditNetworkRegistry(subsystem,ActiveStartupObjectPathCache,/*includeOrdered=*/false);if(!after.Valid)throw std::runtime_error("Native family network verification failed: "+after.Detail);
                     PS::NetworkIdentityState::Publish(key,after.Fingerprint);PS::NetworkIdentityState::PublishOwner(key,owner,after.Fingerprint);
                     enrolled+=ordered.size();
                 }
@@ -1681,13 +1864,16 @@ namespace DragonWilds {
             return 0;
     }
 
-    void DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
+    bool DragonWildsDataRegistrar::RegisterDeclaredNativeFamilies()
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
         const bool spells=PS::PSConfig::Get()->IsLoaderEnabled("spells");
+        const std::size_t createdBefore = m_createdSkills.size();
+        bool mutated = false;
         // JSON skills are built first; then every mod skill gets its own ESkill value before the first one enrolls.
         if(skills){CreateDeclaredNewSkills();AssignSkillTypes();PlaceNewSkillsInMenu();}
         if(spells)CreateNewSpellUnlockPerks();
+        if (m_createdSkills.size() != createdBefore) mutated = true;
         const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
         for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes){
             const auto* family=PS::NativeDataFamilies::Gated(lane.Name,skills);if(!family||family==&PS::NativeDataFamilies::SkillPerks)continue;
@@ -1695,15 +1881,17 @@ namespace DragonWilds {
             if(family==&PS::NativeDataFamilies::Skills)std::erase_if(paths,refused);
             if(paths.empty())continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,paths);
+            if(enrolled) mutated = true;
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
         if(!skills){
             if(spells&&!m_newPerkPaths.empty()){
                 for(const auto& [owner,entry]:m_newPerkPaths)
-                    (void)EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second);
-                (void)PS::SkillPerkIndex::Refresh();
+                    if (EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second))
+                        mutated = true;
+                if (PS::SkillPerkIndex::Refresh().Added) mutated = true;
             }
-            return;
+            return mutated;
         }
         // Skills declared by the `skills` loader. Each enrolls on its own, so one bad asset does not hold back the rest.
         std::map<std::string,std::pair<std::size_t,std::size_t>> owners;
@@ -1719,7 +1907,9 @@ namespace DragonWilds {
                 if(m_registryStatusReported.insert(reportKey+":rejected").second)PS::Log<LogLevel::Warning>(STR("[SKILLS][REJECTED] owner='{}' skill='{}': {}; other skills continue.\n"),PS::ToWideSafe(skill.Owner),PS::ToWideSafe(skill.Path),PS::ToWideSafe(error.what()));
                 continue;
             }
-            counts.first+=EnrollNativeFamily(skill.Owner,skill.Source,"Skills",PS::NativeDataFamilies::Skills,{skill.Path});
+            const auto enrolled = EnrollNativeFamily(skill.Owner,skill.Source,"Skills",PS::NativeDataFamilies::Skills,{skill.Path});
+            counts.first += enrolled;
+            if (enrolled) mutated = true;
         }
         const bool skillDetail=PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills");
         for(const auto& [owner,counts]:owners)if(m_registryStatusReported.insert("skills-loader:"+owner+":summary").second&&skillDetail)
@@ -1728,7 +1918,7 @@ namespace DragonWilds {
         for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes){
             if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
-            if(enrolled)UtilitySpellRuntime::BacklinkCookedSkillPerkSpells(lane.Paths,m_createdSkills);
+            if(enrolled){mutated = true; UtilitySpellRuntime::BacklinkCookedSkillPerkSpells(lane.Paths,m_createdSkills);}
             if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second&&skillDetail)
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
@@ -1736,6 +1926,7 @@ namespace DragonWilds {
         // Perks of NewSkills skills, built by CreateDeclaredNewSkills.
         for(const auto& [owner,entry]:m_newPerkPaths){
             const auto enrolled=EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second);
+            if(enrolled) mutated = true;
             if(m_registryStatusReported.insert("newskills:"+owner+":SkillPerks:summary").second&&skillDetail)
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' JSON perks={} of {} built; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(owner),enrolled,entry.second.size());
@@ -1745,6 +1936,7 @@ namespace DragonWilds {
         if(index.Applied&&index.Added&&skillDetail)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] added {} perks ({} new skills) to the game's per-skill perk list of {} skills; the Skills panel and perk unlocks include them.\n"),index.Added,index.NewSkills,index.Existing);
         else if(!index.Applied&&skillDetail)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERK-INDEX] not updated at startup ({}); retried when a character is possessed.\n"),PS::ToWideSafe(index.Problem));
         (void)PS::SpellBookSkillOrderFix::Sync();
+        return mutated;
     }
 
     void DragonWildsDataRegistrar::CreateNewSkillPerk(const PS::SkillDefinitions::NewSkill& skill,const PS::SkillDefinitions::NewPerk& perk)
@@ -1898,9 +2090,7 @@ namespace DragonWilds {
                         auto* skillsProp=CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(uiApiClass,TEXT("SkillsData")));
                         auto* innerObj=skillsProp?CastField<FObjectPropertyBase>(skillsProp->GetInner()):nullptr;
                         if(skillClass&&skillsProp&&innerObj&&innerObj->GetElementSize()==sizeof(UObject*)){
-                            TArray<UObject*> apis;
-                            UECustom::UObjectGlobals::GetObjectsOfClass(uiApiClass,apis,true);
-                            for(auto* api:apis){
+                            for(auto* api:BootClassSnapshot::Objects(uiApiClass)){
                                 if(!api||api->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)))continue;
                                 auto* arr=skillsProp->ContainerPtrToValuePtr<FScriptArray>(api);
                                 if(!arr||arr->Num()<=0)continue;
@@ -2130,8 +2320,7 @@ namespace DragonWilds {
             if(!identity||identity->GetArrayDim()!=1)throw std::runtime_error("SkillData.PersistenceID changed");
             const auto typeOf=[&](UObject* object){return static_cast<int>(*field->ContainerPtrToValuePtr<std::uint8_t>(object));};
             const auto idOf=[&](UObject* object){
-                const auto& chars=identity->GetPropertyValue(identity->ContainerPtrToValuePtr<void>(object)).GetCharArray();
-                return chars.Num()>1&&chars.GetData()?RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1)):std::string{};
+                return FStringToUtf8(identity->ContainerPtrToValuePtr<FString>(object));
             };
 
             // The mod skills: skills-loader declarations (which may pin a value) and NativeRegistries.Skills lanes.
@@ -2154,7 +2343,7 @@ namespace DragonWilds {
             auto* ids=subsystemClass?CastField<FMapProperty>(subsystemClass->GetPropertyByNameInChain(STR("PersistenceIDToDataMap"))):nullptr;
             auto* idValue=ids?CastField<FObjectPropertyBase>(ids->GetValueProp()):nullptr;
             if(!idValue)throw std::runtime_error("SkillSubsystem.PersistenceIDToDataMap changed");
-            TArray<UObject*> subsystems;UECustom::UObjectGlobals::GetObjectsOfClass(subsystemClass,subsystems,true);
+            const auto subsystems=BootClassSnapshot::Objects(subsystemClass);
             std::size_t registered=0;
             for(auto* subsystem:subsystems){
                 if(!subsystem||subsystem->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))continue;
@@ -2179,8 +2368,7 @@ namespace DragonWilds {
                     if(objects.contains(path)||!path.starts_with("/game/")||path.starts_with("/game/mods/")||path.starts_with(fold(PS::SkillDefinitions::NewSkillRoot)))return;
                     if(const auto id=idOf(skill);!id.empty())gameIds.emplace(id,typeOf(skill));
                 };
-                TArray<UObject*> loaded;UECustom::UObjectGlobals::GetObjectsOfClass(skillClass,loaded,true);
-                for(auto* skill:loaded)addGame(skill);
+                for(auto* skill:BootClassSnapshot::Objects(skillClass))addGame(skill);
                 for(auto& request:requests){
                     const auto name=PS::ToWideSafe(request.Path.substr(request.Path.rfind('.')+1));
                     if(!gameIds.contains(request.PersistenceID))
@@ -2260,8 +2448,7 @@ namespace DragonWilds {
         const auto text=[&](const TCHAR* field){
             auto* property=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),field));
             if(!property||property->GetArrayDim()!=1)throw std::runtime_error("SkillData identity field changed");
-            const auto& chars=property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object)).GetCharArray();
-            return chars.Num()>1&&chars.GetData()?RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1)):std::string{};
+            return FStringToUtf8(property->ContainerPtrToValuePtr<FString>(object));
         };
         if(skill.PersistenceID&&text(TEXT("PersistenceID"))!=*skill.PersistenceID)throw std::runtime_error("cooked PersistenceID '"+text(TEXT("PersistenceID"))+"' does not match the declared '"+*skill.PersistenceID+"'");
         if(skill.InternalName&&text(TEXT("InternalName"))!=*skill.InternalName)throw std::runtime_error("cooked InternalName '"+text(TEXT("InternalName"))+"' does not match the declared '"+*skill.InternalName+"'");
@@ -2358,7 +2545,8 @@ namespace DragonWilds {
     void DragonWildsDataRegistrar::RegisterAll()
     {
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
-        BootstrapCombatRegistries();
+        const bool collectPublishDetails = (m_registryCandidatePasses >= 1);
+        if (!collectPublishDetails) BootstrapCombatRegistries();
         // Build JSON UtilitySpellData assets before taking the class snapshot so UtilitySpellDataSubsystem
         // discovers and enrolls them alongside vanilla and cooked mod utility spells.
         if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) CreateDeclaredNewSpells();
@@ -2381,6 +2569,15 @@ namespace DragonWilds {
         bool rangedEquipmentLayoutVerified = false;
         std::unordered_set<UObject*> rangedCollectionsSeen;
         std::vector<ManifestAttackCollection> rangedDiscoveredCollections;
+        // Cache live UObject path strings and reflected ranged property lookups for this synchronous pass.
+        std::unordered_map<UObject*, std::string> localObjectPathCache;
+        if (!ActiveStartupObjectPathCache) localObjectPathCache.reserve(65536);
+        auto& objectPathCache = ActiveStartupObjectPathCache ? *ActiveStartupObjectPathCache : localObjectPathCache;
+        snapshot.Items.reserve(65536);
+        if (collectPublishDetails) snapshot.ItemAssets.reserve(65536);
+        snapshot.Recipes.reserve(32768);
+        std::unordered_map<UClass*, FObjectPropertyBase*> rangedFields;
+        std::string pathScratch;
         // The settled live registries remain authoritative. PAK discovery is
         // a one-time loading aid, not a second ownership or pruning ledger.
 
@@ -2388,8 +2585,8 @@ namespace DragonWilds {
         {
             auto* dataClass = binding.DataClass;
             auto* subsystemClass = binding.SubsystemClass;
-            const bool itemBinding = dataClass->GetPathName()
-                == ItemDataClassPath;
+            const auto classPath = dataClass->GetPathName();
+            const bool itemBinding = classPath == ItemDataClassPath;
             const bool combatSpellBinding = RC::StringType(binding.StatusTag) == TEXT("COMBAT-SPELL");
             RegistrationStats registrationStats{};
             const auto subsystems = BootClassSnapshot::Objects(subsystemClass);
@@ -2415,7 +2612,7 @@ namespace DragonWilds {
                 std::size_t added = 0;
                 const auto registered = RegisterMissing(dataClass, subsystem,
                     binding.ExcludedClass, binding.StatusTag, &added,
-                    itemBinding ? &registrationStats : nullptr);
+                    itemBinding ? &registrationStats : nullptr, &objectPathCache);
                 bindingAdded += added;
                 bindingVerified = registered && bindingVerified;
                 if (added)
@@ -2436,7 +2633,6 @@ namespace DragonWilds {
                 foundIdentityMap = true;
 
                 std::unordered_set<std::string>* target = nullptr;
-                const auto classPath = dataClass->GetPathName();
                 if (classPath == ItemDataClassPath)
                 {
                     target = &snapshot.Items;
@@ -2471,20 +2667,24 @@ namespace DragonWilds {
                     if (key && key->GetCharArray().Num() > 1)
                     {
                         ++persistenceIds;
-                        persistenceId = RC::to_string(RC::StringType(**key));
+                        persistenceId = FStringToUtf8(key);
                         if (target)
                             target->insert(persistenceId);
                     }
-                    if (!itemBinding || !valuePtr) return;
+                    if (!collectPublishDetails || !itemBinding || !valuePtr) return;
                     UObject* item = nullptr;
                     std::memcpy(&item, valuePtr, sizeof(item));
                     if (!item || !item->GetClassPrivate()) return;
                     if (!persistenceId.empty())
-                        snapshot.ItemAssets.try_emplace(persistenceId, RC::to_string(item->GetPathName()));
+                        snapshot.ItemAssets.try_emplace(persistenceId, CachedObjectPath(item, &objectPathCache, pathScratch));
                     if (!combat.enabled || !combat.rangedEquipment) return;
-                    auto* rangedField = CastField<FObjectPropertyBase>(
-                        PropertyHelper::GetPropertyByName(item->GetClassPrivate(),
-                            TEXT("RangedAttackCollection")));
+                    auto* itemClass = item->GetClassPrivate();
+                    auto [rangedEntry, rangedInserted] = rangedFields.try_emplace(itemClass, nullptr);
+                    if (rangedInserted)
+                        rangedEntry->second = CastField<FObjectPropertyBase>(
+                            PropertyHelper::GetPropertyByName(itemClass,
+                                TEXT("RangedAttackCollection")));
+                    auto* rangedField = rangedEntry->second;
                     if (!rangedField) return;
                     rangedEquipmentLayoutVerified = true;
                     auto* collection = rangedField->GetObjectPropertyValue(
@@ -2521,8 +2721,8 @@ namespace DragonWilds {
                     rangedIncompleteCollections += hasQuick && hasFull ? 0 : 1;
                     if (!hasQuick || !hasFull) return;
                     ManifestAttackCollection discovered;
-                    discovered.Owner = RC::to_string(collection->GetPathName());
-                    discovered.Source = RC::to_string(item->GetPathName());
+                    discovered.Owner = CachedObjectPath(collection, &objectPathCache, pathScratch);
+                    discovered.Source = CachedObjectPath(item, &objectPathCache, pathScratch);
                     discovered.Lane = "RangedEquipmentCollection";
                     discovered.Classes.push_back(quickClass);
                     if (fullClass != quickClass)
@@ -2531,10 +2731,10 @@ namespace DragonWilds {
                 });
             }
             const bool cleanBinding=foundSubsystem&&foundIdentityMap&&bindingVerified;
-            if(dataClass->GetPathName()==ItemDataClassPath)itemsReady=itemsReady&&cleanBinding;
-            if(dataClass->GetPathName()==RecipeDataClassPath)recipesReady=recipesReady&&cleanBinding;
-            if(dataClass->GetPathName()==QuestDataClassPath)questsReady=questsReady&&cleanBinding;
-            if(dataClass->GetPathName()==UtilitySpellDataClassPath)spellsReady=spellsReady&&cleanBinding;
+            if(classPath==ItemDataClassPath)itemsReady=itemsReady&&cleanBinding;
+            if(classPath==RecipeDataClassPath)recipesReady=recipesReady&&cleanBinding;
+            if(classPath==QuestDataClassPath)questsReady=questsReady&&cleanBinding;
+            if(classPath==UtilitySpellDataClassPath)spellsReady=spellsReady&&cleanBinding;
             if(combatSpellBinding)combatSpellsReady = combatSpellsReady && cleanBinding;
             if (!foundSubsystem && binding.CleanupAuthority)
             {
@@ -2588,9 +2788,8 @@ namespace DragonWilds {
 
         if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) ApplyDeclaredUtilitySpellPatchesAndSettings();
         // Enroll dependent cooked families only after the established item/recipe/spell passes.
-        RegisterDeclaredNativeFamilies();
-        // Family enrollment may load cooked assets; later lookups scan afresh.
-        BootClassSnapshot::Invalidate();
+        if (RegisterDeclaredNativeFamilies())
+            BootClassSnapshot::Invalidate();
         snapshot.ItemsComplete=itemsReady;snapshot.RecipesComplete=recipesReady;
         snapshot.QuestsComplete = questsReady && !snapshot.Quests.empty();
         snapshot.SetSpellRegistries(std::move(utilitySpellIds), std::move(combatSpellIds), spellsReady, combatSpellsReady);
@@ -2618,13 +2817,13 @@ namespace DragonWilds {
                     journalMap.ForEachPair([&](void* keyPtr, void* valuePtr) {
                         auto* key = static_cast<FString*>(keyPtr);
                         if (key && key->GetCharArray().Num() > 1)
-                            snapshot.Journals.insert(RC::to_string(
-                                RC::StringType(**key)));
+                            snapshot.Journals.insert(FStringToUtf8(key));
                     });
                     snapshot.JournalsComplete = !snapshot.Journals.empty();
                 }
             }
         }
+        const bool collectModdedAttribution = (m_registryCandidatePasses == 1);
         std::vector<PS::SaveCleanupAttribution::CatalogEntry> liveModdedAttribution;
         // Saved skills are keyed by PersistenceID. Read the live SkillSubsystem after skill enrollment above.
         if(auto* skillClass=ActorHelper::ResolveClass(PS::ToWideSafe(PS::NativeDataFamilies::Skills.Subsystem))){
@@ -2638,11 +2837,11 @@ namespace DragonWilds {
                 view.ForEachPair([&](void* keyPtr,void* valPtr){
                     auto* key=static_cast<FString*>(keyPtr);
                     if(!key||key->GetCharArray().Num()<=1)return;
-                    const auto id=RC::to_string(RC::StringType(**key));
+                    const auto id=FStringToUtf8(key);
                     snapshot.Skills.insert(id);
-                    if(skillValObj&&valPtr&&skillValObj->GetElementSize()==sizeof(UObject*)){
+                    if(collectModdedAttribution&&skillValObj&&valPtr&&skillValObj->GetElementSize()==sizeof(UObject*)){
                         if(auto* obj=*static_cast<UObject**>(valPtr);obj&&!obj->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed))){
-                            const auto assetPath=RC::to_string(obj->GetPathName());
+                            const auto& assetPath=CachedObjectPath(obj,&objectPathCache,pathScratch);
                             auto mod=PS::SaveCleanupAttribution::InferModFromPathOrId(assetPath);
                             if(mod.empty())mod=PS::SaveCleanupAttribution::InferModFromPathOrId(id);
                             if(!mod.empty())liveModdedAttribution.push_back({id,mod,PS::SaveCleanupAttribution::HumanizeAssetLeaf(assetPath),"Skill",assetPath});
@@ -2668,9 +2867,9 @@ namespace DragonWilds {
                 UECustom::FScriptMapHelper view(buildingMap, buildingMap->ContainerPtrToValuePtr<void>(buildingSubsystem));
                 const auto recordBuildingObj = [&](const std::string& pid, void* valPtr) {
                     snapshot.Buildings.insert(pid);
-                    if (valObjProp && valPtr && valObjProp->GetElementSize() == sizeof(UObject*)) {
+                    if (collectModdedAttribution && valObjProp && valPtr && valObjProp->GetElementSize() == sizeof(UObject*)) {
                         if (auto* obj = *static_cast<UObject**>(valPtr); obj && !obj->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed))) {
-                            const auto assetPath = RC::to_string(obj->GetPathName());
+                            const auto& assetPath = CachedObjectPath(obj, &objectPathCache, pathScratch);
                             auto mod = PS::SaveCleanupAttribution::InferModFromPathOrId(assetPath);
                             if (!mod.empty()) liveModdedAttribution.push_back({pid, mod, PS::SaveCleanupAttribution::HumanizeAssetLeaf(assetPath), "Building", assetPath});
                         }
@@ -2680,7 +2879,7 @@ namespace DragonWilds {
                     view.ForEachPair([&](void* keyPtr, void* valPtr) {
                         auto* key = static_cast<FString*>(keyPtr);
                         if (key && key->GetCharArray().Num() > 1)
-                            recordBuildingObj(RC::to_string(RC::StringType(**key)), valPtr);
+                            recordBuildingObj(FStringToUtf8(key), valPtr);
                     });
                 } else if (auto* nameProp = CastField<FNameProperty>(keyProp)) {
                     view.ForEachPair([&](void* keyPtr, void* valPtr) {
@@ -2706,21 +2905,23 @@ namespace DragonWilds {
             snapshot.MountUnlockersKnown = mountsLoaderEnabled
                 ? (mountsFinished && PS::RegistryEnrollment::Healthy(PS::RegistryEnrollment::IdentityKind::Mount))
                 : !anyDeclaredMounts;
-            for (const auto& nm : PS::MountDefinitions::NewMountRegistry::Get().Snapshot()) {
-                if (!nm.Owner.empty()) {
-                    const std::string rName = nm.Config.Name ? *nm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(nm.Path);
-                    liveModdedAttribution.push_back({nm.PrimaryAssetId, nm.Owner, rName, "Mount", nm.Path});
-                    if (nm.Config.UnlockerItem && nm.Config.UnlockerItem->BuildGenerated && !nm.Config.UnlockerItem->PersistenceID.empty()) {
-                        liveModdedAttribution.push_back({nm.Config.UnlockerItem->PersistenceID, nm.Owner, nm.Config.UnlockerItem->Name, "Item", nm.Config.UnlockerItem->GeneratedPath});
+            if (collectModdedAttribution) {
+                for (const auto& nm : PS::MountDefinitions::NewMountRegistry::Get().Snapshot()) {
+                    if (!nm.Owner.empty()) {
+                        const std::string rName = nm.Config.Name ? *nm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(nm.Path);
+                        liveModdedAttribution.push_back({nm.PrimaryAssetId, nm.Owner, rName, "Mount", nm.Path});
+                        if (nm.Config.UnlockerItem && nm.Config.UnlockerItem->BuildGenerated && !nm.Config.UnlockerItem->PersistenceID.empty()) {
+                            liveModdedAttribution.push_back({nm.Config.UnlockerItem->PersistenceID, nm.Owner, nm.Config.UnlockerItem->Name, "Item", nm.Config.UnlockerItem->GeneratedPath});
+                        }
                     }
                 }
-            }
-            for (const auto& cm : PS::MountDefinitions::CookedMountRegistry::Get().Snapshot()) {
-                if (!cm.Owner.empty()) {
-                    const std::string rName = cm.Config.Name ? *cm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(cm.Path);
-                    liveModdedAttribution.push_back({cm.PrimaryAssetId, cm.Owner, rName, "Mount", cm.Path});
-                    if (cm.Config.UnlockerItem && cm.Config.UnlockerItem->BuildGenerated && !cm.Config.UnlockerItem->PersistenceID.empty()) {
-                        liveModdedAttribution.push_back({cm.Config.UnlockerItem->PersistenceID, cm.Owner, cm.Config.UnlockerItem->Name, "Item", cm.Config.UnlockerItem->GeneratedPath});
+                for (const auto& cm : PS::MountDefinitions::CookedMountRegistry::Get().Snapshot()) {
+                    if (!cm.Owner.empty()) {
+                        const std::string rName = cm.Config.Name ? *cm.Config.Name : PS::SaveCleanupAttribution::HumanizeAssetLeaf(cm.Path);
+                        liveModdedAttribution.push_back({cm.PrimaryAssetId, cm.Owner, rName, "Mount", cm.Path});
+                        if (cm.Config.UnlockerItem && cm.Config.UnlockerItem->BuildGenerated && !cm.Config.UnlockerItem->PersistenceID.empty()) {
+                            liveModdedAttribution.push_back({cm.Config.UnlockerItem->PersistenceID, cm.Owner, cm.Config.UnlockerItem->Name, "Item", cm.Config.UnlockerItem->GeneratedPath});
+                        }
                     }
                 }
             }
@@ -3169,7 +3370,8 @@ namespace DragonWilds {
 
     bool DragonWildsDataRegistrar::RegisterMissing(UClass* dataClass,
         UObject* subsystem, UClass* excludedClass, const TCHAR* statusTag,
-        std::size_t* addedCount, RegistrationStats* stats)
+        std::size_t* addedCount, RegistrationStats* stats,
+        std::unordered_map<UObject*, std::string>* objectPathCache)
     {
         if (addedCount) *addedCount = 0;
         auto* idMapProperty = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(subsystem->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
@@ -3181,7 +3383,7 @@ namespace DragonWilds {
 
         bool complete = true;
 
-        // Reuse the reflected field within this synchronous registration pass.
+        // Reuse reflected fields within this synchronous registration pass.
         std::unordered_map<UClass*, FStrProperty*> identityFields;
         const auto identityField = [&](UClass* type) -> FStrProperty* {
             if (!type) return nullptr;
@@ -3191,23 +3393,32 @@ namespace DragonWilds {
                     type, TEXT("PersistenceID")));
             return entry->second;
         };
-        std::unordered_map<RC::StringType, UObject*> known;
+        std::unordered_map<UClass*, FStrProperty*> internalNameFields;
+        const auto internalNameField = [&](UClass* type) -> FStrProperty* {
+            if (!type) return nullptr;
+            auto [entry, inserted] = internalNameFields.try_emplace(type, nullptr);
+            if (inserted)
+                entry->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(
+                    type, TEXT("InternalName")));
+            return entry->second;
+        };
+        std::unordered_map<RC::StringType, UObject*, TransparentWideHash, TransparentWideEqual> known;
+        known.reserve(65536);
         UECustom::FScriptMapHelper idMap(idMapProperty, idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
         idMap.ForEachPair([&](void* keyPtr, void* valuePtr) {
             auto* key = static_cast<FString*>(keyPtr);
             UObject* value = nullptr;
             std::memcpy(&value, valuePtr, sizeof(value));
-            if (key->GetCharArray().Num() > 1 && value)
+            const auto keyView = FStringView(key);
+            if (!keyView.empty() && value)
             {
-                const auto identity = RC::StringType(**key);
                 auto* property = identityField(value->GetClassPrivate());
-                const auto roundTrip = property
-                    ? property->GetPropertyValue(
-                        property->ContainerPtrToValuePtr<void>(value))
-                    : FString{};
-                if (!property || roundTrip.GetCharArray().Num() <= 1
-                    || RC::StringType(*roundTrip) != identity
-                    || !known.emplace(identity, value).second)
+                const auto roundTripView = property
+                    ? FStringView(property->ContainerPtrToValuePtr<FString>(value))
+                    : std::wstring_view{};
+                if (!property || roundTripView.empty()
+                    || roundTripView != keyView
+                    || !known.emplace(RC::StringType(keyView), value).second)
                 {
                     complete = false;
                     PS::Log<LogLevel::Error>(STR(
@@ -3221,20 +3432,22 @@ namespace DragonWilds {
             }
         });
 
-        if (stats)
+        const bool computeStats = stats && !m_registryStatusReported.contains(
+            RC::to_string(RC::StringType(statusTag ? statusTag : TEXT("ITEM"))));
+        if (computeStats)
         {
             for (const auto& [identity, unused] : known)
             {
                 (void)unused;
                 if (PS::RegistryProvenance::IsRuneSchemaItem(
-                        RC::to_string(identity)))
+                        FStringViewToUtf8(identity)))
                     ++stats->ExistingRuneSchema;
                 else
                     ++stats->ExistingCookedOrPak;
             }
         }
 
-        const auto baselineAudit = AuditNetworkRegistry(subsystem);
+        const auto baselineAudit = AuditNetworkRegistry(subsystem, objectPathCache, /*includeOrdered=*/false);
         if (!baselineAudit.Valid)
         {
             PS::Log<LogLevel::Error>(STR(
@@ -3244,8 +3457,9 @@ namespace DragonWilds {
             return false;
         }
 
+        const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
         const auto syncKey = std::string("network:") + RC::to_string(statusTag ? statusTag : TEXT("UNKNOWN"))
-            + ":" + RC::to_string(subsystem->GetClassPrivate()->GetPathName());
+            + ":" + subsystemPath;
         auto& syncLane = m_networkSyncLanes[syncKey];
         if (syncLane.Subsystem.Get() != subsystem) {
             syncLane = {}; syncLane.Subsystem.Assign(subsystem);
@@ -3256,12 +3470,14 @@ namespace DragonWilds {
         const auto discovered = BootClassSnapshot::Objects(dataClass);
         struct CandidateRecord {
             UObject* Object{};
-            FString PersistenceId;
+            const FString* PersistenceIdPtr{};
             std::string Identity;
             std::string AssetPath;
         };
         std::vector<CandidateRecord> records;
         records.reserve(discovered.size());
+        std::string pathScratch;
+        bool anyWorkNeeded = m_registryCandidateFingerprint.empty();
         for (auto* candidate : discovered)
         {
             if (!candidate || candidate->HasAnyFlags(static_cast<EObjectFlags>(
@@ -3278,9 +3494,9 @@ namespace DragonWilds {
                 complete = false;
                 continue;
             }
-            auto persistenceId = idProperty->GetPropertyValue(
-                idProperty->ContainerPtrToValuePtr<void>(candidate));
-            if (persistenceId.GetCharArray().Num() <= 1)
+            const auto* pidPtr = idProperty->ContainerPtrToValuePtr<FString>(candidate);
+            const auto pidView = FStringView(pidPtr);
+            if (pidView.empty())
             {
                 PS::Log<LogLevel::Warning>(STR(
                     "'{}' has an empty PersistenceID and cannot be registered.\n"),
@@ -3288,9 +3504,31 @@ namespace DragonWilds {
                 complete = false;
                 continue;
             }
-            records.push_back({candidate, persistenceId,
-                RC::to_string(RC::StringType(*persistenceId)),
-                RC::to_string(candidate->GetPathName())});
+            if (!anyWorkNeeded)
+            {
+                const auto existing = known.find(pidView);
+                if (existing == known.end() || existing->second != candidate
+                    || !baselineAudit.Objects.contains(candidate))
+                {
+                    anyWorkNeeded = true;
+                }
+            }
+            records.push_back({candidate, pidPtr,
+                anyWorkNeeded ? FStringViewToUtf8(pidView) : std::string{},
+                anyWorkNeeded ? CachedObjectPath(candidate, objectPathCache, pathScratch) : std::string{}});
+        }
+        if (!anyWorkNeeded)
+        {
+            return complete && baselineAudit.Valid;
+        }
+        // Backfill Identity/AssetPath for any records collected before anyWorkNeeded flipped to true.
+        for (auto& record : records)
+        {
+            if (record.Identity.empty())
+            {
+                record.Identity = FStringToUtf8(record.PersistenceIdPtr);
+                record.AssetPath = CachedObjectPath(record.Object, objectPathCache, pathScratch);
+            }
         }
         std::vector<PS::NetworkIdentityPlan::Candidate> planInput;
         planInput.reserve(records.size());
@@ -3314,6 +3552,27 @@ namespace DragonWilds {
         }
         PS::RegistrationDiagnostics::Sources sourceCounts;
         std::map<std::string,std::string> cacheSourcePaths;
+        const bool debugLogging = PS::PSConfig::Get()->IsDebugLoggingEnabled();
+        bool internalMapResolved = false;
+        FMapProperty* internalMapProperty = nullptr;
+        std::optional<UECustom::FScriptMapHelper> internalMap;
+        const auto getInternalMap = [&]() -> UECustom::FScriptMapHelper* {
+            if (!internalMapResolved)
+            {
+                internalMapResolved = true;
+                internalMapProperty = CastField<FMapProperty>(
+                    PropertyHelper::GetPropertyByName(
+                        subsystem->GetClassPrivate(), TEXT("InternalNameToDataMap")));
+                if (internalMapProperty)
+                    internalMap.emplace(internalMapProperty,
+                        internalMapProperty->ContainerPtrToValuePtr<void>(subsystem));
+                else
+                    PS::Log<LogLevel::Warning>(STR("Map 'InternalNameToDataMap' was not found on {}.\n"),
+                        subsystem->GetClassPrivate()->GetName());
+            }
+            return internalMap ? &*internalMap : nullptr;
+        };
+        bool networkMutated = false;
 
         for (const auto& planned : plan)
         {
@@ -3322,46 +3581,46 @@ namespace DragonWilds {
             try
             {
                 auto* candidateClass = candidate->GetClassPrivate();
-                auto& persistenceId = record.PersistenceId;
-                auto idString = RC::StringType(*persistenceId);
+                const auto& persistenceId = *record.PersistenceIdPtr;
+                const auto idView = FStringView(record.PersistenceIdPtr);
                 const bool runeSchemaAuthored = stats
-                    && PS::RegistryProvenance::IsRuneSchemaItem(
-                        RC::to_string(idString));
-                const auto existing = known.find(idString);
+                    && PS::RegistryProvenance::IsRuneSchemaItem(record.Identity);
+                const auto existing = known.find(idView);
                 const bool inserted = existing == known.end();
                 candidate->SetRootSet();
                 if (existing == known.end())
                 {
-                    if (!InsertIntoMap(subsystem, TEXT("PersistenceIDToDataMap"), persistenceId, candidate))
+                    if (!InsertIntoMapHelper(idMap, persistenceId, candidate))
                         throw std::runtime_error(
                             "primary persistence registry rejected the asset");
-                    if (!InsertIntoMap(subsystem, TEXT("InternalNameToDataMap"),
-                            persistenceId, candidate))
+                    auto* internalMapHelper = getInternalMap();
+                    if (!internalMapHelper
+                        || !InsertIntoMapHelper(*internalMapHelper, persistenceId, candidate))
                         throw std::runtime_error(
                             "internal-name registry rejected the persistence identity");
 
-                    if (auto* nameProperty = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(candidateClass, TEXT("InternalName"))))
+                    if (auto* nameProperty = internalNameField(candidateClass))
                     {
-                        auto internalName = nameProperty->GetPropertyValue(nameProperty->ContainerPtrToValuePtr<void>(candidate));
-                        if (internalName.GetCharArray().Num() > 1 && RC::StringType(*internalName) != idString)
+                        const auto* internalNamePtr = nameProperty->ContainerPtrToValuePtr<FString>(candidate);
+                        const auto internalView = FStringView(internalNamePtr);
+                        if (!internalView.empty() && internalView != idView)
                         {
-                            if (!InsertIntoMap(subsystem,
-                                    TEXT("InternalNameToDataMap"), internalName,
-                                    candidate))
+                            if (!InsertIntoMapHelper(*internalMapHelper, *internalNamePtr, candidate))
                                 throw std::runtime_error(
                                     "internal-name registry rejected the authored name");
                         }
                     }
 
-                    known.emplace(idString, candidate);
+                    known.emplace(RC::StringType(idView), candidate);
                 }
                 else if (existing->second != candidate)
                     throw std::runtime_error(
                         "duplicate PersistenceID resolves to multiple live assets");
 
                 // Existing entries already round-tripped in the baseline audit.
-                // Only append missing objects. The final audit still checks every ID.
+                // Only append missing objects. The final audit re-checks every ID whenever mutated.
                 if (!baselineAudit.Objects.contains(candidate)) {
+                    networkMutated = true;
                     if (EnsureNetworkIdentity(candidate, subsystem,
                             baselineAudit.ReverseProperty, baselineAudit.ArrayProperty) < 0)
                         throw std::runtime_error("network registry rejected the asset");
@@ -3369,7 +3628,7 @@ namespace DragonWilds {
                 }
                 if (stats) EquipmentWearableBridge::TryRegister(subsystem, candidate);
                 try{cacheSourcePaths.try_emplace(PS::HelpyCacheSources::Source(record.AssetPath),record.AssetPath);}catch(...){}
-                if(PS::PSConfig::Get()->IsDebugLoggingEnabled())sourceCounts.Add(record.AssetPath,inserted);
+                if(debugLogging)sourceCounts.Add(record.AssetPath,inserted);
                 if (inserted)
                 {
                     if (addedCount) ++*addedCount;
@@ -3388,7 +3647,10 @@ namespace DragonWilds {
                     candidate ? candidate->GetName() : STR("<null>"), PS::ToWideSafe(e.what()));
             }
         }
-        const auto finalAudit = AuditNetworkRegistry(subsystem);
+        std::optional<NetworkRegistryAudit> mutatedAudit;
+        if (networkMutated)
+            mutatedAudit.emplace(AuditNetworkRegistry(subsystem, objectPathCache, /*includeOrdered=*/false));
+        const auto& finalAudit = mutatedAudit ? *mutatedAudit : baselineAudit;
         if (!finalAudit.Valid)
         {
             complete = false;
@@ -3402,36 +3664,40 @@ namespace DragonWilds {
             for(const auto& [source,path]:cacheSourcePaths)PS::HelpyCacheSources::Registered(path);
             const auto auditKey = std::string("network:")
                 + RC::to_string(statusTag ? statusTag : TEXT("UNKNOWN"));
-            const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
             const auto laneKey = auditKey + ":" + subsystemPath;
             if(m_registryStatusReported.emplace(laneKey+":sources:"+finalAudit.Fingerprint).second
-                &&PS::PSConfig::Get()->IsDebugLoggingEnabled())
+                &&debugLogging)
                 for(const auto& [source,count]:sourceCounts.Rows())
                     PS::Log<LogLevel::Verbose>(STR("[REGISTRY][{}][SOURCE-SUMMARY] source='{}' added={} existing={}; individual asset messages suppressed.\n"),
                         statusTag,PS::ToWideSafe(source),count.Added,count.Existing);
             PS::NetworkIdentityState::Publish(laneKey, finalAudit.Fingerprint);
-            std::map<std::string,std::vector<std::string>> ownerRows;
-            for(const auto& planned:plan) {
-                auto path=planned.AssetPath;
-                std::string owner="<unknown>";
-                std::string_view ownPrefix;
-                const auto foldedPath=PS::HelpyCacheSources::Lower(path);
-                for(const std::string_view prefix:{"/game/mods/","/game/runeschema/","/game/gameplay/mods/"})if(foldedPath.starts_with(prefix)){ownPrefix=prefix;break;}
-                if(!ownPrefix.empty()) {
-                    const auto begin=ownPrefix.size();
-                    const auto slash=path.find('/',begin);
-                    owner=path.substr(begin,slash==std::string::npos?slash:slash-begin);
-                } else if(path.starts_with('/')) {
-                    const auto slash=path.find('/',1);
-                    owner=path.substr(1,slash==std::string::npos?slash:slash-1);
+            auto& publishedFingerprint = m_publishedOwnerFingerprints[laneKey];
+            if (publishedFingerprint != finalAudit.Fingerprint)
+            {
+                std::map<std::string,std::vector<std::string>> ownerRows;
+                for(const auto& planned:plan) {
+                    auto path=planned.AssetPath;
+                    std::string owner="<unknown>";
+                    std::string_view ownPrefix;
+                    const auto foldedPath=PS::HelpyCacheSources::Lower(path);
+                    for(const std::string_view prefix:{"/game/mods/","/game/runeschema/","/game/gameplay/mods/"})if(foldedPath.starts_with(prefix)){ownPrefix=prefix;break;}
+                    if(!ownPrefix.empty()) {
+                        const auto begin=ownPrefix.size();
+                        const auto slash=path.find('/',begin);
+                        owner=path.substr(begin,slash==std::string::npos?slash:slash-begin);
+                    } else if(path.starts_with('/')) {
+                        const auto slash=path.find('/',1);
+                        owner=path.substr(1,slash==std::string::npos?slash:slash-1);
+                    }
+                    if(owner.empty() || owner.size()>96)owner="<unknown>";
+                    PS::NetworkIdentityPlan::NormalizeItemPath(path, subsystemPath);
+                    ownerRows[owner].push_back(planned.Identity+"="+path);
                 }
-                if(owner.empty() || owner.size()>96)owner="<unknown>";
-                PS::NetworkIdentityPlan::NormalizeItemPath(path, subsystemPath);
-                ownerRows[owner].push_back(planned.Identity+"="+path);
+                for(const auto& [owner,rows]:ownerRows)
+                    PS::NetworkIdentityState::PublishOwner(laneKey,owner,
+                        PS::NetworkIdentityPlan::Fingerprint(rows));
+                publishedFingerprint = finalAudit.Fingerprint;
             }
-            for(const auto& [owner,rows]:ownerRows)
-                PS::NetworkIdentityState::PublishOwner(laneKey,owner,
-                    PS::NetworkIdentityPlan::Fingerprint(rows));
             if (m_registryStatusReported.emplace(auditKey).second)
                 PS::Log<LogLevel::Normal>(STR(
                     "[NETWORK-REGISTRY][{}][SEALED] preserved_prefix={} final_count={} added={} ordered_fingerprint={}; the authority defines shared IDs and client-only content remains local.\n"),
@@ -3534,8 +3800,9 @@ namespace DragonWilds {
         nlohmann::json result = {{"kind", "RuneSchemaNetworkIdentityPlan"}, {"version", 1},
             {"registryOwners", nlohmann::json::object()}, {"lanes", nlohmann::json::object()},
             {"fixedLanes", PS::NetworkIdentityState::Snapshot()}};
+        std::unordered_map<UObject*, std::string> pathCache;
         for (const auto& [key, lane] : m_networkSyncLanes) {
-            auto* subsystem = lane.Subsystem.Get(); const auto audit = AuditNetworkRegistry(subsystem);
+            auto* subsystem = lane.Subsystem.Get(); const auto audit = AuditNetworkRegistry(subsystem, &pathCache);
             Require(audit.Valid && audit.Count >= lane.PrefixCount, "Registry changed before connection synchronization");
             const std::vector<std::string> prefix(audit.OrderedPaths.begin(), audit.OrderedPaths.begin() + lane.PrefixCount);
             Require(PS::NetworkIdentityPlan::Fingerprint(prefix) == lane.PrefixFingerprint, "Protected native IDs changed after startup");
@@ -3558,8 +3825,7 @@ namespace DragonWilds {
                 }
                 auto* property = field->second.first;
                 Require(property != nullptr, "Registry identity field is unavailable");
-                const auto identity = property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object));
-                const auto identityText=RC::to_string(RC::StringType(*identity));
+                const auto identityText = FStringToUtf8(property->ContainerPtrToValuePtr<FString>(object));
                 if (i >= lane.PrefixCount && !lane.Managed.contains(object)
                     && !PS::NetworkIdentityState::HasNativeEnrollment(reinterpret_cast<uintptr_t>(subsystem),reinterpret_cast<uintptr_t>(object),identityText))
                     throw std::runtime_error("Registry entry outside RuneSchema enrollment: lane=" + key
@@ -3585,12 +3851,22 @@ namespace DragonWilds {
             std::string Key, Fingerprint;
         };
         std::vector<Patch> patches;
+        std::unordered_map<UObject*, std::string> pathCache;
+        std::unordered_map<UClass*, FStrProperty*> idFields;
         for (const auto& [key, order] : orders) {
             const auto found = m_networkSyncLanes.find(key); Require(found != m_networkSyncLanes.end(), "Unknown registry lane");
-            const auto& lane = found->second; auto* subsystem = lane.Subsystem.Get(); const auto audit = AuditNetworkRegistry(subsystem);
+            const auto& lane = found->second; auto* subsystem = lane.Subsystem.Get(); const auto audit = AuditNetworkRegistry(subsystem, &pathCache);
             Require(audit.Valid && audit.Count >= lane.PrefixCount && order.size() == audit.Count - lane.PrefixCount, "Registry changed during ID planning");
             const std::vector<std::string> prefix(audit.OrderedPaths.begin(), audit.OrderedPaths.begin() + lane.PrefixCount);
             Require(PS::NetworkIdentityPlan::Fingerprint(prefix) == lane.PrefixFingerprint, "Protected native IDs changed during ID planning");
+            bool isIdentity = true;
+            std::vector<uint8_t> seen(order.size(), 0);
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                Require(order[i] < order.size() && !seen[order[i]], "Registry order is not a permutation");
+                seen[order[i]] = 1;
+                if (order[i] != i) isIdentity = false;
+            }
+            if (isIdentity) continue;
             auto* type = subsystem->GetClassPrivate();
             auto* array = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(type, TEXT("NetIdToData")));
             auto* map = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(type, TEXT("DataToNetIdMap")));
@@ -3600,15 +3876,17 @@ namespace DragonWilds {
             auto paths = audit.OrderedPaths;
             patch.AfterReverse.resize(audit.Count);
             UECustom::FScriptMapHelper reverse(map, map->ContainerPtrToValuePtr<void>(subsystem));
-            std::set<std::size_t> seen;
             for (std::size_t i = 0; i < order.size(); ++i) {
-                Require(order[i] < order.size() && seen.insert(order[i]).second, "Registry order is not a permutation");
                 auto* object = audit.OrderedObjects[lane.PrefixCount + order[i]];
                 if(!lane.Managed.contains(object)) {
-                    auto* property=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("PersistenceID")));
+                    auto* objClass = object->GetClassPrivate();
+                    auto [fieldIt, inserted] = idFields.try_emplace(objClass, nullptr);
+                    if (inserted && objClass)
+                        fieldIt->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(objClass, TEXT("PersistenceID")));
+                    auto* property = fieldIt->second;
                     Require(property!=nullptr,"Registry identity field is unavailable during alignment");
-                    const auto identity=property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object));
-                    Require(PS::NetworkIdentityState::HasNativeEnrollment(reinterpret_cast<uintptr_t>(subsystem),reinterpret_cast<uintptr_t>(object),RC::to_string(RC::StringType(*identity))),
+                    const auto identityText = FStringToUtf8(property->ContainerPtrToValuePtr<FString>(object));
+                    Require(PS::NetworkIdentityState::HasNativeEnrollment(reinterpret_cast<uintptr_t>(subsystem),reinterpret_cast<uintptr_t>(object),identityText),
                         "Only RuneSchema-appended IDs can be aligned");
                 }
                 patch.After[lane.PrefixCount + i] = object;
@@ -3616,9 +3894,11 @@ namespace DragonWilds {
                 patch.AfterReverse[lane.PrefixCount + order[i]] = static_cast<std::uint16_t>(lane.PrefixCount + i);
             }
             patch.Fingerprint = PS::NetworkIdentityPlan::Fingerprint(paths);
+            patch.ReverseSlots.reserve(patch.Before.size());
             for (auto* object : patch.Before) { auto* slot = reverse.FindValue(&object); Require(slot != nullptr, "Reverse registry slot disappeared"); patch.ReverseSlots.push_back(slot); }
             patches.push_back(std::move(patch));
         }
+        if (patches.empty()) return;
         const auto write = [&](bool restore) {
             for (auto& patch : patches) {
                 FScriptArrayHelper array(patch.ArrayProperty, patch.ArrayProperty->ContainerPtrToValuePtr<FScriptArray>(patch.Subsystem));
@@ -3632,7 +3912,7 @@ namespace DragonWilds {
             }
         };
         Commit([&]{write(false);}, [&]{
-            for (const auto& patch : patches) { const auto audit = AuditNetworkRegistry(patch.Subsystem); if (!audit.Valid || audit.OrderedObjects != patch.After || audit.Fingerprint != patch.Fingerprint) return false; }
+            for (const auto& patch : patches) { const auto audit = AuditNetworkRegistry(patch.Subsystem, &pathCache); if (!audit.Valid || audit.OrderedObjects != patch.After || audit.Fingerprint != patch.Fingerprint) return false; }
             return true;
         }, [&]{write(true);});
         for (const auto& patch : patches) PS::NetworkIdentityState::Publish(patch.Key, patch.Fingerprint);
@@ -3697,10 +3977,7 @@ namespace DragonWilds {
 
     UObject* DragonWildsDataRegistrar::FindSubsystemInstance(UClass* subsystemClass)
     {
-        TArray<UObject*> subsystems;
-        UECustom::UObjectGlobals::GetObjectsOfClass(subsystemClass, subsystems, true);
-
-        for (auto* subsystem : subsystems)
+        for (auto* subsystem : BootClassSnapshot::Objects(subsystemClass))
         {
             if (subsystem && !subsystem->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject)))
             {

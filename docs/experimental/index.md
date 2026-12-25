@@ -6,6 +6,14 @@ hide:
 
 # Experimental integration
 
+## Promoted in 1.0.7
+
+See the [1.0.7 notes](../RELEASE-1.0.7.md) for startup/registry speedups (async prefetch, EXE+PAK-fingerprinted caches, server-root cache isolation), SPUD world-cleanup fixes, per-lane multiplayer mismatch tolerance, split Core/Helpy Vortex FOMOD packaging, and Helpy Quick Jump (`Ctrl+K`).
+
+## In testing
+
+[Startup HUD version](helpy-hud-version.md) explains automatic version updates and the optional display override.
+
 ## Promoted in 1.0.6
 
 [Custom landings](../modders/custom-regions.md#custom-landings-on-dedicated-servers) covers region packs and shared terrain. See the [1.0.6 notes](../RELEASE-1.0.6.md) for native character saves and recovery.

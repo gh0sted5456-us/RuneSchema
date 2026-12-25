@@ -202,37 +202,84 @@ void Start(Snapshot snapshot, Apply apply, Witness witness) {
             NetworkIdentitySync::Compatible(NetworkIdle(context), "Existing network world retained; live registry IDs were not changed");
             nlohmann::json local;
             try { local = Read(); } catch(const std::exception& problem) { throw NetworkIdentitySync::Incompatible(problem.what()); }
-            const auto authority = NetworkIdentityWelcome::Decode(token, local);
-            NetworkIdentityWelcome::CheckBuild(authority, PS::BuildInfo::Version);
+            auto decoded = NetworkIdentityWelcome::DecodeBestEffort(token, local);
+            const auto& authority = decoded.Document;
+            const auto buildIt = authority.find("runeSchemaBuild");
+            const auto remoteBuild = (buildIt != authority.end() && buildIt->is_string())
+                ? buildIt->get_ref<const std::string&>() : std::string{};
+            const bool buildMatched = !remoteBuild.empty() && remoteBuild == PS::BuildInfo::Version;
+            if (!buildMatched)
+                Log<LogLevel::Normal>(STR("[NETWORK-ID-SYNC][BUILD-NOTICE] Server RuneSchema build ('{}') differs from local ('{}'); aligning every compatible registry lane automatically.\n"),
+                    ToWideSafe(remoteBuild.empty() ? "<unspecified>" : remoteBuild), ToWideSafe(PS::BuildInfo::Version));
             if(authority.value("telemetryOmitted",false))
-                Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][TELEMETRY-REDUCED] Optional source metadata was reduced to fit the native welcome; complete shared-ID verification remains required.\n"));
+                Log<LogLevel::Normal>(STR("[RS-NET-002] [NETWORK-ID-SYNC][TELEMETRY-REDUCED] Optional source metadata was reduced to fit the native welcome; shared-ID alignment continues normally.\n"));
             if(authority.contains("sourceVersions")&&local.contains("sourceVersions"))
                 for(const auto& [owner,version]:authority.at("sourceVersions").items())
                     if(local.at("sourceVersions").contains(owner)&&local.at("sourceVersions").at(owner)!=version)
-                        Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-WARNING] Mod '{}' version differs from the authority; shared IDs are negotiated independently.\n"),ToWideSafe(owner));
+                        Log<LogLevel::Normal>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-NOTICE] Mod '{}' version differs from the server (server='{}', local='{}'); matching registry lanes still align automatically.\n"),
+                            ToWideSafe(owner), ToWideSafe(version.get<std::string>()), ToWideSafe(local.at("sourceVersions").at(owner).get<std::string>()));
             if(!authority.at("registryOwners").empty()&&local.at("registryOwners") != authority.at("registryOwners"))
-                Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-WARNING] Registry definitions or versions differ; shared IDs are negotiated independently.\n"));
-            auto order = NetworkIdentitySync::Plan(local, authority);
+                Log<LogLevel::Normal>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-NOTICE] Mod definitions or versions differ from the server; matching registry lanes still align automatically.\n"));
+            auto plan = NetworkIdentitySync::PlanBestEffort(local, authority, std::move(decoded.SkippedLanes));
+            if (plan.AlignedLanes.empty()) {
+                std::string summary;
+                for (const auto& [laneKey, reason] : plan.SkippedLanes) {
+                    if (!summary.empty()) summary += "; ";
+                    summary += laneKey + " (" + reason + ")";
+                }
+                if (summary.empty()) summary = "No shared modded lanes required alignment";
+                throw NetworkIdentitySync::Incompatible(summary);
+            }
+            const auto& order = plan.Order;
             std::size_t moved = 0;
             for (const auto& [key, rows] : order) for (std::size_t i = 0; i < rows.size(); ++i) moved += rows[i] != i;
             const bool changed = moved != 0;
-            ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][PLAN] build={} lanes={} moved={}\n"),
-                ToWideSafe(PS::BuildInfo::Version), order.size(), moved);
+            const bool fullMatch = buildMatched && plan.SkippedLanes.empty() && plan.FixedLanesMatched;
+            ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][PLAN] build={} aligned={} skipped={} moved={}\n"),
+                ToWideSafe(PS::BuildInfo::Version), plan.AlignedLanes.size(), plan.SkippedLanes.size(), moved);
             NetworkIdentitySync::Permutations undo;
-            for (const auto& [key, rows] : order) { auto& inverse = undo[key]; inverse.resize(rows.size()); for (std::size_t i = 0; i < rows.size(); ++i) inverse[rows[i]] = i; }
-            if (changed) Align(order);
+            if (changed) {
+                for (const auto& [key, rows] : order) { auto& inverse = undo[key]; inverse.resize(rows.size()); for (std::size_t i = 0; i < rows.size(); ++i) inverse[rows[i]] = i; }
+                Align(order);
+            }
             try {
-                NetworkIdentityWelcome::VerifyApplied(local, order, Read());
-                PublishAuthority(authority);
+                if (changed) NetworkIdentityWelcome::VerifyApplied(local, order, Read());
+                if (fullMatch) {
+                    PublishAuthority(authority);
+                } else if (authority.at("lanes").contains("BUILDING")
+                    && std::find(plan.AlignedLanes.begin(), plan.AlignedLanes.end(), "BUILDING") != plan.AlignedLanes.end()) {
+                    const auto& buildingLane = authority.at("lanes").at("BUILDING");
+                    NetworkIdentityState::SetAuthorityBuildingCount(
+                        buildingLane.at("prefixCount").get<std::size_t>() + buildingLane.at("entries").size());
+                }
             } catch (const std::exception& problem) {
                 if (changed) Align(undo);
                 // A failed live audit must stop this join, even for an Incompatible exception.
                 throw std::runtime_error(problem.what());
             }
-            std::size_t clientCount=0,authorityCount=0;
-            for(const auto& [key,lane]:local.at("lanes").items())clientCount+=lane.at("entries").size();
-            for(const auto& [key,lane]:authority.at("lanes").items())authorityCount+=lane.at("entries").size();
-            ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][{}] {} native registry lanes verified before LoadMap/SendJoin; protected IDs retained; {} client-only entries retained locally.\n"), changed ? STR("SYNCHRONIZED") : STR("MATCH"), order.size(),clientCount-authorityCount);
+            std::size_t clientExtras = 0;
+            for (const auto& key : plan.AlignedLanes) {
+                const auto localSize = local.at("lanes").at(key).at("entries").size();
+                const auto serverSize = authority.at("lanes").at(key).at("entries").size();
+                if (localSize > serverSize) clientExtras += localSize - serverSize;
+            }
+            if (fullMatch) {
+                ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][{}] {} native registry lanes verified before LoadMap/SendJoin; protected IDs retained; {} client-only entries retained locally.\n"),
+                    changed ? STR("SYNCHRONIZED") : STR("MATCH"), plan.AlignedLanes.size(), clientExtras);
+            } else {
+                std::string skippedSummary;
+                for (const auto& [laneKey, reason] : plan.SkippedLanes) {
+                    if (!skippedSummary.empty()) skippedSummary += ", ";
+                    skippedSummary += laneKey;
+                }
+                for (const auto& fixedKey : plan.DifferingFixedLanes) {
+                    if (!skippedSummary.empty()) skippedSummary += ", ";
+                    skippedSummary += "fixed:" + fixedKey;
+                }
+                if (skippedSummary.empty() && !buildMatched) skippedSummary = "build-difference";
+                ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK-ID-SYNC][PARTIAL] Aligned {} registry lane(s) before join ({} client-only entries retained locally); skipped [{}]; entry continues normally.\n"),
+                    plan.AlignedLanes.size(), clientExtras, ToWideSafe(skippedSummary));
+            }
         } catch (const NetworkIdentitySync::Incompatible& problem) {
             Log<LogLevel::Warning>(STR("[RS-NET-002] [NETWORK-ID-SYNC][CONTENT-WARNING] {}; alignment skipped, native entry remains available.\n"), ToWideSafe(problem.what()));
         } catch (const std::exception& problem) {

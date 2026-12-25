@@ -8,8 +8,10 @@ int main()try{
     struct Cleanup{fs::path Root;~Cleanup(){std::error_code error;fs::remove_all(Root,error);}} cleanup{root};
     PS::ConfigFiles::Write(root/"settings/settings.ini",PS::EncodeIniDocument(PS::SettingsDocument(PS::PSConfigSettings{})));
     auto settings=PS::HelpyOfflineRuntime::Call(root,{{"Action","SettingsRead"}});assert(settings.at("Ok")==true);
-    auto changed=PS::HelpyOfflineRuntime::Call(root,{{"Action","SettingsSave"},{"ExpectedContents",settings.at("ExpectedContents")},{"Patch",{{"/helpyHotkey","F4"}}}});
+    auto changed=PS::HelpyOfflineRuntime::Call(root,{{"Action","SettingsSave"},{"ExpectedContents",settings.at("ExpectedContents")},{"Patch",{{"/helpyHotkey","F4"},{"/helpyHudVersion","1.2.0 HF1"}}}});
     assert(changed.at("Ok")==true&&changed.at("Document").at("helpyHotkey")=="F4");
+    auto reload=PS::HelpyOfflineRuntime::Call(root,{{"Action","SettingsRead"}});
+    assert(reload.at("Document").at("helpyHudVersion")=="1.2.0 HF1");
     auto mods=PS::HelpyOfflineRuntime::Call(root,{{"Action","ModsRead"}});assert(mods.at("Ok")==true&&mods.at("Rows").size()==1);
     const auto sources=root/"sources.json";PS::ConfigFiles::Write(sources,std::string(3*1024*1024,' ')+Json{{"Ready",true},{"Key","0123456789abcdef"},{"Owners",{{"example",Json::array({"example","removed"})}}},{"DeclaredOwners",{{"example",Json::array({"example","removed"})}}}}.dump());
     auto visible=PS::HelpyOfflineRuntime::Sources(root,sources);assert(visible.at("PresentationOnly")==true&&visible.at("Owners").at("example")==Json::array({"example"}));

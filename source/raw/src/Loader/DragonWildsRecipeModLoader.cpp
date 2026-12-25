@@ -36,6 +36,7 @@
 #include "Utility/StructuredDiagnosticB3.h"
 #include "Loader/DragonWildsRecipeModLoader.h"
 #include "Loader/LoaderBootCache.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "Loader/DragonWildsAssetModLoader.h"
 #include "Loader/QuestBoardCancellation.h"
 #include "Core/QuestPresentationCatalog.h"
@@ -366,11 +367,19 @@ namespace DragonWilds {
         }
         UECustom::FScriptSetHelper learned(targets[0].Property,targets[0].Property->ContainerPtrToValuePtr<void>(progressComponent));
         UECustom::FScriptSetHelper transient(targets[1].Property,targets[1].Property->ContainerPtrToValuePtr<void>(progressComponent));
+        bool learnedMutated=false;
+        std::unordered_set<UObject*> pendingAdded;
+        pendingAdded.reserve(valid.size());
         for(auto* recipe:valid){
             const auto plan=PS::RecipeUnlockPolicy::LearnOnce(visible.contains(recipe),excluded.contains(recipe));
-            if(plan.AddVisible)learned.Add(&recipe);
+            if(plan.AddVisible&&pendingAdded.insert(recipe).second){learned.AddUncheckedNoRehash(&recipe);learnedMutated=true;}
             if(plan.RemoveExclusion)transient.Remove(&recipe);
-            if(!learned.Contains(&recipe)||transient.Contains(&recipe))throw std::runtime_error("Learned recipe persistence was not retained");
+        }
+        if(learnedMutated)learned.Rehash();
+        const auto afterVisible=snapshot(targets[0]);
+        const auto afterExcluded=transient.Num()>0?snapshot(targets[1]):std::unordered_set<UObject*>{};
+        for(auto* recipe:valid){
+            if(!afterVisible.contains(recipe)||afterExcluded.contains(recipe))throw std::runtime_error("Learned recipe persistence was not retained");
         }
     }
 
@@ -504,9 +513,24 @@ namespace DragonWilds {
             if(!item || item->HasAnyFlags(static_cast<EObjectFlags>(
                 RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)))
                 continue;
-            const auto value=field->GetPropertyValue(
-                field->ContainerPtrToValuePtr<void>(item));
-            const auto id=RC::to_string(*value);
+        const auto readFStringUtf8 = [](const FString* value) -> std::string {
+            if (!value) return {};
+            const auto& chars = value->GetCharArray();
+            const int32 num = chars.Num();
+            if (num <= 1 || !chars.GetData()) return {};
+            const size_t len = static_cast<size_t>(num - 1);
+            bool ascii = true;
+            for (size_t i = 0; i < len; ++i) {
+                if (static_cast<uint32_t>(chars.GetData()[i]) >= 0x80u) { ascii = false; break; }
+            }
+            if (ascii) {
+                std::string out(len, '\0');
+                for (size_t i = 0; i < len; ++i) out[i] = static_cast<char>(chars.GetData()[i]);
+                return out;
+            }
+            return RC::to_string(RC::StringType(chars.GetData(), len));
+        };
+            const auto id=readFStringUtf8(field->ContainerPtrToValuePtr<FString>(item));
             if(id.empty())continue;
             routes.Add(id,RC::to_string(item->GetPathName()));
         }
@@ -531,7 +555,11 @@ namespace DragonWilds {
                 throw std::runtime_error("Recipe ItemData path did not resolve to ItemData: "+reference);
             if(!identity.empty()) {
                 auto* field=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(item->GetClassPrivate(),TEXT("PersistenceID")));
-                if(!field||RC::to_string(*field->GetPropertyValue(field->ContainerPtrToValuePtr<void>(item)))!=identity)
+                if(!field){ throw std::runtime_error("Recipe ItemData PersistenceID no longer matches its live asset: "+identity); }
+                const auto* fstr=field->ContainerPtrToValuePtr<FString>(item);
+                const auto& fchars=fstr->GetCharArray();
+                const auto liveId=(fchars.Num()>1&&fchars.GetData())?RC::to_string(RC::StringType(fchars.GetData(),static_cast<size_t>(fchars.Num()-1))):std::string{};
+                if(liveId!=identity)
                     throw std::runtime_error("Recipe ItemData PersistenceID no longer matches its live asset: "+identity);
             }
             return RC::to_string(item->GetPathName());
@@ -985,7 +1013,21 @@ namespace DragonWilds {
         struct BatchScope {ReferenceBatch*& Active;ReferenceBatch* Before;~BatchScope(){Active=Before;}} scope{m_referenceBatch,m_referenceBatch};
         m_referenceBatch=&batch;
         RefreshNativeRecipeIndex();
-        for (const auto& def : m_recipeDefs) {
+        ScopedAsyncPrefetcher recipePrefetcher;
+        constexpr std::size_t RecipePrefetchWindow = 128;
+        std::size_t prefetchCursor = 0;
+        const auto advanceRecipePrefetch = [&](std::size_t currentIndex) {
+            if (!recipePrefetcher.Ready()) return;
+            const std::size_t target = std::min(m_recipeDefs.size(), currentIndex + RecipePrefetchWindow);
+            while (prefetchCursor < target) {
+                const auto& nextKey = m_recipeDefs[prefetchCursor++].Key;
+                if (nextKey.starts_with(TEXT("/"))) recipePrefetcher.Queue(nextKey);
+            }
+        };
+        advanceRecipePrefetch(0);
+        for (std::size_t defIndex = 0; defIndex < m_recipeDefs.size(); ++defIndex) {
+            advanceRecipePrefetch(defIndex + 1);
+            const auto& def = m_recipeDefs[defIndex];
             try { bool created = false;auto* resolved=ResolveOrCreate(def, created);
                 if(!resolved&&m_hasCookedDefinitions)PS::RegistryEnrollment::Reject("cooked recipes","reference preparation did not resolve an enabled recipe",PS::RegistryEnrollment::IdentityKind::Recipe);}
             catch (const std::exception& error) {
@@ -994,7 +1036,7 @@ namespace DragonWilds {
             }
         }
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
-        if(elapsed>=1000)PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES] Reference preparation for {} recipes took {} ms.\n"),m_recipeDefs.size(),elapsed);
+        if(elapsed>=1000){PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES] Reference preparation for {} recipes took {} ms.\n"),m_recipeDefs.size(),elapsed);PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [summary] Timing (RecipesPrepare): recipes={}, live_hits={}, loads={}, prefetch_ctx={}, prefetched={}, elapsed={}ms.\n"),m_recipeDefs.size(),batch.LiveHits,batch.Loads,recipePrefetcher.Ready(),recipePrefetcher.Queued(),elapsed);}
         if(m_recipeDefs.size()>=1000)PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][RECIPES][REFERENCES] recipes={} snapshot_hits={} live_hits={} native_load_requests={} elapsed_ms={}; every required recipe still resolves and validates.\n"),m_recipeDefs.size(),batch.Hits,batch.LiveHits,batch.Loads,elapsed);
         PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][RECIPES][LOAD-COST] calls={} wrapper_ms={} native_ms={}; native includes engine loading and ProcessEvent callbacks.\n"),loads.Cost.Calls,loads.Cost.WrapperMs(),loads.Cost.NativeMs());
     }
@@ -1028,13 +1070,16 @@ namespace DragonWilds {
     void DragonWildsRecipeModLoader::RefreshNativeRecipeIndex()
     {
         m_recipeNameCounts.Clear();m_nativeRecipesByName.clear();
+        bool hasShortName=false;
         for(const auto& def:m_recipeDefs)
-            if(!def.Key.starts_with(TEXT("/")))m_recipeNameCounts.Add(def.Key);
-        TArray<UObject*> recipes;UECustom::UObjectGlobals::GetObjectsOfClass(m_recipeClass,recipes,true);
-        for(auto* recipe:recipes)if(recipe && !recipe->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_BeginDestroyed|RF_FinishDestroyed)))
-        {
-            m_nativeRecipesByName.try_emplace(recipe->GetFName(),PS::WeakObjectHandle(recipe));
-            if(m_referenceBatch)m_referenceBatch->Remember(recipe->GetPathName(),PS::WeakObjectHandle(recipe));
+            if(!def.Key.starts_with(TEXT("/"))){m_recipeNameCounts.Add(def.Key);hasShortName=true;}
+        if(hasShortName){
+            TArray<UObject*> recipes;UECustom::UObjectGlobals::GetObjectsOfClass(m_recipeClass,recipes,true);
+            for(auto* recipe:recipes)if(recipe && !recipe->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_BeginDestroyed|RF_FinishDestroyed)))
+            {
+                m_nativeRecipesByName.try_emplace(recipe->GetFName(),PS::WeakObjectHandle(recipe));
+                if(m_referenceBatch)m_referenceBatch->Remember(recipe->GetPathName(),PS::WeakObjectHandle(recipe));
+            }
         }
         m_nativeRecipeIndexReady=true;
     }
@@ -1161,6 +1206,9 @@ namespace DragonWilds {
         // build one complete index per batch, including an empty/failed result.
 
         const auto workStarted=std::chrono::steady_clock::now();
+        m_recipes.reserve(m_recipeDefs.size());
+        m_propsApplied.reserve(m_recipeDefs.size());
+        m_unlock.reserve(m_recipeDefs.size());
         // One synchronous pass: shared ingredients and other repeated object
         // references resolve once. Neither cache outlives this function.
         PS::RecipeDefinitionIndex::PassCache<std::string> itemReferences;
@@ -1172,9 +1220,14 @@ namespace DragonWilds {
         size_t detailLines = 0;
         size_t omittedDetails = 0;
 
-        for (auto& def : m_recipeDefs)
+        std::vector<RC::StringType> identities;
+        identities.reserve(m_recipeDefs.size());
+        for (const auto& def : m_recipeDefs) identities.push_back(RecipeIdentity(def.ModName, def.Key));
+
+        for (size_t defIndex = 0; defIndex < m_recipeDefs.size(); ++defIndex)
         {
-            const auto identity=RecipeIdentity(def.ModName,def.Key);
+            auto& def = m_recipeDefs[defIndex];
+            const auto& identity = identities[defIndex];
             // Controls future automatic grants only; never revoke learned/save progress.
             if (WantsUnlock(def.Body)) m_unlock.insert(identity);
             else m_unlock.erase(identity);
@@ -1211,10 +1264,9 @@ namespace DragonWilds {
                     recipe->GetClassPrivate(),TEXT("PersistenceID")));
                 auto* name=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(
                     recipe->GetClassPrivate(),TEXT("InternalName")));
-                const auto actualId=id?RC::to_string(*id->GetPropertyValue(
-                    id->ContainerPtrToValuePtr<void>(recipe))):std::string{};
-                const auto actualName=name?RC::to_string(*name->GetPropertyValue(
-                    name->ContainerPtrToValuePtr<void>(recipe))):std::string{};
+                const auto readOwn=[](FStrProperty* p, UObject* o)->std::string{ if(!p)return {}; const auto* f=p->ContainerPtrToValuePtr<FString>(o); const auto& c=f->GetCharArray(); return (c.Num()>1&&c.GetData())?RC::to_string(RC::StringType(c.GetData(),static_cast<size_t>(c.Num()-1))):std::string{}; };
+                const auto actualId=readOwn(id,recipe);
+                const auto actualName=readOwn(name,recipe);
                 if(actualId!=persistence||actualName.empty()) {
                     m_invalidRecipes.insert(identity);m_unlock.erase(identity);
                     ++result.ErrorCount;
@@ -1247,16 +1299,27 @@ namespace DragonWilds {
         RegisterHooks();
 
         const auto tableKey=[](const Placement& placement){return (placement.DataTable.empty()?"name:":"path:")+PlacementTableLabel(placement);};
-        std::unordered_map<std::string,PS::WeakObjectHandle> tables;
+        std::unordered_map<std::string,size_t> tableIndices;
+        std::vector<PS::WeakObjectHandle> tableHandles;
+        std::vector<std::vector<size_t>> placementTableIdx(m_recipeDefs.size());
         {
             struct TablePreparationScope {std::atomic<bool>& Flag;bool Before;~TablePreparationScope(){Flag.store(Before,std::memory_order_release);}} tableScope{m_preparingPlacementTables,m_preparingPlacementTables.exchange(true,std::memory_order_acq_rel)};
-            for(const auto& def:m_recipeDefs){
-                const auto identity=RecipeIdentity(def.ModName,def.Key);
+            for(size_t defIndex=0;defIndex<m_recipeDefs.size();++defIndex){
+                const auto& def=m_recipeDefs[defIndex];
+                const auto& identity=identities[defIndex];
                 if(m_invalidRecipes.contains(identity)||!m_recipes.contains(identity))continue;
+                auto& idxList=placementTableIdx[defIndex];
+                idxList.reserve(def.Placements.size());
                 for(const auto& placement:def.Placements){
-                    const auto key=tableKey(placement);if(tables.contains(key))continue;
-                    try{tables.emplace(key,PS::WeakObjectHandle(ResolvePlacementTable(placement)));}
-                    catch(const std::exception& error){tables.emplace(key,PS::WeakObjectHandle{});PS::Log<LogLevel::Error>(STR("Recipe destination '{}' is unavailable: {}.\n"),RC::to_generic_string(key),PS::ToWideSafe(error.what()));}
+                    const auto key=tableKey(placement);
+                    auto it=tableIndices.find(key);
+                    if(it==tableIndices.end()){
+                        const size_t slot=tableHandles.size();
+                        try{tableHandles.emplace_back(ResolvePlacementTable(placement));}
+                        catch(const std::exception& error){tableHandles.emplace_back();PS::Log<LogLevel::Error>(STR("Recipe destination '{}' is unavailable: {}.\n"),RC::to_generic_string(key),PS::ToWideSafe(error.what()));}
+                        it=tableIndices.emplace(key,slot).first;
+                    }
+                    idxList.push_back(it->second);
                 }
             }
         }
@@ -1266,20 +1329,21 @@ namespace DragonWilds {
         struct PlacementScope {PlacementContext*& Active;PlacementContext* Before;~PlacementScope(){Active=Before;}} placementScope{s_placementContext,s_placementContext};
         s_placementContext=&batch;
         int placed = 0;
-        for (auto& def : m_recipeDefs)
+        for (size_t defIndex = 0; defIndex < m_recipeDefs.size(); ++defIndex)
         {
-            const auto identity=RecipeIdentity(def.ModName,def.Key);
+            auto& def = m_recipeDefs[defIndex];
+            const auto& identity = identities[defIndex];
             if(m_invalidRecipes.contains(identity))continue;
             auto it = m_recipes.find(identity);
             if (it == m_recipes.end() || !it->second)
             {
                 continue;
             }
-
-            for (auto& placement : def.Placements)
+            const auto& idxList = placementTableIdx[defIndex];
+            for (size_t pIndex = 0; pIndex < def.Placements.size(); ++pIndex)
             {
-                const auto target=tables.find(tableKey(placement));
-                auto* datatable=target==tables.end()?nullptr:static_cast<UDataTable*>(target->second.Get());
+                auto& placement = def.Placements[pIndex];
+                auto* datatable = (pIndex < idxList.size()) ? static_cast<UDataTable*>(tableHandles[idxList[pIndex]].Get()) : nullptr;
                 if(datatable&&datatable->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization)))datatable=nullptr;
                 if (!datatable)
                 {
@@ -1314,8 +1378,8 @@ namespace DragonWilds {
             ++result.ErrorCount;
             // Never certify a partial processing batch for grants or cleanup.
             // Existing learned/save progress is not revoked.
-            for(const auto& def:m_recipeDefs)if(std::any_of(def.Placements.begin(),def.Placements.end(),[](const auto& value){return !value.Array.empty();})){
-                const auto identity=RecipeIdentity(def.ModName,def.Key);m_invalidRecipes.insert(identity);m_unlock.erase(identity);
+            for(size_t defIndex=0;defIndex<m_recipeDefs.size();++defIndex)if(std::any_of(m_recipeDefs[defIndex].Placements.begin(),m_recipeDefs[defIndex].Placements.end(),[](const auto& value){return !value.Array.empty();})){
+                const auto& identity=identities[defIndex];m_invalidRecipes.insert(identity);m_unlock.erase(identity);
             }
             PS::RegistryEnrollment::Reject("processing recipe placements",error.what(),PS::RegistryEnrollment::IdentityKind::Recipe);
             PS::Log<LogLevel::Error>(STR("[RECIPES][PROCESSING-BATCH][REJECTED] Full ordered native array readback failed: {}. Automatic cleanup is deferred.\n"),PS::ToWideSafe(error.what()));
@@ -1333,7 +1397,7 @@ namespace DragonWilds {
         if(m_recipeDefs.size()>=100||totalMs>=250)PS::Log<LogLevel::Normal>(STR("[PERF][RECIPES][PLACEMENTS] crafting_calls={} crafting_ms={} processing_calls={} processing_ms={} processing_appends={} processing_snapshot_reads={} processing_verification_reads={} target_tables={}.\n"),
             batch.Costs.CraftingCalls,batch.Costs.CraftingNs/1000000,
             batch.Costs.ProcessingCalls,batch.Costs.ProcessingNs/1000000,
-            batch.Processing.Appends,batch.Processing.SnapshotReads,batch.Processing.VerificationReads,tables.size());
+            batch.Processing.Appends,batch.Processing.SnapshotReads,batch.Processing.VerificationReads,tableHandles.size());
         if (result.Created || result.Edited || placed || result.ErrorCount)
             PS::LoaderSummary("recipes", result.Created + result.Edited,
                 result.Created, result.Edited, placed, result.ErrorCount);
@@ -1732,14 +1796,37 @@ namespace DragonWilds {
                 || field->GetElementSize() > categorySize - field->GetOffset_Internal())
                 throw std::runtime_error("Vendor category: label/collection is outside its reflected struct");
 
+        const auto categoryLabelUtf8 = RC::to_string(categoryLabel);
         int32 categoryIndex = -1;
-        if (labeledArray->GetData())
+        if (batch && labeledArray->GetData())
+        {
+            auto& rowCache = batch->RowCategories[row];
+            if (rowCache.Data != labeledArray->GetData() || rowCache.Num != labeledArray->Num())
+            {
+                rowCache.Data = labeledArray->GetData();
+                rowCache.Num = labeledArray->Num();
+                rowCache.Labels.clear();
+                rowCache.Labels.reserve(static_cast<std::size_t>(labeledArray->Num()));
+                auto* data = static_cast<uint8*>(labeledArray->GetData());
+                for (int32 i = 0; i < labeledArray->Num(); ++i)
+                {
+                    rowCache.Labels.try_emplace(
+                        VendorCategoryText::Read(data + i * categorySize, labelProp), i);
+                }
+            }
+            if (const auto found = rowCache.Labels.find(categoryLabelUtf8);
+                found != rowCache.Labels.end())
+            {
+                categoryIndex = found->second;
+            }
+        }
+        else if (labeledArray->GetData())
         {
             auto* data = static_cast<uint8*>(labeledArray->GetData());
             for (int32 i = 0; i < labeledArray->Num(); ++i)
             {
                 const auto label = VendorCategoryText::Read(data + i * categorySize, labelProp);
-                if (label == RC::to_string(categoryLabel))
+                if (label == categoryLabelUtf8)
                 {
                     categoryIndex = i;
                     break;
@@ -1752,13 +1839,20 @@ namespace DragonWilds {
             UECustom::FScriptArrayHelper helper(labeledArray, labeledProp);
             UECustom::FManagedValue value;
             helper.InitializeValue(value);
-            VendorCategoryText::Write(value.GetData(), labelProp, RC::to_string(categoryLabel));
+            VendorCategoryText::Write(value.GetData(), labelProp, categoryLabelUtf8);
             categoryIndex = labeledArray->Num();
             helper.Add(value);
+            if (batch)
+            {
+                auto& rowCache = batch->RowCategories[row];
+                rowCache.Data = labeledArray->GetData();
+                rowCache.Num = labeledArray->Num();
+                rowCache.Labels.try_emplace(categoryLabelUtf8, categoryIndex);
+            }
         }
 
         auto* categoryData = static_cast<uint8*>(labeledArray->GetData()) + categoryIndex * categorySize;
-        VendorCategoryLabel::RequireExact(RC::to_string(categoryLabel),
+        VendorCategoryLabel::RequireExact(categoryLabelUtf8,
             VendorCategoryText::Read(categoryData, labelProp));
         auto* collectionArray = collectionProp->ContainerPtrToValuePtr<FScriptArray>(categoryData);
         auto collectionElementSize = collectionProp->GetInner()->GetElementSize();

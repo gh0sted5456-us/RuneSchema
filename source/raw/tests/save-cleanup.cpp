@@ -327,6 +327,15 @@ int Run() {
         auto live=ReadRegistry();Require(live->Items.contains(clone)&&live->Ready());
         Require(IncludeVerifiedIdentity(VerifiedKind::Quest,clone));Require(IncludeVerifiedIdentity(VerifiedKind::Journal,clone));
         live=ReadRegistry();Require(live->Quests.contains(clone)&&live->Journals.contains(clone));
+        // Repeated identity or batched building inclusion must avoid redundant snapshot copies.
+        Require(IncludeVerifiedIdentity(VerifiedKind::Quest,clone));
+        Require(ReadRegistry().get()==live.get());
+        Require(IncludeVerifiedBuildings({"","bldg-batch-1","bldg-batch-2",std::string(2048,'x')}));
+        auto afterBuildings=ReadRegistry();
+        Require(afterBuildings.get()!=live.get()&&afterBuildings->Buildings.contains("bldg-batch-1")&&afterBuildings->Buildings.contains("bldg-batch-2")&&afterBuildings->Buildings.size()==live->Buildings.size()+2);
+        Require(IncludeVerifiedBuildings({"bldg-batch-1","bldg-batch-2"}));
+        Require(ReadRegistry().get()==afterBuildings.get());
+        live=afterBuildings;
         Require(Plan(movedOwners,{},false,live.get(),false,true,true).Save["GameProgress"]["QuestProgress"]==movedOwners["GameProgress"]["QuestProgress"]);
         auto mixed=assetSave;mixed["GameProgress"]["Inventory"]["0"]["ItemData"]=clone;
         mixed["GameProgress"]["Inventory"]["7"]={{"ItemData","removed-mod-item"}};

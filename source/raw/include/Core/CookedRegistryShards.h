@@ -4,6 +4,8 @@
 #include <functional>
 #include <set>
 #include <string_view>
+#include <cstdio>
+#include <unordered_set>
 
 namespace PS::CookedRegistryShards {
 using Json=nlohmann::json;
@@ -68,15 +70,76 @@ inline void ValidateChildPath(const std::string& path,const std::string& owner){
 inline Json ParseJson(const std::string& text, bool allowComments=false){
     Require(!text.empty()&&text.size()<=MaxDocumentBytes,"document is empty or exceeds the 512 KiB UTF-8 limit (bytes="
         +std::to_string(text.size())+", maximum="+std::to_string(MaxDocumentBytes)+")");
-    std::vector<std::set<std::string>> keys;
+    std::vector<std::unordered_set<std::string>> keyPool;
+    std::size_t activeDepth=0;
     const auto check=[&](int depth,Json::parse_event_t event,Json& value){
         Require(depth<=64,"JSON nesting exceeds the safe bound");
-        if(event==Json::parse_event_t::object_start)keys.emplace_back();
-        else if(event==Json::parse_event_t::key)Require(!keys.empty()&&keys.back().insert(value.get_ref<const std::string&>()).second,"duplicate JSON field");
-        else if(event==Json::parse_event_t::object_end&&!keys.empty())keys.pop_back();
+        if(event==Json::parse_event_t::object_start){
+            if(activeDepth==keyPool.size())keyPool.emplace_back();
+            else keyPool[activeDepth].clear();
+            ++activeDepth;
+        }
+        else if(event==Json::parse_event_t::key)Require(activeDepth>0&&keyPool[activeDepth-1].insert(value.get_ref<const std::string&>()).second,"duplicate JSON field");
+        else if(event==Json::parse_event_t::object_end&&activeDepth>0)--activeDepth;
         return true;
     };
     return Json::parse(text,check,true,allowComments);
+}
+inline bool WithinSerializedBudget(const Json& node,std::size_t& remaining) {
+    const auto consume=[&](std::size_t bytes) noexcept {
+        if(bytes>remaining)return false;
+        remaining-=bytes;
+        return true;
+    };
+    const auto consumeString=[&](const std::string& text) noexcept {
+        if(!consume(2+text.size()))return false;
+        for(const unsigned char ch:text){
+            if(ch=='"'||ch=='\\'||ch=='\b'||ch=='\f'||ch=='\n'||ch=='\r'||ch=='\t'){
+                if(!consume(1))return false;
+            }else if(ch<0x20){
+                if(!consume(5))return false;
+            }
+        }
+        return true;
+    };
+    switch(node.type()){
+        case Json::value_t::null: return consume(4);
+        case Json::value_t::boolean: return consume(node.get<bool>()?4:5);
+        case Json::value_t::string: return consumeString(node.get_ref<const std::string&>());
+        case Json::value_t::number_integer:
+        case Json::value_t::number_unsigned: {
+            char buf[32];
+            const auto n=node.is_number_unsigned()
+                ?std::snprintf(buf,sizeof(buf),"%llu",static_cast<unsigned long long>(node.get<std::uint64_t>()))
+                :std::snprintf(buf,sizeof(buf),"%lld",static_cast<long long>(node.get<std::int64_t>()));
+            return consume(n>0?static_cast<std::size_t>(n):1);
+        }
+        case Json::value_t::number_float: {
+            const auto dumped=node.dump();
+            return consume(dumped.size());
+        }
+        case Json::value_t::array: {
+            if(!consume(2))return false;
+            bool first=true;
+            for(const auto& item:node){
+                if(!first&&!consume(1))return false;
+                first=false;
+                if(!WithinSerializedBudget(item,remaining))return false;
+            }
+            return true;
+        }
+        case Json::value_t::object: {
+            if(!consume(2))return false;
+            bool first=true;
+            for(const auto& [k,v]:node.items()){
+                if(!first&&!consume(1))return false;
+                first=false;
+                if(!consumeString(k)||!consume(1)||!WithinSerializedBudget(v,remaining))return false;
+            }
+            return true;
+        }
+        default: return true;
+    }
 }
 inline void Envelope(const Json& document,bool shard){
     Require(document.is_object(),"declaration must be an object");
@@ -111,7 +174,7 @@ inline Group Resolve(const std::string& rootPath,const Asset& root,const std::fu
     }
     const auto append=[&](const std::string& path,const Asset& asset,bool child){
         Require(asset.Owner==root.Owner,"child RegistryOwner does not match the root");
-        Require(asset.Bytes>0&&asset.Bytes<=MaxDocumentBytes&&asset.Document.dump().size()<=MaxDocumentBytes,"document byte budget is invalid");
+        std::size_t budgetRemaining=MaxDocumentBytes;Require(asset.Bytes>0&&asset.Bytes<=MaxDocumentBytes&&WithinSerializedBudget(asset.Document,budgetRemaining),"document byte budget is invalid");
         Require(asset.Bytes<=MaxGroupBytes-result.Bytes,"catalogue exceeds 64 MiB");result.Bytes+=asset.Bytes;
         // The envelope owns shard metadata. Manifest parsing reads only the declaration fields.
         auto manifest=CookedPakRegistryManifest::Parse(asset.Document,root.Owner,"pak:"+path);

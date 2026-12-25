@@ -2557,6 +2557,9 @@ size_t RegionBridgeRuntime::EnrollWeatherTags(UWorld* world) {
 
 size_t RegionBridgeRuntime::EnrollUtilityMagicTags(UWorld* world) {
     if (!world || m_mountedTags.empty()) return 0;
+    const bool anyUtilityMagicRegions = std::any_of(m_mountedTags.begin(), m_mountedTags.end(),
+        [](const auto& reg) { return reg.EnableFarSystems && reg.Bridge.UtilityMagicEnabled && !reg.RegionTag.empty(); });
+    if (!anyUtilityMagicRegions) return 0;
     auto* visBaseClass = ResolveClassByPathOrName(m_host, UtilitySpellVisualizerClassPath, TEXT("UtilitySpellPlacementVisualizer"));
     if (!visBaseClass) visBaseClass = ResolveClassByPathOrName(m_host, BuildStructureVisualizerClassPath, TEXT("SpellPlacementVisualizer_BuildStructure"));
     if (!visBaseClass) return 0;

@@ -2,6 +2,7 @@
 // Runtime materialization, UAssetManager PrimaryAsset enrollment, Spellbook MountListsData
 // category injection, UConsumableMountUnlocker generation/binding, server-authority unlock
 // delivery, and ADominionPlayerCharacter runtime component attachment for the `mounts` loader.
+#include "Loader/BootClassSnapshot.h"
 #include "Core/MountDefinitions.h"
 #include "Core/MountUnlock.h"
 #include "Core/CookedPakRegistryManifest.h"
@@ -730,9 +731,7 @@ inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const s
     }
 
     UObject* liveEngine = nullptr;
-    TArray<UObject*> engines;
-    UECustom::UObjectGlobals::GetObjectsOfClass(engineClass, engines, true);
-    for (auto* eng : engines) {
+    for (auto* eng : DragonWilds::BootClassSnapshot::Objects(engineClass)) {
         if (Detail::Usable(eng)) { liveEngine = eng; break; }
     }
     if (!liveEngine) {

@@ -27,6 +27,7 @@ namespace PS::NetworkIdentityState {
         return found!=NativeEnrollments.end() && found->second==identity;
     }
     inline void SetAuthorityOrderProof(std::string value,std::size_t buildingCount=0) { std::scoped_lock lock(Gate); AuthorityBuildingCount=value.empty()?0:buildingCount; AuthorityOrderProof=std::move(value); }
+    inline void SetAuthorityBuildingCount(std::size_t buildingCount) { std::scoped_lock lock(Gate); AuthorityBuildingCount=buildingCount; }
     inline std::size_t GetAuthorityBuildingCount() { std::scoped_lock lock(Gate); return AuthorityBuildingCount; }
     inline std::string GetAuthorityOrderProof() { std::scoped_lock lock(Gate); return AuthorityOrderProof; }
     inline bool MatchesAuthorityOrderProof(const std::string& remote) { std::scoped_lock lock(Gate); return remote.size()==64 && remote==AuthorityOrderProof; }

@@ -736,6 +736,7 @@ namespace DragonWilds {
 
     struct PropertyHelper::ReferenceCacheScope::State {
         std::unordered_map<RC::StringType, PS::WeakObjectHandle> Objects;
+        std::unordered_map<const void*, std::unordered_map<RC::StringType, RC::Unreal::FProperty*>> Properties;
         std::size_t Hits = 0, Lookups = 0;
     };
     namespace {
@@ -1298,7 +1299,16 @@ namespace DragonWilds {
     RC::Unreal::FProperty* PropertyHelper::GetPropertyByName(RC::Unreal::UClass* Class, const RC::StringType& PropertyName)
     {
         if (!Class) return nullptr;
-        FProperty* Property = nullptr;
+        auto* cache = ActiveReferenceCache;
+        if (cache)
+        {
+            if (const auto classIt = cache->Properties.find(Class); classIt != cache->Properties.end())
+            {
+                if (const auto propIt = classIt->second.find(PropertyName); propIt != classIt->second.end())
+                    return propIt->second;
+            }
+        }
+        RC::Unreal::FProperty* result = nullptr;
         // Find, not Add: an unknown or typo'd name must not grow the global name table.
         const FName PropertyFName(PropertyName, FNAME_Find);
         if (PropertyFName != NAME_None)
@@ -1309,29 +1319,56 @@ namespace DragonWilds {
             // materializing a temporary string here can cross that private ABI.
             if (It->GetFName() == PropertyFName)
             {
-                Property = It;
+                result = It;
+                break;
             }
         }
-        if(!Property) {
+        if (!result)
+        {
             const auto current=PS::EquipmentCurveCompatibility::CurrentProperty(PropertyName);
-            if(current!=PropertyName)return GetPropertyByName(Class,RC::StringType(current));
+            if(current!=PropertyName)result=GetPropertyByName(Class,RC::StringType(current));
         }
-        return Property;
+        if (cache && (cache->Properties.contains(Class) || cache->Properties.size() < 4096))
+        {
+            auto& classCache = cache->Properties[Class];
+            if (classCache.size() < 512)
+                classCache.emplace(PropertyName, result);
+        }
+        return result;
     }
 
     RC::Unreal::FProperty* PropertyHelper::GetPropertyByName(RC::Unreal::UScriptStruct* Struct, const RC::StringType& PropertyName)
     {
-        FProperty* Property = nullptr;
-        const FName PropertyFName(PropertyName, FNAME_Find);
-        if (PropertyFName == NAME_None) return nullptr;
-        for (FProperty* It = Struct->GetPropertyLink(); It != nullptr; It = It->GetPropertyLinkNext())
+        if (!Struct) return nullptr;
+        auto* cache = ActiveReferenceCache;
+        if (cache)
         {
-            if (It->GetFName() == PropertyFName)
+            if (const auto structIt = cache->Properties.find(Struct); structIt != cache->Properties.end())
             {
-                Property = It;
+                if (const auto propIt = structIt->second.find(PropertyName); propIt != structIt->second.end())
+                    return propIt->second;
             }
         }
-        return Property;
+        RC::Unreal::FProperty* result = nullptr;
+        const FName PropertyFName(PropertyName, FNAME_Find);
+        if (PropertyFName != NAME_None)
+        {
+            for (FProperty* It = Struct->GetPropertyLink(); It != nullptr; It = It->GetPropertyLinkNext())
+            {
+                if (It->GetFName() == PropertyFName)
+                {
+                    result = It;
+                    break;
+                }
+            }
+        }
+        if (cache && (cache->Properties.contains(Struct) || cache->Properties.size() < 4096))
+        {
+            auto& structCache = cache->Properties[Struct];
+            if (structCache.size() < 512)
+                structCache.emplace(PropertyName, result);
+        }
+        return result;
     }
 
     void* PropertyHelper::GetValuePtrByPropertyNameInChain(RC::Unreal::UObject* Instance, const RC::StringType& PropertyName)

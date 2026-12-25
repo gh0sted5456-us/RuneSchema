@@ -7,6 +7,7 @@
 #include <string_view>
 #include <system_error>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace PS::ModFolderLayout {
@@ -40,12 +41,56 @@ inline bool IsContentDirectoryName(std::string_view value) {
         [&](std::string_view candidate){return EqualsInsensitive(value,candidate);});
 }
 
+struct DirectoryIndex {
+    std::unordered_map<std::wstring, std::unordered_map<std::string, std::vector<std::filesystem::path>>> Roots;
+};
+
+inline thread_local DirectoryIndex* ActiveDirectoryIndex = nullptr;
+
+struct ScopedDirectoryIndex {
+    DirectoryIndex Index;
+    DirectoryIndex* Previous = nullptr;
+    ScopedDirectoryIndex() : Previous(ActiveDirectoryIndex) { ActiveDirectoryIndex = &Index; }
+    ~ScopedDirectoryIndex() { ActiveDirectoryIndex = Previous; }
+};
+
 // Resolve one immediate loader directory without relying on the host file
 // system's case rules. Two directories differing only by case are ambiguous
 // and therefore rejected instead of being loaded twice in an undefined order.
 inline std::optional<std::filesystem::path> ResolveLoaderDirectory(
     const std::filesystem::path& modRoot, std::string_view expected) {
     namespace fs = std::filesystem;
+    if (ActiveDirectoryIndex) {
+        auto [it, inserted] = ActiveDirectoryIndex->Roots.try_emplace(modRoot.native());
+        if (inserted) {
+            std::error_code error;
+            if (fs::is_directory(modRoot, error) && !error) {
+                fs::directory_iterator current(modRoot, fs::directory_options::skip_permission_denied, error), end;
+                while (!error && current != end) {
+                    std::error_code typeError;
+                    if (current->is_directory(typeError) && !typeError) {
+                        it->second[FoldAscii(current->path().filename().string())].push_back(current->path());
+                    }
+                    current.increment(error);
+                }
+                if (error) {
+                    ActiveDirectoryIndex->Roots.erase(it);
+                    throw std::runtime_error("loader folder scan failed: " + error.message());
+                }
+            }
+        }
+        const auto lookup = [&](std::string_view name) -> std::optional<fs::path> {
+            const auto found = it->second.find(FoldAscii(std::string(name)));
+            if (found == it->second.end() || found->second.empty()) return std::nullopt;
+            if (found->second.size() > 1)
+                throw std::runtime_error("multiple loader folders differ only by letter case: "
+                    + std::string(name));
+            return found->second.front();
+        };
+        if (auto match = lookup(expected)) return match;
+        if (expected == "raw") return lookup("raws");
+        return std::nullopt;
+    }
     std::error_code error;
     if (!fs::is_directory(modRoot, error) || error) return std::nullopt;
     std::optional<fs::path> match;

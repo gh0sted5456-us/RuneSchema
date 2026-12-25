@@ -23,6 +23,9 @@ namespace PS {
         if(!original.is_object())throw std::runtime_error("Settings must be an object");
         original.merge_patch(nlohmann::json::parse(StripJsonComments(EncodeSettings(settings))));
         original["itemDeliveryMode"]=DecodeItemDeliveryMode(original);
+        // Helpy reads this display-only setting from the settings snapshot.
+        if(!original.contains("helpyHudVersion") || !original["helpyHudVersion"].is_string())
+            original["helpyHudVersion"]="";
         return original;
     }
     inline nlohmann::json DecodeIniDocument(std::string text) {
@@ -62,9 +65,11 @@ namespace PS {
             const auto key=IniTrim(std::string_view(line).substr(0,equals));
             auto value=IniTrim(std::string_view(line).substr(equals+1));
             if(!IniName(key))throw invalid();
+            // Preserve the spelling of unquoted versions such as 1.10, including trailing zeroes.
+            if(section.empty() && key=="helpyHudVersion" && !value.starts_with('"'))
+                value=nlohmann::json(value).dump();
             if(value.empty()){
-                // Older packages shipped an unquoted empty profile path. Only
-                // this option defines an empty assignment as the native default.
+                // Older packages shipped an unquoted empty profile path.
                 if(section.size()!=1 || section.front()!="serverPaths" || key!="savedDirectory")throw invalid();
                 value="\"\"";
             }

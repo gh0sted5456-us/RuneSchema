@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
+#include <vector>
 #include <map>
 #include <optional>
 #include "Core/RegistryEnrollment.h"
@@ -102,6 +103,18 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
     std::lock_guard lock(RegistryMutex);
     if(!CurrentRegistry||id.empty()||id.size()>1024)return false;
     try{
+        const std::unordered_set<std::string>* existing=nullptr;
+        switch(kind){
+            case VerifiedKind::Item: existing=&CurrentRegistry->Items; break;
+            case VerifiedKind::Recipe: existing=&CurrentRegistry->Recipes; break;
+            case VerifiedKind::Quest: existing=&CurrentRegistry->Quests; break;
+            case VerifiedKind::Journal: existing=&CurrentRegistry->Journals; break;
+            case VerifiedKind::Skill: existing=&CurrentRegistry->Skills; break;
+            case VerifiedKind::UtilitySpell: existing=&CurrentRegistry->Spells; break;
+            case VerifiedKind::Mount: existing=&CurrentRegistry->Mounts; break;
+            default: return false;
+        }
+        if(existing->contains(id))return true;
         auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
         std::unordered_set<std::string>* target=nullptr;
         switch(kind){
@@ -119,6 +132,23 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
     }catch(...){CurrentRegistry.reset();return false;} // Fail closed for deletion, never fail a committed native registration.
 }
 // Additive building-piece identity registration used for kept building-unlock preservation/restoration.
+inline bool IncludeVerifiedBuildings(const std::vector<std::string>& ids) noexcept {
+    std::lock_guard lock(RegistryMutex);
+    if(!CurrentRegistry)return false;
+    try{
+        std::vector<std::string> missing;
+        missing.reserve(ids.size());
+        for(const auto& id:ids){
+            if(id.empty()||id.size()>1024)continue;
+            if(!CurrentRegistry->Buildings.contains(id))missing.push_back(id);
+        }
+        if(missing.empty())return true;
+        auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
+        next->Buildings.reserve(next->Buildings.size()+missing.size());
+        for(auto& id:missing)next->Buildings.insert(std::move(id));
+        CurrentRegistry=std::move(next);return true;
+    }catch(...){return false;}
+}
 inline bool IncludeVerifiedBuilding(const std::string& id) noexcept {
     std::lock_guard lock(RegistryMutex);
     if(!CurrentRegistry||id.empty()||id.size()>1024)return false;

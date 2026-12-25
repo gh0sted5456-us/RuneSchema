@@ -378,8 +378,9 @@ namespace DragonWilds {
                 if(def.Declared) {
                     auto* id=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(entry->GetClassPrivate(),TEXT("PersistenceID")));
                     auto* name=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(entry->GetClassPrivate(),TEXT("InternalName")));
-                    const auto actualId=id?RC::to_string(*id->GetPropertyValue(id->ContainerPtrToValuePtr<void>(entry))):std::string{};
-                    const auto actualName=name?RC::to_string(*name->GetPropertyValue(name->ContainerPtrToValuePtr<void>(entry))):std::string{};
+                    const auto readStr=[](FStrProperty* p, UObject* o)->std::string{ if(!p)return {}; const auto* f=p->ContainerPtrToValuePtr<FString>(o); const auto& c=f->GetCharArray(); return (c.Num()>1&&c.GetData())?RC::to_string(RC::StringType(c.GetData(),static_cast<size_t>(c.Num()-1))):std::string{}; };
+                    const auto actualId=readStr(id,entry);
+                    const auto actualName=readStr(name,entry);
                     if(actualId!=def.DeclaredPersistenceID || actualName.empty()
                         || (def.DeclaredInternalNameAsserted && actualName!=def.DeclaredInternalName))
                         throw std::runtime_error("Cooked journal/lore declaration does not match its PersistenceID/InternalName");
@@ -437,9 +438,13 @@ namespace DragonWilds {
                     auto* id=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(entry->GetClassPrivate(),TEXT("PersistenceID")));
                     auto* name=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(entry->GetClassPrivate(),TEXT("InternalName")));
                     if(!id || !name)throw std::runtime_error("Owned journal/lore identity fields are unavailable");
-                    const auto& persistence=id->GetPropertyValue(id->ContainerPtrToValuePtr<void>(entry));
-                    const auto actualId=RC::to_string(*persistence);
-                    const auto actualName=RC::to_string(*name->GetPropertyValue(name->ContainerPtrToValuePtr<void>(entry)));
+                    const auto* persistencePtr=id->ContainerPtrToValuePtr<FString>(entry);
+                    const auto& persistence=*persistencePtr;
+                    const auto& pChars=persistence.GetCharArray();
+                    const auto actualId=(pChars.Num()>1&&pChars.GetData())?RC::to_string(RC::StringType(pChars.GetData(),static_cast<size_t>(pChars.Num()-1))):std::string{};
+                    const auto* namePtr=name->ContainerPtrToValuePtr<FString>(entry);
+                    const auto& nChars=namePtr->GetCharArray();
+                    const auto actualName=(nChars.Num()>1&&nChars.GetData())?RC::to_string(RC::StringType(nChars.GetData(),static_cast<size_t>(nChars.Num()-1))):std::string{};
                     TrackOwnedId(entry,persistence,def.Owner,def.Declared,automatic);
                 }
 

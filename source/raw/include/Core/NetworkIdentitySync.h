@@ -117,4 +117,77 @@ namespace PS::NetworkIdentitySync {
         }
         return result;
     }
+
+    struct BestEffortPlan {
+        Permutations Order;
+        std::vector<std::string> AlignedLanes;
+        std::map<std::string, std::string> SkippedLanes;
+        bool FixedLanesMatched = true;
+        std::vector<std::string> DifferingFixedLanes;
+    };
+
+    // Aligns every compatible lane independently instead of aborting all lanes
+    // when one mod lane or fixed lane differs between server and client.
+    inline BestEffortPlan PlanBestEffort(const nlohmann::json& local, const nlohmann::json& authority,
+        std::map<std::string, std::string> preSkipped = {}) {
+        Validate(local); Validate(authority);
+        BestEffortPlan plan;
+        plan.SkippedLanes = std::move(preSkipped);
+        for (const auto& [key, value] : authority.at("fixedLanes").items()) {
+            if (!local.at("fixedLanes").contains(key) || local.at("fixedLanes").at(key) != value) {
+                plan.FixedLanesMatched = false;
+                plan.DifferingFixedLanes.push_back(key);
+            }
+        }
+        for (const auto& [key, lane] : local.at("lanes").items()) {
+            auto& rows = plan.Order[key];
+            rows.resize(lane.at("entries").size());
+            std::iota(rows.begin(), rows.end(), std::size_t{0});
+        }
+        for (const auto& [key, server] : authority.at("lanes").items()) {
+            if (!local.at("lanes").contains(key)) {
+                plan.SkippedLanes.emplace(key, "Authority registry lane is unavailable locally");
+                continue;
+            }
+            const auto& client = local.at("lanes").at(key);
+            if (client.at("prefixCount") != server.at("prefixCount")
+                || client.at("prefixFingerprint") != server.at("prefixFingerprint")) {
+                plan.SkippedLanes.emplace(key, "Protected native registry baseline differs");
+                continue;
+            }
+            if (client.at("entries").size() < server.at("entries").size()) {
+                plan.SkippedLanes.emplace(key, "Some authority assets are unavailable locally");
+                continue;
+            }
+            std::map<std::string, std::tuple<std::string, std::string, std::size_t>> lookup;
+            for (std::size_t i = 0; i < client.at("entries").size(); ++i) {
+                const auto& row = client.at("entries").at(i);
+                lookup.emplace(row.at("path").get<std::string>(), std::tuple{row.at("identity").get<std::string>(), row.at("type").get<std::string>(), i});
+            }
+            std::vector<std::size_t> candidate;
+            candidate.reserve(client.at("entries").size());
+            std::set<std::size_t> used;
+            bool compatible = true;
+            for (const auto& row : server.at("entries")) {
+                const auto found = lookup.find(row.at("path").get<std::string>());
+                if (found == lookup.end()
+                    || std::get<0>(found->second) != row.at("identity").get<std::string>()
+                    || std::get<1>(found->second) != row.at("type").get<std::string>()) {
+                    compatible = false;
+                    break;
+                }
+                candidate.push_back(std::get<2>(found->second));
+                used.insert(std::get<2>(found->second));
+            }
+            if (!compatible) {
+                plan.SkippedLanes.emplace(key, "Authority asset identity or native class differs locally");
+                continue;
+            }
+            for (std::size_t i = 0; i < client.at("entries").size(); ++i)
+                if (!used.contains(i)) candidate.push_back(i);
+            plan.Order[key] = std::move(candidate);
+            plan.AlignedLanes.push_back(key);
+        }
+        return plan;
+    }
 }

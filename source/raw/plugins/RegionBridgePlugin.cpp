@@ -5,8 +5,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <new>
+#include <string>
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -70,7 +74,8 @@ struct RegionBridgeInstance {
 };
 
 #if defined(_WIN32)
-bool FindMainExecutableCodeSection(const uint8_t*& baseOut, const uint8_t*& codeStartOut, size_t& codeSizeOut) noexcept {
+bool FindMainExecutableCodeSection(const uint8_t*& baseOut, const uint8_t*& codeStartOut, size_t& codeSizeOut,
+                                   uint32_t& timeDateStampOut, uint32_t& sizeOfImageOut) noexcept {
     const HMODULE exeModule = GetModuleHandleW(nullptr);
     if (!exeModule) return false;
     const auto* base = reinterpret_cast<const uint8_t*>(exeModule);
@@ -87,9 +92,80 @@ bool FindMainExecutableCodeSection(const uint8_t*& baseOut, const uint8_t*& code
         baseOut = base;
         codeStartOut = base + sec.VirtualAddress;
         codeSizeOut = sec.Misc.VirtualSize;
+        timeDateStampOut = nt->FileHeader.TimeDateStamp;
+        sizeOfImageOut = nt->OptionalHeader.SizeOfImage;
         return true;
     }
     return false;
+}
+
+std::filesystem::path SpellRvaCachePath(uint32_t stamp, uint32_t imageSize) noexcept {
+    try {
+        wchar_t exeBuf[MAX_PATH * 2]{};
+        const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, static_cast<DWORD>(std::size(exeBuf)));
+        bool isServer = false;
+        std::filesystem::path cacheDir;
+        if (exeLen > 0 && exeLen < std::size(exeBuf)) {
+            const std::filesystem::path exePath(std::wstring(exeBuf, exeLen));
+            std::wstring fileLower = exePath.filename().wstring();
+            for (auto& ch : fileLower) if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch + 32);
+            if (fileLower.ends_with(L"server-win64-shipping.exe")) {
+                isServer = true;
+                cacheDir = exePath.parent_path().parent_path().parent_path() / L"Saved" / L"RuneSchema" / L"cache";
+            }
+        }
+        if (!isServer) {
+            wchar_t buf[MAX_PATH * 2]{};
+            const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, static_cast<DWORD>(std::size(buf)));
+            if (len == 0 || len >= std::size(buf)) return {};
+            cacheDir = std::filesystem::path(buf) / L"RSDragonwilds" / L"RuneSchema" / L"cache";
+        }
+        wchar_t name[96]{};
+        std::swprintf(name, std::size(name), isServer ? L"server_regionbridge-spell-rva-%08x-%08x.txt" : L"regionbridge-spell-rva-%08x-%08x.txt", stamp, imageSize);
+        return cacheDir / name;
+    } catch (...) {
+        return {};
+    }
+}
+
+uintptr_t ReadCachedSpellRva(uint32_t stamp, uint32_t imageSize) noexcept {
+    try {
+        const auto path = SpellRvaCachePath(stamp, imageSize);
+        if (path.empty()) return 0;
+        std::ifstream in(path);
+        if (!in) return 0;
+        unsigned long long s = 0, sz = 0, rva = 0;
+        char c1 = 0, c2 = 0;
+        if ((in >> std::hex >> s >> c1 >> sz >> c2 >> rva)
+            && c1 == ':' && c2 == ':' && s == stamp && sz == imageSize && rva > 0) {
+            return static_cast<uintptr_t>(rva);
+        }
+    } catch (...) {}
+    return 0;
+}
+
+void WriteCachedSpellRva(uint32_t stamp, uint32_t imageSize, uintptr_t rva) noexcept {
+    try {
+        const auto path = SpellRvaCachePath(stamp, imageSize);
+        if (path.empty()) return;
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        auto tmpPath = path;
+        tmpPath += L".tmp." + std::to_wstring(GetCurrentProcessId());
+        {
+            std::ofstream out(tmpPath, std::ios::trunc);
+            if (!out) return;
+            out << std::hex << stamp << ':' << imageSize << ':' << rva << '\n';
+            out.flush();
+            if (!out.good()) {
+                std::filesystem::remove(tmpPath, ec);
+                return;
+            }
+        }
+        if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            std::filesystem::remove(tmpPath, ec);
+        }
+    } catch (...) {}
 }
 
 void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
@@ -107,7 +183,10 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
     const uint8_t* imageBase = nullptr;
     const uint8_t* codeStart = nullptr;
     size_t codeSize = 0;
-    if (!FindMainExecutableCodeSection(imageBase, codeStart, codeSize) || codeSize < kExactSig.size()) {
+    uint32_t timeDateStamp = 0;
+    uint32_t sizeOfImage = 0;
+    if (!FindMainExecutableCodeSection(imageBase, codeStart, codeSize, timeDateStamp, sizeOfImage)
+        || codeSize < kExactSig.size()) {
         state.SpellPatchStatus = "no_code_section";
         return;
     }
@@ -125,25 +204,59 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
         return nullptr;
     };
 
-    // Tier 1: Exact 33-byte match (accepts Luminance 0xC7/0xE4 or pre-Luminance 0xA7/0xED).
+    const auto matchesExactAt = [&](const uint8_t* sigStart) -> const SpellBitProfile* {
+        const auto* prof = matchProfile(sigStart[kDeltaOffsetInExactSig]);
+        if (!prof) return nullptr;
+        if (std::memcmp(sigStart, kExactSig.data(), kDeltaOffsetInExactSig) != 0) return nullptr;
+        if (std::memcmp(sigStart + kDeltaOffsetInExactSig + 1,
+                        kExactSig.data() + kDeltaOffsetInExactSig + 1,
+                        kExactSig.size() - (kDeltaOffsetInExactSig + 1)) != 0) {
+            return nullptr;
+        }
+        return prof;
+    };
+
     const uint8_t* matchedPatchByte = nullptr;
     const SpellBitProfile* matchedProfile = nullptr;
     size_t matchCount = 0;
-    const size_t scanLimit = codeSize - kExactSig.size();
-    for (size_t i = 0; i <= scanLimit; ++i) {
-        if (codeStart[i] != kExactSig[0] || codeStart[i + 17] != 0x05) continue;
-        const auto* prof = matchProfile(codeStart[i + kDeltaOffsetInExactSig]);
-        if (!prof) continue;
-        if (std::memcmp(codeStart + i, kExactSig.data(), kDeltaOffsetInExactSig) != 0) continue;
-        if (std::memcmp(codeStart + i + kDeltaOffsetInExactSig + 1,
-                        kExactSig.data() + kDeltaOffsetInExactSig + 1,
-                        kExactSig.size() - (kDeltaOffsetInExactSig + 1)) != 0) {
-            continue;
+    bool fromVerifiedCache = false;
+
+    // Fast path: if this exact PE build (TimeDateStamp + SizeOfImage) was previously verified unique,
+    // re-check all 33 signature bytes at the cached RVA to avoid faulting the entire .text section on boot.
+    if (const uintptr_t cachedRva = ReadCachedSpellRva(timeDateStamp, sizeOfImage);
+        cachedRva > kDeltaOffsetInExactSig) {
+        const uint8_t* candidateByte = imageBase + cachedRva;
+        const uint8_t* sigStart = candidateByte - kDeltaOffsetInExactSig;
+        if (sigStart >= codeStart && sigStart + kExactSig.size() <= codeStart + codeSize) {
+            if (const auto* prof = matchesExactAt(sigStart)) {
+                matchedPatchByte = candidateByte;
+                matchedProfile = prof;
+                matchCount = 1;
+                fromVerifiedCache = true;
+            }
         }
-        matchedPatchByte = codeStart + i + kDeltaOffsetInExactSig;
-        matchedProfile = prof;
-        ++matchCount;
-        if (matchCount > 1) break;
+    }
+
+    // Tier 1: Exact 33-byte match using vectorized memchr on the `0x05` opcode at offset +17.
+    if (matchCount == 0) {
+        const size_t scanLimit = codeSize - kExactSig.size();
+        const uint8_t* searchPtr = codeStart + 17;
+        const uint8_t* searchEnd = codeStart + scanLimit + 17 + 1;
+        while (searchPtr < searchEnd) {
+            const auto* hit = static_cast<const uint8_t*>(
+                std::memchr(searchPtr, 0x05, static_cast<size_t>(searchEnd - searchPtr)));
+            if (!hit) break;
+            const uint8_t* sigStart = hit - 17;
+            if (sigStart[0] == kExactSig[0]) {
+                if (const auto* prof = matchesExactAt(sigStart)) {
+                    matchedPatchByte = sigStart + kDeltaOffsetInExactSig;
+                    matchedProfile = prof;
+                    ++matchCount;
+                    if (matchCount > 1) break;
+                }
+            }
+            searchPtr = hit + 1;
+        }
     }
 
     // Tier 2 fallback (only if Tier 1 found nothing): `call [rax+8]` (FF 50 08) within 8 bytes
@@ -191,6 +304,9 @@ void ApplyFarSpellBitLimitPatch(RegionBridgeInstance& state) noexcept {
     const uint32_t extendedMaxBits = matchedProfile->MinBits + matchedProfile->ExtendedDelta;
     state.EffectiveSpellBitLimit = originalMaxBits;
     const uintptr_t rva = static_cast<uintptr_t>(matchedPatchByte - imageBase);
+    if (!fromVerifiedCache) {
+        WriteCachedSpellRva(timeDateStamp, sizeOfImage, rva);
+    }
     if (*matchedPatchByte == matchedProfile->ExtendedDelta) {
         state.SpellBitDeltaRva = rva;
         state.OriginalSpellBitDelta = matchedProfile->OriginalDelta;

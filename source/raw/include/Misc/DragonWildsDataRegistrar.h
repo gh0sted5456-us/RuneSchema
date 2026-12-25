@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "Unreal/NameTypes.hpp"
@@ -105,6 +106,7 @@ namespace DragonWilds {
         bool m_initialCombatFallbackAttempted = false;
         std::set<std::string> m_registryStatusReported;
         std::set<std::string> m_registryWaitingReported;
+        std::unordered_map<std::string, std::string> m_publishedOwnerFingerprints;
         PS::PersistencePruner m_pruner;
         std::function<void(RC::Unreal::UObject*)> m_prepareCharacterRegistries;
         std::string m_registryCandidateFingerprint;
@@ -118,7 +120,7 @@ namespace DragonWilds {
 
         bool ResolveBindings();
         void PreloadMountedPersistenceAssets();
-        void RegisterDeclaredNativeFamilies();
+        bool RegisterDeclaredNativeFamilies();
         // Enrolls one family's assets; returns how many identities were enrolled, or 0 after a logged rejection.
         std::size_t EnrollNativeFamily(const std::string& owner,const std::string& source,const std::string& laneName,
             const PS::NativeDataFamilies::Family& family,const std::vector<std::string>& paths);
@@ -169,7 +171,8 @@ namespace DragonWilds {
             RC::Unreal::UClass* excludedClass = nullptr,
             const RC::Unreal::TCHAR* statusTag = nullptr,
             std::size_t* addedCount = nullptr,
-            RegistrationStats* stats = nullptr);
+            RegistrationStats* stats = nullptr,
+            std::unordered_map<RC::Unreal::UObject*, std::string>* objectPathCache = nullptr);
         int32_t EnsureNetworkIdentity(
             RC::Unreal::UObject* dataAsset, RC::Unreal::UObject* subsystem,
             RC::Unreal::FMapProperty* reverseProperty, RC::Unreal::FArrayProperty* arrayProperty);

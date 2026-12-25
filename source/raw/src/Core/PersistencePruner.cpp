@@ -7,6 +7,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "Core/AppearanceDefaults.h"
@@ -41,26 +42,35 @@ using namespace RC::Unreal;
 
 namespace PS {
 namespace {
-bool ValidAppearanceReference(const std::string& tablePath,
-    const std::string& rowName)
+bool ValidAppearanceReferenceWithCache(const std::string& tablePath,
+    const std::string& rowName,
+    std::unordered_map<std::string, UDataTable*>& tableCache)
 {
     if (tablePath.empty() || rowName.empty()) return false;
-    const auto path = RC::to_generic_string(tablePath);
-    auto* object = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
-        nullptr, nullptr, path.c_str(), false);
-    if (!object) {
-        UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(path)};
-        object = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+    UDataTable* table = nullptr;
+    if (const auto it = tableCache.find(tablePath); it != tableCache.end()) {
+        table = it->second;
+    } else {
+        const auto path = RC::to_generic_string(tablePath);
+        auto* object = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
+            nullptr, nullptr, path.c_str(), false);
+        if (!object) {
+            UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(path)};
+            object = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+        }
+        if (object && object->IsA(UDataTable::StaticClass()))
+            table = static_cast<UDataTable*>(object);
+        tableCache.emplace(tablePath, table);
     }
-    if (!object || !object->IsA(UDataTable::StaticClass())) return false;
+    if (!table) return false;
     const FName row(RC::to_generic_string(rowName), FNAME_Find);
-    return row != NAME_None
-        && static_cast<UDataTable*>(object)->FindRowUnchecked(row);
+    return row != NAME_None && table->FindRowUnchecked(row);
 }
 
 void ReportValidatedSavedItems(const nlohmann::json& source,
     const SaveCleanup::RegistrySnapshot& registry)
 {
+    if (!PSConfig::Get()->IsDebugLoggingEnabled()) return;
     if (!source.contains("GameProgress")
         || !source.at("GameProgress").is_object()) return;
     const auto& game = source.at("GameProgress");
@@ -114,6 +124,13 @@ thread_local SaveCleanup::BorrowedCharacterLoads<FString> loadBuffers;
 std::string ReadCharacterText(const FString& text) {
     return RC::to_string(RC::StringType(*text));
 }
+
+struct PreparsedCharacterPayload {
+    const FString* Target = nullptr;
+    const std::string* Utf8 = nullptr;
+    nlohmann::json* Parsed = nullptr;
+};
+thread_local PreparsedCharacterPayload* ActivePreparsedCharacter = nullptr;
 }
 
 void PersistencePruner::RestoreCharacterLoad(const void* context, const void* function, const void* parameters) noexcept {
@@ -146,6 +163,8 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
         DragonWilds::ReflectedContract::Frame(function);
         FStrProperty* jsonProperty = nullptr;
         void* jsonAddress = nullptr;
+        std::string currentUtf8;
+        nlohmann::json currentParsed;
         for (auto* field : TFieldRange<FProperty>(
             function, EFieldIterationFlags::IncludeDeprecated)) {
             // A FString passed by const/reference is still an input. Only
@@ -159,7 +178,7 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
             if(chars.Num()<=1)continue;
             if(chars.Num()>32*1024*1024||!chars.GetData()||chars.GetData()[chars.Num()-1]!=0)
                 throw std::runtime_error("character JSON string bounds invalid");
-            const auto utf8 = RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1));
+            auto utf8 = RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1));
             if (utf8.find("\"GameProgress\"") == std::string::npos) continue;
             auto parsed = nlohmann::json::parse(utf8, nullptr, true, true);
             if (SaveCleanup::ClassifyCharacterDocument(parsed)
@@ -168,6 +187,8 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
                 "character load exposed more than one gameplay JSON parameter");
             jsonProperty = stringField;
             jsonAddress = address;
+            currentUtf8 = std::move(utf8);
+            currentParsed = std::move(parsed);
         }
         if (!jsonProperty) return false;
         // Work on the frame that native deserialization consumes. A temporary
@@ -176,27 +197,38 @@ bool PersistencePruner::PruneBeforeCharacterLoad(
         const SaveCleanup::LoadFrame frame{context,function,parameters};
         const auto beforeChars=value.GetCharArray().Num();
         const auto started=GetTickCount64();
+        bool payloadReplaced=false;
         if(CharacterLoadAudit::Token()&&!backups.empty())try{
-            auto original=RC::to_string(RC::StringType(*value));
-            const auto guid=SaveBackups::Identity(SaveBackups::Decode(original));
+            const auto guid=SaveBackups::Identity(currentParsed);
             if(!guid.empty()){
-                if(SaveBackups::ApplyQueued(backups,original,[&](const std::string& bytes){
+                if(SaveBackups::ApplyQueued(backups,currentUtf8,[&](const std::string& bytes){
                     FString restored(RC::to_generic_string(bytes).c_str());
                     if(RC::to_string(RC::StringType(*restored))!=bytes)throw std::runtime_error("Restored JSON did not survive native conversion");
                     loadBuffers.Publish(frame,value,restored,bytes,ReadCharacterText);
+                    currentUtf8=bytes;
+                    payloadReplaced=true;
                 }))Log<LogLevel::Normal>(STR("[RS-SAVE-004] Selected character snapshot loaded once through the native save contract. Its prior payload is backed up; persistence waits for the game's next save.\n"));
-                if(RSSavesVaultSettings::ApplyQueuedGamePassCharacter(RSSavesVaultSettings::J4SSavesRoot(),guid,RC::to_string(RC::StringType(*value)),[&](const std::string& bytes){
+                if(RSSavesVaultSettings::ApplyQueuedGamePassCharacter(RSSavesVaultSettings::J4SSavesRoot(),guid,currentUtf8,[&](const std::string& bytes){
                     FString restored(RC::to_generic_string(bytes).c_str());
                     if(RC::to_string(RC::StringType(*restored))!=bytes)throw std::runtime_error("Vault transfer JSON did not survive native conversion");
                     loadBuffers.Publish(frame,value,restored,bytes,ReadCharacterText);
+                    currentUtf8=bytes;
+                    payloadReplaced=true;
                 }))Log<LogLevel::Normal>(STR("[RS-SAVE-004] Queued Recovery Vault transfer applied once to character; native saving will persist it to cloud/disk.\n"));
                 if(SaveBackups::Automatic(backups)){
-                    SaveBackups::Store(backups,RC::to_string(RC::StringType(*value)),guid,"Automatic",{{"Mods",SaveBackups::ActiveMods()},{"LastPlayedUtc",SaveBackups::Now()}});
+                    SaveBackups::Store(backups,currentUtf8,guid,"Automatic",{{"Mods",SaveBackups::ActiveMods()},{"LastPlayedUtc",SaveBackups::Now()}});
                     Log<LogLevel::Normal>(STR("[RS-SAVE-003] Selected character entry snapshot verified.\n"));
                 }
             }
         }catch(const std::exception& error){Log<LogLevel::Warning>(STR("[RS-SAVE-005] Save recovery needs review: {}. Native loading and normal backup-first cleanup continue.\n"),ToWideSafe(error.what()));}
         bool prepared=false;
+        PreparsedCharacterPayload preparsed{&value, &currentUtf8, payloadReplaced ? nullptr : &currentParsed};
+        struct ScopedPreparsed {
+            PreparsedCharacterPayload* Previous;
+            explicit ScopedPreparsed(PreparsedCharacterPayload* cur)
+                : Previous(ActivePreparsedCharacter) { ActivePreparsedCharacter = cur; }
+            ~ScopedPreparsed() { ActivePreparsedCharacter = Previous; }
+        } scopedPreparsed{&preparsed};
         const auto pruned=PruneCharacterJson(value,frame,&prepared);
         if(prepared)CharacterLoadAudit::Prepared();
         if(pruned) {
@@ -233,11 +265,20 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson, SaveCl
     bool applied=false;
     std::size_t committedRemovals=0;
     try {
-        const auto utf8 = RC::to_string(RC::StringType(*characterJson));
-        if (utf8.find("\"GameProgress\"") == std::string::npos) return 0;
-        auto source = nlohmann::json::parse(utf8, nullptr, true, true);
-        if (SaveCleanup::ClassifyCharacterDocument(source)
-            != SaveCleanup::CharacterDocumentKind::Gameplay) return 0;
+        const bool hasPreparsed = ActivePreparsedCharacter && ActivePreparsedCharacter->Target == &characterJson;
+        std::string ownedUtf8;
+        const std::string& utf8 = (hasPreparsed && ActivePreparsedCharacter->Utf8)
+            ? *ActivePreparsedCharacter->Utf8
+            : (ownedUtf8 = RC::to_string(RC::StringType(*characterJson)));
+        nlohmann::json source;
+        if (hasPreparsed && ActivePreparsedCharacter->Parsed) {
+            source = std::move(*ActivePreparsedCharacter->Parsed);
+        } else {
+            if (utf8.find("\"GameProgress\"") == std::string::npos) return 0;
+            source = nlohmann::json::parse(utf8, nullptr, true, true);
+            if (SaveCleanup::ClassifyCharacterDocument(source)
+                != SaveCleanup::CharacterDocumentKind::Gameplay) return 0;
+        }
         const auto characterId = source.contains("meta_data")
             && source.at("meta_data").is_object()
             ? source.at("meta_data").value("char_guid", std::string{})
@@ -324,10 +365,14 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson, SaveCl
 
         if (recovery.enabled && recovery.appearance) {
           try {
+            std::unordered_map<std::string, UDataTable*> appearanceTables;
+            const auto validAppearance = [&](const std::string& tablePath, const std::string& rowName) {
+                return ValidAppearanceReferenceWithCache(tablePath, rowName, appearanceTables);
+            };
             const auto repair = [&](const nlohmann::json& document) {
                 return SaveCleanup::RepairInvalidAppearance(cleaned.Save,
                     SaveCleanup::AppearanceProfile(document),
-                    ValidAppearanceReference);
+                    validAppearance);
             };
             SaveCleanup::Preview appearance{cleaned.Save};
             bool usedExternal = false;

@@ -1857,10 +1857,13 @@ namespace DragonWilds {
         try {
             auto* controller=ActorHelper::GetObjectRef(pawn,TEXT("Controller"));
             if(!controller || !ActorHelper::GetObjectRef(controller,TEXT("QuestProgressComponent")))return;
-            ++m_questLocationChecks;
-            if(m_questLocationChecks==1) {
+            if(!m_questLocationChecks) {
+                // Possession can precede character selection or replication. Retry
+                // on the next pump without consuming the first migration pass.
+                if(TryDialogueCharacter(controller).empty())return;
                 MigrateSavedProgress(controller);
             }
+            ++m_questLocationChecks;
             PrepareQuests(controller);
             PruneLoadedQuestProgress(controller);
             ReconcileQuestLocations(controller);

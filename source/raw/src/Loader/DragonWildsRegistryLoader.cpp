@@ -7,6 +7,9 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <future>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include "Core/ConfigFiles.h"
@@ -143,6 +146,9 @@ namespace DragonWilds {
 DragonWildsRegistryLoader::DragonWildsRegistryLoader(PS::Network::RegistryBridge& bridge)
     :DragonWildsModLoaderBase("registry"),m_bridge(bridge) {
     SetDisplayName(TEXT("Registry Loader"));
+}
+DragonWildsRegistryLoader::~DragonWildsRegistryLoader() {
+    StopBackgroundPakCensus();
 }
 
 bool DragonWildsRegistryLoader::CanInitialize(const EEngineLifecyclePhase& phase) {
@@ -363,40 +369,125 @@ void DragonWildsRegistryLoader::OnLoad(const std::filesystem::path& path,const R
         });
 }
 
+namespace {
+bool AsciiStartsWithInsensitive(std::string_view text,std::string_view prefix){
+    if(text.size()<prefix.size())return false;
+    for(std::size_t i=0;i<prefix.size();++i)if(std::tolower(static_cast<unsigned char>(text[i]))!=prefix[i])return false;
+    return true;
+}
+bool AsciiEndsWithInsensitive(std::string_view text,std::string_view suffix){
+    if(text.size()<suffix.size())return false;
+    const auto offset=text.size()-suffix.size();
+    for(std::size_t i=0;i<suffix.size();++i)if(std::tolower(static_cast<unsigned char>(text[offset+i]))!=suffix[i])return false;
+    return true;
+}
+bool AsciiContainsInsensitive(std::string_view text,std::string_view needle){
+    if(needle.empty()||text.size()<needle.size())return false;
+    for(std::size_t i=0;i+needle.size()<=text.size();++i){
+        bool match=true;
+        for(std::size_t j=0;j<needle.size();++j)if(std::tolower(static_cast<unsigned char>(text[i+j]))!=needle[j]){match=false;break;}
+        if(match)return true;
+    }
+    return false;
+}
+bool IsRegistryCandidateEntry(std::string_view directory,std::string_view leaf){
+    if(!AsciiEndsWithInsensitive(leaf,".uasset"))return false;
+    if(AsciiStartsWithInsensitive(leaf,"da_runeschemaregistry")||AsciiStartsWithInsensitive(leaf,"da_registry_")||AsciiStartsWithInsensitive(leaf,"rsreg_"))return true;
+    return AsciiContainsInsensitive(directory,"/registry/");
+}
+
+struct BackgroundPakCensus {
+    std::vector<PS::PakDiscovery::Root> Roots;
+    std::vector<std::string> Owners;
+    std::future<PS::PakDiscovery::Result> Future;
+};
+std::mutex BackgroundPakCensusMutex;
+std::optional<BackgroundPakCensus> ActiveBackgroundPakCensus;
+
+bool SamePakRoots(const std::vector<PS::PakDiscovery::Root>& a,const std::vector<PS::PakDiscovery::Root>& b){
+    if(a.size()!=b.size())return false;
+    for(std::size_t i=0;i<a.size();++i)
+        if(a[i].Path!=b[i].Path||a[i].Owner!=b[i].Owner)return false;
+    return true;
+}
+
+std::set<std::string> BuildRegistryFileTargets(const std::vector<std::string>& owners){
+    std::set<std::string> registryFiles;
+    for(const auto& owner:owners)
+        for(const auto* prefix:{"DA_RuneSchemaRegistry_","DA_Registry_"})
+            registryFiles.insert(PS::CookedRegistryShards::Fold(std::string(prefix)+owner+".uasset"));
+    return registryFiles;
+}
+}
+
+void DragonWildsRegistryLoader::StartBackgroundPakCensus() {
+    auto roots=PS::PakDiscovery::ReadRoots();
+    auto owners=PS::MountedModRegistryOwners::Snapshot();
+    if(roots.empty())return;
+    auto registryFiles=BuildRegistryFileTargets(owners);
+    std::optional<BackgroundPakCensus> previous;
+    {
+        std::lock_guard lock(BackgroundPakCensusMutex);
+        previous=std::move(ActiveBackgroundPakCensus);
+        ActiveBackgroundPakCensus.reset();
+    }
+    if(previous&&previous->Future.valid()){
+        try{previous->Future.wait();}catch(...){}
+    }
+    BackgroundPakCensus next;
+    next.Roots=roots;
+    next.Owners=owners;
+    next.Future=std::async(std::launch::async,
+        [roots=std::move(roots),registryFiles=std::move(registryFiles)](){
+            return PS::PakDiscovery::ReadMountedPackages(roots,"RSDragonwilds",&registryFiles,&IsRegistryCandidateEntry);
+        });
+    std::lock_guard lock(BackgroundPakCensusMutex);
+    ActiveBackgroundPakCensus=std::move(next);
+}
+
+void DragonWildsRegistryLoader::StopBackgroundPakCensus() {
+    std::optional<BackgroundPakCensus> pending;
+    {
+        std::lock_guard lock(BackgroundPakCensusMutex);
+        pending=std::move(ActiveBackgroundPakCensus);
+        ActiveBackgroundPakCensus.reset();
+    }
+    if(pending&&pending->Future.valid()){
+        try{pending->Future.wait();}catch(...){}
+    }
+}
+
 void DragonWildsRegistryLoader::LoadCookedRegistries() {
     const auto started=std::chrono::steady_clock::now();
     PS::NativeAssetLoadTiming::Batch loads;
-    TArray<FAssetData> assets;bool metadataReady=false;
-    try{auto interface=UAssetRegistryHelpers::GetAssetRegistry();auto* registry=static_cast<UAssetRegistry*>(interface.ObjectPointer);
-        metadataReady=registry&&registry->GetAllAssets(assets,true)&&assets.Num()>=0&&assets.Num()<=262144;
-    }catch(...){metadataReady=false;}
-    const auto queryComplete=std::chrono::steady_clock::now();
     const auto ms=[](auto from,auto to){return std::chrono::duration_cast<std::chrono::milliseconds>(to-from).count();};
-    if(!metadataReady) {
-        (void)PS::LogStructuredFallback<RC::LogLevel::Warning>(
-            PS::StructuredDiagnosticB3C::Report("RS-RGST-005","Warning","Partial","RegistryLoader",
-            "Cooked registry discovery limited","Asset Registry metadata was unavailable; conventional enabled-mod registry declarations will still be checked.",
-            {},{},"CookedRegistryAssetRegistry","Discovery"),
-            STR("Cooked registry Asset Registry metadata is unavailable; conventional enabled-mod declarations will still be checked.\n"));
-    }
-    std::set<std::string> handled,failedOwners,unindexedOwners;
+    std::set<std::string> handled,handledPackages,failedOwners,unindexedOwners;
+    const auto markHandled=[&](const std::string& path){
+        const auto folded=PS::CookedRegistryShards::Fold(path);
+        handled.insert(folded);
+        const auto dot=folded.find('.');
+        handledPackages.insert(dot==std::string::npos?folded:folded.substr(0,dot));
+    };
     std::vector<std::pair<std::string,std::string>> pendingShards;
     const auto owners=PS::MountedModRegistryOwners::Snapshot();
     const std::set<std::string> enabledOwners(owners.begin(),owners.end());
+    std::unordered_map<std::string,std::string> foldedOwners;
+    foldedOwners.reserve(owners.size());
+    for(const auto& value:owners)foldedOwners.emplace(PS::CookedRegistryShards::Fold(value),value);
     const auto readAsset=[&](UObject* object,const std::string& path,const std::string& expectedOwner)->PS::CookedRegistryShards::Asset {
         if(!object)throw std::runtime_error("cooked registry asset could not be loaded");
         auto read=[&](const TCHAR* field)->std::string{
             auto* property=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),field));if(!property)return {};
             if(!ReflectedContract::Fits(property,object->GetClassPrivate()->GetPropertiesSize())||property->GetArrayDim()!=1||property->GetElementSize()!=sizeof(FString))
                 throw std::runtime_error("cooked registry string property layout is unavailable");
-            const auto& chars=property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object)).GetCharArray();
+            const auto* fstr=property->ContainerPtrToValuePtr<FString>(object);if(!fstr)return {};const auto& chars=fstr->GetCharArray();
             if(chars.Num()==0)return {};
             if(chars.Num()<0||chars.Num()>static_cast<int32_t>(MaxCookedRegistryBytes+1))
                 throw std::runtime_error("cooked registry string length is outside its bound (UTF-16 elements="
                     +std::to_string(chars.Num())+", maximum including terminator="+std::to_string(MaxCookedRegistryBytes+1)+")");
             if(!chars.GetData()||chars.GetData()[chars.Num()-1]!=0)
                 throw std::runtime_error("cooked registry string has missing storage or terminator");
-            auto text=RC::to_string(RC::StringType(chars.GetData(),chars.Num()-1));
+            const size_t len=static_cast<size_t>(chars.Num()-1);const auto* rawData=chars.GetData();bool ascii=true;for(size_t i=0;i<len;++i)if(static_cast<uint32_t>(rawData[i])>=0x80u){ascii=false;break;}std::string text;if(ascii){text.resize(len);for(size_t i=0;i<len;++i)text[i]=static_cast<char>(rawData[i]);}else{text=RC::to_string(RC::StringType(rawData,len));}
             if(text.size()>MaxCookedRegistryBytes)throw std::runtime_error("cooked registry UTF-8 string exceeds 512 KiB (bytes="
                 +std::to_string(text.size())+", maximum="+std::to_string(MaxCookedRegistryBytes)+")");
             return text;
@@ -422,6 +513,8 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
     const auto consume=[&](UObject* object,const std::string& path,const std::string& expectedOwner) {
         const auto folded=PS::CookedRegistryShards::Fold(path);
         if(!handled.insert(folded).second)return;
+        const auto dot=folded.find('.');
+        handledPackages.insert(dot==std::string::npos?folded:folded.substr(0,dot));
         const auto root=readAsset(object,path,expectedOwner);
         if(root.Document.is_object()&&root.Document.contains("RegistryShards")){
             // Disabled content contributes neither its root nor its children,
@@ -450,10 +543,10 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
             ReportDropped(group.Owner,"pak:"+path,group.Dropped);
             for(const auto& manifest:group.Manifests)ReportDropped(group.Owner,manifest.Source,manifest.Dropped);
             // A page left out was still seen; it is not "unindexed".
-            for(const auto& [member,reason]:group.Dropped)handled.insert(PS::CookedRegistryShards::Fold(member));
+            for(const auto& [member,reason]:group.Dropped)markHandled(member);
             const auto cacheDeclared=std::chrono::steady_clock::now();
             PS::RegistryEnrollment::RecordDeclaration(group.Owner,"pak:"+path);
-            for(const auto& member:group.Paths)handled.insert(PS::CookedRegistryShards::Fold(member));
+            for(const auto& member:group.Paths)markHandled(member);
             PS::Log<RC::LogLevel::Normal>(STR("[PAK-REGISTRY][SHARDS][READY] owner='{}' documents={} references={} bytes={} root='{}' resolve_ms={} publish_ms={} cache_ms={}.\n"),
                 PS::ToWideSafe(group.Owner.c_str()),group.Paths.size(),group.References,group.Bytes,PS::ToWideSafe(path.c_str()),
                 ms(shardStart,shardResolved),ms(shardResolved,shardPublished),ms(shardPublished,cacheDeclared));
@@ -464,9 +557,30 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         }
         PS::Log<RC::LogLevel::Normal>(STR("Registry: discovered cooked registry asset '{}' owned by '{}'.\n"),PS::ToWideSafe(path.c_str()),PS::ToWideSafe(root.Owner.c_str()));
     };
-    std::set<std::string> registryFiles;
-    for(const auto& owner:owners)for(const auto* prefix:{"DA_RuneSchemaRegistry_","DA_Registry_"})registryFiles.insert(PS::CookedRegistryShards::Fold(std::string(prefix)+owner+".uasset"));
-    const auto packages=owners.empty()?PS::PakDiscovery::Result{}:PS::PakDiscovery::ReadMountedPackages(PS::PakDiscovery::ReadRoots(),"RSDragonwilds",&registryFiles);
+    const auto currentRoots=PS::PakDiscovery::ReadRoots();
+    const auto registryFiles=BuildRegistryFileTargets(owners);
+    // Scan mounted container indexes once for both conventional roots and any /Registry/ or legacy candidates.
+    // Reuse the background census started after GetPakFolders when roots and owners match; otherwise scan inline.
+    std::optional<BackgroundPakCensus> pendingCensus;
+    {
+        std::lock_guard lock(BackgroundPakCensusMutex);
+        pendingCensus=std::move(ActiveBackgroundPakCensus);
+        ActiveBackgroundPakCensus.reset();
+    }
+    PS::PakDiscovery::Result packages;
+    bool usedPrewarmedCensus=false;
+    if(pendingCensus&&pendingCensus->Future.valid()
+        &&SamePakRoots(pendingCensus->Roots,currentRoots)){
+        try{
+            packages=pendingCensus->Future.get();
+            usedPrewarmedCensus=true;
+        }catch(...){usedPrewarmedCensus=false;}
+    }else if(pendingCensus&&pendingCensus->Future.valid()){
+        try{pendingCensus->Future.wait();}catch(...){}
+    }
+    if(!usedPrewarmedCensus){
+        packages=PS::PakDiscovery::ReadMountedPackages(currentRoots,"RSDragonwilds",&registryFiles,&IsRegistryCandidateEntry);
+    }
     const auto censusComplete=std::chrono::steady_clock::now();
     std::size_t conventional=0, misses=0;
     std::chrono::steady_clock::duration missingTime{};
@@ -491,38 +605,73 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
     }
     std::size_t candidates=0;
     const auto rootsComplete=std::chrono::steady_clock::now();
-    std::unordered_map<FName,std::string> directoryOwners;
-    if(metadataReady)for(auto& asset:assets) {
-        const auto name=RC::to_string(asset.AssetName().ToString());
-        const bool legacy=name.starts_with("DA_RuneSchemaRegistry")||name.starts_with("RSREG_");
-        std::string folderOwner;
-        const auto directory=asset.PackagePath();
-        if(directory!=NAME_None){
-            auto found=directoryOwners.find(directory);
-            if(found==directoryOwners.end()){
-                auto path=RC::to_string(directory.ToString());if(!path.ends_with('/'))path+='/';
-                found=directoryOwners.emplace(directory,PS::CookedRegistryShards::RegistryFolderOwner(path)).first;
+    bool needsAssetRegistryScan=!packages.Complete;
+    if(!needsAssetRegistryScan){
+        for(const auto& pkg:packages.Packages){
+            if(handledPackages.contains(pkg))continue;
+            const auto slash=pkg.find_last_of('/');
+            const auto leaf=slash==std::string::npos?std::string_view(pkg):std::string_view(pkg).substr(slash+1);
+            const bool legacyPkg=leaf.starts_with("da_runeschemaregistry")||leaf.starts_with("rsreg_");
+            if(!legacyPkg){
+                const auto folderOwner=PS::CookedRegistryShards::RegistryFolderOwner(pkg+".uasset");
+                if(folderOwner.empty()||!foldedOwners.contains(folderOwner))continue;
             }
-            folderOwner=found->second;
-        }else folderOwner=PS::CookedRegistryShards::RegistryFolderOwner(RC::to_string(asset.PackageName().ToString())+"."+name);
-        if(!legacy&&folderOwner.empty())continue;
-        const auto package=RC::to_string(asset.PackageName().ToString()),path=package+"."+name;
-        const auto ownerKey=PS::CookedRegistryShards::Fold(folderOwner);
-        const auto enabled=folderOwner.empty()?owners.end():std::find_if(owners.begin(),owners.end(),[&](const auto& value){return PS::CookedRegistryShards::Fold(value)==ownerKey;});
-        if(!folderOwner.empty()&&enabled==owners.end())continue;
-        if(!legacy&&enabled==owners.end())continue;
-        if(handled.contains(PS::CookedRegistryShards::Fold(path)))continue;
-        if(++candidates>4096){reject(path,std::runtime_error("Cooked registry discovery exceeds 4096 candidate assets"),folderOwner);break;}
-        if(PS::CookedRegistryShards::ReservedShardPath(path)){
-            if(enabled!=owners.end())pendingShards.emplace_back(path,*enabled);
-            continue;
+            needsAssetRegistryScan=true;
+            break;
         }
-        try {auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(path.c_str()));
-            if(!object)continue;
-            if(!legacy&&!name.starts_with("DA_Registry_")&&!CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("RuneSchemaRegistryJson")))
-                &&!CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("RegistryJson"))))continue;
-            consume(object,path,enabled==owners.end()?std::string{}:*enabled);}
-        catch(const std::exception& error){const auto begin=std::string("/Game/Mods/").size();const auto end=path.find('/',begin);const auto owner=path.starts_with("/Game/Mods/")&&end!=path.npos?path.substr(begin,end-begin):std::string{};reject(path,error,owner);}
+    }
+    TArray<FAssetData> assets;bool metadataReady=false;
+    if(needsAssetRegistryScan){
+        try{auto interface=UAssetRegistryHelpers::GetAssetRegistry();auto* registry=static_cast<UAssetRegistry*>(interface.ObjectPointer);
+            metadataReady=registry&&registry->GetAllAssets(assets,true)&&assets.Num()>=0&&assets.Num()<=262144;
+        }catch(...){metadataReady=false;}
+        if(!metadataReady) {
+            (void)PS::LogStructuredFallback<RC::LogLevel::Warning>(
+                PS::StructuredDiagnosticB3C::Report("RS-RGST-005","Warning","Partial","RegistryLoader",
+                "Cooked registry discovery limited","Asset Registry metadata was unavailable; conventional enabled-mod registry declarations will still be checked.",
+                {},{},"CookedRegistryAssetRegistry","Discovery"),
+                STR("Cooked registry Asset Registry metadata is unavailable; conventional enabled-mod declarations will still be checked.\n"));
+        }
+    }
+    const auto queryComplete=std::chrono::steady_clock::now();
+    std::unordered_map<FName,std::string> directoryOwners;
+    if(metadataReady)directoryOwners.reserve(4096);
+    if(metadataReady)for(auto& asset:assets) {
+            const auto nameWide=asset.AssetName().ToString();
+            const bool legacy=nameWide.starts_with(TEXT("DA_RuneSchemaRegistry"))||nameWide.starts_with(TEXT("RSREG_"));
+            const std::string* folderOwnerPtr=nullptr;
+            std::string fallbackOwner;
+            const auto directory=asset.PackagePath();
+            if(directory!=NAME_None){
+                auto found=directoryOwners.find(directory);
+                if(found==directoryOwners.end()){
+                    auto path=RC::to_string(directory.ToString());if(!path.ends_with('/'))path+='/';
+                    found=directoryOwners.emplace(directory,PS::CookedRegistryShards::RegistryFolderOwner(path)).first;
+                }
+                folderOwnerPtr=&found->second;
+            }else{
+                fallbackOwner=PS::CookedRegistryShards::RegistryFolderOwner(RC::to_string(asset.PackageName().ToString())+"."+RC::to_string(nameWide));
+                folderOwnerPtr=&fallbackOwner;
+            }
+            const auto& folderOwner=*folderOwnerPtr;
+            if(!legacy&&folderOwner.empty())continue;
+            const auto name=RC::to_string(nameWide);
+            const auto package=RC::to_string(asset.PackageName().ToString()),path=package+"."+name;
+            const auto enabled=folderOwner.empty()?foldedOwners.end():foldedOwners.find(PS::CookedRegistryShards::Fold(folderOwner));
+            if(!folderOwner.empty()&&enabled==foldedOwners.end())continue;
+            if(!legacy&&enabled==foldedOwners.end())continue;
+            if(handled.contains(PS::CookedRegistryShards::Fold(path)))continue;
+            if(++candidates>4096){reject(path,std::runtime_error("Cooked registry discovery exceeds 4096 candidate assets"),folderOwner);break;}
+            if(PS::CookedRegistryShards::ReservedShardPath(path)){
+                if(enabled!=foldedOwners.end())pendingShards.emplace_back(path,enabled->second);
+                continue;
+            }
+            try {auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(path.c_str()));
+                if(!object)continue;
+                if(!legacy&&!name.starts_with("DA_Registry_")&&!CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("RuneSchemaRegistryJson")))
+                    &&!CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("RegistryJson"))))continue;
+                consume(object,path,enabled==foldedOwners.end()?std::string{}:enabled->second);}
+            catch(const std::exception& error){const auto begin=std::string("/Game/Mods/").size();const auto end=path.find('/',begin);const auto owner=path.starts_with("/Game/Mods/")&&end!=path.npos?path.substr(begin,end-begin):std::string{};reject(path,error,owner);}
     }
     // Metadata can list children before an aliased root; diagnose only after
     // every root has had an opportunity to enroll its complete transaction.
@@ -535,8 +684,9 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         packages.Complete,misses,std::chrono::duration_cast<std::chrono::milliseconds>(missingTime).count(),
         std::chrono::duration_cast<std::chrono::milliseconds>(consumedTime).count());
     PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][DECLARATION-LOAD-COST] calls={} wrapper_ms={} native_ms={}; native includes engine loading and ProcessEvent callbacks.\n"),loads.Cost.Calls,loads.Cost.WrapperMs(),loads.Cost.NativeMs());
-    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][DECLARATIONS] query_ms={} roots_ms={} metadata_ms={} directories={} candidates={} census_ms={} conventional_ms={} filename_targets={} census_packages={}; conventional and legacy discovery retained.\n"),
-        ms(started,queryComplete),ms(queryComplete,rootsComplete),ms(rootsComplete,finished),directoryOwners.size(),candidates,ms(queryComplete,censusComplete),ms(censusComplete,rootsComplete),registryFiles.size(),packages.Packages.size());
+    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][DECLARATIONS] query_ms={} roots_ms={} metadata_ms={} directories={} candidates={} census_ms={} conventional_ms={} filename_targets={} census_packages={} asset_registry_scanned={}; conventional and legacy discovery retained.\n"),
+        ms(rootsComplete,queryComplete),ms(started,rootsComplete),ms(queryComplete,finished),directoryOwners.size(),candidates,ms(started,censusComplete),ms(censusComplete,rootsComplete),registryFiles.size(),packages.Packages.size(),needsAssetRegistryScan);
+    if(ms(started,finished)>=500)PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [summary] Timing (Registry): census={}ms (prewarmed={}), roots={}ms, ar_query={}ms, ar_scan={}ms, ar_needed={}.\n"),ms(started,censusComplete),usedPrewarmedCensus,ms(censusComplete,rootsComplete),ms(rootsComplete,queryComplete),ms(queryComplete,finished),needsAssetRegistryScan);
 }
 
 void DragonWildsRegistryLoader::LoadStandaloneNetworks() {

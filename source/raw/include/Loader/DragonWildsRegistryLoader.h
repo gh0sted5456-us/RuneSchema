@@ -10,6 +10,10 @@ namespace DragonWilds {
 class DragonWildsRegistryLoader final : public DragonWildsModLoaderBase {
 public:
     explicit DragonWildsRegistryLoader(PS::Network::RegistryBridge& bridge);
+    ~DragonWildsRegistryLoader() override;
+
+    static void StartBackgroundPakCensus();
+    static void StopBackgroundPakCensus();
 
 protected:
     bool CanInitialize(const EEngineLifecyclePhase& phase) override;

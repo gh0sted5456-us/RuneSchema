@@ -10,11 +10,15 @@ namespace {
             throw std::runtime_error("Conversation active-state contract changed");
         ActorHelper::FunctionCall call(participant,path);call.Invoke();return call.Result<bool>();
     }
-    std::string DialogueCharacter(UObject* controller) {
+    std::string TryDialogueCharacter(UObject* controller) {
         if(!controller)throw std::runtime_error("Dialogue player controller is unavailable");
         ActorHelper::FunctionCall identity(controller,TEXT("/Script/Dominion.DominionPlayerControllerBase:GetCharacterGuid"));
         identity.Invoke();uint32_t words[4]{};identity.MoveResult(words,sizeof(words));
         const auto result=PS::SaveReport::Guid(std::format("{:08X}{:08X}{:08X}{:08X}",words[0],words[1],words[2],words[3]));
+        return result;
+    }
+    std::string DialogueCharacter(UObject* controller) {
+        const auto result=TryDialogueCharacter(controller);
         if(result.empty())throw std::runtime_error("Dialogue character identity is unavailable");
         return result;
     }

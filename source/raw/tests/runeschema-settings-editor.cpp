@@ -8,7 +8,10 @@ int main(int argc,char** argv)try{
     using namespace PS;using json=nlohmann::json;
     const auto root=std::filesystem::temp_directory_path()/("runeschema-settings-editor-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(root);const auto file=root/"settings.ini";
-    auto document=SettingsDocument(PSConfigSettings{});document["futureSection"]={{"keep","unchanged"}};
+    Need(DecodeIniDocument("[RuneSchema]\nhelpyHudVersion = 1.10 ; keep zero\n").at("helpyHudVersion")=="1.10");
+    Need(DecodeIniDocument("[RuneSchema]\nhelpyHudVersion = \n").at("helpyHudVersion")=="");
+    Need(SettingsDocument(PSConfigSettings{}).at("helpyHudVersion")=="");
+    auto document=SettingsDocument(PSConfigSettings{});document["helpyHudVersion"]="1.0.7 HF1";document["futureSection"]={{"keep","unchanged"}};
     ConfigFiles::Write(file,EncodeIniDocument(document));
     auto initial=RuneSchemaSettingsEditor::Read(root);Need(initial.at("Ok").get<bool>());
     Need(initial["Editable"]["/archiveLogs"]==false&&initial["Document"]["archiveLogs"]==false);
@@ -43,10 +46,12 @@ int main(int argc,char** argv)try{
     }
     Need(!save(json{{"/advancedLogging",true}},"stale").at("Ok").get<bool>());
     Need(!save(json{{"/helpyHotkey","not-a-key"}},original).at("Ok").get<bool>());Need(ConfigFiles::Read(file)==original);
+    Need(initial["Document"]["helpyHudVersion"]=="1.0.7 HF1"&&initial["Editable"]["/helpyHudVersion"]=="");
     Need(initial["Document"]["helpyHotkey"]=="F2"&&initial["Editable"].contains("/helpyHotkey"));
     const auto saved=save(json{{"/advancedLogging",true},{"/archiveLogs",true},{"/logsInUE4SS",true},{"/persistence/allowCorruptCharacterEntry",true},{"/persistence/blanketCleanup",false}},original);
     Need(saved.at("Ok").get<bool>()&&saved.at("RestartRequired").get<bool>());
     Need(ConfigFiles::Read(saved.at("Backup").get<std::string>())==original);
+    Need(saved["Document"]["helpyHudVersion"]=="1.0.7 HF1");
     Need(saved["Document"]["futureSection"]["keep"]=="unchanged");
     Need(saved["Document"]["advancedLogging"]==true&&saved["Document"]["persistence"]["allowCorruptCharacterEntry"]==true);
     Need(saved["Document"]["defaultRecovery"]["enabled"]==false&&saved["Document"]["defaultRecovery"]["progress"]==false);

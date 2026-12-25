@@ -126,6 +126,11 @@ namespace DragonWilds {
             std::uint64_t CraftingNs=0,ProcessingNs=0;
             std::size_t CraftingCalls=0,ProcessingCalls=0;
         };
+        struct RowCategoryCache {
+            const void* Data = nullptr;
+            int32_t Num = -1;
+            std::unordered_map<std::string, int32_t> Labels;
+        };
         struct PlacementContext {
             const DragonWildsRecipeModLoader* Owner=nullptr;
             PlacementContext* Before=nullptr;
@@ -135,6 +140,7 @@ namespace DragonWilds {
             CategoryIndex Category;
             ProcessingBatch Processing;
             PlacementCosts Costs;
+            std::unordered_map<const void*, RowCategoryCache> RowCategories;
         };
         inline static thread_local PlacementContext* s_placementContext=nullptr;
         std::atomic<std::uint64_t> m_placementRevision{0};
@@ -143,7 +149,7 @@ namespace DragonWilds {
             for(auto* current=s_placementContext;current;current=current->Before)if(current->Owner==this){
                 const auto revision=m_placementRevision.load(std::memory_order_acquire);
                 if(current->Revision!=revision){
-                    current->Revision=revision;current->Category.Invalidate();
+                    current->Revision=revision;current->Category.Invalidate();current->RowCategories.clear();
                     current->Interrupted=current->Processing.Invalidate()||current->Interrupted;
                 }
                 return current;

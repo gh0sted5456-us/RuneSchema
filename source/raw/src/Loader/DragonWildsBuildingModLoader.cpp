@@ -1,10 +1,13 @@
 #include "Utility/NativeFunctionHook.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -24,6 +27,8 @@
 #include "Unreal/Hooks.hpp"
 #include "Unreal/UFunctionStructs.hpp"
 #include "Unreal/UObject.hpp"
+#include "Unreal/UAssetRegistry.hpp"
+#include "Unreal/UAssetRegistryHelpers.hpp"
 #include "Unreal/World.hpp"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Classes/KismetSystemLibrary.h"
@@ -45,6 +50,9 @@
 #include "Core/NetworkIdentitySync.h"
 #include "Core/NetworkIdentityState.h"
 #include "Core/CacheBundleIO.h"
+#include "Core/PakDiscovery.h"
+#include "Runtime/NativeExecutableDiscovery.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "Runtime/SlowWork.h"
 #include "Core/CookedPakRegistryManifest.h"
 #include "Core/RegistryEnrollment.h"
@@ -69,6 +77,25 @@ namespace DragonWilds {
         constexpr const TCHAR* StabilityProfilePath =
             TEXT("/Game/Gameplay/BaseBuilding_New/"
                  "DT_StabilityProfile.DT_StabilityProfile");
+        std::string BuildingFStringToUtf8(const FString* value) {
+            if (!value) return {};
+            const auto& chars = value->GetCharArray();
+            const int32 num = chars.Num();
+            if (num <= 1) return {};
+            const auto* data = chars.GetData();
+            if (!data) return {};
+            const size_t len = static_cast<size_t>(num - 1);
+            bool ascii = true;
+            for (size_t i = 0; i < len; ++i) {
+                if (static_cast<uint32_t>(data[i]) >= 0x80u) { ascii = false; break; }
+            }
+            if (ascii) {
+                std::string out(len, '\0');
+                for (size_t i = 0; i < len; ++i) out[i] = static_cast<char>(data[i]);
+                return out;
+            }
+            return RC::to_string(RC::StringType(data, len));
+        }
         std::string OwnedProfileName(std::string_view prefix,
             const RC::StringType& owner, const RC::StringType& key)
         {
@@ -105,6 +132,210 @@ namespace DragonWilds {
             return name.find(TEXT("FrontEnd")) != RC::StringType::npos
                 || name.find(TEXT("MainMenu")) != RC::StringType::npos;
         }
+        struct SoftObjectKey {
+            FName Package;
+            FName Asset;
+            bool operator==(const SoftObjectKey& other) const = default;
+        };
+        struct SoftObjectKeyHash {
+            std::size_t operator()(const SoftObjectKey& key) const noexcept {
+                const auto a = static_cast<std::size_t>(key.Package.GetComparisonIndex());
+                const auto b = static_cast<std::size_t>(key.Asset.GetComparisonIndex());
+                return a ^ (b * 0x9e3779b97f4a7c15ULL + 0x9e3779b9ULL + (a << 6) + (a >> 2));
+            }
+        };
+        std::filesystem::path BuildingActorCachePath(const std::string& fingerprint)
+        {
+            if (fingerprint.empty()) return {};
+            const auto tag = RC::to_generic_string(fingerprint.substr(0, std::min<std::size_t>(16, fingerprint.size())));
+            if (PS::Storefront::IsDedicatedServer()) {
+                wchar_t exeBuf[MAX_PATH * 2]{};
+                const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, static_cast<DWORD>(std::size(exeBuf)));
+                if (exeLen == 0 || exeLen >= std::size(exeBuf)) return {};
+                const auto cacheDir = std::filesystem::path(std::wstring(exeBuf, exeLen)).parent_path().parent_path().parent_path()
+                    / L"Saved" / L"RuneSchema" / L"cache";
+                return cacheDir / (L"server_building-actors-v1-" + tag + L".txt");
+            }
+            wchar_t buf[MAX_PATH * 2]{};
+            const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, static_cast<DWORD>(std::size(buf)));
+            if (n == 0 || n >= std::size(buf)) return {};
+            return std::filesystem::path(buf) / L"RSDragonwilds" / L"RuneSchema" / L"cache" / (L"building-actors-v1-" + tag + L".txt");
+        }
+
+        std::string ComputeBuildingActorCacheFingerprint()
+        {
+            try {
+                const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+                std::uint32_t stamp = 0, imageSize = 0;
+                if (!PS::NativeExecutableDiscovery::Detail::ReadMainImageStamp(base, stamp, imageSize)) return {};
+                const auto roots = PS::PakDiscovery::ReadRoots();
+                std::vector<std::filesystem::path> scanDirs;
+                scanDirs.reserve(roots.size() + 2);
+                for (const auto& root : roots) scanDirs.push_back(root.Path);
+                // Also include the game/server Content/Paks tree (~mods, LogicMods, vanilla)
+                // so any PAK added/updated outside RuneSchema/mods invalidates the cache.
+                wchar_t exeBuf[MAX_PATH * 2]{};
+                if (const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, static_cast<DWORD>(std::size(exeBuf)));
+                    exeLen > 0 && exeLen < std::size(exeBuf)) {
+                    const auto contentPaks = std::filesystem::path(exeBuf).parent_path().parent_path().parent_path() / L"Content" / L"Paks";
+                    scanDirs.push_back(contentPaks);
+                }
+                std::vector<std::string> entries;
+                std::error_code ec;
+                for (const auto& dir : scanDirs) {
+                    if (!std::filesystem::is_directory(dir, ec)) { ec.clear(); continue; }
+                    for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+                        !ec && it != end; it.increment(ec)) {
+                        if (!it->is_regular_file(ec)) continue;
+                        auto ext = it->path().extension().string();
+                        for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                        if (ext != ".pak" && ext != ".utoc") continue;
+                        const auto canonical = std::filesystem::weakly_canonical(it->path(), ec);
+                        const auto size = std::filesystem::file_size(it->path(), ec);
+                        const auto mtime = std::filesystem::last_write_time(it->path(), ec).time_since_epoch().count();
+                        if (ec) { ec.clear(); continue; }
+                        entries.push_back(canonical.generic_string() + "|" + std::to_string(size) + "|" + std::to_string(mtime));
+                    }
+                    ec.clear();
+                }
+                if (entries.empty()) return {};
+                std::sort(entries.begin(), entries.end());
+                entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+                std::string payload = "v1|" + std::to_string(stamp) + "|" + std::to_string(imageSize);
+                for (const auto& e : entries) {
+                    payload.push_back('\n');
+                    payload.append(e);
+                }
+                return PS::CacheBundleIO::Hash(payload);
+            } catch (...) {
+                return {};
+            }
+        }
+
+        struct CatalogueBatchState {
+            UObject* Catalogue = nullptr;
+            UObject* StabilityTable = nullptr;
+            UObject* TransientPackage = nullptr;
+            UClass* BaseActorClass = nullptr;
+            FSetProperty* SetProperty = nullptr;
+            FArrayProperty* PagesProperty = nullptr;
+            FStructProperty* PageProperty = nullptr;
+            FArrayProperty* CollectionsProperty = nullptr;
+            FStructProperty* CollectionProperty = nullptr;
+            FProperty* LabelProperty = nullptr;
+            FArrayProperty* PiecesProperty = nullptr;
+            bool CataloguePropsLoaded = false;
+            std::unordered_set<RC::StringType> KnownPersistenceIds;
+            bool PersistenceIdsLoaded = false;
+            bool PersistenceIdsMutated = false;
+            std::unordered_map<UObject*, UECustom::FSoftObjectPath> SoftPathCache;
+            std::unordered_map<int32, std::unordered_map<RC::StringType, int32>> PageCollectionIndices;
+            std::unordered_map<uint64_t, std::unordered_set<SoftObjectKey, SoftObjectKeyHash>> CollectionPieces;
+            bool SourcePlacementsLoaded = false;
+            std::unordered_map<SoftObjectKey, std::vector<std::pair<int32, RC::StringType>>, SoftObjectKeyHash> SourcePlacements;
+            std::unordered_map<RC::StringType, UClass*> ValidatedActorClasses;
+            std::unordered_map<UClass*, std::vector<FProperty*>> CopyableProperties;
+            std::unordered_map<UClass*, FStrProperty*> PersistenceIdProps;
+            std::unordered_map<UClass*, FStrProperty*> InternalNameProps;
+            std::unordered_map<UClass*, FSoftObjectProperty*> BuildableActorProps;
+            std::unordered_map<UClass*, FSoftObjectProperty*> DerivedDataProps;
+            struct StabilityProps {
+                FStructProperty* Handle = nullptr;
+                FObjectPropertyBase* Table = nullptr;
+                FNameProperty* Row = nullptr;
+            };
+            std::unordered_map<UClass*, StabilityProps> StabilityPropsByClass;
+            std::string DiskCacheFingerprint;
+            std::filesystem::path DiskCachePath;
+            std::unordered_set<RC::StringType> DiskCachedActors;
+            bool DiskCacheReady = false;
+            bool DiskCacheDirty = false;
+            std::size_t DiskCachedActorHits = 0;
+        };
+        thread_local CatalogueBatchState* ActiveCatalogueBatch = nullptr;
+
+        struct ScopedCatalogueBatch {
+            CatalogueBatchState State;
+            CatalogueBatchState* Previous = nullptr;
+            explicit ScopedCatalogueBatch(UObject* catalogue) : Previous(ActiveCatalogueBatch) {
+                State.Catalogue = catalogue;
+                State.SoftPathCache.reserve(4096);
+                State.DiskCacheFingerprint = ComputeBuildingActorCacheFingerprint();
+                State.DiskCachePath = BuildingActorCachePath(State.DiskCacheFingerprint);
+                if (!State.DiskCacheFingerprint.empty() && !State.DiskCachePath.empty()) {
+                    try {
+                        std::ifstream in(State.DiskCachePath);
+                        std::string header;
+                        if (in && std::getline(in, header) && header == ("FP:" + State.DiskCacheFingerprint)) {
+                            std::string line;
+                            while (std::getline(in, line)) {
+                                if (!line.empty() && line.back() == '\r') line.pop_back();
+                                if (!line.empty()) State.DiskCachedActors.insert(RC::to_generic_string(line));
+                            }
+                            if (!State.DiskCachedActors.empty()) {
+                                // Verify the vanilla base actor class is live once before trusting
+                                // the EXE+PAK-fingerprinted verified actor roster.
+                                State.BaseActorClass = ActorHelper::ResolveClass(
+                                    TEXT("/Game/Gameplay/BaseBuilding/Actors/"
+                                         "BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
+                                State.DiskCacheReady = (State.BaseActorClass != nullptr);
+                            }
+                        }
+                    } catch (...) {
+                        State.DiskCacheReady = false;
+                    }
+                }
+                ActiveCatalogueBatch = &State;
+            }
+            ~ScopedCatalogueBatch() {
+                if (State.PersistenceIdsMutated && State.Catalogue && State.SetProperty) {
+                    try {
+                        UECustom::FScriptSetHelper set(
+                            State.SetProperty,
+                            State.SetProperty->ContainerPtrToValuePtr<void>(State.Catalogue));
+                        set.Rehash();
+                    } catch (...) {}
+                }
+                if (State.DiskCacheDirty && !State.DiskCacheFingerprint.empty() && !State.DiskCachePath.empty()) {
+                    try {
+                        std::error_code ec;
+                        std::filesystem::create_directories(State.DiskCachePath.parent_path(), ec);
+                        std::vector<std::string> sorted;
+                        sorted.reserve(State.DiskCachedActors.size());
+                        for (const auto& p : State.DiskCachedActors) sorted.push_back(RC::to_string(p));
+                        std::sort(sorted.begin(), sorted.end());
+                        auto tmpPath = State.DiskCachePath;
+                        tmpPath += L".tmp." + std::to_wstring(GetCurrentProcessId());
+                        bool wrote = false;
+                        {
+                            std::ofstream out(tmpPath, std::ios::trunc);
+                            if (out) {
+                                out << "FP:" << State.DiskCacheFingerprint << '\n';
+                                for (const auto& p : sorted) out << p << '\n';
+                                out.flush();
+                                wrote = out.good();
+                            }
+                        }
+                        if (!wrote || !MoveFileExW(tmpPath.c_str(), State.DiskCachePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                            std::filesystem::remove(tmpPath, ec);
+                        }
+                    } catch (...) {}
+                }
+                ActiveCatalogueBatch = Previous;
+            }
+        };
+
+        const UECustom::FSoftObjectPath& CachedSoftObjectPath(UObject* object, UECustom::FSoftObjectPath& scratch)
+        {
+            if (ActiveCatalogueBatch) {
+                auto [it, inserted] = ActiveCatalogueBatch->SoftPathCache.try_emplace(object);
+                if (inserted) it->second = UECustom::FSoftObjectPath(object->GetPathName());
+                return it->second;
+            }
+            scratch = UECustom::FSoftObjectPath(object->GetPathName());
+            return scratch;
+        }
+
         bool SameSoftObject(const UECustom::FSoftObjectPtr& soft, UObject* object)
         {
             if (!object)
@@ -112,7 +343,8 @@ namespace DragonWilds {
                 return false;
             }
 
-            const auto target = UECustom::FSoftObjectPath(object->GetPathName());
+            UECustom::FSoftObjectPath scratch;
+            const auto& target = CachedSoftObjectPath(object, scratch);
             return soft.ObjectID.AssetPath.GetPackageName() == target.AssetPath.GetPackageName()
                 && soft.ObjectID.AssetPath.GetAssetName() == target.AssetPath.GetAssetName();
         }
@@ -120,13 +352,19 @@ namespace DragonWilds {
         void InitializeSoftObject(void* destination, UObject* object)
         {
             auto* soft = reinterpret_cast<UECustom::FSoftObjectPtr*>(destination);
-            soft->ObjectID = UECustom::FSoftObjectPath(object->GetPathName());
+            UECustom::FSoftObjectPath scratch;
+            soft->ObjectID = CachedSoftObjectPath(object, scratch);
         }
 
         UObject* ResolveItem(const RC::StringType& reference)
         {
             if (reference.starts_with(TEXT("/")))
             {
+                if (auto* loaded = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
+                        nullptr, nullptr, reference.c_str(), false))
+                {
+                    return loaded;
+                }
                 UECustom::TSoftObjectPtr<UObject> soft{
                     UECustom::FSoftObjectPath(reference) };
                 return UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
@@ -181,10 +419,9 @@ namespace DragonWilds {
             return;
         }
 
-        if (engineLifecyclePhase == EEngineLifecyclePhase::GameInstanceInit)
-        {
-            ApplyDefinitions();
-        }
+        // GameInstanceInit application runs once in OnFinalizeLoad(GameInstanceInit)
+        // so all building definitions are batched in a single ScopedCatalogueBatch
+        // without repeating ApplyUnlocksToWorld() per mod.
     }
 
     void DragonWildsBuildingModLoader::OnAutoReload(const RC::StringType& modName,
@@ -198,6 +435,32 @@ namespace DragonWilds {
         ApplyDefinitions();
     }
 
+    std::vector<RC::StringType> DragonWildsBuildingModLoader::CookedReferencePaths() const
+    {
+        std::vector<RC::StringType> paths;
+        paths.reserve(m_definitions.size());
+        for (const auto& def : m_definitions)
+        {
+            if (def.Properties.is_object() && def.Properties.contains("$Clone")
+                && def.Properties.at("$Clone").is_string())
+            {
+                const auto source = def.Properties.at("$Clone").get<std::string>();
+                if (source.starts_with('/'))
+                    paths.push_back(RC::to_generic_string(source));
+            }
+            else if (def.AssetPath.starts_with(TEXT("/")))
+            {
+                paths.push_back(def.AssetPath);
+            }
+        }
+        try {
+            for (const auto& declaration : PS::CookedPakRegistryManifest::Definitions("Buildings"))
+                if (declaration.Path.starts_with('/'))
+                    paths.push_back(RC::to_generic_string(declaration.Path));
+        } catch (...) {}
+        return paths;
+    }
+
     void DragonWildsBuildingModLoader::ImportCookedDefinitions()
     {
         if(m_cookedImported)return;
@@ -206,20 +469,29 @@ namespace DragonWilds {
         std::unordered_map<std::string,std::vector<size_t>> existingPaths;
         for(size_t index=0;index<m_definitions.size();++index)if(!m_definitions[index].Clone)
             existingPaths[PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(m_definitions[index].AssetPath))].push_back(index);
+        std::unordered_map<UClass*, std::pair<FStrProperty*, FStrProperty*>> cookedIdentityProps;
         for(const auto& declaration:PS::CookedPakRegistryManifest::Definitions("Buildings"))try{
             const auto path=RC::to_generic_string(declaration.Path);
             auto* object=LoadObject(path);
             if(!object||!m_buildingPieceClass||!object->IsA(m_buildingPieceClass)
                 ||object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization)))
                 throw std::runtime_error("Cooked building is unresolved, incomplete or not BuildingPieceData: "+declaration.Path);
-            const auto identity=[&](const TCHAR* field){
-                auto* property=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),field));
-                if(!property||!ReflectedContract::Fits(property,object->GetClassPrivate()->GetPropertiesSize())
-                    ||property->GetArrayDim()!=1||property->GetElementSize()!=sizeof(FString))
-                    throw std::runtime_error("Cooked building identity field is unavailable");
-                return RC::to_string(*property->GetPropertyValue(property->ContainerPtrToValuePtr<void>(object)));
-            };
-            const auto id=identity(TEXT("PersistenceID")),name=identity(TEXT("InternalName"));
+            auto* cls = object->GetClassPrivate();
+            auto [propIt, propInserted] = cookedIdentityProps.try_emplace(cls, nullptr, nullptr);
+            if (propInserted) {
+                const auto resolveChecked = [&](const TCHAR* field) -> FStrProperty* {
+                    auto* property = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, field));
+                    if (!property || !ReflectedContract::Fits(property, cls->GetPropertiesSize())
+                        || property->GetArrayDim() != 1 || property->GetElementSize() != sizeof(FString))
+                        return nullptr;
+                    return property;
+                };
+                propIt->second = {resolveChecked(TEXT("PersistenceID")), resolveChecked(TEXT("InternalName"))};
+            }
+            if (!propIt->second.first || !propIt->second.second)
+                throw std::runtime_error("Cooked building identity field is unavailable");
+            const auto id = BuildingFStringToUtf8(propIt->second.first->ContainerPtrToValuePtr<FString>(object));
+            const auto name = BuildingFStringToUtf8(propIt->second.second->ContainerPtrToValuePtr<FString>(object));
             (void)PS::NativeDataFamilies::Order({{id,name,RC::to_string(object->GetName()),declaration.Path,0}});
             for(const auto& [field,actual]:{std::pair{"PersistenceID",id},std::pair{"InternalName",name}})
                 if(declaration.Body.contains(field)&&declaration.Body.at(field)!=actual)
@@ -322,6 +594,8 @@ namespace DragonWilds {
             throw std::runtime_error("building loader is disabled or uninitialized; enabled building identities cannot be certified");
         if (!m_cleanupDiscoveryFailure.empty()) throw std::runtime_error(m_cleanupDiscoveryFailure);
         std::vector<PS::WorldBuildingRegistryValidation::Expected> result;
+        result.reserve(m_definitions.size());
+        std::unordered_map<UClass*, FStrProperty*> persistenceIdFields;
         for (const auto& definition : m_definitions) {
             if(present&&definition.Declared&&!present->contains(definition.DeclaredPersistenceID))continue;
             const auto identity = Identity(definition.Owner, definition.Key);
@@ -338,11 +612,13 @@ namespace DragonWilds {
             // World preflight precedes menu application; a verified enabled object must be protected meanwhile.
             if (!object)
                 throw std::runtime_error("enabled building identity is unresolved: " + label);
-            auto* property = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(
-                object->GetClassPrivate(), TEXT("PersistenceID")));
+            auto* cls = object->GetClassPrivate();
+            auto [propIt, inserted] = persistenceIdFields.try_emplace(cls, nullptr);
+            if (inserted && cls)
+                propIt->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceID")));
+            auto* property = propIt->second;
             if (!property) throw std::runtime_error("enabled building PersistenceID field is unavailable: " + label);
-            const auto id = RC::to_string(*property->GetPropertyValue(
-                property->ContainerPtrToValuePtr<void>(object)));
+            const auto id = BuildingFStringToUtf8(property->ContainerPtrToValuePtr<FString>(object));
             if (id.empty() || (definition.Declared && id != definition.DeclaredPersistenceID))
                 throw std::runtime_error("enabled building cooked identity did not validate: " + label);
             if(present&&!present->contains(id))continue;
@@ -991,6 +1267,12 @@ namespace DragonWilds {
         }
 
         LoadResult result{};
+        const auto applyStarted = std::chrono::steady_clock::now();
+        std::int64_t loadUs = 0, validateUs = 0, propsUs = 0, stabilityUs = 0, catalogueUs = 0;
+        std::size_t uniqueActors = 0;
+        std::size_t cachedActors = 0;
+        {
+        ScopedCatalogueBatch catalogueBatch(m_catalogue);
         for (const auto& definition : m_definitions)
         {
             const auto identity = Identity(definition.Owner, definition.Key);
@@ -999,8 +1281,11 @@ namespace DragonWilds {
                 continue;
             }
 
+            const auto tLoad0 = std::chrono::steady_clock::now();
             UObject* source = nullptr;
             auto* building = LoadBuilding(definition, result, &source);
+            const auto tLoad1 = std::chrono::steady_clock::now();
+            loadUs += std::chrono::duration_cast<std::chrono::microseconds>(tLoad1 - tLoad0).count();
             if (!building)
             {
                 continue;
@@ -1014,14 +1299,20 @@ namespace DragonWilds {
                 }
                 result.Errors++;
             };
-            if (!ValidateBuildableActor(source, definition)
-                || !ApplyProperties(building, definition, result)
+            const bool actorOk = ValidateBuildableActor(source, definition);
+            const auto tVal1 = std::chrono::steady_clock::now();
+            validateUs += std::chrono::duration_cast<std::chrono::microseconds>(tVal1 - tLoad1).count();
+            if (!actorOk) { fail(); continue; }
+            if (!ApplyProperties(building, definition, result)
                 || !ApplyRequirements(building, definition)
                 || !ApplyOverrides(building,definition,result))
             {
+                propsUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tVal1).count();
                 fail();
                 continue;
             }
+            const auto tProps1 = std::chrono::steady_clock::now();
+            propsUs += std::chrono::duration_cast<std::chrono::microseconds>(tProps1 - tVal1).count();
 
             // A source Lightweight piece embeds its vanilla mesh in cooked
             // DerivedData. A replacement actor must use the actor-backed path
@@ -1048,6 +1339,7 @@ namespace DragonWilds {
                 }
             }
 
+            const auto tStab0 = std::chrono::steady_clock::now();
             if (!EnsureStabilityProfile(building,!definition.Declared))
             {
                 PS::Log<LogLevel::Error>(
@@ -1056,6 +1348,8 @@ namespace DragonWilds {
                 fail();
                 continue;
             }
+            const auto tStab1 = std::chrono::steady_clock::now();
+            stabilityUs += std::chrono::duration_cast<std::chrono::microseconds>(tStab1 - tStab0).count();
 
             if (!AddPersistenceIdentity(building))
             {
@@ -1076,6 +1370,7 @@ namespace DragonWilds {
             bool placed = true;
             for (const auto& placement : placements)
                 placed = AddToMenu(building, placement) && placed;
+            catalogueUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tStab1).count();
             if (!placed) { fail(); continue; }
 
             RememberBuilding(identity, building);
@@ -1092,6 +1387,9 @@ namespace DragonWilds {
             m_applied.insert(identity);
             result.Loaded++;
         }
+        uniqueActors = catalogueBatch.State.ValidatedActorClasses.size();
+        cachedActors = catalogueBatch.State.DiskCachedActorHits;
+        }
 
         // Do not install world-entry/world-teardown registry hooks for an
         // empty building configuration.  The loader is present in every
@@ -1103,8 +1401,18 @@ namespace DragonWilds {
             return;
         }
 
+        const auto tUnlocks0 = std::chrono::steady_clock::now();
         RegisterHooks();
         ApplyUnlocksToWorld(nullptr, !PS::Storefront::IsDedicatedServer());
+        const auto tDone = std::chrono::steady_clock::now();
+        const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(tDone - applyStarted).count();
+        if (totalMs >= 50)
+        {
+            const auto unlocksMs = std::chrono::duration_cast<std::chrono::milliseconds>(tDone - tUnlocks0).count();
+            PS::ConsolidatedLog<LogLevel::Normal>(STR(
+                "[RuneSchema] [summary] Timing (Buildings): load={}ms, validate={}ms, props={}ms, stability={}ms, catalogue={}ms, unlocks={}ms (loaded={}, unique_actors={}, cached_actors={}).\n"),
+                loadUs / 1000, validateUs / 1000, propsUs / 1000, stabilityUs / 1000, catalogueUs / 1000, unlocksMs, result.Loaded, uniqueActors, cachedActors);
+        }
 
         if (result.Loaded || result.Errors)
         {
@@ -1157,10 +1465,22 @@ namespace DragonWilds {
         }
 
         if(definition.Declared) {
-            auto* id=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(building->GetClassPrivate(),TEXT("PersistenceID")));
-            auto* name=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(building->GetClassPrivate(),TEXT("InternalName")));
-            const auto actualId=id?RC::to_string(*id->GetPropertyValue(id->ContainerPtrToValuePtr<void>(building))):std::string{};
-            const auto actualName=name?RC::to_string(*name->GetPropertyValue(name->ContainerPtrToValuePtr<void>(building))):std::string{};
+            auto* cls = building->GetClassPrivate();
+            FStrProperty* id = nullptr;
+            FStrProperty* name = nullptr;
+            if (ActiveCatalogueBatch && cls) {
+                auto [itId, insId] = ActiveCatalogueBatch->PersistenceIdProps.try_emplace(cls, nullptr);
+                if (insId) itId->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceID")));
+                id = itId->second;
+                auto [itName, insName] = ActiveCatalogueBatch->InternalNameProps.try_emplace(cls, nullptr);
+                if (insName) itName->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("InternalName")));
+                name = itName->second;
+            } else if (cls) {
+                id = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceID")));
+                name = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("InternalName")));
+            }
+            const auto actualId = id ? BuildingFStringToUtf8(id->ContainerPtrToValuePtr<FString>(building)) : std::string{};
+            const auto actualName = name ? BuildingFStringToUtf8(name->ContainerPtrToValuePtr<FString>(building)) : std::string{};
             if(actualId!=definition.DeclaredPersistenceID || actualName.empty()
                 || (definition.DeclaredInternalNameAsserted && actualName!=definition.DeclaredInternalName)) {
                 PS::Log<LogLevel::Error>(STR("{}: Building declaration '{}' does not match its cooked PersistenceID/InternalName.\n"),
@@ -1226,6 +1546,7 @@ namespace DragonWilds {
     bool DragonWildsBuildingModLoader::RefreshBuildingReferencesForWorld()
     {
         bool valid=true;
+        std::unordered_map<UClass*, std::pair<FStrProperty*, FStrProperty*>> worldIdentityProps;
         for(const auto& definition:m_definitions)
         {
             const auto identity=Identity(definition.Owner,definition.Key);
@@ -1265,8 +1586,17 @@ namespace DragonWilds {
             // From this point on the object came from a current weak handle or
             // a fresh synchronous resolve; no stale raw pointer is dereferenced.
             auto* type=object->GetClassPrivate();
-            auto* idProperty=type?CastField<FStrProperty>(PropertyHelper::GetPropertyByName(type,TEXT("PersistenceID"))):nullptr;
-            auto* nameProperty=type?CastField<FStrProperty>(PropertyHelper::GetPropertyByName(type,TEXT("InternalName"))):nullptr;
+            FStrProperty* idProperty = nullptr;
+            FStrProperty* nameProperty = nullptr;
+            if (type) {
+                auto [propIt, propIns] = worldIdentityProps.try_emplace(type, nullptr, nullptr);
+                if (propIns) {
+                    propIt->second.first = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(type, TEXT("PersistenceID")));
+                    propIt->second.second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(type, TEXT("InternalName")));
+                }
+                idProperty = propIt->second.first;
+                nameProperty = propIt->second.second;
+            }
             if(!idProperty||!nameProperty)
             {
                 PS::Log<LogLevel::Error>(
@@ -1275,8 +1605,8 @@ namespace DragonWilds {
                 valid=false;
                 continue;
             }
-            const auto persistence=RC::to_string(*idProperty->GetPropertyValue(idProperty->ContainerPtrToValuePtr<void>(object)));
-            const auto internal=RC::to_string(*nameProperty->GetPropertyValue(nameProperty->ContainerPtrToValuePtr<void>(object)));
+            const auto persistence=BuildingFStringToUtf8(idProperty->ContainerPtrToValuePtr<FString>(object));
+            const auto internal=BuildingFStringToUtf8(nameProperty->ContainerPtrToValuePtr<FString>(object));
             if(persistence.empty()||internal.empty()
                 || (definition.Declared&&persistence!=definition.DeclaredPersistenceID)
                 || (definition.DeclaredInternalNameAsserted&&internal!=definition.DeclaredInternalName))
@@ -1300,13 +1630,17 @@ namespace DragonWilds {
         UObject* source, const RC::StringType& owner, const RC::StringType& key)
     {
         if (!source || !source->GetClassPrivate()) return nullptr;
-        auto* transientPackage = UECustom::UObjectGlobals::StaticFindObject(
-            nullptr, nullptr, TEXT("/Engine/Transient"), false);
+        UObject* transientPackage = (ActiveCatalogueBatch && ActiveCatalogueBatch->TransientPackage)
+            ? ActiveCatalogueBatch->TransientPackage
+            : UECustom::UObjectGlobals::StaticFindObject(
+                nullptr, nullptr, TEXT("/Engine/Transient"), false);
         if (!transientPackage) return nullptr;
+        if (ActiveCatalogueBatch) ActiveCatalogueBatch->TransientPackage = transientPackage;
 
         static uint32 sequence = 0;
         const auto name = std::format(STR("RuneSchemaBuilding_{}_{}"), key, ++sequence);
-        FStaticConstructObjectParameters params(source->GetClassPrivate(), transientPackage);
+        auto* sourceClass = source->GetClassPrivate();
+        FStaticConstructObjectParameters params(sourceClass, transientPackage);
         params.Name = FName(name, FNAME_Add);
         params.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional);
         auto* created = UObjectGlobals::StaticConstructObject<UObject*>(params);
@@ -1316,61 +1650,93 @@ namespace DragonWilds {
             CPF_Transient | CPF_DuplicateTransient | CPF_NonPIEDuplicateTransient
             | CPF_InstancedReference | CPF_ContainsInstancedReference
             | CPF_Deprecated | CPF_EditorOnly;
-        std::size_t copied = 0;
-        for (auto* property : TFieldRange<FProperty>(
-                 source->GetClassPrivate(), EFieldIterationFlags::Default))
-        {
-            if (!property || property->HasAnyPropertyFlags(unsafeFlags)) continue;
-            property->CopyCompleteValue_InContainer(created, source);
-            ++copied;
-        }
+        const auto copyClassProperties = [&](UClass* cls, UObject* dst, UObject* src) -> std::size_t {
+            if (ActiveCatalogueBatch) {
+                auto [it, inserted] = ActiveCatalogueBatch->CopyableProperties.try_emplace(cls);
+                if (inserted) {
+                    for (auto* property : TFieldRange<FProperty>(cls, EFieldIterationFlags::Default)) {
+                        if (!property || property->HasAnyPropertyFlags(unsafeFlags)) continue;
+                        it->second.push_back(property);
+                    }
+                }
+                for (auto* property : it->second) property->CopyCompleteValue_InContainer(dst, src);
+                return it->second.size();
+            }
+            std::size_t count = 0;
+            for (auto* property : TFieldRange<FProperty>(cls, EFieldIterationFlags::Default)) {
+                if (!property || property->HasAnyPropertyFlags(unsafeFlags)) continue;
+                property->CopyCompleteValue_InContainer(dst, src);
+                ++count;
+            }
+            return count;
+        };
+        const std::size_t copied = copyClassProperties(sourceClass, created, source);
 
         // BuildingPieceData points at a shared cooked DerivedData asset.  A
         // placement override must never rewrite that shared object because it
         // would also change the vanilla source and every other piece using it.
         // Give every RuneSchema clone a private transient copy instead.
         UObject* privateDerived = nullptr;
-        for (const auto* field : { TEXT("DerivedData"), TEXT("BuildingPieceDerivedData") })
-        {
-            auto* property = CastField<FSoftObjectProperty>(
-                PropertyHelper::GetPropertyByName(source->GetClassPrivate(), field));
-            if (!property) continue;
-            auto* sourceSoft = property->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(source);
-            if (!sourceSoft || sourceSoft->ObjectID.AssetPath.GetPackageName() == NAME_None) break;
-            auto* sourceDerived = LoadObject(sourceSoft->ObjectID.AssetPath.GetPackageName().ToString()
-                + TEXT(".") + sourceSoft->ObjectID.AssetPath.GetAssetName().ToString());
-            if (!sourceDerived || !sourceDerived->GetClassPrivate()) break;
-
-            FStaticConstructObjectParameters derivedParams(sourceDerived->GetClassPrivate(), transientPackage);
-            derivedParams.Name = FName(name + TEXT("_DerivedData"), FNAME_Add);
-            derivedParams.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional);
-            privateDerived = UObjectGlobals::StaticConstructObject<UObject*>(derivedParams);
-            if (!privateDerived) break;
-            for (auto* derivedProperty : TFieldRange<FProperty>(
-                     sourceDerived->GetClassPrivate(), EFieldIterationFlags::Default))
-            {
-                if (!derivedProperty || derivedProperty->HasAnyPropertyFlags(unsafeFlags)) continue;
-                derivedProperty->CopyCompleteValue_InContainer(privateDerived, sourceDerived);
+        FSoftObjectProperty* derivedPropertyField = nullptr;
+        if (ActiveCatalogueBatch) {
+            auto [it, inserted] = ActiveCatalogueBatch->DerivedDataProps.try_emplace(sourceClass, nullptr);
+            if (inserted) {
+                for (const auto* field : { TEXT("DerivedData"), TEXT("BuildingPieceDerivedData") }) {
+                    if (auto* prop = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(sourceClass, field))) {
+                        it->second = prop;
+                        break;
+                    }
+                }
             }
-            InitializeSoftObject(property->ContainerPtrToValuePtr<void>(created), privateDerived);
-            break;
+            derivedPropertyField = it->second;
+        } else {
+            for (const auto* field : { TEXT("DerivedData"), TEXT("BuildingPieceDerivedData") }) {
+                if (auto* prop = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(sourceClass, field))) {
+                    derivedPropertyField = prop;
+                    break;
+                }
+            }
+        }
+        if (derivedPropertyField)
+        {
+            auto* sourceSoft = derivedPropertyField->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(source);
+            if (sourceSoft && sourceSoft->ObjectID.AssetPath.GetPackageName() != NAME_None)
+            {
+                auto* sourceDerived = LoadObject(sourceSoft->ObjectID.AssetPath.GetPackageName().ToString()
+                    + TEXT(".") + sourceSoft->ObjectID.AssetPath.GetAssetName().ToString());
+                if (sourceDerived && sourceDerived->GetClassPrivate())
+                {
+                    FStaticConstructObjectParameters derivedParams(sourceDerived->GetClassPrivate(), transientPackage);
+                    derivedParams.Name = FName(name + TEXT("_DerivedData"), FNAME_Add);
+                    derivedParams.SetFlags = static_cast<EObjectFlags>(RF_Public | RF_Standalone | RF_Transactional);
+                    privateDerived = UObjectGlobals::StaticConstructObject<UObject*>(derivedParams);
+                    if (privateDerived)
+                    {
+                        copyClassProperties(sourceDerived->GetClassPrivate(), privateDerived, sourceDerived);
+                        InitializeSoftObject(derivedPropertyField->ContainerPtrToValuePtr<void>(created), privateDerived);
+                    }
+                }
+            }
         }
 
         const auto stableIdentity = std::format(STR("RuneSchema:{}:{}"), owner, key);
-        for (const auto* field : { TEXT("PersistenceID"), TEXT("InternalName") })
-        {
-            if (auto* property = PropertyHelper::GetPropertyByName(
-                    created->GetClassPrivate(), field))
-            {
-                PropertyHelper::CopyJsonValueToContainer(created, property,
-                    RC::to_string(stableIdentity));
-            }
+        const auto stableIdentityUtf8 = RC::to_string(stableIdentity);
+        auto* createdClass = created->GetClassPrivate();
+        FProperty* persistenceProp = nullptr;
+        FProperty* internalProp = nullptr;
+        if (ActiveCatalogueBatch && createdClass) {
+            auto [itId, insId] = ActiveCatalogueBatch->PersistenceIdProps.try_emplace(createdClass, nullptr);
+            if (insId) itId->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(createdClass, TEXT("PersistenceID")));
+            persistenceProp = itId->second;
+            auto [itName, insName] = ActiveCatalogueBatch->InternalNameProps.try_emplace(createdClass, nullptr);
+            if (insName) itName->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(createdClass, TEXT("InternalName")));
+            internalProp = itName->second;
         }
-        if (!created->IsA(source->GetClassPrivate())
-            || !PropertyHelper::GetPropertyByName(
-                created->GetClassPrivate(), TEXT("PersistenceID"))
-            || !PropertyHelper::GetPropertyByName(
-                created->GetClassPrivate(), TEXT("InternalName")))
+        if (!persistenceProp) persistenceProp = PropertyHelper::GetPropertyByName(createdClass, TEXT("PersistenceID"));
+        if (!internalProp) internalProp = PropertyHelper::GetPropertyByName(createdClass, TEXT("InternalName"));
+        if (persistenceProp) PropertyHelper::CopyJsonValueToContainer(created, persistenceProp, stableIdentityUtf8);
+        if (internalProp) PropertyHelper::CopyJsonValueToContainer(created, internalProp, stableIdentityUtf8);
+        if (!created->IsA(sourceClass) || !persistenceProp || !internalProp)
         {
             PS::Log<LogLevel::Error>(
                 STR("{}: cloned building '{}' failed post-copy type/identity validation; resolved as '{}'.\n"),
@@ -1396,6 +1762,7 @@ namespace DragonWilds {
         UObject* source, const BuildingDefinition& definition)
     {
         RC::StringType path;
+        FName actorPackageName = NAME_None;
         if (definition.Properties.contains("BuildableActor"))
         {
             if (!definition.Clone)
@@ -1407,11 +1774,24 @@ namespace DragonWilds {
             }
             path = RC::to_generic_string(
                 definition.Properties.at("BuildableActor").get<std::string>());
+            if (const auto dot = path.find(TEXT('.')); dot != RC::StringType::npos && dot > 0)
+            {
+                actorPackageName = FName(path.substr(0, dot), FNAME_Find);
+            }
         }
         else
         {
-            auto* property = source ? CastField<FSoftObjectProperty>(
-                PropertyHelper::GetPropertyByName(source->GetClassPrivate(), TEXT("BuildableActor"))) : nullptr;
+            FSoftObjectProperty* property = nullptr;
+            if (source) {
+                auto* srcClass = source->GetClassPrivate();
+                if (ActiveCatalogueBatch && srcClass) {
+                    auto [it, inserted] = ActiveCatalogueBatch->BuildableActorProps.try_emplace(srcClass, nullptr);
+                    if (inserted) it->second = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(srcClass, TEXT("BuildableActor")));
+                    property = it->second;
+                } else if (srcClass) {
+                    property = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(srcClass, TEXT("BuildableActor")));
+                }
+            }
             auto* soft = property
                 ? property->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(source) : nullptr;
             if (!soft || soft->ObjectID.AssetPath.GetPackageName() == NAME_None
@@ -1420,13 +1800,35 @@ namespace DragonWilds {
                 PS::Log<LogLevel::Error>(STR("Building '{}': baked BuildableActor is empty.\n"), definition.Key);
                 return false;
             }
-            path = soft->ObjectID.AssetPath.GetPackageName().ToString()
+            actorPackageName = soft->ObjectID.AssetPath.GetPackageName();
+            path = actorPackageName.ToString()
                 + TEXT(".") + soft->ObjectID.AssetPath.GetAssetName().ToString();
         }
+        if (source && ActiveCatalogueBatch && ActiveCatalogueBatch->DiskCacheReady
+            && ActiveCatalogueBatch->DiskCachedActors.contains(path)
+            && !UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, path.c_str(), false))
+        {
+            ++ActiveCatalogueBatch->DiskCachedActorHits;
+            return true;
+        }
+        if (source && ActiveCatalogueBatch) {
+            if (const auto cached = ActiveCatalogueBatch->ValidatedActorClasses.find(path);
+                cached != ActiveCatalogueBatch->ValidatedActorClasses.end()) {
+                auto* defaults = cached->second ? cached->second->GetClassDefaultObject().Get() : nullptr;
+                if (defaults && !defaults->HasAnyFlags(static_cast<EObjectFlags>(
+                    RF_BeginDestroyed | RF_FinishDestroyed | RF_NeedLoad
+                    | RF_NeedPostLoad | RF_NeedInitialization))) {
+                    return true;
+                }
+            }
+        }
         auto* actorClass = ActorHelper::ResolveClass(path);
-        auto* baseClass = ActorHelper::ResolveClass(
-            TEXT("/Game/Gameplay/BaseBuilding/Actors/"
-                 "BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
+        UClass* baseClass = (ActiveCatalogueBatch && ActiveCatalogueBatch->BaseActorClass)
+            ? ActiveCatalogueBatch->BaseActorClass
+            : ActorHelper::ResolveClass(
+                TEXT("/Game/Gameplay/BaseBuilding/Actors/"
+                     "BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
+        if (baseClass && ActiveCatalogueBatch) ActiveCatalogueBatch->BaseActorClass = baseClass;
         if (!source || !actorClass || !baseClass
             || !actorClass->IsChildOf(baseClass)
             || ActorHelper::IsAbstract(actorClass))
@@ -1463,7 +1865,13 @@ namespace DragonWilds {
                 definition.Key, path);
             return false;
         }
-        PS::Log<LogLevel::Normal>(
+        if (ActiveCatalogueBatch) {
+            ActiveCatalogueBatch->ValidatedActorClasses.emplace(path, actorClass);
+            if (ActiveCatalogueBatch->DiskCachedActors.insert(path).second) {
+                ActiveCatalogueBatch->DiskCacheDirty = true;
+            }
+        }
+        PS::Log<LogLevel::Verbose>(
             STR("[BUILDING-MATERIALIZATION][VERIFIED] owner='{}' key='{}' actor='{}' class='{}' concrete=true binding=true.\n"),
             definition.Owner, definition.Key, path, actorClass->GetPathName());
         return true;
@@ -1904,14 +2312,33 @@ namespace DragonWilds {
 
     bool DragonWildsBuildingModLoader::EnsureStabilityProfile(UObject* building,bool allowFallback)
     {
-        auto* handleProperty = CastField<FStructProperty>(
-            PropertyHelper::GetPropertyByName(
-                building->GetClassPrivate(), TEXT("BuildingStabilityProfileRowHandle")));
-        auto* handleStruct = handleProperty ? handleProperty->GetStruct().Get() : nullptr;
-        auto* tableProperty = handleStruct ? CastField<FObjectPropertyBase>(
-            PropertyHelper::GetPropertyByName(handleStruct, TEXT("DataTable"))) : nullptr;
-        auto* rowProperty = handleStruct ? CastField<FNameProperty>(
-            PropertyHelper::GetPropertyByName(handleStruct, TEXT("RowName"))) : nullptr;
+        auto* cls = building ? building->GetClassPrivate() : nullptr;
+        FStructProperty* handleProperty = nullptr;
+        FObjectPropertyBase* tableProperty = nullptr;
+        FNameProperty* rowProperty = nullptr;
+        if (ActiveCatalogueBatch && cls) {
+            auto [it, inserted] = ActiveCatalogueBatch->StabilityPropsByClass.try_emplace(cls);
+            if (inserted) {
+                it->second.Handle = CastField<FStructProperty>(
+                    PropertyHelper::GetPropertyByName(cls, TEXT("BuildingStabilityProfileRowHandle")));
+                auto* handleStruct = it->second.Handle ? it->second.Handle->GetStruct().Get() : nullptr;
+                it->second.Table = handleStruct ? CastField<FObjectPropertyBase>(
+                    PropertyHelper::GetPropertyByName(handleStruct, TEXT("DataTable"))) : nullptr;
+                it->second.Row = handleStruct ? CastField<FNameProperty>(
+                    PropertyHelper::GetPropertyByName(handleStruct, TEXT("RowName"))) : nullptr;
+            }
+            handleProperty = it->second.Handle;
+            tableProperty = it->second.Table;
+            rowProperty = it->second.Row;
+        } else if (cls) {
+            handleProperty = CastField<FStructProperty>(
+                PropertyHelper::GetPropertyByName(cls, TEXT("BuildingStabilityProfileRowHandle")));
+            auto* handleStruct = handleProperty ? handleProperty->GetStruct().Get() : nullptr;
+            tableProperty = handleStruct ? CastField<FObjectPropertyBase>(
+                PropertyHelper::GetPropertyByName(handleStruct, TEXT("DataTable"))) : nullptr;
+            rowProperty = handleStruct ? CastField<FNameProperty>(
+                PropertyHelper::GetPropertyByName(handleStruct, TEXT("RowName"))) : nullptr;
+        }
         if (!handleProperty || !tableProperty || !rowProperty)
         {
             return false;
@@ -1924,7 +2351,9 @@ namespace DragonWilds {
         if(!currentTable&&!allowFallback)return false;
         if (!currentTable)
         {
-            auto* table = LoadObject(StabilityProfilePath);
+            UObject* table = (ActiveCatalogueBatch && ActiveCatalogueBatch->StabilityTable)
+                ? ActiveCatalogueBatch->StabilityTable : LoadObject(StabilityProfilePath);
+            if (table && ActiveCatalogueBatch) ActiveCatalogueBatch->StabilityTable = table;
             if (!table || !table->IsA(UDataTable::StaticClass()))
             {
                 return false;
@@ -1956,11 +2385,21 @@ namespace DragonWilds {
 
     bool DragonWildsBuildingModLoader::AddPersistenceIdentity(UObject* building)
     {
-        auto* idProperty = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(
-            building->GetClassPrivate(), TEXT("PersistenceID")));
-        auto* setProperty = m_catalogue ? CastField<FSetProperty>(
-            PropertyHelper::GetPropertyByName(
-                m_catalogue->GetClassPrivate(), TEXT("AllPiecesInCatalogue"))) : nullptr;
+        const bool useBatch = ActiveCatalogueBatch && ActiveCatalogueBatch->Catalogue == m_catalogue;
+        auto* cls = building ? building->GetClassPrivate() : nullptr;
+        FStrProperty* idProperty = nullptr;
+        if (useBatch && cls) {
+            auto [it, inserted] = ActiveCatalogueBatch->PersistenceIdProps.try_emplace(cls, nullptr);
+            if (inserted) it->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceID")));
+            idProperty = it->second;
+        } else if (cls) {
+            idProperty = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceID")));
+        }
+        FSetProperty* setProperty = (useBatch && ActiveCatalogueBatch->SetProperty)
+            ? ActiveCatalogueBatch->SetProperty
+            : (m_catalogue ? CastField<FSetProperty>(
+                PropertyHelper::GetPropertyByName(
+                    m_catalogue->GetClassPrivate(), TEXT("AllPiecesInCatalogue"))) : nullptr);
         if (!idProperty || !setProperty)
         {
             PS::Log<LogLevel::Error>(
@@ -1969,9 +2408,8 @@ namespace DragonWilds {
             return false;
         }
 
-        auto persistenceId = idProperty->GetPropertyValue(
-            idProperty->ContainerPtrToValuePtr<void>(building));
-        if (persistenceId.GetCharArray().Num() <= 1)
+        const auto* persistenceIdPtr = idProperty->ContainerPtrToValuePtr<FString>(building);
+        if (!persistenceIdPtr || persistenceIdPtr->GetCharArray().Num() <= 1 || !persistenceIdPtr->GetCharArray().GetData())
         {
             PS::Log<LogLevel::Error>(
                 STR("Building '{}' has an empty PersistenceID.\n"),
@@ -1979,9 +2417,43 @@ namespace DragonWilds {
             return false;
         }
 
+        if (useBatch)
+        {
+            auto& batch = *ActiveCatalogueBatch;
+            if (!batch.PersistenceIdsLoaded)
+            {
+                batch.PersistenceIdsLoaded = true;
+                batch.SetProperty = setProperty;
+                auto* rawSet = static_cast<FScriptSet*>(setProperty->ContainerPtrToValuePtr<void>(m_catalogue));
+                if (rawSet && rawSet->Num() > 0)
+                {
+                    const auto* elemProp = setProperty->GetElementProp();
+                    const auto layout = FScriptSet::GetScriptLayout(elemProp->GetSize(), elemProp->GetMinAlignment());
+                    batch.KnownPersistenceIds.reserve(static_cast<std::size_t>(rawSet->Num()) + m_definitions.size());
+                    for (int32 i = 0; i < rawSet->GetMaxIndex(); ++i)
+                    {
+                        if (!rawSet->IsValidIndex(i)) continue;
+                        const auto* existing = static_cast<const FString*>(rawSet->GetData(i, layout));
+                        if (existing && existing->GetCharArray().Num() > 1 && existing->GetCharArray().GetData())
+                            batch.KnownPersistenceIds.emplace(existing->GetCharArray().GetData(), static_cast<size_t>(existing->GetCharArray().Num() - 1));
+                    }
+                }
+            }
+            const auto& chars = persistenceIdPtr->GetCharArray();
+            RC::StringType idString(chars.GetData(), static_cast<size_t>(chars.Num() - 1));
+            if (batch.KnownPersistenceIds.insert(std::move(idString)).second)
+            {
+                UECustom::FScriptSetHelper set(
+                    setProperty, setProperty->ContainerPtrToValuePtr<void>(m_catalogue));
+                set.AddUncheckedNoRehash(const_cast<FString*>(persistenceIdPtr));
+                batch.PersistenceIdsMutated = true;
+            }
+            return true;
+        }
+
         UECustom::FScriptSetHelper set(
             setProperty, setProperty->ContainerPtrToValuePtr<void>(m_catalogue));
-        set.Add(&persistenceId);
+        set.Add(const_cast<FString*>(persistenceIdPtr));
         return true;
     }
 
@@ -2012,23 +2484,37 @@ namespace DragonWilds {
         std::vector<ActiveDefinition> active;
         std::unordered_set<std::string> activeIds;
         std::unordered_set<UObject*> activeObjects;
+        std::unordered_map<UClass*, FStrProperty*> persistenceIdFields;
+        std::unordered_map<UClass*, FStrProperty*> internalNameFields;
+        std::unordered_map<UClass*, FNumericProperty*> pieceIndexFields;
+        const auto getPersistenceIdField = [&](UClass* cls) -> FStrProperty* {
+            if (!cls) return nullptr;
+            auto [it, inserted] = persistenceIdFields.try_emplace(cls, nullptr);
+            if (inserted) it->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceID")));
+            return it->second;
+        };
+        const auto getInternalNameField = [&](UClass* cls) -> FStrProperty* {
+            if (!cls) return nullptr;
+            auto [it, inserted] = internalNameFields.try_emplace(cls, nullptr);
+            if (inserted) it->second = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("InternalName")));
+            return it->second;
+        };
+        const auto getPieceIndexField = [&](UClass* cls) -> FNumericProperty* {
+            if (!cls) return nullptr;
+            auto [it, inserted] = pieceIndexFields.try_emplace(cls, nullptr);
+            if (inserted) it->second = CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(cls, TEXT("BuildingPieceDataIndex")));
+            return it->second;
+        };
+
         for (const auto& definition : m_definitions)
         {
             const auto identity = Identity(definition.Owner, definition.Key);
             if (!m_applied.contains(identity)) continue;
             auto* object = GetValidBuilding(identity);
-            auto* idProperty = object ? CastField<FStrProperty>(
-                PropertyHelper::GetPropertyByName(
-                    object->GetClassPrivate(), TEXT("PersistenceID"))) : nullptr;
-            auto* nameProperty = object ? CastField<FStrProperty>(
-                PropertyHelper::GetPropertyByName(
-                    object->GetClassPrivate(), TEXT("InternalName"))) : nullptr;
+            auto* idProperty = object ? getPersistenceIdField(object->GetClassPrivate()) : nullptr;
+            auto* nameProperty = object ? getInternalNameField(object->GetClassPrivate()) : nullptr;
             if (!object || !idProperty || !nameProperty) return false;
-            const auto idValue = idProperty->GetPropertyValue(
-                idProperty->ContainerPtrToValuePtr<void>(object));
-            const auto nameValue = nameProperty->GetPropertyValue(
-                nameProperty->ContainerPtrToValuePtr<void>(object));
-            const auto id = RC::to_string(*idValue);
+            const auto id = BuildingFStringToUtf8(idProperty->ContainerPtrToValuePtr<FString>(object));
             if (id.empty() || !activeIds.insert(id).second
                 || !activeObjects.insert(object).second)
             {
@@ -2036,7 +2522,7 @@ namespace DragonWilds {
                     "Buildings contain a duplicate or empty PersistenceID; deterministic registration aborted.\n"));
                 return false;
             }
-            active.push_back({object, id, RC::to_string(*nameValue)});
+            active.push_back({object, id, BuildingFStringToUtf8(nameProperty->ContainerPtrToValuePtr<FString>(object))});
         }
         std::sort(active.begin(), active.end(),
             [](const auto& left, const auto& right) {
@@ -2053,20 +2539,18 @@ namespace DragonWilds {
 
         auto* array = arrayProperty->ContainerPtrToValuePtr<FScriptArray>(subsystem);
         std::vector<UObject*> vanilla;
+        vanilla.reserve(static_cast<std::size_t>(array->Num() > 0 ? array->Num() : 0));
         std::unordered_set<std::string> nativeIds;
+        nativeIds.reserve(static_cast<std::size_t>(array->Num() > 0 ? array->Num() : 0));
         for (int32 index = 0; index < array->Num(); ++index)
         {
             UObject* object = nullptr;
             std::memcpy(&object,
                 static_cast<uint8*>(array->GetData())
                     + index * arrayInner->GetElementSize(), sizeof(object));
-            auto* idProperty = object ? CastField<FStrProperty>(
-                PropertyHelper::GetPropertyByName(
-                    object->GetClassPrivate(), TEXT("PersistenceID"))) : nullptr;
+            auto* idProperty = object ? getPersistenceIdField(object->GetClassPrivate()) : nullptr;
             if (!object || !idProperty) return false;
-            const auto idValue = idProperty->GetPropertyValue(
-                idProperty->ContainerPtrToValuePtr<void>(object));
-            const auto id = RC::to_string(*idValue);
+            const auto id = BuildingFStringToUtf8(idProperty->ContainerPtrToValuePtr<FString>(object));
             if (id.empty() || !nativeIds.insert(id).second)
             {
                 PS::Log<LogLevel::Error>(STR(
@@ -2101,29 +2585,7 @@ namespace DragonWilds {
 
         UECustom::FScriptMapHelper reverse(
             reverseProperty, reverseProperty->ContainerPtrToValuePtr<void>(subsystem));
-        std::vector<UObject*> reverseKeys;
-        reverse.ForEachPair([&](void* key, void*) {
-            UObject* object = nullptr;
-            std::memcpy(&object, key, sizeof(object));
-            reverseKeys.push_back(object);
-        });
-        for (auto iterator = reverseKeys.rbegin(); iterator != reverseKeys.rend(); ++iterator)
-        {
-            auto* object = *iterator;
-            reverse.Remove(&object);
-        }
-
-        const auto addStringMap = [&](FMapProperty* property,
-            const FString& key, UObject* object) {
-            UECustom::FScriptMapHelper map(
-                property, property->ContainerPtrToValuePtr<void>(subsystem));
-            UECustom::FManagedValue pair;
-            map.InitializePair(pair);
-            *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
-            std::memcpy(map.GetValuePtr(pair.GetData()), &object, sizeof(object));
-            map.Add(pair);
-            map.Rehash();
-        };
+        reverse.Empty();
 
         for (int32 index = 0; index < static_cast<int32>(desired.size()); ++index)
         {
@@ -2135,9 +2597,7 @@ namespace DragonWilds {
             std::memcpy(reverse.GetValuePtr(pair.GetData()), &netIndex, sizeof(netIndex));
             reverse.Add(pair);
 
-            auto* indexProperty = CastField<FNumericProperty>(
-                PropertyHelper::GetPropertyByName(
-                    object->GetClassPrivate(), TEXT("BuildingPieceDataIndex")));
+            auto* indexProperty = getPieceIndexField(object->GetClassPrivate());
             if (!indexProperty) return false;
             indexProperty->SetIntPropertyValue(
                 indexProperty->ContainerPtrToValuePtr<void>(object),
@@ -2145,20 +2605,40 @@ namespace DragonWilds {
         }
         reverse.Rehash();
 
-        for (const auto& definition : active)
+        if (!active.empty())
         {
-            const FString id(RC::to_generic_string(definition.PersistenceId).c_str());
-            addStringMap(persistenceMapProperty, id, definition.Object);
-            addStringMap(internalMapProperty, id, definition.Object);
-            if (!definition.InternalName.empty())
+            UECustom::FScriptMapHelper persistenceMap(
+                persistenceMapProperty, persistenceMapProperty->ContainerPtrToValuePtr<void>(subsystem));
+            UECustom::FScriptMapHelper internalMap(
+                internalMapProperty, internalMapProperty->ContainerPtrToValuePtr<void>(subsystem));
+            const auto insertString = [](UECustom::FScriptMapHelper& map,
+                const FString& key, UObject* object) {
+                UECustom::FManagedValue pair;
+                map.InitializePair(pair);
+                *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
+                std::memcpy(map.GetValuePtr(pair.GetData()), &object, sizeof(object));
+                map.Add(pair);
+            };
+            for (const auto& definition : active)
             {
-                const FString name(
-                    RC::to_generic_string(definition.InternalName).c_str());
-                addStringMap(internalMapProperty, name, definition.Object);
+                const FString id(RC::to_generic_string(definition.PersistenceId).c_str());
+                insertString(persistenceMap, id, definition.Object);
+                insertString(internalMap, id, definition.Object);
+                if (!definition.InternalName.empty())
+                {
+                    const FString name(
+                        RC::to_generic_string(definition.InternalName).c_str());
+                    insertString(internalMap, name, definition.Object);
+                }
             }
+            persistenceMap.Rehash();
+            internalMap.Rehash();
         }
 
-        bool valid = array->Num() == static_cast<int32>(desired.size());
+        std::size_t reverseCount = 0;
+        reverse.ForEachPair([&](void*, void*) { ++reverseCount; });
+        bool valid = array->Num() == static_cast<int32>(desired.size())
+            && reverseCount == desired.size();
         for (int32 index = 0; valid && index < array->Num(); ++index)
         {
             UObject* forward = nullptr;
@@ -2166,19 +2646,13 @@ namespace DragonWilds {
                 static_cast<uint8*>(array->GetData())
                     + index * arrayInner->GetElementSize(), sizeof(forward));
             int32 reverseIndex = -1;
-            reverse.ForEachPair([&](void* key, void* value) {
-                UObject* candidate = nullptr;
-                std::memcpy(&candidate, key, sizeof(candidate));
-                if (candidate == desired[index])
-                {
-                    uint16 found = 0;
-                    std::memcpy(&found, value, sizeof(found));
-                    reverseIndex = found;
-                }
-            });
-            auto* indexProperty = CastField<FNumericProperty>(
-                PropertyHelper::GetPropertyByName(
-                    desired[index]->GetClassPrivate(), TEXT("BuildingPieceDataIndex")));
+            if (auto* stored = reverse.FindValue(&desired[index]))
+            {
+                uint16 found = 0;
+                std::memcpy(&found, stored, sizeof(found));
+                reverseIndex = found;
+            }
+            auto* indexProperty = getPieceIndexField(desired[index]->GetClassPrivate());
             const auto reported = indexProperty ? static_cast<int32>(
                 indexProperty->GetSignedIntPropertyValue(
                     indexProperty->ContainerPtrToValuePtr<void>(desired[index]))) : -1;
@@ -2204,22 +2678,52 @@ namespace DragonWilds {
     {
         std::vector<Placement> result;
         if (!source || !m_catalogue) return result;
-        auto* pagesProperty = CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(
-                m_catalogue->GetClassPrivate(), TEXT("Pages")));
-        auto* pageProperty = pagesProperty
-            ? CastField<FStructProperty>(pagesProperty->GetInner()) : nullptr;
-        auto* pageType = pageProperty ? pageProperty->GetStruct().Get() : nullptr;
-        auto* collectionsProperty = pageType ? CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(pageType, TEXT("Collection"))) : nullptr;
-        auto* collectionProperty = collectionsProperty
-            ? CastField<FStructProperty>(collectionsProperty->GetInner()) : nullptr;
-        auto* collectionType = collectionProperty
-            ? collectionProperty->GetStruct().Get() : nullptr;
-        auto* labelProperty = collectionType ? PropertyHelper::GetPropertyByName(
-            collectionType, TEXT("Label")) : nullptr;
-        auto* piecesProperty = collectionType ? CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(collectionType, TEXT("Collection"))) : nullptr;
+        const bool useBatch = ActiveCatalogueBatch && ActiveCatalogueBatch->Catalogue == m_catalogue;
+        FArrayProperty* pagesProperty = nullptr;
+        FStructProperty* pageProperty = nullptr;
+        FArrayProperty* collectionsProperty = nullptr;
+        FStructProperty* collectionProperty = nullptr;
+        FProperty* labelProperty = nullptr;
+        FArrayProperty* piecesProperty = nullptr;
+        if (useBatch && ActiveCatalogueBatch->CataloguePropsLoaded)
+        {
+            pagesProperty = ActiveCatalogueBatch->PagesProperty;
+            pageProperty = ActiveCatalogueBatch->PageProperty;
+            collectionsProperty = ActiveCatalogueBatch->CollectionsProperty;
+            collectionProperty = ActiveCatalogueBatch->CollectionProperty;
+            labelProperty = ActiveCatalogueBatch->LabelProperty;
+            piecesProperty = ActiveCatalogueBatch->PiecesProperty;
+        }
+        else
+        {
+            pagesProperty = CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(
+                    m_catalogue->GetClassPrivate(), TEXT("Pages")));
+            pageProperty = pagesProperty
+                ? CastField<FStructProperty>(pagesProperty->GetInner()) : nullptr;
+            auto* pageType = pageProperty ? pageProperty->GetStruct().Get() : nullptr;
+            collectionsProperty = pageType ? CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(pageType, TEXT("Collection"))) : nullptr;
+            collectionProperty = collectionsProperty
+                ? CastField<FStructProperty>(collectionsProperty->GetInner()) : nullptr;
+            auto* collectionType = collectionProperty
+                ? collectionProperty->GetStruct().Get() : nullptr;
+            labelProperty = collectionType ? PropertyHelper::GetPropertyByName(
+                collectionType, TEXT("Label")) : nullptr;
+            piecesProperty = collectionType ? CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(collectionType, TEXT("Collection"))) : nullptr;
+            if (useBatch && pagesProperty && pageProperty && collectionsProperty
+                && collectionProperty && labelProperty && piecesProperty)
+            {
+                ActiveCatalogueBatch->PagesProperty = pagesProperty;
+                ActiveCatalogueBatch->PageProperty = pageProperty;
+                ActiveCatalogueBatch->CollectionsProperty = collectionsProperty;
+                ActiveCatalogueBatch->CollectionProperty = collectionProperty;
+                ActiveCatalogueBatch->LabelProperty = labelProperty;
+                ActiveCatalogueBatch->PiecesProperty = piecesProperty;
+                ActiveCatalogueBatch->CataloguePropsLoaded = true;
+            }
+        }
         if (!pagesProperty || !pageProperty || !collectionsProperty
             || !collectionProperty || !labelProperty || !piecesProperty
             || !CastField<FSoftObjectProperty>(piecesProperty->GetInner())
@@ -2228,6 +2732,52 @@ namespace DragonWilds {
         {
             PS::Log<LogLevel::Error>(
                 STR("Build catalogue layout cannot be scanned for source placement.\n"));
+            return result;
+        }
+
+        if (useBatch)
+        {
+            auto& batch = *ActiveCatalogueBatch;
+            if (!batch.SourcePlacementsLoaded)
+            {
+                batch.SourcePlacementsLoaded = true;
+                batch.SourcePlacements.reserve(2048);
+                auto* pages = pagesProperty->ContainerPtrToValuePtr<FScriptArray>(m_catalogue);
+                const auto pageSize = pageProperty->GetElementSize();
+                const auto collectionSize = collectionProperty->GetElementSize();
+                const auto pieceSize = piecesProperty->GetInner()->GetElementSize();
+                for (int32 pageIndex = 0; pageIndex < pages->Num(); ++pageIndex)
+                {
+                    auto* page = static_cast<uint8*>(pages->GetData()) + pageIndex * pageSize;
+                    auto* collections = collectionsProperty->ContainerPtrToValuePtr<FScriptArray>(page);
+                    for (int32 collectionIndex = 0; collectionIndex < collections->Num(); ++collectionIndex)
+                    {
+                        auto* collection = static_cast<uint8*>(collections->GetData()) + collectionIndex * collectionSize;
+                        auto* label = labelProperty->ContainerPtrToValuePtr<FText>(collection);
+                        if (!label) continue;
+                        const auto labelStr = PropertyHelper::GetTextAsString(*label);
+                        auto* pieces = piecesProperty->ContainerPtrToValuePtr<FScriptArray>(collection);
+                        for (int32 pieceIndex = 0; pieceIndex < pieces->Num(); ++pieceIndex)
+                        {
+                            auto* soft = reinterpret_cast<UECustom::FSoftObjectPtr*>(
+                                static_cast<uint8*>(pieces->GetData()) + pieceIndex * pieceSize);
+                            const SoftObjectKey key{soft->ObjectID.AssetPath.GetPackageName(), soft->ObjectID.AssetPath.GetAssetName()};
+                            auto& vec = batch.SourcePlacements[key];
+                            if (vec.empty() || vec.back().first != pageIndex || vec.back().second != labelStr)
+                                vec.emplace_back(pageIndex, labelStr);
+                        }
+                    }
+                }
+            }
+            UECustom::FSoftObjectPath scratch;
+            const auto& target = CachedSoftObjectPath(source, scratch);
+            const SoftObjectKey key{target.AssetPath.GetPackageName(), target.AssetPath.GetAssetName()};
+            if (const auto found = batch.SourcePlacements.find(key); found != batch.SourcePlacements.end())
+            {
+                result.reserve(found->second.size());
+                for (const auto& [pageIndex, labelStr] : found->second)
+                    result.push_back(Placement{pageIndex, labelStr});
+            }
             return result;
         }
 
@@ -2267,11 +2817,30 @@ namespace DragonWilds {
     bool DragonWildsBuildingModLoader::AddToMenu(
         UObject* building, const Placement& placement)
     {
-        auto* pagesProperty = CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(
-                m_catalogue->GetClassPrivate(), TEXT("Pages")));
-        auto* pageProperty =
-            pagesProperty ? CastField<FStructProperty>(pagesProperty->GetInner()) : nullptr;
+        const bool useBatch = ActiveCatalogueBatch && ActiveCatalogueBatch->Catalogue == m_catalogue;
+        FArrayProperty* pagesProperty = nullptr;
+        FStructProperty* pageProperty = nullptr;
+        FArrayProperty* collectionsProperty = nullptr;
+        FStructProperty* collectionProperty = nullptr;
+        FProperty* labelProperty = nullptr;
+        FArrayProperty* piecesProperty = nullptr;
+        if (useBatch && ActiveCatalogueBatch->CataloguePropsLoaded)
+        {
+            pagesProperty = ActiveCatalogueBatch->PagesProperty;
+            pageProperty = ActiveCatalogueBatch->PageProperty;
+            collectionsProperty = ActiveCatalogueBatch->CollectionsProperty;
+            collectionProperty = ActiveCatalogueBatch->CollectionProperty;
+            labelProperty = ActiveCatalogueBatch->LabelProperty;
+            piecesProperty = ActiveCatalogueBatch->PiecesProperty;
+        }
+        else
+        {
+            pagesProperty = CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(
+                    m_catalogue->GetClassPrivate(), TEXT("Pages")));
+            pageProperty =
+                pagesProperty ? CastField<FStructProperty>(pagesProperty->GetInner()) : nullptr;
+        }
         if (!pagesProperty || !pageProperty || !pageProperty->GetStruct())
         {
             PS::Log<LogLevel::Error>(
@@ -2291,12 +2860,15 @@ namespace DragonWilds {
 
         auto* pageData = static_cast<uint8*>(pages->GetData())
             + placement.PageIndex * pageProperty->GetElementSize();
-        auto* collectionsProperty = CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(
-                pageProperty->GetStruct().Get(), TEXT("Collection")));
-        auto* collectionProperty = collectionsProperty
-            ? CastField<FStructProperty>(collectionsProperty->GetInner())
-            : nullptr;
+        if (!collectionsProperty)
+        {
+            collectionsProperty = CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(
+                    pageProperty->GetStruct().Get(), TEXT("Collection")));
+            collectionProperty = collectionsProperty
+                ? CastField<FStructProperty>(collectionsProperty->GetInner())
+                : nullptr;
+        }
         if (!collectionsProperty || !collectionProperty || !collectionProperty->GetStruct())
         {
             PS::Log<LogLevel::Error>(
@@ -2304,11 +2876,24 @@ namespace DragonWilds {
             return false;
         }
 
-        auto* labelProperty = PropertyHelper::GetPropertyByName(
-            collectionProperty->GetStruct().Get(), TEXT("Label"));
-        auto* piecesProperty = CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(
-                collectionProperty->GetStruct().Get(), TEXT("Collection")));
+        if (!labelProperty || !piecesProperty)
+        {
+            labelProperty = PropertyHelper::GetPropertyByName(
+                collectionProperty->GetStruct().Get(), TEXT("Label"));
+            piecesProperty = CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(
+                    collectionProperty->GetStruct().Get(), TEXT("Collection")));
+            if (useBatch && labelProperty && piecesProperty)
+            {
+                ActiveCatalogueBatch->PagesProperty = pagesProperty;
+                ActiveCatalogueBatch->PageProperty = pageProperty;
+                ActiveCatalogueBatch->CollectionsProperty = collectionsProperty;
+                ActiveCatalogueBatch->CollectionProperty = collectionProperty;
+                ActiveCatalogueBatch->LabelProperty = labelProperty;
+                ActiveCatalogueBatch->PiecesProperty = piecesProperty;
+                ActiveCatalogueBatch->CataloguePropsLoaded = true;
+            }
+        }
         if (!labelProperty || !piecesProperty
             || !CastField<FSoftObjectProperty>(piecesProperty->GetInner())
             || piecesProperty->GetInner()->GetElementSize()
@@ -2324,16 +2909,35 @@ namespace DragonWilds {
         const auto collectionSize = collectionProperty->GetElementSize();
         int32 collectionIndex = -1;
 
-        for (int32 index = 0; index < collections->Num(); ++index)
+        if (useBatch)
         {
-            auto* collection =
-                static_cast<uint8*>(collections->GetData()) + index * collectionSize;
-            auto* label = labelProperty->ContainerPtrToValuePtr<FText>(collection);
-            if (label
-                && PropertyHelper::GetTextAsString(*label) == placement.Collection)
+            auto& pageMap = ActiveCatalogueBatch->PageCollectionIndices[placement.PageIndex];
+            if (pageMap.empty() && collections->Num() > 0)
             {
-                collectionIndex = index;
-                break;
+                pageMap.reserve(static_cast<std::size_t>(collections->Num()) + 8);
+                for (int32 index = 0; index < collections->Num(); ++index)
+                {
+                    auto* coll = static_cast<uint8*>(collections->GetData()) + index * collectionSize;
+                    auto* label = labelProperty->ContainerPtrToValuePtr<FText>(coll);
+                    if (label) pageMap.try_emplace(PropertyHelper::GetTextAsString(*label), index);
+                }
+            }
+            if (const auto found = pageMap.find(placement.Collection); found != pageMap.end())
+                collectionIndex = found->second;
+        }
+        else
+        {
+            for (int32 index = 0; index < collections->Num(); ++index)
+            {
+                auto* collection =
+                    static_cast<uint8*>(collections->GetData()) + index * collectionSize;
+                auto* label = labelProperty->ContainerPtrToValuePtr<FText>(collection);
+                if (label
+                    && PropertyHelper::GetTextAsString(*label) == placement.Collection)
+                {
+                    collectionIndex = index;
+                    break;
+                }
             }
         }
 
@@ -2346,6 +2950,8 @@ namespace DragonWilds {
                 value.GetData(), labelProperty, RC::to_string(placement.Collection));
             collectionIndex = collections->Num();
             helper.Add(value);
+            if (useBatch)
+                ActiveCatalogueBatch->PageCollectionIndices[placement.PageIndex][placement.Collection] = collectionIndex;
         }
 
         auto* collection =
@@ -2354,13 +2960,39 @@ namespace DragonWilds {
             piecesProperty->ContainerPtrToValuePtr<FScriptArray>(collection);
         const auto elementSize = piecesProperty->GetInner()->GetElementSize();
 
-        for (int32 index = 0; index < pieces->Num(); ++index)
+        if (useBatch)
         {
-            auto* soft = reinterpret_cast<UECustom::FSoftObjectPtr*>(
-                static_cast<uint8*>(pieces->GetData()) + index * elementSize);
-            if (SameSoftObject(*soft, building))
+            const uint64_t collKey = (static_cast<uint64_t>(static_cast<uint32_t>(placement.PageIndex)) << 32)
+                | static_cast<uint32_t>(collectionIndex);
+            auto [it, inserted] = ActiveCatalogueBatch->CollectionPieces.try_emplace(collKey);
+            if (inserted)
+            {
+                it->second.reserve(static_cast<std::size_t>(pieces->Num()) + 64);
+                for (int32 index = 0; index < pieces->Num(); ++index)
+                {
+                    auto* soft = reinterpret_cast<UECustom::FSoftObjectPtr*>(
+                        static_cast<uint8*>(pieces->GetData()) + index * elementSize);
+                    it->second.insert({soft->ObjectID.AssetPath.GetPackageName(), soft->ObjectID.AssetPath.GetAssetName()});
+                }
+            }
+            UECustom::FSoftObjectPath scratch;
+            const auto& target = CachedSoftObjectPath(building, scratch);
+            const SoftObjectKey key{target.AssetPath.GetPackageName(), target.AssetPath.GetAssetName()};
+            if (!it->second.insert(key).second)
             {
                 return true;
+            }
+        }
+        else
+        {
+            for (int32 index = 0; index < pieces->Num(); ++index)
+            {
+                auto* soft = reinterpret_cast<UECustom::FSoftObjectPtr*>(
+                    static_cast<uint8*>(pieces->GetData()) + index * elementSize);
+                if (SameSoftObject(*soft, building))
+                {
+                    return true;
+                }
             }
         }
 
@@ -2770,6 +3402,7 @@ namespace DragonWilds {
     bool DragonWildsBuildingModLoader::RefreshBuildingCatalogueForWorld()
     {
         if(!m_catalogue)return false;
+        ScopedCatalogueBatch catalogueBatch(m_catalogue);
         for(const auto& definition:m_definitions) {
             const auto identity=Identity(definition.Owner,definition.Key);
             if(!m_applied.contains(identity))continue;
@@ -2820,24 +3453,21 @@ namespace DragonWilds {
             const auto elementSize = unlockedProperty->GetInner()->GetElementSize();
             UECustom::FScriptArrayHelper helper(unlocked, unlockedProperty);
 
+            std::unordered_set<UObject*> existingUnlocked;
+            existingUnlocked.reserve(static_cast<std::size_t>(std::max(0, unlocked->Num())) + buildings.size());
+            for (int32 index = 0; index < unlocked->Num(); ++index)
+            {
+                UObject* current = nullptr;
+                std::memcpy(
+                    &current,
+                    static_cast<uint8*>(unlocked->GetData()) + index * elementSize,
+                    sizeof(current));
+                if (current) existingUnlocked.insert(current);
+            }
+
             for (auto* building : buildings)
             {
-                bool exists = false;
-                for (int32 index = 0; index < unlocked->Num(); ++index)
-                {
-                    UObject* current = nullptr;
-                    std::memcpy(
-                        &current,
-                        static_cast<uint8*>(unlocked->GetData()) + index * elementSize,
-                        sizeof(current));
-                    if (current == building)
-                    {
-                        exists = true;
-                        break;
-                    }
-                }
-
-                if (!exists)
+                if (existingUnlocked.insert(building).second)
                 {
                     UECustom::FManagedValue value;
                     helper.InitializeValue(value);
@@ -2860,9 +3490,13 @@ namespace DragonWilds {
             UECustom::FScriptSetHelper helper(
                 sessionOnlyProperty,
                 sessionOnlyProperty->ContainerPtrToValuePtr<void>(progressComponent));
-            for (auto* building : buildings)
+            if (helper.Num() > 0)
             {
-                helper.Remove(&building);
+                for (auto* building : buildings)
+                {
+                    helper.Remove(&building);
+                    if (helper.Num() == 0) break;
+                }
             }
         }
 
@@ -2872,21 +3506,18 @@ namespace DragonWilds {
             auto* unlocked =
                 unlockedProperty->ContainerPtrToValuePtr<FScriptArray>(progressComponent);
             const auto elementSize = unlockedProperty->GetInner()->GetElementSize();
-            for (auto* building : buildings)
+            std::unordered_set<UObject*> verifiedUnlocked;
+            verifiedUnlocked.reserve(static_cast<std::size_t>(std::max(0, unlocked->Num())));
+            for (int32 index = 0; index < unlocked->Num(); ++index)
             {
-                for (int32 index = 0; index < unlocked->Num(); ++index)
-                {
-                    UObject* current = nullptr;
-                    std::memcpy(&current,
-                        static_cast<uint8*>(unlocked->GetData()) + index * elementSize,
-                        sizeof(current));
-                    if (current == building)
-                    {
-                        ++visible;
-                        break;
-                    }
-                }
+                UObject* current = nullptr;
+                std::memcpy(&current,
+                    static_cast<uint8*>(unlocked->GetData()) + index * elementSize,
+                    sizeof(current));
+                if (current) verifiedUnlocked.insert(current);
             }
+            for (auto* building : buildings)
+                if (verifiedUnlocked.contains(building)) ++visible;
         }
         size_t sessionOnly = 0;
         if (sessionOnlyProperty)
@@ -2894,8 +3525,11 @@ namespace DragonWilds {
             UECustom::FScriptSetHelper helper(
                 sessionOnlyProperty,
                 sessionOnlyProperty->ContainerPtrToValuePtr<void>(progressComponent));
-            for (auto* building : buildings)
-                if (helper.Contains(&building)) ++sessionOnly;
+            if (helper.Num() > 0)
+            {
+                for (auto* building : buildings)
+                    if (helper.Contains(&building)) ++sessionOnly;
+            }
         }
 
         if (visible != buildings.size() || sessionOnly != 0)
@@ -3149,33 +3783,14 @@ namespace DragonWilds {
             arrayHelper.Add(value);
         }
 
-        const auto clearObjectMap = [&](FMapProperty* property) {
+        const auto clearMap = [&](FMapProperty* property) {
             UECustom::FScriptMapHelper map(
                 property, property->ContainerPtrToValuePtr<void>(subsystem));
-            std::vector<UObject*> keys;
-            map.ForEachPair([&](void* key, void*) {
-                UObject* object = nullptr; std::memcpy(&object, key, sizeof(object));
-                keys.push_back(object);
-            });
-            for (auto iterator = keys.rbegin(); iterator != keys.rend(); ++iterator)
-            {
-                auto* key = *iterator;
-                map.Remove(&key);
-            }
+            map.Empty();
         };
-        const auto clearStringMap = [&](FMapProperty* property) {
-            UECustom::FScriptMapHelper map(
-                property, property->ContainerPtrToValuePtr<void>(subsystem));
-            std::vector<FString> keys;
-            map.ForEachPair([&](void* key, void*) { keys.push_back(*static_cast<FString*>(key)); });
-            for (auto iterator = keys.rbegin(); iterator != keys.rend(); ++iterator)
-            {
-                map.Remove(&*iterator);
-            }
-        };
-        clearObjectMap(reverseProperty);
-        clearStringMap(persistenceProperty);
-        clearStringMap(internalProperty);
+        clearMap(reverseProperty);
+        clearMap(persistenceProperty);
+        clearMap(internalProperty);
 
         UECustom::FScriptMapHelper reverse(
             reverseProperty, reverseProperty->ContainerPtrToValuePtr<void>(subsystem));
@@ -3202,10 +3817,15 @@ namespace DragonWilds {
         };
         restoreStringMap(persistenceProperty, m_nativeRegistrySnapshot.PersistenceIDToDataMap);
         restoreStringMap(internalProperty, m_nativeRegistrySnapshot.InternalNameToDataMap);
+        std::unordered_map<UClass*, FNumericProperty*> indexPropCache;
         for (const auto& [object, index] : m_nativeRegistrySnapshot.BuildingPieceDataIndices)
         {
-            auto* property = CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(
-                object->GetClassPrivate(), TEXT("BuildingPieceDataIndex")));
+            auto* cls = object->GetClassPrivate();
+            auto [it, inserted] = indexPropCache.try_emplace(cls, nullptr);
+            if (inserted)
+                it->second = CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(
+                    cls, TEXT("BuildingPieceDataIndex")));
+            auto* property = it->second;
             property->SetIntPropertyValue(property->ContainerPtrToValuePtr<void>(object),
                 static_cast<int64>(index));
         }
@@ -3260,13 +3880,20 @@ namespace DragonWilds {
         Require(inner&&inner->GetElementSize()==sizeof(UObject*),"Building registry is not ready for pre-join planning");
         std::map<std::string,nlohmann::json> active;
         std::unordered_set<UObject*> managed;
-        const auto row=[expected=inner->GetPropertyClass().Get()](UObject* object){
+        std::unordered_map<UClass*,std::pair<FStrProperty*,std::string>> classProps;
+        const auto row=[expected=inner->GetPropertyClass().Get(),&classProps](UObject* object){
             Require(expected && object && object->IsA(expected),"Building registry object has the wrong native class");
-            auto* id=object?CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("PersistenceID"))):nullptr;
+            auto* cls=object->GetClassPrivate();
+            auto [it,inserted]=classProps.try_emplace(cls);
+            if(inserted&&cls){
+                it->second.first=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls,TEXT("PersistenceID")));
+                it->second.second=RC::to_string(cls->GetPathName());
+            }
+            auto* id=it->second.first;
             Require(id!=nullptr,"Building persistence identity is unavailable");
-            const auto value=id->GetPropertyValue(id->ContainerPtrToValuePtr<void>(object));
-            const auto identity=RC::to_string(*value);Require(!identity.empty(),"Building persistence identity is empty");
-            return nlohmann::json{{"path",RC::to_string(object->GetPathName())},{"identity",identity},{"type",RC::to_string(object->GetClassPrivate()->GetPathName())}};
+            const auto identity=BuildingFStringToUtf8(id->ContainerPtrToValuePtr<FString>(object));
+            Require(!identity.empty(),"Building persistence identity is empty");
+            return nlohmann::json{{"path",RC::to_string(object->GetPathName())},{"identity",identity},{"type",it->second.second}};
         };
         for(const auto& definition:m_definitions){
             const auto identity=Identity(definition.Owner,definition.Key);if(!m_applied.contains(identity))continue;
@@ -3330,14 +3957,26 @@ namespace DragonWilds {
         const auto native=m_applied.empty()?std::size_t(array->Num()):m_networkNativeCount;
         if(!native||native>std::size_t(array->Num()))return {};
         std::vector<std::string> rows;std::unordered_set<std::string> ids;
+        rows.reserve(static_cast<std::size_t>(array->Num()));
+        ids.reserve(static_cast<std::size_t>(array->Num()));
+        struct BuildingNetProps{FStrProperty* Id=nullptr;FNumericProperty* Number=nullptr;std::string ClassPath;};
+        std::unordered_map<UClass*,BuildingNetProps> propCache;
         for(int32 index=0;index<array->Num();++index){
             UObject* object=nullptr;std::memcpy(&object,static_cast<uint8*>(array->GetData())+index*sizeof(object),sizeof(object));
-            auto* id=object?CastField<FStrProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("PersistenceID"))):nullptr;
-            auto* number=object?CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("BuildingPieceDataIndex"))):nullptr;
+            if(!object)return {};
+            auto* cls=object->GetClassPrivate();
+            auto [it,inserted]=propCache.try_emplace(cls);
+            if(inserted&&cls){
+                it->second.Id=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(cls,TEXT("PersistenceID")));
+                it->second.Number=CastField<FNumericProperty>(PropertyHelper::GetPropertyByName(cls,TEXT("BuildingPieceDataIndex")));
+                it->second.ClassPath=RC::to_string(cls->GetPathName());
+            }
+            auto* id=it->second.Id;
+            auto* number=it->second.Number;
             if(!id||!number||number->GetSignedIntPropertyValue(number->ContainerPtrToValuePtr<void>(object))!=index)return {};
-            const auto value=id->GetPropertyValue(id->ContainerPtrToValuePtr<void>(object));const auto identity=RC::to_string(*value);
+            const auto identity=BuildingFStringToUtf8(id->ContainerPtrToValuePtr<FString>(object));
             if(identity.empty()||!ids.insert(identity).second)return {};
-            rows.push_back(nlohmann::json::array({identity,RC::to_string(object->GetClassPrivate()->GetPathName())}).dump());
+            rows.push_back(nlohmann::json::array({identity,it->second.ClassPath}).dump());
         }
         m_networkIdentity={native,rows.size(),PS::NetworkIdentityPlan::Fingerprint(std::span(rows).first(native)),PS::NetworkIdentityPlan::Fingerprint(rows)};
         if(shared>=native&&shared<=rows.size()){

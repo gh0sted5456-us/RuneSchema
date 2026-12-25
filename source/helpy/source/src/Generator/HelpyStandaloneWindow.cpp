@@ -38,6 +38,7 @@
 #include "Core/HelpyNativeFrame.h"
 #include "Generator/HelpySurfaceDraw.h"
 #include "Core/HelpyNavigation.h"
+#include "Core/HelpyQuickJump.h"
 #include "Core/HelpyPluginNavigation.h"
 #include "Core/HelpyPluginNotices.h"
 #include "Generator/HelpyWebPane.h"
@@ -1094,6 +1095,10 @@ constexpr std::array HomeDestinations{
 };
 static_assert(HomeDestinations.size()+1==HelpyNavigation::SidebarPages.size(),"Every top-level workspace needs a Home tile");
 int ItemsWorkspaceSubTab=0;
+bool QuickJumpRequested=false;
+char QuickJumpQuery[128]={};
+int QuickJumpSelected=0;
+bool QuickJumpFocusInput=false;
 size_t HomeFocused=0;
 double HomeLinkTouched=0;
 ImVec2 HomeLinkAnchor{};
@@ -1232,7 +1237,7 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     const int totalRows=std::max(1,primaryRows+extRows);
     const auto runtimeSize=RuntimeBadgeSize(theme);const float runtimeGap=theme.Y(12);
     const float extHeaderReserve=externalPlugins.empty()?0.f:theme.Y(54);
-    const float footerReserve=theme.Y(194)+extHeaderReserve+runtimeSize.y+runtimeGap;
+    const float footerReserve=theme.Y(226)+extHeaderReserve+runtimeSize.y+runtimeGap;
     const float heightBudget=std::max(theme.Y(44),(ImGui::GetContentRegionAvail().y-footerReserve-gap*(totalRows-1))/totalRows);
     const float tile=std::min({theme.X(134),(width-gap*(columns-1))/columns,heightBudget});
     for(size_t first=0;first<total;first+=columns){
@@ -1380,7 +1385,60 @@ void RenderHome(const HelpyImGuiTheme::Theme& theme,const std::vector<HelpyPlugi
     if(HelpyImGuiTheme::SoftButton("Full resync",{resyncBtnW,0}))NotificationsPanel::FullResync();
     ImGui::EndDisabled();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)||ImGui::IsItemFocused())HelpyImGuiTheme::Tooltip("Rebuild every cache: the game's own files first, then each enabled mod, with their pictures. Current caches stay in use until each new one is ready; the item list reloads at the end.");
-    ImGui::Dummy({0,theme.Y(8)});
+    {
+        ImGui::Spacing();
+        const bool liveConnected=RuntimeConnectionPanel::Read().Host||PluginRuntimeServices::GameProcessId.load()!=0;
+        const std::string ver=HelpyEnvironment::RuneSchemaVersion.empty()?std::string(HelpyBranding::Version):HelpyEnvironment::RuneSchemaVersion;
+        const std::string healthLabel=std::string(liveConnected?"Live":"Standalone")+" · RuneSchema "+ver+" · "+HelpyEnvironment::Label();
+        const size_t unreadCount=NotificationsPanel::Inbox.Unread();
+        const bool showDiag=unreadCount==0&&HelpyNavigation::Available(Page::LiveLog,theme.workspaces,HelpyEnvironment::Server());
+        const std::string rightLabel=unreadCount>0?(std::to_string(unreadCount)+" unread"):(showDiag?std::string("Diagnostics"):std::string{});
+        const float pillH=theme.Y(24);
+        const float padX=theme.X(10);
+        const float healthW=ImGui::CalcTextSize(healthLabel.c_str()).x+padX*2+theme.X(12);
+        const float jumpW=ImGui::CalcTextSize("Jump (Ctrl+K)").x+padX*2;
+        const float rightW=rightLabel.empty()?0.f:(ImGui::CalcTextSize(rightLabel.c_str()).x+padX*2);
+        const float stripGap=theme.X(8);
+        const bool showRight=!rightLabel.empty()&&(healthW+stripGap+jumpW+stripGap+rightW<=width);
+        const bool showHealth=(healthW+stripGap+jumpW<=width);
+        const float stripW=(showHealth?healthW+stripGap:0.f)+jumpW+(showRight?stripGap+rightW:0.f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(width-stripW)*.5f));
+        auto drawPill=[&](const char* id,const std::string& label,float w,const ImVec4& dotColor,bool accentText,const char* tip)->bool{
+            const auto pos=ImGui::GetCursorScreenPos();
+            ImGui::PushID(id);
+            const bool clicked=ImGui::InvisibleButton("##pill",{w,pillH});
+            const bool hov=ImGui::IsItemHovered();
+            auto bg=theme.panelAlt;bg.w=hov?.82f:.52f;
+            draw->AddRectFilled(pos,{pos.x+w,pos.y+pillH},ImGui::GetColorU32(bg),pillH*.5f);
+            draw->AddRect(pos,{pos.x+w,pos.y+pillH},ImGui::GetColorU32(hov?theme.accent:theme.border),pillH*.5f);
+            float tx=pos.x+padX;
+            if(dotColor.w>0.f){
+                draw->AddCircleFilled({tx+theme.X(3.5f),pos.y+pillH*.5f},theme.X(3.5f),ImGui::GetColorU32(dotColor));
+                tx+=theme.X(12);
+            }
+            const auto tsz=ImGui::CalcTextSize(label.c_str());
+            draw->AddText({tx,pos.y+(pillH-tsz.y)*.5f},ImGui::GetColorU32(accentText?theme.accent:theme.text),label.c_str());
+            if(hov&&tip)HelpyImGuiTheme::Tooltip("%s",tip);
+            ImGui::PopID();
+            return clicked;
+        };
+        if(showHealth){
+            if(drawPill("home-health-status",healthLabel,healthW,liveConnected?theme.success:theme.textDisabled,false,"Inspect runtime health, startup timings, and version details."))
+                RuntimeDetailsPanel::Request(RuntimeDetailsPanel::Tab::Runtime);
+            ImGui::SameLine(0,stripGap);
+        }
+        if(drawPill("home-quick-jump","Jump (Ctrl+K)",jumpW,{0,0,0,0},false,"Open Quick Jump command palette (Ctrl+K) to search pages, tools, saves, and plugins."))
+            QuickJumpRequested=true;
+        if(showRight){
+            ImGui::SameLine(0,stripGap);
+            if(unreadCount>0){
+                if(drawPill("home-unread-pill",rightLabel,rightW,theme.accent,true,"Open Notifications"))CurrentPage=Page::Notifications;
+            }else if(showDiag){
+                if(drawPill("home-diag-pill",rightLabel,rightW,{0,0,0,0},false,"Open Diagnostics & Live Log"))CurrentPage=Page::LiveLog;
+            }
+        }
+    }
+    ImGui::Dummy({0,theme.Y(6)});
     const auto& items=LazyCatalog::For(0);
     if(items.StartupBrowse&&items.Rows.empty()&&!HelpyCachedCatalog::Check)ItemGridPicker::PopulationProgress(items,{},false,true);
     ImGui::Spacing();
@@ -1585,7 +1643,7 @@ void RenderStartupProgress(const HelpyImGuiTheme::Theme& theme,ImVec2 origin,ImV
     if(!theme.showStartupProgress||!HelpyStartupProgress::Visible())return;
     const double elapsed=HelpyStartupProgress::Elapsed();
     const auto animation=LoadingIndicator::Startup(elapsed,ClientAreaAnimations);
-    // Loaded: the rune logo fades smoothly in from its latched crossfade point, the wheel stops, and the ready label ("RuneSchema 1.0") holds.
+    // Loaded: the rune logo fades smoothly in from its latched crossfade point, the wheel stops, and the version label holds.
     const double ready=HelpyStartupProgress::ReadyElapsed();const bool loaded=ready>=0;
     if(loaded&&HelpyStartupProgress::FinishedRuneAlpha<0.f)HelpyStartupProgress::FinishedRuneAlpha=animation.RuneAlpha;
     const double presented=HelpyStartupProgress::PresentedElapsed();
@@ -1608,7 +1666,7 @@ void RenderStartupProgress(const HelpyImGuiTheme::Theme& theme,ImVec2 origin,ImV
     if(rune>0||!GameBrandTexture)DrawThemedLogo(draw,{center.x-logoHeight*.5f,center.y-logoHeight*.5f},{center.x+logoHeight*.5f,center.y+logoHeight*.5f},theme,GameBrandTexture?rune:1.f);
     const ImVec2 wheel{center.x,box.Y+layout.WheelY-origin.y};
     if(!loaded)HelpyLoadingIndicator::Paint(draw,wheel,layout.WheelRadius,theme,animation.Angle);
-    const auto text=ItemGridPicker::Ellipsize(loaded?HelpyBranding::ReadyLabel:HelpyStartupProgress::Stage,box.W*.9f);
+    const auto text=ItemGridPicker::Ellipsize(loaded?HelpyEnvironment::HudReadyLabel:HelpyStartupProgress::Stage,box.W*.9f);
     const float textSize=ImGui::GetFontSize()*(loaded?1.7f:1.f);const auto label=ImGui::GetFont()->CalcTextSizeA(textSize,FLT_MAX,0,text.c_str());
     const ImVec2 labelPos{center.x-label.x*.5f,box.Y+(loaded?layout.WheelY-label.y*.5f:layout.TextY)-origin.y};
     const auto tip=loaded?std::string{}:HelpyStartupProgress::Tip(elapsed);
@@ -2594,6 +2652,209 @@ void OpenVaultWorkspace(int section){
     CurrentPluginRoute.clear();
     CurrentPage=Page::Items;
 }
+void RenderQuickJumpPalette(const HelpyImGuiTheme::Theme& t){
+    const bool popupOpen=ImGui::IsPopupOpen("##helpy-quick-jump");
+    const bool ctrlK=SplashEntered&&ImGui::GetIO().KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_K,false)&&(popupOpen||!ImGui::GetIO().WantTextInput);
+    if(ctrlK&&!popupOpen)QuickJumpRequested=true;
+    if(QuickJumpRequested){
+        QuickJumpRequested=false;
+        QuickJumpQuery[0]='\0';
+        QuickJumpSelected=0;
+        QuickJumpFocusInput=true;
+        ImGui::OpenPopup("##helpy-quick-jump");
+    }
+    if(!ImGui::IsPopupOpen("##helpy-quick-jump"))return;
+
+    const float modalW=std::min(t.X(560.f),std::max(t.X(300.f),MainSurfaceSize.x-t.X(32.f)));
+    const float modalH=std::min(t.Y(440.f),std::max(t.Y(260.f),MainSurfaceSize.y-t.Y(48.f)));
+    ImGui::SetNextWindowSize({modalW,modalH},ImGuiCond_Always);
+    ImGui::SetNextWindowPos({MainSurfacePosition.x+MainSurfaceSize.x*.5f,MainSurfacePosition.y+MainSurfaceSize.y*.42f},ImGuiCond_Always,{.5f,.5f});
+    ImGui::PushStyleColor(ImGuiCol_PopupBg,t.panelAlt);
+    ImGui::PushStyleColor(ImGuiCol_Border,t.accent);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,t.X(10.f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{t.X(14.f),t.Y(12.f)});
+    if(ImGui::BeginPopupModal("##helpy-quick-jump",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings)){
+        const auto winMin=ImGui::GetWindowPos();
+        const auto winMax=ImVec2(winMin.x+ImGui::GetWindowSize().x,winMin.y+ImGui::GetWindowSize().y);
+        if(ImGui::IsKeyPressed(ImGuiKey_Escape,false)||(ctrlK&&popupOpen)||(ImGui::IsMouseClicked(ImGuiMouseButton_Left)&&!ImGui::IsMouseHoveringRect(winMin,winMax))){
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(2);
+            return;
+        }
+
+        std::vector<HelpyQuickJump::Entry> entries;
+        std::vector<std::function<void()>> actions;
+        auto add=[&](std::string id,std::string category,std::string title,std::string subtitle,std::string keywords,std::function<void()> fn){
+            entries.push_back({std::move(id),std::move(category),std::move(title),std::move(subtitle),std::move(keywords)});
+            actions.push_back(std::move(fn));
+        };
+        const bool isServer=HelpyEnvironment::Server();
+        auto openPage=[&](Page page){
+            CurrentPluginRoute.clear();
+            Sidebar.Navigate();
+            if(page==Page::BugReport){if(!BugReportPanel::Open())CurrentPage=Page::BugReport;return;}
+            CurrentPage=page;
+            if(page==Page::Items)ItemsWorkspaceSubTab=0;
+        };
+        const auto pageKeywords=[](Page page)->const char*{
+            switch(page){
+            case Page::Home:return "home start overview dashboard";
+            case Page::Items:return "items delivery give cart catalog inventory";
+            case Page::Creation:return "clone item lab custom";
+            case Page::Recipes:return "recipes crafting stations";
+            case Page::Map:return "world map teleport coordinates party";
+            case Page::Spawns:return "spawns resources npcs enemies ai";
+            case Page::Journal:return "journal lore wiki codex";
+            case Page::Mods:return "mods pak load order workshop server";
+            case Page::ModMenu2:return "mod menu 2 live controls";
+            case Page::Tools:return "tools utilities cache repair";
+            case Page::Authoring:return "authoring contracts drafts export";
+            case Page::Profile:return "profile account portrait characters";
+            case Page::SaveEditor:return "character save editor offline inventory";
+            case Page::LiveLog:return "diagnostics live log errors warnings health";
+            case Page::DedicatedServer:return "dedicated server coop remote pin";
+            case Page::Settings:return "settings preferences theme hud shortcuts";
+            case Page::Notifications:return "notifications inbox alerts updates";
+            case Page::BugReport:return "bug report nexus issues";
+            default:return "";
+            }
+        };
+        for(auto page:HelpyNavigation::Pages){
+            if(page==Page::SaveRecovery)continue;
+            if(!HelpyNavigation::Available(page,t.workspaces,isServer))continue;
+            add("page:"+std::to_string(static_cast<int>(page)),"Page",HelpyNavigation::Title(page),HelpyNavigation::Description(page),pageKeywords(page),[openPage,page]{openPage(page);});
+        }
+        if(!isServer&&HelpyNavigation::Available(Page::Items,t.workspaces,false)){
+            add("vault:items","Saves & Vault","Item Vault","Browse and transfer stored vault items.","vault storage boxes items",[]{OpenVaultWorkspace(0);});
+            add("vault:worlds","Saves & Vault","Worlds & Backups","Inspect world snapshots, SPUD saves, and backups.","worlds saves backups restore spud",[]{OpenVaultWorkspace(1);});
+            add("vault:chars","Saves & Vault","Character Saves","Edit character save files and kept equipment.","character saves editor equipment",[]{OpenVaultWorkspace(2);});
+            add("vault:sync","Saves & Vault","Vault Sync (LAN & Phone)","Sync vault boxes across LAN devices.","sync lan phone qr vault",[]{OpenVaultWorkspace(4);});
+            add("vault:cleanup","Saves & Vault","Cleanup Log","Review pruned items, buildings, and cleanup reports.","cleanup log pruned deleted buildings",[]{OpenVaultWorkspace(6);});
+        }
+        if(HelpyNavigation::Available(Page::Tools,t.workspaces,isServer)){
+            auto openTool=[&](HelpyNavigation::ToolSection tool){
+                CurrentPluginRoute.clear();Sidebar.Navigate();CurrentPage=Page::Tools;CurrentTool=tool;
+            };
+            add("tool:cache-builder","Tool","Cache Builder & Authoring Tools","Build PAK caches for vanilla and enabled mods.","pak cache builder scan authoring",[openTool]{openTool(HelpyNavigation::ToolSection::CacheBuilder);});
+            add("tool:item-cache","Tool","Item Cache & Purge","Manage icon/item caches and purge stale data.","icon cache purge rebuild clear",[openTool]{openTool(HelpyNavigation::ToolSection::ItemCache);});
+            add("tool:repair","Tool","Repair Installation","Verify and repair RuneSchema runtime files.","repair verify install health",[openTool]{openTool(HelpyNavigation::ToolSection::Repair);});
+            add("tool:extensions","Tool","HUD Extensions","Configure overlay widgets and HUD extensions.","hud overlay extensions widgets",[openTool]{openTool(HelpyNavigation::ToolSection::Extensions);});
+            if(t.workspaces.Tools){
+                add("tool:maintenance","Tool","Maintenance","Refresh live players and runtime maintenance.","maintenance refresh players",[openTool]{openTool(HelpyNavigation::ToolSection::Maintenance);});
+                add("tool:cleanup","Tool","Session Cleanup","Clean spawned actors and temporary session state.","session cleanup despawn actors",[openTool]{openTool(HelpyNavigation::ToolSection::Cleanup);});
+                if(t.advancedMode)add("tool:buildings","Tool","Building Tools","Inspect and place building pieces.","buildings pieces placement",[openTool]{openTool(HelpyNavigation::ToolSection::Buildings);});
+            }
+        }
+        add("action:runtime","Action","Runtime & Startup Details","View live connection, version, and startup phase timings.","runtime health startup stats timings version",[]{RuntimeDetailsPanel::Request(RuntimeDetailsPanel::Tab::Runtime);});
+        const bool cacheReady=!NotificationsPanel::Busy()&&!ModsPanel::Dirty&&ModsPanel::SnapshotGeneration==SpawnToolRequests::CurrentGeneration()&&ModsPanel::Snapshot.contains("Root");
+        if(cacheReady){
+            add("action:build-caches","Action","Build Enabled Mod Caches","Scan enabled mods incrementally in the background.","build mod caches pak scan",[]{NotificationsPanel::BuildEnabled();});
+            add("action:full-resync","Action","Full Cache Resync","Rebuild vanilla and all enabled mod caches.","full resync rebuild all caches",[]{NotificationsPanel::FullResync();});
+        }
+        const auto pluginTabsHolder=HelpyPluginNavigation::ReadSnapshot();
+        if(pluginTabsHolder){
+            for(const auto& tab:*pluginTabsHolder){
+                if(tab.Route=="RuneSchema.RecoveryVault.vault")continue;
+                add("plugin:"+tab.Route,"Plugin",tab.Title,tab.Description.empty()?"Plugin workspace":tab.Description,tab.Owner+" "+tab.Route,[route=tab.Route]{
+                    Sidebar.Navigate();CurrentPage=Page::Home;CurrentPluginRoute=route;
+                });
+            }
+        }
+
+        ImGui::PushStyleColor(ImGuiCol_Text,t.accent);
+        ImGui::TextUnformatted("Quick Jump");
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);
+        ImGui::TextUnformatted("Ctrl+K");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+
+        ImGui::SetNextItemWidth(-1.f);
+        if(QuickJumpFocusInput){ImGui::SetKeyboardFocusHere();QuickJumpFocusInput=false;}
+        if(ImGui::InputTextWithHint("##quick-jump-input","Jump to page, tool, save, or plugin...",QuickJumpQuery,sizeof(QuickJumpQuery)))
+            QuickJumpSelected=0;
+
+        const auto matches=HelpyQuickJump::Filter(entries,QuickJumpQuery);
+        if(!matches.empty()){
+            QuickJumpSelected=std::clamp(QuickJumpSelected,0,static_cast<int>(matches.size())-1);
+            if(ImGui::IsKeyPressed(ImGuiKey_DownArrow,true))QuickJumpSelected=(QuickJumpSelected+1)%static_cast<int>(matches.size());
+            if(ImGui::IsKeyPressed(ImGuiKey_UpArrow,true))QuickJumpSelected=(QuickJumpSelected-1+static_cast<int>(matches.size()))%static_cast<int>(matches.size());
+        }else{
+            QuickJumpSelected=0;
+        }
+        bool execute=!matches.empty()&&(ImGui::IsKeyPressed(ImGuiKey_Enter,false)||ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false));
+
+        ImGui::Spacing();
+        const float footerH=ImGui::GetTextLineHeight()+t.Y(12.f);
+        if(ImGui::BeginChild("##quick-jump-results",{0,-footerH},false)){
+            auto* dl=ImGui::GetWindowDrawList();
+            if(matches.empty()){
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);
+                ImGui::TextWrapped("No matching pages, tools, saves, or plugins.");
+                ImGui::PopStyleColor();
+            }else{
+                const float rowH=ImGui::GetTextLineHeight()*2.f+t.Y(14.f);
+                for(int idx=0;idx<static_cast<int>(matches.size());++idx){
+                    const auto& entry=entries[matches[idx]];
+                    const bool selected=(idx==QuickJumpSelected);
+                    ImGui::PushID(idx);
+                    const auto rowPos=ImGui::GetCursorScreenPos();
+                    const float rowW=ImGui::GetContentRegionAvail().x;
+                    if(ImGui::InvisibleButton("##qj-row",{rowW,rowH})){
+                        QuickJumpSelected=idx;
+                        execute=true;
+                    }
+                    const bool hovered=ImGui::IsItemHovered();
+                    if(hovered&&ImGui::GetIO().MouseDelta.x!=0.f||hovered&&ImGui::GetIO().MouseDelta.y!=0.f)QuickJumpSelected=idx;
+                    if(selected||hovered){
+                        dl->AddRectFilled(rowPos,{rowPos.x+rowW,rowPos.y+rowH},ImGui::GetColorU32(selected?t.navigationActive:t.navigationHover),t.X(6.f));
+                    }
+                    if(selected){
+                        dl->AddRectFilled({rowPos.x,rowPos.y+t.Y(6.f)},{rowPos.x+t.X(3.f),rowPos.y+rowH-t.Y(6.f)},ImGui::GetColorU32(t.accent),t.X(1.5f));
+                        if(ImGui::IsKeyPressed(ImGuiKey_DownArrow,true)||ImGui::IsKeyPressed(ImGuiKey_UpArrow,true))
+                            ImGui::SetScrollHereY(.5f);
+                    }
+                    const auto catSz=ImGui::CalcTextSize(entry.Category.c_str());
+                    const float catPadX=t.X(7.f),catPadY=t.Y(2.f);
+                    const float catW=catSz.x+catPadX*2.f;
+                    const ImVec2 catPos{rowPos.x+rowW-catW-t.X(8.f),rowPos.y+t.Y(6.f)};
+                    auto catBg=t.panel;catBg.w=.85f;
+                    dl->AddRectFilled(catPos,{catPos.x+catW,catPos.y+catSz.y+catPadY*2.f},ImGui::GetColorU32(catBg),t.X(4.f));
+                    dl->AddText({catPos.x+catPadX,catPos.y+catPadY},ImGui::GetColorU32(selected?t.accent:t.textDisabled),entry.Category.c_str());
+
+                    const float titleMaxX=catPos.x-t.X(8.f);
+                    dl->PushClipRect({rowPos.x+t.X(10.f),rowPos.y},{titleMaxX,rowPos.y+rowH},true);
+                    dl->AddText({rowPos.x+t.X(10.f),rowPos.y+t.Y(6.f)},ImGui::GetColorU32(selected?t.accent:t.text),entry.Title.c_str());
+                    dl->PopClipRect();
+                    if(!entry.Subtitle.empty()){
+                        dl->PushClipRect({rowPos.x+t.X(10.f),rowPos.y},{rowPos.x+rowW-t.X(10.f),rowPos.y+rowH},true);
+                        dl->AddText({rowPos.x+t.X(10.f),rowPos.y+t.Y(8.f)+ImGui::GetTextLineHeight()},ImGui::GetColorU32(t.textDisabled),entry.Subtitle.c_str());
+                        dl->PopClipRect();
+                    }
+                    ImGui::PopID();
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::Separator();
+        ImGui::PushStyleColor(ImGuiCol_Text,t.textDisabled);
+        ImGui::Text("Up/Down navigate · Enter open · Esc close   (%zu)",matches.size());
+        ImGui::PopStyleColor();
+
+        if(execute&&QuickJumpSelected>=0&&QuickJumpSelected<static_cast<int>(matches.size())){
+            const auto action=actions[matches[QuickJumpSelected]];
+            ImGui::CloseCurrentPopup();
+            action();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+}
 void RenderHelpyTopics(){
     static int topic=0;
     constexpr std::array labels{"Items","World Tools","Diagnostics","Mods","Vault & Saves"};
@@ -2954,6 +3215,21 @@ void RenderWorkspace(const HelpyImGuiTheme::Theme& t) {
 #if defined(HELPY_PREVIEW)
         HelpyPreviewHooks::NavigationPin=HelpyPreviewHooks::LastRect();
 #endif
+    }
+    ImGui::Dummy(ImVec2(1,t.Y(4.0f)));
+    {
+        const float jumpW=std::max(1.f,ImGui::GetContentRegionAvail().x);
+        const float jumpH=ImGui::GetFrameHeight();
+        const auto at=ImGui::GetCursorScreenPos();
+        if(HelpyImGuiTheme::SoftButton(collapsed?"K##nav-quick-jump":"Jump...##nav-quick-jump",{jumpW,jumpH}))
+            QuickJumpRequested=true;
+        if(!collapsed&&jumpW>=t.X(130.f)){
+            const char* hint="Ctrl+K";
+            const auto hsz=ImGui::CalcTextSize(hint);
+            ImGui::GetWindowDrawList()->AddText({at.x+jumpW-hsz.x-t.X(8.f),at.y+(jumpH-hsz.y)*.5f},ImGui::GetColorU32(t.textDisabled),hint);
+        }
+        if(ImGui::IsItemHovered()||ImGui::IsItemFocused())
+            HelpyImGuiTheme::Tooltip("Quick Jump (Ctrl+K)\nSearch pages, tools, saves, and plugins.");
     }
     ImGui::Dummy(ImVec2(1,t.Y(4.0f)));ImGui::Separator();ImGui::Dummy(ImVec2(1,t.Y(5.0f)));
     const auto sidebarDefaults=HelpyNavigationOrder::SidebarDefaults();
@@ -3711,7 +3987,7 @@ void HelpyStandaloneWindow::ThreadMain() {
         else if(!starting&&StartupOverlay.HasStartupLogos())StartupOverlay.StartupLogos({},{},{});
         const double startupPresented=HelpyStartupProgress::PresentedElapsed();
         const float startupRawIn=startupPresented>=0.?float(std::clamp(startupPresented/.30,0.,1.)):1.f;
-        const HelpyDiagnosticOverlay::StartupSync startupSync{HelpyStartupProgress::Elapsed(),HelpyStartupProgress::ReadyElapsed(),HelpyStartupProgress::ReadySeconds,startupRawIn*startupRawIn*(3.f-2.f*startupRawIn),HelpyBranding::ReadyLabel};
+        const HelpyDiagnosticOverlay::StartupSync startupSync{HelpyStartupProgress::Elapsed(),HelpyStartupProgress::ReadyElapsed(),HelpyStartupProgress::ReadySeconds,startupRawIn*startupRawIn*(3.f-2.f*startupRawIn),HelpyEnvironment::HudReadyLabel.c_str()};
         StartupOverlay.Update(m_module,startupTarget,noGameToasts,performance,showWin32Startup,HelpyStartupProgress::Label(),{},HelpyDiagnosticOverlay::Mode::Startup,HelpyFeatureSettings::Hud,startupSync);
         if(starting&&(nativeStartupLive||StartupOverlay.Showing()))HelpyStartupProgress::MarkPresented();
         // Mod achievements: read the core's gameplay feed, then raise unlocks from the bottom of the game window.
@@ -3998,6 +4274,7 @@ void HelpyStandaloneWindow::RenderFrame() {
         const bool taskbar=HelpyTaskbar::Current.Count()!=0;
         if(taskbar)HelpyImGuiTheme::BeginPanel("##helpy-workspace-above-taskbar",{0,std::max(1.0f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeightWithSpacing()*(HelpyTaskbar::Current.Count()>2?2:1)-t.Y(12))},false);
         RenderWorkspace(t);
+        RenderQuickJumpPalette(t);
         NotificationsPanel::Prompt();
         ModMetadataPanel::Render();
         ModSaveFilesPanel::Render();

@@ -42,6 +42,28 @@ namespace UECustom {
         return false;
     }
 
+    void FScriptSetHelper::AddUncheckedNoRehash(const void* ElementToAdd)
+    {
+        auto Index = ScriptSet->AddUninitialized(SetLayout);
+        void* ElementPtr = ScriptSet->GetData(Index, SetLayout);
+
+        ElementProp->InitializeValue(ElementPtr);
+
+        CopyValue(ElementProp, ElementPtr, ElementToAdd);
+    }
+
+    void FScriptSetHelper::Rehash()
+    {
+        ScriptSet->Rehash(SetLayout, [this](const void* Src) {
+            return ElementProp->GetValueTypeHash(Src);
+        });
+    }
+
+    int32_t FScriptSetHelper::Num() const
+    {
+        return ScriptSet ? ScriptSet->Num() : 0;
+    }
+
     void FScriptSetHelper::Add(const void* ElementToAdd)
     {
         if (Contains(ElementToAdd))
@@ -49,16 +71,8 @@ namespace UECustom {
             return;
         }
 
-        auto Index = ScriptSet->AddUninitialized(SetLayout);
-        void* ElementPtr = ScriptSet->GetData(Index, SetLayout);
-
-        ElementProp->InitializeValue(ElementPtr);
-
-        CopyValue(ElementProp, ElementPtr, ElementToAdd);
-
-        ScriptSet->Rehash(SetLayout, [this](const void* Src) {
-            return ElementProp->GetValueTypeHash(Src);
-        });
+        AddUncheckedNoRehash(ElementToAdd);
+        Rehash();
     }
 
     bool FScriptSetHelper::Remove(const void* ElementToRemove)

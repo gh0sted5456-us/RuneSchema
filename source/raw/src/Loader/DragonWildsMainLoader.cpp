@@ -78,6 +78,7 @@
 #include "Runtime/Storefront.h"
 #include "Runtime/NativeExecutableDiscovery.h"
 #include "Runtime/NativeHookPatterns.h"
+#include "Runtime/WorldSpudLoadTarget.h"
 #include "CookedWorldConfig.h"
 #include "SDK/Classes/KismetSystemLibrary.h"
 #include "Loader/DragonWildsRawTableLoader.h"
@@ -434,9 +435,32 @@ namespace {
         } catch (...) {}
     }
 
+    PS::WorldBuildingSavePreflight::Bytes ReadWorldSaveBytes(const fs::path& path)
+    {
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        if (!input) throw std::runtime_error("world save could not be read");
+        const auto endPos = input.tellg();
+        if (endPos < 0) throw std::runtime_error("world save size could not be read");
+        const auto size = static_cast<std::uintmax_t>(endPos);
+        if (size > PS::WorldCleanupPolicy::MaximumPayloadBytes)
+            throw std::runtime_error("world save exceeds cleanup size limit");
+        PS::WorldBuildingSavePreflight::Bytes bytes(static_cast<std::size_t>(size));
+        input.seekg(0, std::ios::beg);
+        if (size > 0 && !input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
+            throw std::runtime_error("world save read failed");
+        return bytes;
+    }
+
+    struct PreloadedWorldPreflight {
+        fs::path Target;
+        PS::WorldBuildingSavePreflight::Bytes Original;
+        std::vector<PS::WorldBuildingSavePreflight::KeptPiece> Kept;
+    };
+    thread_local PreloadedWorldPreflight* ActivePreloadedWorldPreflight = nullptr;
+
     void RunLocalWorldBuildingPreflight(const fs::path& target,
         const std::unordered_set<std::string>& live,
-        const std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow>& window = {},bool enteringWorld=false)
+        const std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow>& window = {}, bool enteringWorld = false)
     {
         namespace Preflight = PS::WorldBuildingSavePreflight;
         if(window&&!window->MayWrite())throw std::runtime_error("startup cleanup write window has closed");
@@ -445,14 +469,16 @@ namespace {
             throw std::runtime_error("world save candidate is not a regular .sav file");
         if(fs::file_size(target)>PS::WorldCleanupPolicy::MaximumPayloadBytes)
             throw std::runtime_error("world save exceeds cleanup size limit");
-        std::ifstream input(target, std::ios::binary);
-        if (!input) throw std::runtime_error("world save could not be read");
-        Preflight::Bytes original(std::istreambuf_iterator<char>{input},
-            std::istreambuf_iterator<char>{});
-        input.close();
+        const bool usePreloaded = ActivePreloadedWorldPreflight
+            && ActivePreloadedWorldPreflight->Target == target
+            && !ActivePreloadedWorldPreflight->Original.empty();
+        Preflight::Bytes original = usePreloaded
+            ? std::move(ActivePreloadedWorldPreflight->Original)
+            : ReadWorldSaveBytes(target);
         const auto slotName = target.stem().wstring();
-        const auto kept = enteringWorld ? RSSavesWorldReadKeptBuildings(slotName)
-            : std::vector<Preflight::KeptPiece>{};
+        const auto kept = usePreloaded
+            ? std::move(ActivePreloadedWorldPreflight->Kept)
+            : (enteringWorld ? RSSavesWorldReadKeptBuildings(slotName) : std::vector<Preflight::KeptPiece>{});
         Preflight::RestoreResult restored;
         if (!kept.empty()) {
             try {
@@ -489,10 +515,7 @@ namespace {
             ? std::move(repair.bytes) : std::move(restored.bytes);
         // Fail if another writer touched the world after it was read. This
         // pass runs before the game reads this world save.
-        std::ifstream recheck(target, std::ios::binary);
-        const Preflight::Bytes current(std::istreambuf_iterator<char>{recheck},
-            std::istreambuf_iterator<char>{});
-        recheck.close();
+        const auto current = ReadWorldSaveBytes(target);
         if (current != original) throw std::runtime_error("save changed during preflight");
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
         const bool rssavesBackedUp = RSSavesWorldMirror(slotName, original,
@@ -510,9 +533,7 @@ namespace {
             if (!output) throw std::runtime_error("temporary repaired save write failed");
         }
         {
-            std::ifstream verification(temporary, std::ios::binary);
-            const Preflight::Bytes written(std::istreambuf_iterator<char>{verification},
-                std::istreambuf_iterator<char>{});
+            const auto written = ReadWorldSaveBytes(temporary);
             if (written != finalBytes)
                 throw std::runtime_error("temporary repaired save did not verify");
             (void)Preflight::Parse(written);
@@ -526,10 +547,8 @@ namespace {
             removedPieces = repair.removedPieces,
             remainingKept = restored.remaining,
             hadKept, restoredCount, repairedBytes]() {
-            std::ifstream verification(target, std::ios::binary);
-            const Preflight::Bytes saved(std::istreambuf_iterator<char>{verification},
-                std::istreambuf_iterator<char>{});
-            if (!verification || saved != *repairedBytes)
+            const auto saved = ReadWorldSaveBytes(target);
+            if (saved != *repairedBytes)
                 throw std::runtime_error("committed repaired save did not verify; preserve the source and available recovery copies");
             (void)Preflight::Parse(saved);
             if (hadKept) {
@@ -630,10 +649,7 @@ namespace {
                     return;
                 }
                 try {
-                    std::ifstream verificationStream(pending->Target, std::ios::binary);
-                    const Preflight::Bytes current(std::istreambuf_iterator<char>{verificationStream},
-                        std::istreambuf_iterator<char>{});
-                    verificationStream.close();
+                    const auto current = ReadWorldSaveBytes(pending->Target);
                     if (current != pending->Original)
                         throw std::runtime_error("world save changed before menu retry");
                     if (ReplaceFileW(pending->Target.c_str(), pending->Temporary.c_str(),
@@ -669,28 +685,68 @@ namespace {
         return PS::RuneSchemaData::GameSavedDirectory()/L"SaveGames";
     }
 
+    fs::path DedicatedLocalAppDataSaveGamesDirectory()
+    {
+        if (!PS::Storefront::IsDedicatedServer()) return {};
+        const auto mod = PS::ServerPaths::Runtime();
+        if (mod.empty() || PS::ServerPaths::HasExplicitSavedOverride(mod)) return {};
+        try {
+            if (const auto cmdSaved = PS::ServerPaths::ProcessCommandLineSavedDir(); !cmdSaved.empty()) {
+                const auto cmdSaveGames = cmdSaved / L"SaveGames";
+                if (fs::exists(cmdSaveGames) && fs::is_directory(cmdSaveGames)
+                    && !fs::is_symlink(fs::symlink_status(cmdSaveGames)))
+                    return cmdSaveGames;
+            }
+            return PS::RuneSchemaData::LocalDirectory() / L"RSDragonwilds" / L"Saved" / L"SaveGames";
+        } catch (...) {
+            return {};
+        }
+    }
+
+    PS::WorldCleanupPolicy::SelectedWorldSave ResolveSelectedWorldSaveTarget(std::wstring_view slot)
+    {
+        const auto resolved = PS::WorldCleanupPolicy::SelectWorldSaveFile(
+            LocalWorldSaveDirectory(), slot, DedicatedLocalAppDataSaveGamesDirectory());
+        if (resolved.UsedProcessLocalAppData) {
+            static std::mutex announcedFallbackMutex;
+            static std::unordered_set<std::wstring> announcedFallbackSlots;
+            bool first = false;
+            { std::lock_guard lock(announcedFallbackMutex); first = announcedFallbackSlots.insert(std::wstring(slot)).second; }
+            if (first) {
+                PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                    "[RuneSchema] [SAVE-CLEANUP][BUILDINGS][SOURCE] mode=dedicated-server world='{}' resolved via process LOCALAPPDATA SaveGames (PersistentStoreLocalPlayer).\n"),
+                    std::wstring(slot));
+            }
+        }
+        return resolved;
+    }
+
     void RunSelectedLocalWorldBuildingPreflight(DragonWilds::DragonWildsBuildingModLoader* buildingLoader,
         std::wstring_view slot,bool clientLoadingListen)
     {
         if(!PS::WorldCleanupPolicy::LocalSlotEligible(slot,clientLoadingListen))return;
-        const auto saves=LocalWorldSaveDirectory();
-        if(!fs::exists(saves))return;
-        if(!fs::is_directory(saves)||fs::is_symlink(fs::symlink_status(saves)))
-            throw std::runtime_error("world save directory is not a regular directory");
-        const auto target=saves/(std::wstring(slot)+L".sav");
-        if(!fs::exists(target))return; // A new world has no payload to clean.
-        if(!fs::is_regular_file(target)||fs::is_symlink(fs::symlink_status(target)))
-            throw std::runtime_error("world save candidate is not a regular .sav file");
+        const auto resolved=ResolveSelectedWorldSaveTarget(slot);
+        const auto& target=resolved.Target;
+        if(target.empty()) {
+            if(PS::Storefront::IsDedicatedServer()) {
+                static std::mutex missingSlotMutex;
+                static std::unordered_set<std::wstring> missingSlots;
+                bool first=false;
+                {std::lock_guard lock(missingSlotMutex);first=missingSlots.insert(std::wstring(slot)).second;}
+                if(first)
+                    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                        "[RuneSchema] [SAVE-CLEANUP][BUILDINGS][NEW-WORLD] world='{}' not found in server SaveGames; skipping preflight (set [serverPaths] savedDirectory if redirected).\n"),
+                        std::wstring(slot));
+            }
+            return; // A new world has no payload to clean.
+        }
         if(fs::file_size(target)>PS::WorldCleanupPolicy::MaximumPayloadBytes)
             throw std::runtime_error("world save exceeds cleanup size limit");
         if(!buildingLoader)throw std::runtime_error("building loader is unavailable for selected-world cleanup");
         std::unordered_set<std::string> present;
+        PS::WorldBuildingSavePreflight::Bytes raw = ReadWorldSaveBytes(target);
+        std::vector<PS::WorldBuildingSavePreflight::KeptPiece> kept;
         {
-            std::ifstream scan(target,std::ios::binary);
-            if(!scan)throw std::runtime_error("world save could not be read");
-            PS::WorldBuildingSavePreflight::Bytes raw(std::istreambuf_iterator<char>{scan},
-                std::istreambuf_iterator<char>{});
-            scan.close();
             try {
                 const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
                 const auto slotUtf8 = PS::RSSavesWorldStore::SanitizeSlot(PS::RSSavesWorldStore::WideToUtf8(slot));
@@ -712,7 +768,7 @@ namespace {
             }
             (void)RSSavesWorldMirror(std::wstring(slot), raw, "Load");
             const auto parsed=PS::WorldBuildingSavePreflight::Parse(raw);
-            const auto kept=RSSavesWorldReadKeptBuildings(std::wstring(slot));
+            kept=RSSavesWorldReadKeptBuildings(std::wstring(slot));
             if(parsed.pieces.empty()&&kept.empty())return;
             for(const auto& piece:parsed.pieces)present.insert(piece.persistenceId);
             for(const auto& piece:kept)present.insert(piece.persistenceId);
@@ -723,6 +779,14 @@ namespace {
             std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow> Window;
             ~CloseBeforeNativeLoad(){Window->Close();}
         } close{window};
+        PreloadedWorldPreflight preloaded{target, std::move(raw), std::move(kept)};
+        struct ScopedPreloadedWorld {
+            PreloadedWorldPreflight* Previous;
+            explicit ScopedPreloadedWorld(PreloadedWorldPreflight* current) : Previous(ActivePreloadedWorldPreflight) {
+                ActivePreloadedWorldPreflight = current;
+            }
+            ~ScopedPreloadedWorld() { ActivePreloadedWorldPreflight = Previous; }
+        } scopedPreloaded{&preloaded};
         // A locked file must never be replaced later, after native loading starts.
         RunLocalWorldBuildingPreflight(target,live,window,true);
     }
@@ -736,7 +800,21 @@ namespace {
                 "[PERSISTENCE-PRUNER][BUILDINGS][PROVIDER-DEFERRED] Direct world files are not available through this save provider.\n"));
             return;
         }
-        const auto saves=LocalWorldSaveDirectory();
+        auto saves=LocalWorldSaveDirectory();
+        if (PS::Storefront::IsDedicatedServer()) {
+            const auto hasSav = [](const fs::path& dir) {
+                if (dir.empty() || !fs::exists(dir) || !fs::is_directory(dir) || fs::is_symlink(fs::symlink_status(dir)))
+                    return false;
+                for (const auto& entry : fs::directory_iterator(dir))
+                    if (entry.path().extension() == L".sav" && entry.path().filename() != L"EnhancedInputUserSettings.sav")
+                        return true;
+                return false;
+            };
+            if (!hasSav(saves)) {
+                const auto fallback = DedicatedLocalAppDataSaveGamesDirectory();
+                if (hasSav(fallback)) saves = fallback;
+            }
+        }
         static std::unordered_set<std::wstring> announcedSources;
         if(announcedSources.insert(saves.wstring()).second)
             PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
@@ -904,13 +982,95 @@ namespace {
         if(FinishNativeWorldCleanup)FinishNativeWorldCleanup();
     }
 
-    void InstallNativeSpudLoadGameProbe(std::string_view pattern = PS::NativeHookPatterns::GamePassSpudLoad)
+    void* ResolveNativeSpudLoadGameFromExec(UFunction* function)
     {
-        if (NativeSpudLoadSlotReady) return;
-        auto* routine=PS::NativeExecutableDiscovery::Resolve(pattern);
+        if (!function || !(function->GetFunctionFlags() & FUNC_Native))
+            throw std::runtime_error("SPUD LoadGame is not a native UFunction");
+        const auto start = reinterpret_cast<std::uintptr_t>(function->GetFuncPtr());
+        if (!start) throw std::runtime_error("SPUD LoadGame exec pointer is null");
+        const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        if (!image || !ProbeMemoryReadable(reinterpret_cast<const void*>(image), sizeof(IMAGE_DOS_HEADER)))
+            throw std::runtime_error("Main executable header is unreadable");
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 4096)
+            throw std::runtime_error("Main executable DOS header is invalid");
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+        if (!ProbeMemoryReadable(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE
+            || nt->OptionalHeader.SizeOfImage > 512u * 1024u * 1024u)
+            throw std::runtime_error("Main executable NT header is invalid");
+        const auto imageSize = nt->OptionalHeader.SizeOfImage;
+        const auto inImageCode = [&](std::uintptr_t address, std::size_t count, bool executable) {
+            if (address < image || address - image >= imageSize || count > imageSize - (address - image))
+                return false;
+            MEMORY_BASIC_INFORMATION page{};
+            if (!VirtualQuery(reinterpret_cast<const void*>(address), &page, sizeof(page))
+                || page.State != MEM_COMMIT || (page.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                return false;
+            const auto allowed = executable
+                ? (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+                : (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
+            return (page.Protect & allowed) != 0
+                && count <= page.RegionSize - (address - reinterpret_cast<std::uintptr_t>(page.BaseAddress));
+        };
+        DWORD64 owner = 0;
+        const auto* bounds = RtlLookupFunctionEntry(start, &owner, nullptr);
+        if (!bounds || owner != image || image + bounds->BeginAddress != start)
+            throw std::runtime_error("SPUD LoadGame exec unwind boundary is unavailable");
+        std::uintptr_t endRva = bounds->EndAddress;
+        const auto rootBegin = bounds->BeginAddress;
+        const auto rootEnd = bounds->EndAddress;
+        const auto rootUnwind = bounds->UnwindData;
+        for (int chain = 0; chain < 16 && endRva < imageSize; ++chain) {
+            DWORD64 nextOwner = 0;
+            const auto* next = RtlLookupFunctionEntry(image + endRva, &nextOwner, nullptr);
+            if (!next || nextOwner != image || next->BeginAddress != endRva) break;
+            const auto info = image + next->UnwindData;
+            if (!inImageCode(info, 4, false)) break;
+            const auto* bytes = reinterpret_cast<const unsigned char*>(info);
+            const auto flags = bytes[0] >> 3;
+            if ((bytes[0] & 7) != 1 || flags != UNW_FLAG_CHAININFO) break;
+            const auto offset = (4u + static_cast<std::size_t>(bytes[2]) * 2u + 3u) & ~static_cast<std::size_t>(3u);
+            if (!inImageCode(info, offset + sizeof(RUNTIME_FUNCTION), false)) break;
+            RUNTIME_FUNCTION parent{};
+            std::memcpy(&parent, bytes + offset, sizeof(parent));
+            if (parent.BeginAddress != rootBegin || parent.EndAddress != rootEnd || parent.UnwindData != rootUnwind)
+                break;
+            if (next->EndAddress <= endRva) break;
+            endRva = next->EndAddress;
+        }
+        const auto limit = static_cast<std::size_t>(endRva - rootBegin);
+        if (limit == 0 || limit > 2048 || !inImageCode(start, limit, true))
+            throw std::runtime_error("SPUD LoadGame exec code bounds are invalid");
+        const auto found = PS::WorldSpudLoadTarget::ResolveFromExec(
+            start, {reinterpret_cast<const unsigned char*>(start), limit});
+        DWORD64 targetOwner = 0;
+        const auto* impl = found ? RtlLookupFunctionEntry(found, &targetOwner, nullptr) : nullptr;
+        if (!impl || targetOwner != image || image + impl->BeginAddress != found || !inImageCode(found, 16, true))
+            throw std::runtime_error("Resolved SPUD LoadGame target is not a verified native function entry");
+        return reinterpret_cast<void*>(found);
+    }
+
+    const wchar_t* InstallNativeSpudLoadGameProbe(
+        std::string_view pattern = PS::NativeHookPatterns::GamePassSpudLoad,
+        UFunction* reflectedFunction = nullptr)
+    {
+        if (NativeSpudLoadSlotReady) return TEXT("already-installed");
+        void* routine = PS::NativeExecutableDiscovery::Resolve(pattern);
+        const wchar_t* source = routine ? TEXT("aob") : TEXT("unavailable");
+        if (!routine && reflectedFunction) {
+            try {
+                routine = ResolveNativeSpudLoadGameFromExec(reflectedFunction);
+                if (routine) source = TEXT("exec-thunk");
+            } catch (const std::exception& error) {
+                PS::Log<LogLevel::Warning>(STR(
+                    "[SAVE-CLEANUP][ENTRY-HOOK] Native SPUD LoadGame exec-thunk resolution failed: {}.\n"),
+                    PS::ToWideSafe(error.what()));
+            }
+        }
         const auto installed = routine && PS::InstallInlineHook(NativeSpudLoadGameProbe,
             routine, reinterpret_cast<void*>(&NativeSpudLoadGameReadOnly));
         NativeSpudLoadSlotReady = installed;
+        return installed ? source : TEXT("unavailable");
     }
 
     void NativeSpudDeserializeGuarded(void* state, const void* archive,
@@ -1196,7 +1356,9 @@ namespace {
     {
         if (PS::Storefront::Current() != PS::Storefront::Kind::GamePass) return;
         NativeWorldBuildingLoader = buildingLoader;
-        InstallNativeSpudLoadGameProbe();
+        auto* loadFn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+            nullptr, nullptr, TEXT("/Script/SPUD.SpudSubsystem:LoadGame"));
+        (void)InstallNativeSpudLoadGameProbe(PS::NativeHookPatterns::GamePassSpudLoad, loadFn);
         InstallNativeSpudDeserializeProbe();
     }
 
@@ -1317,6 +1479,7 @@ namespace DragonWilds {
         m_worldComponents.Stop();
         PS::PluginHost::SetServerTransport({});
         m_registryBridge.Stop();
+        DragonWildsRegistryLoader::StopBackgroundPakCensus();
         m_dataRegistrar.Shutdown();
         m_characterEntryRecovery.Shutdown();
 
@@ -1559,6 +1722,7 @@ namespace DragonWilds {
     {
         PS::StartupTrace::Mark("PostEngineInit begin");
         {
+            PropertyHelper::ReferenceCacheScope referenceCache;
             PS::LoaderSummaryScope summaryScope("PostEngineInit");
             InitializeMods(EEngineLifecyclePhase::PostEngineInit);
             LoadMods(EEngineLifecyclePhase::PostEngineInit);
@@ -1659,10 +1823,18 @@ namespace DragonWilds {
         // UPersistenceSubsystem::LoadGameFromSaveGame invokes USpudSubsystem::LoadGame directly in C++,
         // bypassing the UnrealScript thunk. Attach the verified native C++ entry hook as well so Steam
         // and dedicated-server world loads always run preflight before SPUD opens the .sav file.
-        InstallNativeSpudLoadGameProbe(PS::NativeHookPatterns::SteamSpudLoad);
+        const auto nativeSource = InstallNativeSpudLoadGameProbe(PS::NativeHookPatterns::SteamSpudLoad, function);
+        if (!NativeSpudLoadSlotReady) {
+            PS::CodedLog<LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupHookUnavailable, STR(
+                "[SAVE-CLEANUP][ENTRY-HOOK][PARTIAL] Native C++ USpudSubsystem::LoadGame hook could not be installed (script=true, native=false); C++ world loads (including dedicated servers) may bypass building preflight.\n"));
+        } else if (PS::Storefront::IsDedicatedServer()) {
+            PS::ConsolidatedLog<LogLevel::Normal>(STR(
+                "[RuneSchema] [SAVE-CLEANUP][ON-DEMAND][READY] Dedicated-server world preflight attached to native LoadGame (source={}).\n"),
+                nativeSource);
+        }
         PS::Log<LogLevel::Normal>(STR(
-            "[SAVE-CLEANUP][ON-DEMAND][READY] Selected-world preflight attached to native LoadGame (script=true, native={}); character preflight and backups remain active.\n"),
-            NativeSpudLoadSlotReady ? TEXT("true") : TEXT("false"));
+            "[SAVE-CLEANUP][ON-DEMAND][READY] Selected-world preflight attached to native LoadGame (script=true, native={}, source={}); character preflight and backups remain active.\n"),
+            NativeSpudLoadSlotReady ? TEXT("true") : TEXT("false"), nativeSource);
     }
 
     void DragonWildsMainLoader::PrepareWorldSaveCleanup(std::wstring_view slot,bool clientLoadingListen,bool beforeWorldRead)
@@ -1699,8 +1871,8 @@ namespace DragonWilds {
             const auto runtime=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));const auto root=PS::RuneSchemaData::Directory();
             const auto worldBackupDir=PS::WorldBackups::Directory(root,runtime);
             const auto slotKey=PS::WorldBackups::Slot(fs::path(slot));
-            const auto target=LocalWorldSaveDirectory()/(std::wstring(slot)+L".sav");
-            if(PS::WorldBackups::Enabled(worldBackupDir)&&fs::is_regular_file(target)){
+            const auto target=ResolveSelectedWorldSaveTarget(slot).Target;
+            if(PS::WorldBackups::Enabled(worldBackupDir)&&!target.empty()&&fs::is_regular_file(target)){
                 const auto prev=PS::CacheBundleIO::Read(target,PS::WorldBackups::MaximumWorldBytes);
                 if(PS::WorldBackups::ApplyQueued(worldBackupDir,slotKey,prev,[&](const std::string& restored){
                     PS::CacheBundleIO::Publish(target,restored);
@@ -1709,7 +1881,7 @@ namespace DragonWilds {
                 }
             }
             if(PS::WorldBackups::Enabled(worldBackupDir)&&PS::SaveBackups::Automatic(PS::SaveBackups::Directory(root,runtime))){
-                if(fs::is_regular_file(target)){
+                if(!target.empty()&&fs::is_regular_file(target)){
                     const auto bytes=PS::CacheBundleIO::Read(target,PS::WorldBackups::MaximumWorldBytes);
                     PS::WorldBackups::Store(worldBackupDir,slotKey,bytes,"Automatic",{{"Mods",PS::SaveBackups::ActiveMods()},{"LastPlayedUtc",PS::SaveBackups::Now()}});
                     PS::Log<LogLevel::Normal>(STR("[RS-SAVE-003] Selected world entry snapshot verified (world='{}').\n"),slot);
@@ -1761,11 +1933,14 @@ namespace DragonWilds {
             }
             if(config->IsLoaderEnabled("assets"))for(auto& loader:m_loaders)if(loader->GetModFolderType()=="assets")
                 for(const auto& path:static_cast<DragonWildsAssetModLoader*>(loader.get())->CookedReferencePaths())plan.Add(path);
+            if(config->IsLoaderEnabled("buildings")&&m_buildingLoader)
+                for(const auto& path:m_buildingLoader->CookedReferencePaths())plan.Add(path);
             PS::StartupTrace::Mark("cooked asset prefetch begin");
             try {PrefetchCookedAssets(plan);}catch(const std::exception& error){PS::Log<LogLevel::Normal>(STR("[PERF][ASSETS] Native prefetch unavailable: {}. Required-asset loading continues normally.\n"),PS::ToWideSafe(error.what()));}
             PS::StartupTrace::Mark("cooked asset prefetch complete");
         }
         {
+            PropertyHelper::ReferenceCacheScope referenceCache;
             PS::LoaderSummaryScope summaryScope("GameInstanceInit");
             InitializeMods(EEngineLifecyclePhase::GameInstanceInit);
             LoadMods(EEngineLifecyclePhase::GameInstanceInit);
@@ -1974,9 +2149,12 @@ namespace DragonWilds {
             npcService->PrepareQuests(context);
             if(m_buildingLoader){
                 try{
-                    for(const auto& expected:m_buildingLoader->CleanupExpectations())
-                        if(!expected.id.empty())
-                            PS::SaveCleanup::IncludeVerifiedBuilding(expected.id);
+                    const auto expectations=m_buildingLoader->CleanupExpectations();
+                    std::vector<std::string> ids;
+                    ids.reserve(expectations.size());
+                    for(const auto& expected:expectations)
+                        if(!expected.id.empty())ids.push_back(expected.id);
+                    if(!ids.empty())PS::SaveCleanup::IncludeVerifiedBuildings(ids);
                 }catch(...){}
             }
         });
@@ -2485,6 +2663,8 @@ namespace DragonWilds {
 
     void DragonWildsMainLoader::LoadMods(EEngineLifecyclePhase engineLifecyclePhase)
     {
+        PS::ModFolderLayout::ScopedDirectoryIndex directoryIndex;
+        std::unordered_map<std::string, std::int64_t> loaderDurationsUs;
         bool buildingOwnershipComplete=true;
         if(engineLifecyclePhase==EEngineLifecyclePhase::GameInstanceInit){
             for(auto& loader:m_loaders){
@@ -2500,19 +2680,30 @@ namespace DragonWilds {
                     }
                     continue;
                 }
-                if(kind=="buildings")static_cast<DragonWildsBuildingModLoader*>(loader.get())->ImportCookedDefinitions();
-                if(kind=="journal"||kind=="lore")static_cast<DragonWildsJournalModLoader*>(loader.get())->ImportCookedDefinitions();
+                if(kind=="buildings"){
+                    const auto t0 = std::chrono::steady_clock::now();
+                    static_cast<DragonWildsBuildingModLoader*>(loader.get())->ImportCookedDefinitions();
+                    loaderDurationsUs["buildings.import"] += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+                }
+                if(kind=="journal"||kind=="lore"){
+                    const auto t0 = std::chrono::steady_clock::now();
+                    static_cast<DragonWildsJournalModLoader*>(loader.get())->ImportCookedDefinitions();
+                    loaderDurationsUs[kind + ".import"] += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+                }
             }
         }
         if (engineLifecyclePhase == EEngineLifecyclePhase::GameInstanceInit
             && PS::PSConfig::Get()->IsLoaderEnabled("recipes")) {
-            for (auto& loader : m_loaders) if (loader->GetModFolderType() == "recipes")
+            for (auto& loader : m_loaders) if (loader->GetModFolderType() == "recipes") {
+                const auto t0 = std::chrono::steady_clock::now();
                 try {static_cast<DragonWildsRecipeModLoader*>(loader.get())->PrepareReferences();}
                 catch(const std::exception& error){
                     if (!PS::StructuredDiagnosticB3D::Report("RS-CORE-021","Warning","Partial",
                         "Recipe reference preparation failed",error.what(),"recipes","Resolution"))
                         PS::Log<LogLevel::Warning>(STR("[LOADER:recipes][PARTIAL] Reference preparation failed: {}. Other loaders continue.\n"),PS::ToWideSafe(error.what()));
                 }
+                loaderDurationsUs["recipes.prepare"] += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+            }
         }
         // Definitions must exist before any mod's property or appearance consumers.
         if(engineLifecyclePhase==EEngineLifecyclePhase::PostEngineInit) {
@@ -2577,7 +2768,11 @@ namespace DragonWilds {
                     const auto loaderKind = loader->GetModFolderType();
                     PS::StartupTrace::Mark("load loader begin: " + RC::to_string(modName)
                         + "/" + loaderKind);
-                    if (!loader->Load(modPath, modName, engineLifecyclePhase)) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const bool ok = loader->Load(modPath, modName, engineLifecyclePhase);
+                    loaderDurationsUs[loaderKind] += std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - t0).count();
+                    if (!ok) {
                         buildingOwnershipComplete=false;
                         modSuccessful=false;
                         if (loaderKind == "buildings" && m_buildingLoader)
@@ -2605,26 +2800,57 @@ namespace DragonWilds {
         });
 
         for (auto& loader : m_loaders) {
-            PS::StartupTrace::Mark("finalize loader: " + loader->GetModFolderType());
+            const auto loaderKind = loader->GetModFolderType();
+            PS::StartupTrace::Mark("finalize loader: " + loaderKind);
+            const auto t0 = std::chrono::steady_clock::now();
             try { loader->FinalizeLoad(engineLifecyclePhase); }
             catch (const std::exception& e) {
                 buildingOwnershipComplete=false;
                 if(engineLifecyclePhase==EEngineLifecyclePhase::PostEngineInit)
-                PS::StartupTrace::Mark("ERROR finalize: " + loader->GetModFolderType());
+                PS::StartupTrace::Mark("ERROR finalize: " + loaderKind);
                 (void)PS::LogStructuredFallback<LogLevel::Warning>(
                     PS::StructuredDiagnosticB3D::Report("RS-CORE-020","Warning","Partial",
-                    "Loader finalization exception",e.what(),loader->GetModFolderType(),"Finalization"),
-                    STR("[LOADER:{}][PARTIAL] Finalization failed: {}. Other loaders continue.\n"), RC::to_generic_string(loader->GetModFolderType()), PS::ToWideSafe(e.what()));
+                    "Loader finalization exception",e.what(),loaderKind,"Finalization"),
+                    STR("[LOADER:{}][PARTIAL] Finalization failed: {}. Other loaders continue.\n"), RC::to_generic_string(loaderKind), PS::ToWideSafe(e.what()));
             }
             catch (...) {
                 buildingOwnershipComplete=false;
                 if(engineLifecyclePhase==EEngineLifecyclePhase::PostEngineInit)
-                PS::StartupTrace::Mark("ERROR finalize: " + loader->GetModFolderType());
+                PS::StartupTrace::Mark("ERROR finalize: " + loaderKind);
                 (void)PS::LogStructuredFallback<LogLevel::Warning>(
                     PS::StructuredDiagnosticB3D::Report("RS-CORE-020","Warning","Partial",
                     "Loader finalization exception","An unknown exception interrupted loader finalization; other loaders continue.",
-                    loader->GetModFolderType(),"Finalization"),
-                    STR("[LOADER:{}][PARTIAL] Finalization failed after an unknown error. Other loaders continue.\n"), RC::to_generic_string(loader->GetModFolderType()));
+                    loaderKind,"Finalization"),
+                    STR("[LOADER:{}][PARTIAL] Finalization failed after an unknown error. Other loaders continue.\n"), RC::to_generic_string(loaderKind));
+            }
+            loaderDurationsUs[loaderKind] += std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+        }
+        {
+            std::vector<std::pair<std::string, std::int64_t>> slowLoaders;
+            for (const auto& [kind, us] : loaderDurationsUs) {
+                const auto ms = us / 1000;
+                if (ms >= 25) slowLoaders.emplace_back(kind, ms);
+            }
+            if (!slowLoaders.empty()) {
+                std::ranges::sort(slowLoaders, [](const auto& a, const auto& b) {
+                    return a.second != b.second ? a.second > b.second : a.first < b.first;
+                });
+                std::string breakdown;
+                for (const auto& [kind, ms] : slowLoaders) {
+                    if (!breakdown.empty()) breakdown += ", ";
+                    breakdown += kind + "=" + std::to_string(ms) + "ms";
+                }
+                const auto* phaseLabel = engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit
+                    ? TEXT("PostEngineInit") : TEXT("GameInstanceInit");
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PERF][LOADERS] phase={} {}.\n"),
+                    phaseLabel, PS::ToWideSafe(breakdown));
+                std::int64_t totalLoaderMs = 0;
+                for (const auto& [_, ms] : slowLoaders) totalLoaderMs += ms;
+                if (totalLoaderMs >= 2000) {
+                    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [summary] Timing ({}): {}.\n"),
+                        phaseLabel, PS::ToWideSafe(breakdown));
+                }
             }
         }
 
@@ -2906,6 +3132,8 @@ namespace DragonWilds {
         if (addedPakDirectories)
             PS::Log<LogLevel::Verbose>(STR("Added {} ordered RuneSchema .pak read director{}.\n"),
                 addedPakDirectories, addedPakDirectories == 1 ? STR("y") : STR("ies"));
+        // Pre-warm the container directory census on a background thread while Unreal finishes booting.
+        DragonWildsRegistryLoader::StartBackgroundPakCensus();
     }
 
     void DragonWildsMainLoader::OnDataTableSerialized(RC::Unreal::UDataTable* This, RC::Unreal::FArchive* Archive)

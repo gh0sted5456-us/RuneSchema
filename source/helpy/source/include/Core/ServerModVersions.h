@@ -65,8 +65,8 @@ inline std::string Headline(const Summary& s){
     return s.Matched?"Your mods match this world ("+std::to_string(s.Matched)+").":"This world reports no versioned RuneSchema mods.";
 }
 inline const char* Consequence(Risk risk){
-    return risk==Risk::Mismatch?"Mismatched mods can give you and the host different item and content IDs: items may turn into the wrong thing, and the game may disconnect you. Match the host's mods and versions before playing."
-        :risk==Risk::ClientOnly?"Content from mods only you have may not show for other players, or may not work in this world.":"";
+    return risk==Risk::Mismatch?"RuneSchema aligns matching mods automatically so you can still join, but missing or different-version mods may have items or features that don't work as expected (and in rare cases could disconnect). Match the host's mods for the smoothest play."
+        :risk==Risk::ClientOnly?"Extra client-only mods stay local while matching server mods still sync; client-only items or buildings won't work in this world.":"";
 }
 inline const char* Label(State state){switch(state){case State::Match:return "Match";case State::Different:return "Different";case State::Missing:return "Missing";case State::Disabled:return "Disabled";case State::Ambiguous:return "Copies";default:return "Unknown";}}
 inline std::string Text(const nlohmann::json& server,const nlohmann::json& installed,const Report& report){

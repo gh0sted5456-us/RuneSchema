@@ -130,16 +130,15 @@ public:
         if(!identity || identity->GetArrayDim()!=1 || !ids || !CastField<FStrProperty>(ids->GetKeyProp()))
             throw std::runtime_error("Quest persistence lookup layout changed");
         auto* value=ObjectProperty(ids->GetValueProp(),quest);
-        const auto& text=identity->GetPropertyValue(identity->ContainerPtrToValuePtr<void>(quest));
-        const auto& chars=text.GetCharArray();
+        const auto* text=identity->ContainerPtrToValuePtr<FString>(quest);
+        const auto& chars=text->GetCharArray();
         if(chars.Num()<=1 || chars.Num()>1025 || !chars.GetData() || chars.GetData()[chars.Num()-1]!=0)
             throw std::runtime_error("Quest persistence identity is malformed");
-        const FString key(RC::StringType(chars.GetData(),chars.Num()-1).c_str());
         auto* data=ids->ContainerPtrToValuePtr<void>(subsystem);CheckMap(ids,data);
         bool found=false,matched=false;
         UECustom::FScriptMapHelper view(ids,data);
         view.ForEachPair([&](void* existingKey,void* existingValue) {
-            if(!ids->GetKeyProp()->Identical(existingKey,const_cast<FString*>(&key)))return;
+            if(!ids->GetKeyProp()->Identical(existingKey,const_cast<FString*>(text)))return;
             if(found)throw std::runtime_error("Quest persistence identity is duplicated");
             found=true;matched=value->GetObjectPropertyValue(existingValue)==quest;
         });
@@ -175,8 +174,8 @@ private:
         const auto identity=[&](const TCHAR* name) {
             auto* p=CastField<FStrProperty>(PropertyHelper::GetPropertyByName(quest->GetClassPrivate(),name));
             if(!p || p->GetArrayDim()!=1)throw std::runtime_error("Quest identity field changed");
-            const auto& text=p->GetPropertyValue(p->ContainerPtrToValuePtr<void>(quest));
-            const auto& chars=text.GetCharArray();
+            const auto* text=p->ContainerPtrToValuePtr<FString>(quest);
+            const auto& chars=text->GetCharArray();
             if(chars.Num()<=1 || !chars.GetData())throw std::runtime_error("Quest identity is empty: "+RC::to_string(name)+" on "+RC::to_string(quest->GetPathName()));
             if(chars.Num()>1025 || chars.GetData()[chars.Num()-1]!=0)throw std::runtime_error("Quest identity string is malformed");
             return RC::StringType(chars.GetData(),chars.Num()-1);

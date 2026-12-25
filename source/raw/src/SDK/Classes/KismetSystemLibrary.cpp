@@ -72,81 +72,140 @@ namespace UECustom {
     RC::Unreal::UObject* UKismetSystemLibrary::LoadAsset_Blocking(UECustom::TSoftObjectPtr<UObject> Asset)
     {
         PS::NativeAssetLoadTiming::Call timing;
-        static auto Function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset_Blocking"));
+        struct CachedLoadAssetContract {
+            UFunction* Function = nullptr;
+            FSoftObjectProperty* AssetProperty = nullptr;
+            FObjectPropertyBase* ReturnProperty = nullptr;
+            UKismetSystemLibrary* DefaultObj = nullptr;
+            int32 ParamsSize = 0;
+            bool Valid = false;
+            bool LoggedError = false;
+        };
+        static CachedLoadAssetContract contract = []() {
+            CachedLoadAssetContract c{};
+            c.Function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset_Blocking"));
+            if (!c.Function) return c;
+            auto* assetProp = CastField<FSoftObjectProperty>(c.Function->FindProperty(FName(TEXT("Asset"), FNAME_Find)));
+            auto* returnProp = CastField<FObjectPropertyBase>(c.Function->GetReturnProperty());
+            if (!DragonWilds::ReflectedContract::Input(assetProp, c.Function) || assetProp->GetSize() != sizeof(Asset)
+                || !DragonWilds::ReflectedContract::Output(returnProp, c.Function) || returnProp->GetSize() != sizeof(UObject*)
+                || DragonWilds::ReflectedContract::Count(c.Function) != 2)
+                return c;
+            const auto paramsSize = c.Function->GetParmsSize();
+            const auto assetOffset = assetProp->GetOffset_Internal();
+            const auto returnOffset = returnProp->GetOffset_Internal();
+            if (paramsSize <= 0 || assetOffset < 0 || returnOffset < 0
+                || static_cast<size_t>(assetOffset) + sizeof(Asset) > static_cast<size_t>(paramsSize)
+                || static_cast<size_t>(returnOffset) + sizeof(UObject*) > static_cast<size_t>(paramsSize))
+                return c;
+            c.DefaultObj = GetDefaultObj();
+            if (!c.DefaultObj) return c;
+            c.AssetProperty = assetProp;
+            c.ReturnProperty = returnProp;
+            c.ParamsSize = paramsSize;
+            c.Valid = true;
+            return c;
+        }();
 
-        if (!Function)
+        if (!contract.Valid)
         {
-            PS::Log<LogLevel::Error>(STR("Function /Script/Engine.KismetSystemLibrary:LoadAsset_Blocking was invalid.\n"));
+            if (!contract.LoggedError)
+            {
+                contract.LoggedError = true;
+                PS::Log<LogLevel::Error>(STR("LoadAsset_Blocking parameter metadata or function was invalid.\n"));
+            }
             return nullptr;
         }
 
-        // Count below validates the entire frame before allocation/invocation.
-        auto* assetProperty = CastField<FSoftObjectProperty>(Function->FindProperty(FName(TEXT("Asset"), FNAME_Find)));
-        auto* returnProperty = CastField<FObjectPropertyBase>(Function->GetReturnProperty());
-        if (!DragonWilds::ReflectedContract::Input(assetProperty,Function) || assetProperty->GetSize()!=sizeof(Asset)
-            || !DragonWilds::ReflectedContract::Output(returnProperty,Function) || returnProperty->GetSize()!=sizeof(UObject*)
-            || DragonWilds::ReflectedContract::Count(Function)!=2)
+        alignas(16) uint8 stackParams[128]{};
+        std::vector<uint8> heapParams;
+        uint8* paramsPtr = stackParams;
+        if (static_cast<size_t>(contract.ParamsSize) > sizeof(stackParams))
         {
-            PS::Log<LogLevel::Error>(STR("LoadAsset_Blocking parameter metadata was invalid.\n"));
-            return nullptr;
+            heapParams.assign(static_cast<size_t>(contract.ParamsSize), 0);
+            paramsPtr = heapParams.data();
+        }
+        else
+        {
+            std::memset(stackParams, 0, static_cast<size_t>(contract.ParamsSize));
         }
 
-        const auto paramsSize = Function->GetParmsSize();
-        std::vector<uint8> params(paramsSize, 0);
-        const auto assetOffset = assetProperty->GetOffset_Internal();
-        const auto returnOffset = returnProperty->GetOffset_Internal();
-        if (assetOffset + sizeof(Asset) > params.size()
-            || returnOffset + sizeof(UObject*) > params.size())
-        {
-            PS::Log<LogLevel::Error>(STR("LoadAsset_Blocking parameter layout was out of bounds.\n"));
-            return nullptr;
-        }
-
-        assetProperty->InitializeValue_InContainer(params.data());
+        contract.AssetProperty->InitializeValue_InContainer(paramsPtr);
         try {
-            assetProperty->CopyCompleteValue(assetProperty->ContainerPtrToValuePtr<void>(params.data()),&Asset);
+            contract.AssetProperty->CopyCompleteValue(contract.AssetProperty->ContainerPtrToValuePtr<void>(paramsPtr), &Asset);
             timing.BeginNative();
-            GetDefaultObj()->ProcessEvent(Function, params.data());
+            contract.DefaultObj->ProcessEvent(contract.Function, paramsPtr);
             timing.EndNative();
-            auto* result=returnProperty->GetObjectPropertyValue(returnProperty->ContainerPtrToValuePtr<void>(params.data()));
-            assetProperty->DestroyValue_InContainer(params.data());
+            auto* result = contract.ReturnProperty->GetObjectPropertyValue(contract.ReturnProperty->ContainerPtrToValuePtr<void>(paramsPtr));
+            contract.AssetProperty->DestroyValue_InContainer(paramsPtr);
             return result;
-        }catch(...) {assetProperty->DestroyValue_InContainer(params.data());throw;}
+        } catch (...) {
+            contract.AssetProperty->DestroyValue_InContainer(paramsPtr);
+            throw;
+        }
     }
 
     RC::Unreal::UClass* UKismetSystemLibrary::LoadClassAsset_Blocking(UECustom::TSoftClassPtr<UObject> AssetClass)
     {
-        static auto Function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
-            nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:LoadClassAsset_Blocking"));
+        struct CachedLoadClassContract {
+            UFunction* Function = nullptr;
+            UKismetSystemLibrary* DefaultObj = nullptr;
+            int32 ParamsSize = 0;
+            int32 AssetClassOffset = 0;
+            int32 ReturnOffset = 0;
+            bool Valid = false;
+            bool LoggedError = false;
+        };
+        static CachedLoadClassContract contract = []() {
+            CachedLoadClassContract c{};
+            c.Function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(
+                nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:LoadClassAsset_Blocking"));
+            if (!c.Function) return c;
+            auto* assetClassProp = c.Function->FindProperty(FName(TEXT("AssetClass"), FNAME_Find));
+            auto* returnProp = c.Function->GetReturnProperty();
+            if (!assetClassProp || !returnProp) return c;
+            const auto paramsSize = c.Function->GetParmsSize();
+            const auto assetClassOffset = assetClassProp->GetOffset_Internal();
+            const auto returnOffset = returnProp->GetOffset_Internal();
+            if (paramsSize <= 0 || assetClassOffset < 0 || returnOffset < 0
+                || static_cast<size_t>(assetClassOffset) + sizeof(AssetClass) > static_cast<size_t>(paramsSize)
+                || static_cast<size_t>(returnOffset) + sizeof(UClass*) > static_cast<size_t>(paramsSize))
+                return c;
+            c.DefaultObj = GetDefaultObj();
+            if (!c.DefaultObj) return c;
+            c.ParamsSize = paramsSize;
+            c.AssetClassOffset = assetClassOffset;
+            c.ReturnOffset = returnOffset;
+            c.Valid = true;
+            return c;
+        }();
 
-        if (!Function)
+        if (!contract.Valid)
         {
-            PS::Log<LogLevel::Error>(STR("Function /Script/Engine.KismetSystemLibrary:LoadClassAsset_Blocking was invalid.\n"));
+            if (!contract.LoggedError)
+            {
+                contract.LoggedError = true;
+                PS::Log<LogLevel::Error>(STR("LoadClassAsset_Blocking parameter metadata or function was invalid.\n"));
+            }
             return nullptr;
         }
 
-        auto* assetClassProperty = Function->FindProperty(FName(TEXT("AssetClass"), FNAME_Find));
-        auto* returnProperty = Function->GetReturnProperty();
-        if (!assetClassProperty || !returnProperty)
+        alignas(16) uint8 stackParams[128]{};
+        std::vector<uint8> heapParams;
+        uint8* paramsPtr = stackParams;
+        if (static_cast<size_t>(contract.ParamsSize) > sizeof(stackParams))
         {
-            PS::Log<LogLevel::Error>(STR("LoadClassAsset_Blocking parameter metadata was invalid.\n"));
-            return nullptr;
+            heapParams.assign(static_cast<size_t>(contract.ParamsSize), 0);
+            paramsPtr = heapParams.data();
+        }
+        else
+        {
+            std::memset(stackParams, 0, static_cast<size_t>(contract.ParamsSize));
         }
 
-        const auto paramsSize = Function->GetParmsSize();
-        std::vector<uint8> params(paramsSize, 0);
-        const auto assetClassOffset = assetClassProperty->GetOffset_Internal();
-        const auto returnOffset = returnProperty->GetOffset_Internal();
-        if (assetClassOffset + sizeof(AssetClass) > params.size()
-            || returnOffset + sizeof(UClass*) > params.size())
-        {
-            PS::Log<LogLevel::Error>(STR("LoadClassAsset_Blocking parameter layout was out of bounds.\n"));
-            return nullptr;
-        }
-
-        new (params.data() + assetClassOffset) UECustom::TSoftClassPtr<UObject>(AssetClass);
-        GetDefaultObj()->ProcessEvent(Function, params.data());
-        return *reinterpret_cast<UClass**>(params.data() + returnOffset);
+        new (paramsPtr + contract.AssetClassOffset) UECustom::TSoftClassPtr<UObject>(AssetClass);
+        contract.DefaultObj->ProcessEvent(contract.Function, paramsPtr);
+        return *reinterpret_cast<UClass**>(paramsPtr + contract.ReturnOffset);
     }
 
     bool UKismetSystemLibrary::LineTraceGround(

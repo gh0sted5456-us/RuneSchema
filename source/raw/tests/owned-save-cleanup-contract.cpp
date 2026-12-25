@@ -62,9 +62,13 @@ int main(int argc,char** argv){
     need(mainLoader.substr(worldSetup,worldSetupEnd-worldSetup).find("RunAllLocalWorldBuildingPreflights(m_buildingLoader")==mainLoader.npos
         &&mainLoader.find("No blanket sweep was substituted")!=mainLoader.npos
         &&mainLoader.find("m_selectedWorldLoadFunction->UnregisterHook")!=mainLoader.npos
+        &&mainLoader.find("ResolveNativeSpudLoadGameFromExec")!=mainLoader.npos
+        &&mainLoader.find("ResolveSelectedWorldSaveTarget")!=mainLoader.npos
+        &&mainLoader.find("DedicatedLocalAppDataSaveGamesDirectory")!=mainLoader.npos
+        &&mainLoader.find("Native C++ USpudSubsystem::LoadGame hook could not be installed")!=mainLoader.npos
         &&mainLoader.find("SettingsStore::Parse")!=mainLoader.npos
         &&mainLoader.find("WorldCleanupPolicy::BlanketAtEntry")!=mainLoader.npos,
-        "on-demand world cleanup must stay isolated from the blanket fallback and release its hook");
+        "on-demand world cleanup must stay isolated from the blanket fallback, bind native LoadGame via exec-thunk fallback, resolve dedicated-server saves, and release its hook");
     need(pruner.find("if(prepared)*prepared=false;")!=pruner.npos
         &&pruner.find("auto& value = *jsonProperty->GetPropertyValuePtr(jsonAddress);")<pruner.find("PruneCharacterJson(value,frame,&prepared)")
         &&pruner.find("loadBuffers.Publish(frame,characterJson")<pruner.find("commitKept(cleaned.Removed)")

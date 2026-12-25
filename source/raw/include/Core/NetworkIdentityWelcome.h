@@ -241,4 +241,112 @@ namespace PS::NetworkIdentityWelcome {
         Validate(document);
         return document;
     }
+
+    struct DecodedWelcome {
+        nlohmann::json Document;
+        std::map<std::string, std::string> SkippedLanes;
+    };
+
+    // Decodes each authority lane independently so missing or differing content
+    // in one lane does not prevent other compatible lanes from aligning.
+    inline DecodedWelcome DecodeBestEffort(std::string_view token, const nlohmann::json& local) {
+        const auto output = DecodeWire(token);
+        Validate(local);
+        auto document = ParseJson(output);
+        Require(document.is_object() && document.contains("lanes") && document.at("lanes").is_object()
+            && document.at("lanes").size() <= 256, "Invalid welcome lane table");
+        const auto encoding = document.value("indexEncoding", std::string{});
+        Require(encoding == "identity-delta-v1" || encoding == "mixed-v2", "Unsupported welcome index encoding");
+        document.erase("indexEncoding");
+        DecodedWelcome result;
+        std::vector<std::string> laneKeys;
+        laneKeys.reserve(document.at("lanes").size());
+        for (const auto& [key, _] : document.at("lanes").items()) laneKeys.push_back(key);
+        for (const auto& key : laneKeys) {
+            auto& lane = document["lanes"].at(key);
+            if (!local.at("lanes").contains(key)) {
+                result.SkippedLanes.emplace(key, "Authority registry lane is unavailable locally");
+                document["lanes"].erase(key);
+                continue;
+            }
+            Require(lane.is_object(), "Invalid welcome registry lane");
+            const auto entryEncoding = encoding == "mixed-v2" ? lane.value("entryEncoding", std::string("identity-delta-v1")) : encoding;
+            lane.erase("entryEncoding");
+            Require(entryEncoding == "asset-path-v2" || entryEncoding == "identity-delta-v1", "Unsupported welcome lane encoding");
+            if (entryEncoding == "asset-path-v2") {
+                Require(lane.is_object() && lane.contains("entries") && lane.at("entries").is_array()
+                    && lane.at("entries").size() <= NetworkIdentityPlan::Capacity
+                    && lane.contains("identityProof") && lane.at("identityProof").is_string(), "Invalid authority path roster");
+                std::map<std::string, nlohmann::json> lookup;
+                for (const auto& row : local.at("lanes").at(key).at("entries"))
+                    lookup.emplace(row.at("path").get<std::string>(), row);
+                auto rows = nlohmann::json::array();
+                std::set<std::string> used;
+                bool missingAsset = false;
+                for (const auto& entry : lane.at("entries")) {
+                    Require(entry.is_string(), "Invalid authority asset path");
+                    const auto path = entry.get<std::string>();
+                    Token(path, 2048);
+                    Require(used.insert(path).second, "Duplicate authority asset path");
+                    const auto it = lookup.find(path);
+                    if (it == lookup.end()) {
+                        missingAsset = true;
+                    } else if (!missingAsset) {
+                        rows.push_back(it->second);
+                    }
+                }
+                if (missingAsset) {
+                    result.SkippedLanes.emplace(key, "Some authority assets are unavailable locally");
+                    document["lanes"].erase(key);
+                    continue;
+                }
+                if (lane.at("identityProof").get<std::string>() != CacheBundleIO::Hash(CanonicalEntries(rows).dump())) {
+                    result.SkippedLanes.emplace(key, "Authority asset identities or native types differ locally");
+                    document["lanes"].erase(key);
+                    continue;
+                }
+                lane["entries"] = std::move(rows);
+                lane.erase("identityProof");
+                continue;
+            }
+            Require(lane.is_object()
+                && lane.contains("entries") && lane.at("entries").is_array()
+                && lane.at("entries").size() <= NetworkIdentityPlan::Capacity
+                && lane.contains("identityProof") && lane.at("identityProof").is_string(), "Incompatible welcome registry lane");
+            Require(lane.contains("sources") && lane.at("sources").is_array() && lane.at("sources").size() <= MaxSources, "Invalid authority source roster");
+            std::set<std::string> sources;
+            for (const auto& source : lane.at("sources")) {
+                Require(source.is_string(), "Invalid authority source");
+                const auto value = source.get<std::string>();
+                Token(value, 192);
+                Require(sources.insert(value).second, "Duplicate authority source");
+            }
+            auto candidates = nlohmann::json::array();
+            for (const auto& row : local.at("lanes").at(key).at("entries"))
+                if (sources.contains(HelpyCacheSources::Source(row.at("path").get<std::string>()))) candidates.push_back(row);
+            const auto canonical = CanonicalEntries(candidates);
+            if (canonical.size() != lane.at("entries").size()
+                || lane.at("identityProof").get<std::string>() != CacheBundleIO::Hash(canonical.dump())) {
+                result.SkippedLanes.emplace(key, "Authority content differs locally");
+                document["lanes"].erase(key);
+                continue;
+            }
+            std::int64_t previous = 0;
+            for (auto& row : lane["entries"]) {
+                Require(row.is_number_integer(), "Invalid welcome asset delta");
+                if (row.is_number_unsigned()) Require(row.get<std::uint64_t>() <= NetworkIdentityPlan::Capacity, "Welcome delta exceeds registry capacity");
+                const auto delta = row.get<std::int64_t>();
+                Require(delta >= -static_cast<std::int64_t>(NetworkIdentityPlan::Capacity)
+                    && delta <= static_cast<std::int64_t>(NetworkIdentityPlan::Capacity), "Welcome delta exceeds registry capacity");
+                previous += delta;
+                Require(previous >= 0 && static_cast<std::size_t>(previous) < canonical.size(), "Invalid welcome asset index");
+                row = canonical.at(static_cast<std::size_t>(previous));
+            }
+            lane.erase("identityProof");
+            lane.erase("sources");
+        }
+        Validate(document);
+        result.Document = std::move(document);
+        return result;
+    }
 }

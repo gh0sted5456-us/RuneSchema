@@ -97,7 +97,8 @@ namespace DragonWilds {
         void ApplyPendingPatches();
         void ReportUnresolvedAssets();
 
-        RC::Unreal::UObject* Resolve(const PendingAsset& pendingAsset);
+        RC::Unreal::UObject* Resolve(const PendingAsset& pendingAsset,
+            const std::unordered_map<RC::Unreal::FName, RC::Unreal::UObject*>* shortNameIndex = nullptr);
         RC::Unreal::UObject* CreateFromClone(const PendingAsset& pendingAsset, RC::Unreal::UObject* subsystem);
         RC::Unreal::UObject* FindItemSubsystem() const;
         bool RegisterCreatedItem(RC::Unreal::UObject* item,

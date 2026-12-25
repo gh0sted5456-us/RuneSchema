@@ -150,6 +150,7 @@ int Checks() {
     Reset(); assert(GetAuthorityOrderProof().empty());
     SetAuthorityOrderProof("verified-buildings",900);assert(GetAuthorityBuildingCount()==900);
     SetAuthorityOrderProof({});assert(GetAuthorityBuildingCount()==0);
+    SetAuthorityBuildingCount(450);assert(GetAuthorityBuildingCount()==450&&GetAuthorityOrderProof().empty());
     SetAuthorityOrderProof("verified-buildings",900);Reset();assert(GetAuthorityBuildingCount()==0);
     auto local = Document(), server = local;
     std::swap(server["lanes"]["items"]["entries"][0], server["lanes"]["items"]["entries"][1]);
@@ -341,6 +342,54 @@ int Checks() {
     PS::HelpyCacheSources::SetDisplayName("overflow","Capacity fixture","1");assert(PS::HelpyCacheSources::Snapshot().Versions.size()==MaxSources);
     PS::HelpyCacheSources::SetDisplayName("capacityfixture0","Updated fixture","2");assert(PS::HelpyCacheSources::Snapshot().Versions.at("capacityfixture0")=="2");
     PS::HelpyCacheSources::Reset();
+    {
+        // Per-lane best-effort alignment: a missing mod in one lane or a differing
+        // fixedLane does not stop compatible lanes (like items and BUILDING) from aligning.
+        auto multiServer = Document();
+        std::swap(multiServer["lanes"]["items"]["entries"][0], multiServer["lanes"]["items"]["entries"][1]);
+        auto buildingLane = Document()["lanes"]["items"];
+        for (auto& row : buildingLane["entries"]) row["type"] = "/Script/Dominion.BuildingPieceData";
+        std::swap(buildingLane["entries"][0], buildingLane["entries"][1]);
+        multiServer["lanes"]["BUILDING"] = buildingLane;
+        auto spellLane = Document()["lanes"]["items"];
+        spellLane["entries"] = json::array({
+            {{"path", "/SpellMod/Fireball.Fireball"}, {"identity", "spell-fire"}, {"type", "/Script/Dominion.SpellData"}},
+            {{"path", "/SpellMod/Icebolt.Icebolt"}, {"identity", "spell-ice"}, {"type", "/Script/Dominion.SpellData"}}
+        });
+        multiServer["lanes"]["SPELLS"] = spellLane;
+        multiServer["fixedLanes"]["other"] = "server-fixed-v2";
+
+        auto multiClient = Document();
+        multiClient["lanes"]["items"]["entries"].insert(multiClient["lanes"]["items"]["entries"].begin(),
+            json{{"path", "/ClientOnly/ExtraItem.ExtraItem"}, {"identity", "extra-item"}, {"type", "/Script/Dominion.ItemData"}});
+        auto clientBuildings = Document()["lanes"]["items"];
+        for (auto& row : clientBuildings["entries"]) row["type"] = "/Script/Dominion.BuildingPieceData";
+        clientBuildings["entries"].push_back({{"path", "/ClientOnly/ExtraWall.ExtraWall"}, {"identity", "extra-wall"}, {"type", "/Script/Dominion.BuildingPieceData"}});
+        multiClient["lanes"]["BUILDING"] = clientBuildings;
+        auto clientSpells = spellLane;
+        clientSpells["entries"].erase(1); // client is missing Icebolt
+        multiClient["lanes"]["SPELLS"] = clientSpells;
+
+        const auto multiToken = Encode(multiServer);
+        Refuses([&]{ Decode(multiToken, multiClient); }); // strict Decode still rejects
+        auto decoded = DecodeBestEffort(multiToken, multiClient);
+        assert(decoded.Document["lanes"].contains("items") && decoded.Document["lanes"].contains("BUILDING"));
+        assert(!decoded.Document["lanes"].contains("SPELLS") && decoded.SkippedLanes.contains("SPELLS"));
+
+        const auto bestPlan = PlanBestEffort(multiClient, decoded.Document, decoded.SkippedLanes);
+        assert(!bestPlan.FixedLanesMatched && bestPlan.DifferingFixedLanes == std::vector<std::string>{"other"});
+        assert(bestPlan.AlignedLanes.size() == 2 && bestPlan.SkippedLanes.contains("SPELLS"));
+        assert((bestPlan.Order.at("items") == std::vector<std::size_t>{2, 1, 0}));
+        assert((bestPlan.Order.at("BUILDING") == std::vector<std::size_t>{1, 0, 2}));
+        assert((bestPlan.Order.at("SPELLS") == std::vector<std::size_t>{0})); // untouched identity
+
+        auto applied = multiClient;
+        for (const auto& [laneKey, perm] : bestPlan.Order) {
+            const auto orig = applied["lanes"][laneKey]["entries"];
+            for (std::size_t i = 0; i < perm.size(); ++i) applied["lanes"][laneKey]["entries"][i] = orig.at(perm[i]);
+        }
+        VerifyApplied(multiClient, bestPlan.Order, applied);
+    }
 #endif
     std::cout << "Network identity synchronization planning checks passed\n";
     return 0;

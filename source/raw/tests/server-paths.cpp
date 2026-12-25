@@ -45,10 +45,17 @@ int wmain(int argc,wchar_t** argv)try{
     for(const auto* unsafe:{L"../Other/Saved",L"D:relative",L"\\relative"})Refuses([&]{S::ResolveSaved(modA,unsafe);});
     Write(modA/L"settings/settings.ini","[serverPaths]\r\nsavedDirectory =\r\n");
     Check(S::ConfiguredSaved(modA).empty(),"Legacy blank Saved setting must use profile default");
+    Check(!S::HasExplicitSavedOverride(modA),"Blank Saved setting must not count as explicit override");
     Write(modA/L"settings/settings.ini","[serverPaths]\r\nsavedDirectory = \"\"\r\n");
     Check(S::ConfiguredSaved(modA).empty(),"Quoted empty Saved setting must use profile default");
     Write(modB/L"settings/settings.ini","\xef\xbb\xbf[serverPaths]\r\nsavedDirectory = \"Custom Saved\"\r\n");
     Check(S::ConfiguredSaved(modB)==L"Custom Saved","BOM/quoted Saved setting failed");
+    Check(S::HasExplicitSavedOverride(modB),"Configured INI Saved setting must count as explicit override");
+    Check(S::CommandLineSavedDir(L"Server.exe -log -SavedDir=\"D:\\Servers\\Host A\\Saved\" -port=7777")==fs::path(L"D:\\Servers\\Host A\\Saved"),"Quoted -SavedDir= parsing failed");
+    Check(S::CommandLineSavedDir(L"Server.exe \"-UserDir=D:\\Servers\\Host B\" -log")==fs::path(L"D:\\Servers\\Host B\\Saved"),"Outer-quoted -UserDir= parsing failed");
+    Check(S::CommandLineSavedDir(L"Server.exe -UserDir=D:\\Servers\\HostC\\Saved")==fs::path(L"D:\\Servers\\HostC\\Saved"),"-UserDir= ending in Saved duplicated Saved");
+    Check(S::CommandLineSavedDir(L"Server.exe -SavedDir=relative\\Saved").empty(),"Relative -SavedDir= must be ignored");
+    Check(S::CommandLineSavedDir(L"Server.exe -UserDir=D:\\Servers\\..\\Other").empty(),"Traversal -UserDir= must be ignored");
     Write(modB/L"settings/settings.ini","[serverPaths]\nsavedDirectory = \xe4\xb8\x96\xe7\x95\x8c/Saved\n");
     Check(S::ConfiguredSaved(modB)==L"\u4e16\u754c/Saved","UTF-8 server Saved path failed");
     Write(modB/L"settings/settings.ini","[serverPaths]\nsavedDirectory = \xff\n");Refuses([&]{S::ConfiguredSaved(modB);});

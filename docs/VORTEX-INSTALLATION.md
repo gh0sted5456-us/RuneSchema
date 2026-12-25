@@ -1,7 +1,13 @@
 # RuneSchema and Vortex
 
-RuneSchema 1.0 packages include one Vortex archive for Steam and Game Pass, on
-Windows or Linux/Proton. It contains the framework and does not replace UE4SS.
+RuneSchema 1.0.7 ships three Vortex FOMOD archives for Steam, Game Pass, and
+Dedicated Servers on Windows or Linux/Proton:
+
+- **`RuneSchema-1.0.7-Vortex.zip`** (Combined: RuneSchema Core + Helpy)
+- **`RuneSchema-Core-1.0.7-Vortex.zip`** (Core runtime only, without Helpy)
+- **`RuneSchema-Helpy-1.0.7-Vortex.zip`** (Helpy add-on to install on top of RuneSchema Core)
+
+None of the RuneSchema archives replace UE4SS.
 
 1. Close Dragonwilds and stop its server before deployment.
 2. Install the appropriate UE4SS 4.0 build separately (including the mandatory

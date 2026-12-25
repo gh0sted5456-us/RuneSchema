@@ -41,6 +41,11 @@ int main(int argc, char** argv) {
     require(loader.find("m_pendingQuestLocationRefreshes.push_back({PS::WeakObject(controller),0,60})") != std::string::npos);
     require(loader.find("if(entry->Elapsed<0.5)") != std::string::npos);
     require(loader.find("if(m_questLocationChecks>=300)return;") != std::string::npos);
+    const auto pump=loader.find("void DragonWildsNpcLoader::PumpQuestLocations(");
+    const auto ready=loader.find("if(TryDialogueCharacter(controller).empty())return;",pump);
+    const auto migrate=loader.find("MigrateSavedProgress(controller);",pump);
+    const auto count=loader.find("++m_questLocationChecks;",pump);
+    require(pump<ready && ready<migrate && migrate<count && count<loader.find("ReconcileQuestLocations(controller);",pump));
     const auto acceptance=actions.find("return current() && native.IsInitialized() && state()==\"Given\";");
     require(acceptance!=std::string::npos);
     require(actions.find("native.SetGiven(false)")!=std::string::npos);

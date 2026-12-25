@@ -55,8 +55,14 @@ inline void Sha1(std::string_view bytes,std::string_view expected){
         ||BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),static_cast<ULONG>(bytes.size()),0)<0||BCryptFinishHash(hash,digest.data(),static_cast<ULONG>(digest.size()),0)<0
         ||!std::equal(digest.begin(),digest.end(),reinterpret_cast<const unsigned char*>(expected.data())))throw std::runtime_error("Container index SHA-1 mismatch");
 }
+using EntryPredicate = bool(*)(std::string_view /*directory*/, std::string_view /*leaf*/);
 inline bool Selected(std::string_view name,const std::set<std::string>* filenames){return !filenames||filenames->contains(HelpyCacheSources::Lower(std::string(name.substr(name.find_last_of('/')==name.npos?0:name.find_last_of('/')+1))));}
-inline Result LegacyPak(File& file,const std::string& game,const std::set<std::string>* filenames=nullptr){
+inline bool Selected(std::string_view directory,std::string_view leaf,const std::set<std::string>* filenames,EntryPredicate predicate){
+    if(!filenames&&!predicate)return true;
+    if(filenames&&Selected(leaf,filenames))return true;
+    return predicate&&predicate(directory,leaf);
+}
+inline Result LegacyPak(File& file,const std::string& game,const std::set<std::string>* filenames=nullptr,EntryPredicate predicate=nullptr){
     constexpr size_t footerSize=44;const auto footer=file.Read(file.Size-footerSize,footerSize);Reader info{footer};
     if(info.Number()!=0x5a6f12e1||info.Number()!=3)throw std::runtime_error("Unsupported legacy PAK footer");
     const auto offset=info.Number(8),size=info.Number(8);const auto expected=info.Take(20);
@@ -69,14 +75,27 @@ inline Result LegacyPak(File& file,const std::string& game,const std::set<std::s
         if(compression)for(size_t blocks=index.Count();blocks;--blocks){const auto start=index.Number(8),end=index.Number(8);
             if(start>end||end>offset)throw std::runtime_error("Invalid legacy PAK compression range");}
         if(index.Number(1)>1)throw std::runtime_error("Invalid legacy PAK encryption flag");index.Number();
-        if(Selected(name,filenames)){const auto package=Package(mount+name,game);if(!package.empty())result.Packages.insert(package);}
+        bool keep=false;
+        if(!filenames&&!predicate)keep=true;
+        else{
+            const auto slash=name.find_last_of('/');
+            const auto leaf=slash==name.npos?std::string_view(name):std::string_view(name).substr(slash+1);
+            if(filenames&&Selected(leaf,filenames))keep=true;
+            else if(predicate){
+                std::string dir=mount;
+                if(!dir.empty()&&dir.back()!='/')dir.push_back('/');
+                if(slash!=name.npos)dir.append(name.data(),slash+1);
+                keep=predicate(dir,leaf);
+            }
+        }
+        if(keep){const auto package=Package(mount+name,game);if(!package.empty())result.Packages.insert(package);}
     }
     if(index.At!=primary.size())throw std::runtime_error("Unexpected legacy PAK index data");
     result.IndexKey=CacheBundleIO::Hash(primary);result.Complete=true;return result;
 }
-inline Result Pak(File& file,const std::string& game,const std::set<std::string>* filenames=nullptr){
+inline Result Pak(File& file,const std::string& game,const std::set<std::string>* filenames=nullptr,EntryPredicate predicate=nullptr){
     if(file.Size>=44){const auto tail=file.Read(file.Size-44,8);Reader legacy{tail};
-        if(legacy.Number()==0x5a6f12e1&&legacy.Number()==3)return LegacyPak(file,game,filenames);}
+        if(legacy.Number()==0x5a6f12e1&&legacy.Number()==3)return LegacyPak(file,game,filenames,predicate);}
     // shortcut: v3 and v10/v11 full indexes only; reject other layouts rather than guess ownership.
     constexpr size_t footerSize=221;if(file.Size<footerSize)throw std::runtime_error("Missing PAK footer");
     const auto footer=file.Read(file.Size-footerSize,footerSize);Reader info{footer};info.Take(16);if(info.Number(1))throw std::runtime_error("Encrypted PAK index unavailable");
@@ -88,13 +107,15 @@ inline Result Pak(File& file,const std::string& game,const std::set<std::string>
     if(directoryOffset>file.Size-footerSize||directorySize>file.Size-footerSize-directoryOffset)throw std::runtime_error("Invalid PAK directory range");
     const auto directory=file.Read(directoryOffset,directorySize);Sha1(directory,directoryHash);Reader rows{directory};Result result;size_t seen=0;
     for(size_t n=rows.Count();n;--n){const auto folder=rows.Text();if(folder.find("..")!=folder.npos)throw std::runtime_error("Invalid PAK directory path");
+        std::string dirPath;
+        if(predicate){dirPath=mount+(folder=="/"?"":folder);if(!dirPath.empty()&&dirPath.back()!='/')dirPath.push_back('/');}
         for(size_t m=rows.Count();m;--m){if(++seen>total||seen>MaxEntries)throw std::runtime_error("PAK directory count mismatch");const auto name=rows.Text();const auto location=static_cast<int32_t>(rows.Number());
             if(name.empty()||name.find('/')!=name.npos)throw std::runtime_error("Invalid PAK filename");if(location==INT32_MIN||location==INT32_MAX)continue; // Native invalid/delete record.
-            if(Selected(name,filenames)){const auto package=Package(mount+(folder=="/"?"":folder)+name,game);if(!package.empty())result.Packages.insert(package);}}}
+            if(Selected(dirPath,name,filenames,predicate)){const auto package=Package(mount+(folder=="/"?"":folder)+name,game);if(!package.empty())result.Packages.insert(package);}}}
     if(rows.At!=directory.size()||seen!=total)throw std::runtime_error("Unexpected PAK directory data");
     result.IndexKey=CacheBundleIO::Hash(primary+directory);result.Complete=true;return result;
 }
-inline Result IoStore(File& file,const std::string& game,const std::set<std::string>* filenames=nullptr){
+inline Result IoStore(File& file,const std::string& game,const std::set<std::string>* filenames=nullptr,EntryPredicate predicate=nullptr){
     const auto header=file.Read(0,144);Reader h{header};if(h.Take(16)!="-==--==--==--==-")throw std::runtime_error("Unsupported IoStore magic");
     const auto version=h.Number(1);if(version<3||version>8)throw std::runtime_error("Unsupported IoStore version");h.Take(3);if(h.Number()!=144)throw std::runtime_error("Unsupported IoStore header");
     const auto chunks=h.Count(),blocks=h.Number(),blockSize=h.Number(),methods=h.Number(),width=h.Number();h.Take(4);const auto directorySize=h.Number();
@@ -131,14 +152,16 @@ inline Result IoStore(File& file,const std::string& game,const std::set<std::str
     std::function<void(uint32_t,std::string,size_t)> walk=[&](uint32_t id,std::string prefix,size_t depth){
         if(depth>128||id>=dirs.size()||!visitedDirs.insert(id).second)throw std::runtime_error("Invalid IoStore directory cycle");const auto& dir=dirs[id];
         if(dir[0]!=none)prefix+=name(dir[0])+"/";if(prefix.size()>4096)throw std::runtime_error("IoStore path limit exceeded");
+        std::string dirPath;
+        if(predicate){dirPath=mount+prefix;if(!dirPath.empty()&&dirPath.back()!='/')dirPath.push_back('/');}
         auto entry=dir[3];while(entry!=none){if(entry>=files.size()||!visitedFiles.insert(entry).second)throw std::runtime_error("Invalid IoStore file cycle");const auto& row=files[entry];if(row[2]>=chunks)throw std::runtime_error("Invalid IoStore chunk index");
-            const auto leaf=name(row[0]);if(Selected(leaf,filenames)){const auto package=Package(mount+prefix+leaf,game);if(!package.empty())result.Packages.insert(package);}entry=row[1];}
+            const auto leaf=name(row[0]);if(Selected(dirPath,leaf,filenames,predicate)){const auto package=Package(mount+prefix+leaf,game);if(!package.empty())result.Packages.insert(package);}entry=row[1];}
         auto child=dir[1];while(child!=none){walk(child,prefix,depth+1);child=dirs[child][2];}};
     walk(0,{},0);if(visitedDirs.size()!=dirs.size()||visitedFiles.size()!=files.size())throw std::runtime_error("Unreachable IoStore directory entries");
     result.IndexKey=CacheBundleIO::Hash(header+directory);result.Complete=true;return result;
 }
-inline Result Read(const std::filesystem::path& path,const std::string& game,const std::set<std::string>* filenames=nullptr){
-    try{File file(path);const auto extension=HelpyCacheSources::Lower(path.extension().string());auto result=extension==".pak"?Pak(file,game,filenames):extension==".utoc"?IoStore(file,game,filenames):Result{};file.Stable();return result;}
+inline Result Read(const std::filesystem::path& path,const std::string& game,const std::set<std::string>* filenames=nullptr,EntryPredicate predicate=nullptr){
+    try{File file(path);const auto extension=HelpyCacheSources::Lower(path.extension().string());auto result=extension==".pak"?Pak(file,game,filenames,predicate):extension==".utoc"?IoStore(file,game,filenames,predicate):Result{};file.Stable();return result;}
     catch(const std::exception& error){Result result;result.Error=error.what();return result;}
 }
 struct Root {std::filesystem::path Path;std::string Owner;};
@@ -150,7 +173,7 @@ inline std::vector<Root> ReadRoots(){std::lock_guard lock(RootsMutex);return Roo
 // Absence is usable only after every discovered container index was readable.
 // An incomplete census must retain native loading as the fallback.
 // A filename selection narrows returned packages, never index validation or completeness.
-inline Result ReadMountedPackages(const std::vector<Root>& roots,const std::string& game,const std::set<std::string>* filenames=nullptr){
+inline Result ReadMountedPackages(const std::vector<Root>& roots,const std::string& game,const std::set<std::string>* filenames=nullptr,EntryPredicate predicate=nullptr){
     Result result;std::set<std::filesystem::path> files;size_t entries=0;
     try{
         if(roots.empty())throw std::runtime_error("Mounted PAK roots are unavailable");
@@ -165,7 +188,7 @@ inline Result ReadMountedPackages(const std::vector<Root>& roots,const std::stri
                 if(extension!=".pak"&&extension!=".utoc")continue;
                 if(!files.insert(std::filesystem::weakly_canonical(entry.path())).second)continue;
                 if(files.size()>512)throw std::runtime_error("Mounted PAK census exceeds its container bound");
-                auto index=Read(entry.path(),game,filenames);
+                auto index=Read(entry.path(),game,filenames,predicate);
                 if(!index.Complete)throw std::runtime_error(index.Error.empty()?"Container index is unavailable":index.Error);
                 result.Packages.insert(index.Packages.begin(),index.Packages.end());
                 if(result.Packages.size()>MaxEntries)throw std::runtime_error("Mounted package census exceeds its bound");

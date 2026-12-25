@@ -7,6 +7,7 @@
 #include "Unreal/UScriptStruct.hpp"
 #include "Unreal/Property/FMapProperty.hpp"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
+#include "Loader/BootClassSnapshot.h"
 #include <cstdint>
 #include <set>
 #include <stdexcept>
@@ -40,6 +41,9 @@ inline RC::Unreal::UClass* Class(const RC::StringType& path) {
 // A reflected TArray<TSoftObjectPtr<...>> whose property operations (init, copy, destroy) match the index values.
 inline RC::Unreal::FArrayProperty* SoftArrayProperty(RC::Unreal::UClass* perkClass) {
     using namespace RC::Unreal;
+    static UClass* cachedPerkClass = nullptr;
+    static FArrayProperty* cachedResult = nullptr;
+    if (cachedResult && cachedPerkClass == perkClass) return cachedResult;
     FArrayProperty* fallback = nullptr;
     for (auto* metaPath : {STR("/Script/CoreUObject.ScriptStruct"), STR("/Script/CoreUObject.Class")}) {
         auto* meta = Class(metaPath);
@@ -52,10 +56,18 @@ inline RC::Unreal::FArrayProperty* SoftArrayProperty(RC::Unreal::UClass* perkCla
                 auto* array = CastField<FArrayProperty>(field);
                 auto* inner = array ? CastField<FSoftObjectProperty>(array->GetInner()) : nullptr;
                 if (!inner || array->GetSize() != 16 || inner->GetSize() != 40 || CastField<FSoftClassProperty>(inner)) continue;
-                if (inner->GetPropertyClass().Get() == perkClass) return array;
+                if (inner->GetPropertyClass().Get() == perkClass) {
+                    cachedPerkClass = perkClass;
+                    cachedResult = array;
+                    return array;
+                }
                 if (!fallback) fallback = array;
             }
         }
+    }
+    if (fallback) {
+        cachedPerkClass = perkClass;
+        cachedResult = fallback;
     }
     return fallback;
 }
@@ -76,8 +88,7 @@ inline Result Refresh() {
             if (field->GetOffset_Internal() + field->GetSize() > Detail::MapOffset) throw std::runtime_error("a reflected field overlaps the perk index");
         UObject* subsystem = nullptr;
         {
-            TArray<UObject*> live;
-            UECustom::UObjectGlobals::GetObjectsOfClass(subsystemClass, live, true);
+            const auto live = DragonWilds::BootClassSnapshot::Objects(subsystemClass);
             for (auto* object : live)
                 if (object && !object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) {
                     if (subsystem) throw std::runtime_error("more than one SkillPerkSubsystem");

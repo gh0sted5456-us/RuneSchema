@@ -1485,7 +1485,8 @@ void RegistryBridge::DeliverPresentation(UObject* context,const std::string& plu
             "Client presentation route is not installed: emitted mod='{}' connection='{}' entity='{}' action='{}'; local connections for mod={}; local owners for connection={}; only this optional RuneSchema presentation was dropped",
             pluginId,connection,entityId.substr(0,128),action,describe(std::move(connections)),describe(std::move(owners)));
         RecordDiagnostic(pluginId+"."+connection,entityId,revision,"rejected",detail);
-        throw std::runtime_error(detail);
+        PS::Log<LogLevel::Verbose>(STR("[REGISTRY-BRIDGE][PRESENTATION-IGNORED] {}\n"),PS::ToWideSafe(detail));
+        return;
     }
     const auto& route=routeAt->second;const auto payload=nlohmann::json::parse(payloadText);size_t fields=0;
     if(route.OwnerOnly!=(ownerPawn!=nullptr))throw std::runtime_error("Owner-only presentation cannot use a world broadcast route");
@@ -2354,6 +2355,8 @@ bool RegistryBridge::BlockBuildingRequest(UObject* component,UFunction* function
     if(m_buildingRejections.size()<2048&&m_buildingRejections.insert(key).second){
         if(std::string_view(reason)=="building_ids_unverified")
             PS::Log<LogLevel::Normal>(STR("[NETWORK][BUILDINGS-PENDING] Waiting for the building ID exchange: index={} localCount={} peerCount={}. Placement was not sent; try again shortly.\n"),index,local.Count,peer.Count);
+        else if(std::string_view(reason)=="building_id_unavailable")
+            PS::Log<LogLevel::Normal>(STR("[NETWORK][BUILDINGS-LOCAL-ONLY] Building piece index={} belongs to a client-only mod not installed on this server (localCount={}, serverCount={}); shared and native buildings remain usable.\n"),index,local.Count,peer.Count);
         else PS::Log<LogLevel::Warning>(STR("[RS-NET-003] Building placement blocked: {} index={} localCount={} peerCount={}. No building was spawned. Match the required building definitions and enable RuneSchema networking on both sides; joining remains allowed.\n"),
             PS::ToWideSafe(reason),index,local.Count,peer.Count);
     }

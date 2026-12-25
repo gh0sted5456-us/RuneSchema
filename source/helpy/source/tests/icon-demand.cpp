@@ -36,7 +36,8 @@ int Run() {
         quick::Draft["autoUpdateMappings"]=false;quick::SaveQuick("/advancedLogging",false);assert(writes==1); // Never save an unrelated pending Settings draft.
         quick::Loaded=false;quick::Snapshot=quick::Draft=nlohmann::json::object();quick::Status.clear();quick::Remote={};}
     {namespace quick=RuneSchemaSettingsPanel;unsigned writes=0;
-        quick::Accept({{"Document",{{"helpyHotkey","F3"}}},{"Editable",{{"/helpyHotkey","F2"}}},{"ExpectedContents","shortcut fixture"}});
+        quick::Accept({{"Document",{{"helpyHotkey","F3"},{"helpyHudVersion","2.0-RC1"}}},{"Editable",{{"/helpyHotkey","F2"}}},{"ExpectedContents","shortcut fixture"}});
+        assert(HelpyEnvironment::HudReadyLabel=="RuneSchema 2.0-RC1");
         assert(HelpySettings::HotkeyName()=="F3"&&HelpySettings::HotkeyHint()=="F3 for Helpy");
         quick::Remote=[&](const nlohmann::json& request,nlohmann::json& reply){++writes;assert(request.at("Patch")==nlohmann::json({{"/helpyHotkey","X"}}));
             reply=quick::Snapshot;reply["Ok"]=true;reply["Document"]["helpyHotkey"]="X";return true;};
@@ -221,8 +222,24 @@ int Run() {
     {namespace quick=RuneSchemaSettingsPanel;unsigned reads=0;
         quick::Remote=[&](const nlohmann::json&,nlohmann::json&){++reads;return false;};
         quick::Loaded=false;quick::Status.clear();
-        for(int section:{0,2,3}){quick::QuickSection=section;for(int frame=0;frame<3;++frame){begin();quick::QuickSettings();end();}}
-        assert(reads==0);quick::QuickSection=1;begin();quick::QuickSettings();end();assert(reads==1);
+        // Display and Cache are local. Performance and Startup need the INI
+        // snapshot, but a failed request must not be repeated on every frame.
+        for(int section:{0,2}){quick::QuickSection=section;for(int frame=0;frame<3;++frame){begin();quick::QuickSettings();end();}}
+        assert(reads==0);
+        for(int section:{3,1}){
+            quick::Status.clear();quick::QuickSection=section;const auto before=reads;
+            for(int frame=0;frame<3;++frame){begin();quick::QuickSettings();end();}
+            assert(reads==before+1);
+        }
+        assert(quick::ConfigGroup("helpyHudVersion")==0);
+        quick::Accept({{"Document",{{"helpyHudVersion","1.0.7 HF1"}}},{"Editable",{{"/helpyHudVersion",""}}}});
+        for(float width:{240.f,600.f}){
+            begin();ImGui::BeginChild("HUD settings",{width,300});
+            quick::Field("helpyHudVersion",quick::Draft["helpyHudVersion"],"/helpyHudVersion");
+            ImGui::EndChild();end();
+        }
+        assert(reads==2&&quick::Patch().empty()&&HelpyEnvironment::HudReadyLabel=="RuneSchema 1.0.7 HF1");
+        quick::Loaded=false;
         quick::QuickSection=0;quick::Status.clear();quick::Remote={};
         assert(quick::ConfigGroup("persistence")==1&&quick::ConfigGroup("quickLaunch")==1&&quick::ConfigGroup("registry")==2&&quick::ConfigGroup("network")==3&&quick::ConfigGroup("futureUnknownOption")==4);
     }

@@ -1,4 +1,5 @@
 #include "Core/HelpyNavigation.h"
+#include "Core/HelpyQuickJump.h"
 #include "Core/HelpyEnvironment.h"
 #include "Core/HelpyBranding.h"
 #include "Core/HelpySplash.h"
@@ -111,7 +112,19 @@ int main()try{
     if(std::string_view(Legal).find("RSMK shares RuneSchema's MIT License")==std::string_view::npos||std::string_view(Credits).find("NuLL and Jonesing")==std::string_view::npos)throw std::runtime_error("Credits and project license must remain accessible");
     PS::HelpyEnvironment::Configure({{"Storefront","Game Pass/WinGDK"},{"RuneSchemaVersion","0.8.0.0"},{"GameVersion","test-build"}});
     if(PS::HelpyEnvironment::RuneSchemaVersion!="0.8.0.0"||PS::HelpyEnvironment::GameVersion!="test-build")throw std::runtime_error("Host runtime versions were not retained");
+    {
+        using namespace PS::HelpyEnvironment;
+        if(HudReadyLabel!="RuneSchema 0.8.0.0")throw std::runtime_error("Startup HUD must follow the host version");
+        ApplyHudVersion({{"helpyHudVersion"," 1.0.7 HF1  "}});
+        if(HudReadyLabel!="RuneSchema 1.0.7 HF1"||RuneSchemaVersion!="0.8.0.0")throw std::runtime_error("HUD override changed the host identity");
+        for(const auto& invalid:nlohmann::json::array({"","   ","1.0\nBad",std::string(65,'x'),7,nullptr})){
+            ApplyHudVersion({{"helpyHudVersion",invalid}});
+            if(HudReadyLabel!="RuneSchema 0.8.0.0")throw std::runtime_error("Invalid HUD setting must use host version");
+        }
+        ApplyHudVersion({{"helpyHudVersion","2.0-RC1"}});
+    }
     PS::HelpyEnvironment::Configure({{"RuneSchemaVersion",7},{"GameVersion",nullptr}});
+    if(PS::HelpyEnvironment::HudReadyLabel!=std::string("RuneSchema ")+PS::HelpyBranding::Version)throw std::runtime_error("A new session must discard previous HUD overrides");
     if(!PS::HelpyEnvironment::RuneSchemaVersion.empty()||!PS::HelpyEnvironment::GameVersion.empty())throw std::runtime_error("Malformed version metadata must not appear as a fake version");
     using K=PS::HelpyEnvironment::Kind;
     PS::HelpyEnvironment::Configure({{"DedicatedServer",true}});
@@ -164,5 +177,22 @@ int main()try{
                 throw std::runtime_error("Home and sidebar must share workspace and server availability");
             if(ShowSidebar(page)==(page==Page::Home))throw std::runtime_error("Home must collapse the sidebar; tools must restore it");
         }
+    }
+    {
+        using namespace PS::HelpyQuickJump;
+        const std::vector<Entry> items{
+            {"page:items","Page","Items","Browse items and delivery cart","give cart catalog"},
+            {"vault:cleanup","Saves & Vault","Cleanup Log","Review pruned items and buildings","cleanup log deleted buildings spud"},
+            {"tool:item-cache","Tool","Item Cache & Purge","Manage cached icons and purge stale data","icon cache purge rebuild"},
+            {"page:mods","Page","Mods","Manage load order and PAKs","pak workshop server"}
+        };
+        if(Filter(items,"").size()!=items.size())throw std::runtime_error("Empty Quick Jump query must return all entries");
+        const auto itemHits=Filter(items,"item");
+        if(itemHits.size()!=3||itemHits[0]!=0||itemHits[1]!=2||itemHits[2]!=1)throw std::runtime_error("Quick Jump must rank title prefix matches ahead of subtitle matches");
+        const auto multiToken=Filter(items,"buildings log");
+        if(multiToken.size()!=1||multiToken[0]!=1)throw std::runtime_error("Quick Jump must support case-insensitive multi-token matching across title and keywords");
+        const auto upper=Filter(items,"PURGE CACHE");
+        if(upper.size()!=1||upper[0]!=2)throw std::runtime_error("Quick Jump must match uppercase queries case-insensitively");
+        if(!Filter(items,"nonexistent-destination").empty())throw std::runtime_error("Quick Jump must exclude non-matching entries");
     }
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

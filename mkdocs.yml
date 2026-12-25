@@ -104,6 +104,7 @@ copyright: >-
 
 nav:
   - Home: index.md
+  - Release 1.0.7: RELEASE-1.0.7.md
   - Release 1.0.6: RELEASE-1.0.6.md
   - Release 1.0.5: RELEASE-1.0.5.md
   - Release 1.0.2: RELEASE-1.0.2.md

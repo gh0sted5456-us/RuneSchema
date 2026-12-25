@@ -62,6 +62,42 @@ inline fs::path ResolveSaved(const fs::path& mod,const fs::path& configured={}){
     if(!configured.is_absolute())for(const auto& part:configured)if(part==L"..")throw std::runtime_error("Relative server Saved path escapes its profile; use an explicit absolute override");
     return (configured.is_absolute()?configured:project/configured).lexically_normal();
 }
+inline bool HasExplicitSavedOverride(const fs::path& mod){return !Environment(L"RUNESCHEMA_SERVER_SAVED_DIR").empty()||!ConfiguredSaved(mod).empty();}
+inline fs::path CommandLineSavedDir(std::wstring_view cmdLine){
+    auto parseArg=[&](std::wstring_view prefix,bool appendSaved)->fs::path{
+        const auto lower=Lower(std::wstring(cmdLine));
+        std::size_t pos=0;
+        while((pos=lower.find(prefix,pos))!=std::wstring::npos){
+            const bool atStart=pos==0||cmdLine[pos-1]==L' '||cmdLine[pos-1]==L'\t'||cmdLine[pos-1]==L'"';
+            if(!atStart){pos+=prefix.size();continue;}
+            const bool outerQuoted=pos>0&&cmdLine[pos-1]==L'"';
+            std::size_t valStart=pos+prefix.size();
+            if(valStart>=cmdLine.size())return {};
+            bool valueQuoted=false;
+            if(cmdLine[valStart]==L'"'){valueQuoted=true;++valStart;}
+            std::size_t valEnd=valStart;
+            if(valueQuoted||outerQuoted){
+                while(valEnd<cmdLine.size()&&cmdLine[valEnd]!=L'"')++valEnd;
+            }else{
+                while(valEnd<cmdLine.size()&&cmdLine[valEnd]!=L' '&&cmdLine[valEnd]!=L'\t')++valEnd;
+            }
+            if(valEnd<=valStart)return {};
+            fs::path candidate(std::wstring(cmdLine.substr(valStart,valEnd-valStart)));
+            if(!candidate.is_absolute())return {};
+            for(const auto& part:candidate)if(part==L"..")return {};
+            candidate=candidate.lexically_normal();
+            if(appendSaved&&Lower(candidate.filename().wstring())!=L"saved")candidate/=L"Saved";
+            return candidate;
+        }
+        return {};
+    };
+    if(auto saved=parseArg(L"-saveddir=",false);!saved.empty())return saved;
+    return parseArg(L"-userdir=",true);
+}
+inline fs::path ProcessCommandLineSavedDir(){
+    const auto* raw=GetCommandLineW();
+    return raw?CommandLineSavedDir(raw):fs::path{};
+}
 inline fs::path Saved(const fs::path& mod){const auto override=Environment(L"RUNESCHEMA_SERVER_SAVED_DIR");return ResolveSaved(mod,override.empty()?fs::path(ConfiguredSaved(mod)):fs::path(override));}
 inline void BindHelpy(const fs::path& root,bool server){
     if(server)Project(root);

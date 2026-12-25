@@ -57,6 +57,31 @@ static void Policies() {
     Need(window.MayWrite(start+std::chrono::seconds(29)),"menu registry retry ended early");
     Need(!window.MayWrite(start+std::chrono::seconds(31)),"expired write window accepted");
     window.Close();Need(!window.MayWrite(start+std::chrono::seconds(1)),"write allowed after world entry/shutdown");
+    {
+        namespace fs=std::filesystem;
+        const auto root=fs::temp_directory_path()/(L"rs-world-cleanup-select-"+std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto primary=root/L"install/Saved/SaveGames";
+        const auto fallback=root/L"localappdata/RSDragonwilds/Saved/SaveGames";
+        fs::create_directories(fallback);
+        const auto fallbackSav=fallback/L"ModTestServer.sav";
+        {std::ofstream f(fallbackSav,std::ios::binary);f<<"SAVE";}
+        // Dedicated server without install-side SaveGames resolves the process LOCALAPPDATA save.
+        const auto viaFallback=SelectWorldSaveFile(primary,L"ModTestServer",fallback);
+        Need(viaFallback.Target==fallbackSav&&viaFallback.UsedProcessLocalAppData,"dedicated-server LOCALAPPDATA fallback save was not selected");
+        // Without a fallback (explicit override or client), missing primary returns empty.
+        const auto noFallback=SelectWorldSaveFile(primary,L"ModTestServer");
+        Need(noFallback.Target.empty()&&!noFallback.UsedProcessLocalAppData,"unexpected save selected without fallback");
+        // Primary takes precedence once present.
+        fs::create_directories(primary);
+        const auto primarySav=primary/L"ModTestServer.sav";
+        {std::ofstream f(primarySav,std::ios::binary);f<<"SAVE";}
+        const auto viaPrimary=SelectWorldSaveFile(primary,L"ModTestServer",fallback);
+        Need(viaPrimary.Target==primarySav&&!viaPrimary.UsedProcessLocalAppData,"primary SaveGames directory did not take precedence");
+        // Unknown slot returns empty.
+        const auto missing=SelectWorldSaveFile(primary,L"BrandNewWorld",fallback);
+        Need(missing.Target.empty()&&!missing.UsedProcessLocalAppData,"missing slot unexpectedly resolved");
+        fs::remove_all(root);
+    }
 }
 static void Transform() {
     {namespace V=PS::WorldBuildingRegistryValidation;

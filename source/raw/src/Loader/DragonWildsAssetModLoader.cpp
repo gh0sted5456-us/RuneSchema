@@ -1777,6 +1777,12 @@ namespace DragonWilds {
             if (resolved || !parent || colon == std::string::npos) return resolved;
 
             const auto childName = fullPathText.substr(colon + 1);
+            const auto wideChildName = RC::to_generic_string(childName);
+            resolved = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
+                nullptr, parent, wideChildName.c_str(), false);
+            if (resolved && !resolved->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed)))
+                return resolved;
+            resolved = nullptr;
             UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
                 if (candidate && candidate->GetOuterPrivate() == parent
                     && RC::to_string(candidate->GetName()) == childName
@@ -2095,11 +2101,26 @@ namespace DragonWilds {
         {
             std::map<UObject*, std::size_t> emitted;
             auto* expectedClass = moduleProperty->GetPropertyClass().Get();
+            const auto visitClassOrAll = [&](const auto& visitor) {
+                if (expectedClass)
+                {
+                    TArray<UObject*> instances;
+                    UECustom::UObjectGlobals::GetObjectsOfClass(expectedClass, instances, true);
+                    for (auto* candidate : instances)
+                        if (visitor(candidate) == LoopAction::Break) break;
+                }
+                else
+                {
+                    UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
+                        return visitor(candidate);
+                    });
+                }
+            };
             const auto sourceCandidates = [&](UObject* parent, const FName& wanted) {
                 std::vector<UObject*> matches;
                 if (!parent || !parent->GetOuterPrivate())
                     throw std::runtime_error("dependency source module has no owning asset");
-                UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
+                visitClassOrAll([&](UObject* candidate) -> LoopAction {
                     if (!candidate || candidate == parent || candidate->GetOuterPrivate() != parent->GetOuterPrivate()
                         || (expectedClass && !candidate->IsA(expectedClass))
                         || candidate->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed)))
@@ -2123,7 +2144,7 @@ namespace DragonWilds {
                 if (!parent || !parent->GetOuterPrivate())
                     throw std::runtime_error("$ImpRemap shorthand requires a source asset");
                 std::vector<UObject*> matches;
-                UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
+                visitClassOrAll([&](UObject* candidate) -> LoopAction {
                     if (!candidate || candidate->GetOuterPrivate() != parent->GetOuterPrivate()
                         || (expectedClass && !candidate->IsA(expectedClass))
                         || candidate->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed)))
@@ -3020,17 +3041,26 @@ namespace DragonWilds {
             {
                 const auto end = path.find('.', begin);
                 const auto segment = path.substr(begin, end == std::string::npos ? path.size() - begin : end - begin);
-                const FName wanted(RC::to_generic_string(segment), FNAME_Add);
-                UObject* found = nullptr;
-                UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
-                    if (!candidate || candidate->GetOuterPrivate() != current || candidate->GetFName() != wanted
-                        || candidate->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed)))
+                const auto wideSegment = RC::to_generic_string(segment);
+                UObject* found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, current, wideSegment.c_str(), false);
+                if (found && (found->GetOuterPrivate() != current
+                    || found->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed))))
+                {
+                    found = nullptr;
+                }
+                if (!found)
+                {
+                    const FName wanted(wideSegment, FNAME_Add);
+                    UObjectGlobals::ForEachUObject([&](UObject* candidate, int32_t, int32_t) -> LoopAction {
+                        if (!candidate || candidate->GetOuterPrivate() != current || candidate->GetFName() != wanted
+                            || candidate->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed)))
+                            return LoopAction::Continue;
+                        if (found && found != candidate)
+                            throw std::runtime_error("Dominion sphere subobject path is ambiguous: " + path);
+                        found = candidate;
                         return LoopAction::Continue;
-                    if (found && found != candidate)
-                        throw std::runtime_error("Dominion sphere subobject path is ambiguous: " + path);
-                    found = candidate;
-                    return LoopAction::Continue;
-                });
+                    });
+                }
                 if (!found) throw std::runtime_error("Dominion sphere subobject was not found: " + path);
                 current = found;
                 if (end == std::string::npos) break;
@@ -3179,6 +3209,36 @@ namespace DragonWilds {
 
         UObject* itemSubsystem = nullptr;
         bool subsystemSearched = false;
+        // Pre-index all short-name (non-path) targets in a single UObject scan instead of
+        // repeating a full ~300k-object ForEachUObject scan per short-named asset.
+        std::unordered_map<FName, UObject*> shortNameIndex;
+        {
+            std::size_t shortNameCount = 0;
+            for (const auto& pending : m_pendingAssets) {
+                if (pending.ObjectPath.empty() && !m_createdAssetsByTarget.contains(pending.Target))
+                    ++shortNameCount;
+            }
+            if (shortNameCount >= 2) {
+                shortNameIndex.reserve(shortNameCount * 2);
+                for (const auto& pending : m_pendingAssets) {
+                    if (pending.ObjectPath.empty() && !m_createdAssetsByTarget.contains(pending.Target))
+                        shortNameIndex.try_emplace(FName(pending.Target, FNAME_Add), nullptr);
+                }
+                std::size_t remaining = shortNameIndex.size();
+                if (remaining > 0) {
+                    UObjectGlobals::ForEachUObject([&](UObject* object, int32_t, int32_t) -> LoopAction {
+                        if (!object) return LoopAction::Continue;
+                        const auto it = shortNameIndex.find(object->GetFName());
+                        if (it != shortNameIndex.end() && !it->second && IsSupportedTarget(object)) {
+                            it->second = object;
+                            if (--remaining == 0) return LoopAction::Break;
+                        }
+                        return LoopAction::Continue;
+                    });
+                }
+            }
+        }
+        const auto* activeShortIndex = shortNameIndex.empty() ? nullptr : &shortNameIndex;
         constexpr size_t detailLimit = 8;
         size_t detailLines = 0;
         size_t omittedDetails = 0;
@@ -3194,7 +3254,7 @@ namespace DragonWilds {
             }
             try
             {
-                object = Resolve(*it);
+                object = Resolve(*it, activeShortIndex);
                 if (object && isClone
                     && !m_createdAssetSet.contains(object))
                     throw std::runtime_error(
@@ -3312,7 +3372,8 @@ namespace DragonWilds {
         m_pendingAssets.clear();
     }
 
-    UObject* DragonWildsAssetModLoader::Resolve(const PendingAsset& pendingAsset)
+    UObject* DragonWildsAssetModLoader::Resolve(const PendingAsset& pendingAsset,
+        const std::unordered_map<FName, UObject*>* shortNameIndex)
     {
         if (const auto created = m_createdAssetsByTarget.find(pendingAsset.Target);
             created != m_createdAssetsByTarget.end())
@@ -3330,8 +3391,14 @@ namespace DragonWilds {
             return found;
         }
 
-        UObject* found = nullptr;
         const FName targetName(pendingAsset.Target,FNAME_Add);
+        if (shortNameIndex)
+        {
+            if (const auto it = shortNameIndex->find(targetName); it != shortNameIndex->end())
+                return it->second;
+        }
+
+        UObject* found = nullptr;
         UObjectGlobals::ForEachUObject([&](UObject* object, int32_t, int32_t) -> LoopAction {
             if (object && object->GetFName() == targetName && IsSupportedTarget(object))
             {

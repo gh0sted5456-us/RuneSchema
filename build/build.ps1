@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 if ($ManagedUE4SSHost) {
     throw 'Custom UE4SS hosts are retired. RuneSchema must run on an unmodified UE4SS.dll; build a framework-only package instead.'
 }
-$Version = '1.0.6'
+$Version = '1.0.7'
 $BuildRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 if (-not (Test-Path -LiteralPath (Join-Path $BuildRoot 'source\raw\CMakeLists.txt') -PathType Leaf)) {
     $BuildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -800,20 +800,46 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             $extraPath = Join-Path $payload $extra
             if (Test-Path -LiteralPath $extraPath -PathType Leaf) { Remove-Item -LiteralPath $extraPath -Force }
         }
+        # Split Helpy into its own standalone add-on package (Option A):
+        # Core RuneSchema archives exclude Helpy/, while RuneSchema-Helpy archives
+        # ship Helpy.exe, Helpy.dll, SDL3.dll, and public Helpy plugins separately
+        # (never leaking any local modmenu2.key into public release archives).
+        $helpyPayload = Join-Path $payload 'Helpy'
+        $helpyPackageRoot = Join-Path $DistRoot "RuneSchema-Helpy-$Version"
+        if (Test-Path -LiteralPath $helpyPackageRoot) { Remove-Item -LiteralPath $helpyPackageRoot -Recurse -Force }
+        $helpyStage = Join-Path $helpyPackageRoot 'RuneSchema\Helpy'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $helpyStage) -Force | Out-Null
+        Move-Item -LiteralPath $helpyPayload -Destination $helpyStage
+        # Strip any private activation key from the public Helpy staging tree;
+        # local dev syncs under repo/plugins/RuneSchema still write it below when not in CI.
+        Get-ChildItem -LiteralPath $helpyStage -Filter '*.key' -File -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
+        $helpyVortexArchive = Join-Path $DistRoot "RuneSchema-Helpy-$Version-Vortex.zip"
+        $helpyManualArchive = Join-Path $DistRoot "RuneSchema-Helpy-$Version.zip"
+        foreach ($oldHelpyArchive in @($helpyVortexArchive, $helpyManualArchive)) {
+            if (Test-Path -LiteralPath $oldHelpyArchive) { Remove-Item -LiteralPath $oldHelpyArchive -Force }
+        }
+        & (Join-Path $BuildRoot 'build/package-helpy-vortex.ps1') -HelpyRoot $helpyStage -OutputPath $helpyVortexArchive -ManualOutputPath $helpyManualArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
+        Write-Host "Created $helpyManualArchive and $helpyVortexArchive" -ForegroundColor Green
+
         $zip = Join-Path $DistRoot "$Name.zip"
         if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
         Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal
         & (Join-Path $BuildRoot 'build/package-runtime.ps1') -SourceArchive $zip -DestinationArchive $zip -RepositoryRoot $BuildRoot
+        & (Join-Path $BuildRoot 'build/package-licenses.ps1') -RepositoryRoot $BuildRoot -PayloadRoot $payload | Out-Null
         # One Vortex archive covers Steam and Game Pass through its FOMOD step.
         foreach ($retired in @("$Name-Vortex-Steam.zip","$Name-Vortex-GamePass.zip")) {
             $retiredPath=Join-Path $DistRoot $retired
             if(Test-Path -LiteralPath $retiredPath){Remove-Item -LiteralPath $retiredPath}
         }
         $vortexArchive=Join-Path $DistRoot "$Name-Vortex.zip"
-        if(Test-Path -LiteralPath $vortexArchive){Remove-Item -LiteralPath $vortexArchive}
-        # Its FOMOD offers Steam on Windows, Steam on Linux / Steam Deck (adds tools/proton) and Game Pass.
-        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version -RepositoryRoot $BuildRoot
-        Write-Host "Created $zip" -ForegroundColor Green
+        $coreVortexArchive=Join-Path $DistRoot "RuneSchema-Core-$Version-Vortex.zip"
+        foreach ($oldVortex in @($vortexArchive, $coreVortexArchive)) {
+            if(Test-Path -LiteralPath $oldVortex){Remove-Item -LiteralPath $oldVortex}
+        }
+        # Ship 3 FOMODs: Combined (Core + Helpy), Core-only, and Helpy-only (built above).
+        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -HelpyRoot $helpyStage -OutputPath $vortexArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
+        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $coreVortexArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
+        Write-Host "Created $vortexArchive (Combined FOMOD), $coreVortexArchive (Core FOMOD), and $helpyVortexArchive (Helpy FOMOD)" -ForegroundColor Green
     }
 
     Ensure-BuildDependencies
@@ -934,9 +960,13 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
     New-Item -ItemType Directory -Path $pluginRoot -Force | Out-Null
     $package = Get-ChildItem -LiteralPath $DistRoot -Directory -Filter "RuneSchema-$Version" | Select-Object -First 1
     if (-not $package) { throw 'RuneSchema package directory was not produced.' }
+    $helpyPackage = Get-ChildItem -LiteralPath $DistRoot -Directory -Filter "RuneSchema-Helpy-$Version" | Select-Object -First 1
+    if (-not $helpyPackage) { throw 'RuneSchema Helpy package directory was not produced.' }
     New-Item -ItemType Directory -Path (Join-Path $pluginRoot 'RuneSchema') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $package.FullName 'RuneSchema\dlls') -Destination (Join-Path $pluginRoot 'RuneSchema\dlls') -Recurse
-    Copy-Item -LiteralPath (Join-Path $package.FullName 'RuneSchema\Helpy') -Destination (Join-Path $pluginRoot 'RuneSchema\Helpy') -Recurse
+    Copy-Item -LiteralPath (Join-Path $helpyPackage.FullName 'RuneSchema\Helpy') -Destination (Join-Path $pluginRoot 'RuneSchema\Helpy') -Recurse
+    $localModMenu = Join-Path $pluginRoot 'RuneSchema\Helpy\plugins\RuneSchema.ModMenu2'
+    if (Test-Path -LiteralPath $localModMenu -PathType Container) { Write-ModMenu2Key $localModMenu }
     Copy-Item -LiteralPath (Join-Path $package.FullName 'RuneSchema\sm.json') -Destination (Join-Path $pluginRoot 'RuneSchema\sm.json')
     Write-Host "`n$Version build complete: $DistRoot" -ForegroundColor Green
     Write-Host 'UE4SS storefront packages are distributed separately from RuneSchema build output.' -ForegroundColor DarkGray

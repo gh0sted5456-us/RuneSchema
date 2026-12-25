@@ -2,10 +2,40 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace PS::WorldCleanupPolicy {
 inline constexpr std::int64_t MaximumPayloadBytes=512ll*1024*1024;
+struct SelectedWorldSave {
+    std::filesystem::path Target;
+    bool UsedProcessLocalAppData=false;
+};
+// Resolves the existing regular .sav file for a single world slot without
+// directory traversal. Dedicated servers using UE's PersistentStoreLocalPlayer
+// may store world .sav files in %LOCALAPPDATA%/RSDragonwilds/Saved/SaveGames
+// even when logs remain in <install>/RSDragonwilds/Saved.
+inline SelectedWorldSave SelectWorldSaveFile(const std::filesystem::path& primarySaveGames,
+    std::wstring_view slot,const std::filesystem::path& fallbackSaveGames={}) {
+    namespace fs=std::filesystem;
+    const auto probe=[&](const fs::path& directory)->fs::path {
+        if(directory.empty()||!fs::exists(directory))return {};
+        if(!fs::is_directory(directory)||fs::is_symlink(fs::symlink_status(directory)))
+            throw std::runtime_error("world save directory is not a regular directory");
+        const auto candidate=directory/(std::wstring(slot)+L".sav");
+        if(!fs::exists(candidate))return {};
+        if(!fs::is_regular_file(candidate)||fs::is_symlink(fs::symlink_status(candidate)))
+            throw std::runtime_error("world save candidate is not a regular .sav file");
+        return candidate;
+    };
+    if(auto found=probe(primarySaveGames);!found.empty())return {std::move(found),false};
+    if(!fallbackSaveGames.empty()&&fallbackSaveGames!=primarySaveGames) {
+        if(auto found=probe(fallbackSaveGames);!found.empty())return {std::move(found),true};
+    }
+    return {};
+}
 inline bool BlanketAtEntry(bool sessionValue,bool savedValue,bool atWorldEntry) {
     return atWorldEntry?savedValue:sessionValue;
 }

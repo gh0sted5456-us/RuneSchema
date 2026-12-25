@@ -61,7 +61,11 @@ inline std::string Label(std::string value){
         result+=i?static_cast<char>(std::tolower(c)):static_cast<char>(std::toupper(c));}return result;
 }
 inline std::string Lower(std::string value){for(auto& c:value)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return value;}
-inline void Accept(const json& result){Snapshot=result;Draft=result.at("Document");Loaded=true;Dirty=false;ArrayText.clear();ArrayErrors.clear();HelpySettings::ApplyHotkey(Draft.value("helpyHotkey",std::string("F2")));}
+inline void Accept(const json& result){
+    Snapshot=result;Draft=result.at("Document");Loaded=true;Dirty=false;ArrayText.clear();ArrayErrors.clear();
+    HelpySettings::ApplyHotkey(Draft.value("helpyHotkey",std::string("F2")));
+    HelpyEnvironment::ApplyHudVersion(Draft);
+}
 inline void Load(){
     json result;if(!Remote||!Remote({{"Action","SettingsRead"}},result)){Status="RuneSchema settings service is unavailable. Update the matching core and RSMK together.";return;}
     if(!result.value("Ok",false)){Status=result.value("Status",std::string("Could not read settings.ini."));return;}
@@ -434,7 +438,15 @@ inline void QuickSettings(){
 inline void Field(const std::string& key,json& value,const std::string& path){
     const auto* named=Named(path);
     ImGui::PushID(path.c_str());const auto label=path=="/persistence/cleanupOnWorldEntry"?std::string("Apply cleanup changes at next world entry"):named?std::string(named->Label):Label(key);bool changed=false;
-    if(path=="/itemDeliveryMode"){
+    if(path=="/helpyHudVersion"){
+        ImGui::TextUnformatted("RuneSchema version on startup HUD");
+        char text[65]{};
+        const auto& current=value.get_ref<const std::string&>();
+        if(current.size()<sizeof(text))std::copy(current.begin(),current.end(),text);
+        ImGui::SetNextItemWidth(-1);
+        if(HelpyTextInput::InputText("##value",text,sizeof(text))){value=std::string(text);changed=true;}
+        ImGui::TextWrapped("Leave blank to use the installed version. This changes only the startup label.");
+    }else if(path=="/itemDeliveryMode"){
         constexpr std::array modes{"off","once","always"};
         constexpr std::array choices{"Off","Deliver Once","Always Deliver"};
         ImGui::TextUnformatted("Automatic item delivery");
@@ -489,7 +501,7 @@ inline int ConfigGroup(const std::string& key){
     if(name=="itemdeliverymode")return 5;
     if(name.find("network")!=name.npos||name=="helpyauthority"||name.find("relay")!=name.npos)return 3;
     if(name.find("cache")!=name.npos||name.find("pak")!=name.npos||name.find("registry")!=name.npos||name=="autoupdatemappings")return 2;
-    if(name=="enabled"||name=="helpyhotkey"||name=="advancedlogging"||name=="archivelogs")return 0;
+    if(name=="enabled"||name=="helpyhotkey"||name=="helpyhudversion"||name=="advancedlogging"||name=="archivelogs")return 0;
     return 4;
 }
 inline void Render(){

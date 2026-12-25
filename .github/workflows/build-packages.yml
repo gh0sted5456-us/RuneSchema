@@ -57,19 +57,35 @@ jobs:
               gh release create $tag --title "RuneSchema $tag" --generate-notes
             }
           }
-          $package = Join-Path dist "RuneSchema-$releaseVersion.zip"
-          if (-not (Test-Path -LiteralPath $package -PathType Leaf)) {
-            throw "RuneSchema release package not found: $package"
+          $packages = @(
+            (Join-Path dist "RuneSchema-$releaseVersion.zip"),
+            (Join-Path dist "RuneSchema-$releaseVersion-Vortex.zip"),
+            (Join-Path dist "RuneSchema-Core-$releaseVersion-Vortex.zip"),
+            (Join-Path dist "RuneSchema-Helpy-$releaseVersion-Vortex.zip")
+          )
+          foreach ($package in $packages) {
+            if (-not (Test-Path -LiteralPath $package -PathType Leaf)) {
+              throw "RuneSchema release package not found: $package"
+            }
           }
+          $shaPath = Join-Path dist "SHA256SUMS.txt"
+          $shaLines = foreach ($package in $packages) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetFileName($package))"
+          }
+          [IO.File]::WriteAllLines($shaPath, $shaLines, [Text.UTF8Encoding]::new($false))
+          $allAssets = $packages + @($shaPath)
           # Never replace a separately verified release asset with a CI rebuild.
           # Native compiler timestamps and refreshed mappings can differ even
           # when source is identical. Existing published assets are immutable.
-          $assetName = [IO.Path]::GetFileName($package)
           $release = gh release view $tag --json assets | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect release assets.' }
-          if (@($release.assets | Where-Object name -eq $assetName).Count -gt 0) {
-            Write-Host "Keeping existing verified release asset: $assetName"
-          } else {
-            gh release upload $tag $package
-            if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }
+          foreach ($assetPath in $allAssets) {
+            $assetName = [IO.Path]::GetFileName($assetPath)
+            if (@($release.assets | Where-Object name -eq $assetName).Count -gt 0) {
+              Write-Host "Keeping existing verified release asset: $assetName"
+            } else {
+              gh release upload $tag $assetPath
+              if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed: $assetName" }
+            }
           }
