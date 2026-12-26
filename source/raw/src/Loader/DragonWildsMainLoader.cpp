@@ -545,6 +545,7 @@ namespace {
             removedIds = repair.removedIds,
             persistenceIds = repair.removedPersistenceIds,
             removedPieces = repair.removedPieces,
+            stabilizedCount = repair.stabilizedIds.size(),
             remainingKept = restored.remaining,
             hadKept, restoredCount, repairedBytes]() {
             const auto saved = ReadWorldSaveBytes(target);
@@ -586,8 +587,8 @@ namespace {
                 } catch (...) {}
                 WorldCleanupReceipt.Record(slotName, removedIds.size(), primaryMod, compactWorldAttr);
                 PS::ConsoleNotice(STR(
-                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | kept={} | {} | backup='{}'.\n"),
-                    target.filename().wstring(), removedIds.size(), removedPieces.size(),
+                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | stabilized={} | kept={} | {} | backup='{}'.\n"),
+                    target.filename().wstring(), removedIds.size(), stabilizedCount, removedPieces.size(),
                     PS::ToWideSafe(compactWorldAttr.empty() ? "mods=unknown" : compactWorldAttr), backupLabel);
                 for (std::size_t i = 0; i < removedIds.size(); ++i)
                     PS::Log<LogLevel::Verbose>(STR(
@@ -1209,6 +1210,8 @@ namespace {
                                                 repair.bytes);
                                             const std::unordered_set<std::uint32_t> removed(
                                                 repair.removedIds.begin(), repair.removedIds.end());
+                                            const std::unordered_set<std::uint32_t> stabilized(
+                                                repair.stabilizedIds.begin(), repair.stabilizedIds.end());
                                             bool retainedMatch = verified.pieces.size() + removed.size()
                                                 == parsed.pieces.size();
                                             std::size_t retainedIndex = 0;
@@ -1222,14 +1225,18 @@ namespace {
                                                 std::vector<std::uint32_t> expectedLinks;
                                                 for (const auto link : piece.links)
                                                     if (!removed.contains(link)) expectedLinks.push_back(link);
+                                                const bool expectedForceMax = piece.forceMaxStability
+                                                    || stabilized.contains(piece.id);
+                                                const auto prefixBytes = piece.forceMaxStabilityOffset - piece.offset;
                                                 if (piece.id != retained.id
                                                     || piece.persistenceId != retained.persistenceId
                                                     || expectedLinks != retained.links
                                                     || piece.linksOffset - piece.offset
                                                         != retained.linksOffset - retained.offset
+                                                    || retained.forceMaxStability != expectedForceMax
                                                     || std::memcmp(original.data() + piece.offset,
                                                         repair.bytes.data() + retained.offset,
-                                                        piece.linksOffset - piece.offset) != 0) {
+                                                        prefixBytes) != 0) {
                                                     retainedMatch = false;
                                                     break;
                                                 }
@@ -1291,9 +1298,9 @@ namespace {
                                                 } catch (...) {}
                                                 WorldCleanupReceipt.Record(ActiveSpudLoadSlot, removed.size(), primaryMod, compactWorldAttr);
                                                 PS::ConsoleNotice(STR(
-                                                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | kept={} | {} | backup='{}'.\n"),
+                                                    "[RuneSchema] [summary] Save cleanup | world='{}' | missing building IDs removed={} | retained={} | stabilized={} | kept={} | {} | backup='{}'.\n"),
                                                     ActiveSpudLoadSlot, removed.size(),
-                                                    verified.pieces.size(), repair.removedPieces.size(),
+                                                    verified.pieces.size(), stabilized.size(), repair.removedPieces.size(),
                                                     PS::ToWideSafe(compactWorldAttr.empty() ? "mods=unknown" : compactWorldAttr),
                                                     backupLabel);
                                             } else {

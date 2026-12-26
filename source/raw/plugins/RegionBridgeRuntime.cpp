@@ -1241,7 +1241,7 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_syncedWorld.Reset();
     m_syncedRevision = 0;
     m_admission.Invalidate(); // retain the launch deadline and terminal state across world resets
-    m_farBuildCellEnsured = false;
+    m_farBuildCells.clear();
     m_loadMapCompleted = false;
     m_syncTimerArmed = false;
     m_syncRetry = {};
@@ -1782,6 +1782,9 @@ void RegionBridgeRuntime::SyncMountedRegions() {
                 nearby.push_back(area);
         }
         if (!nearby.empty() && !MountPakLevels(world,nearby,true)) { RetrySync(world,false); return; }
+        if (!nearby.empty() && WorldHasAuthority(m_host, world)) {
+            EnsureFarBuildingCells(world, nearby, playerPositions);
+        }
         if (checkPositions && playerPositions.size() == 1) {
             m_entryProbeWorld = MakeWeak(world);
             m_entryProbe = std::array<double,3>{playerPositions.front().X(),playerPositions.front().Y(),playerPositions.front().Z()};
@@ -1887,13 +1890,18 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     EnrollWeatherTags(world);
     EnrollUtilityMagicTags(world);
 
-    // 6. Ensure a global CellBuildingManager on authority when far regions are mounted
-    const bool needsCell=anyFarRegion && WorldHasAuthority(m_host,world);
-    if (needsCell) EnsureGlobalBuildingCell(world);
+    // 6. Ensure spatial CellBuildingManager(s) (bIsGlobal=false) for mounted far regions on authority.
+    // Never spawn bIsGlobal=true in World Partition maps (L_World): GlobalBuildingManager feeds ALL
+    // mainland building pieces to a global cell in addition to every spatial cell, causing duplicate
+    // ownership and permanent PieceIDToPendingSpawn deadlocks (e.g. Temple Woods starting-cell freeze).
+    if (anyFarRegion && !m_mountedQueued.empty() && WorldHasAuthority(m_host, world)) {
+        const auto livePositions = CollectLivePlayerPositions(m_host, world, spawn);
+        EnsureFarBuildingCells(world, areas, livePositions);
+    }
 
     // 7. Register cooked MapLayer textures on the world map (clients only)
     if (local) SyncMapLayers(world, areas);
-    const bool complete=mounted && registered && (!needsCell || m_farBuildCellEnsured);
+    const bool complete=mounted && registered;
     RetrySync(world,complete);
     StageAdmission(world,areas,complete && parsedAll);
 }
@@ -1907,6 +1915,7 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
         m_streamHandles.clear();
         m_discoveryWarnings.clear();
         m_adoptedNativeRegions.clear();
+        m_farBuildCells.clear();
         m_mountedWorld = MakeWeak(world);
     }
 
@@ -2589,28 +2598,113 @@ size_t RegionBridgeRuntime::EnrollUtilityMagicTags(UWorld* world) {
     return total;
 }
 
-void RegionBridgeRuntime::EnsureGlobalBuildingCell(UWorld* world) {
-    if (m_farBuildCellEnsured || !IsLiveObject(world)) return;
+void RegionBridgeRuntime::EnsureFarBuildingCells(UWorld* world,
+                                                 const std::vector<PS::MapAreas::Area>& areas,
+                                                 const std::vector<FVector>& playerPositions) {
+    if (!IsLiveObject(world) || !WorldHasAuthority(m_host, world)) return;
+    constexpr double kBuildingCellSize = 25200.0;
+    constexpr int kMaxDirectAreaCells = 36;
+    auto isFarPoint = [](double x, double y) noexcept {
+        return x < -450000.0 || x > 350000.0 || y < -250000.0 || y > 280000.0;
+    };
+    auto packCell = [](int32_t gx, int32_t gy) noexcept -> uint64_t {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(gx)) << 32) | static_cast<uint32_t>(gy);
+    };
+    auto cellCoord = [](double v) noexcept -> int32_t {
+        return static_cast<int32_t>(std::floor(v / kBuildingCellSize));
+    };
+
+    const auto worldPath = Discovery::WorldPath(RC::to_string(world->GetPathName()));
+    std::vector<std::pair<int32_t, int32_t>> needed;
+    std::set<uint64_t> queued;
+    auto addCell = [&](int32_t gx, int32_t gy) {
+        const double cx = static_cast<double>(gx) * kBuildingCellSize + kBuildingCellSize * 0.5;
+        const double cy = static_cast<double>(gy) * kBuildingCellSize + kBuildingCellSize * 0.5;
+        if (!isFarPoint(cx, cy)) return;
+        const uint64_t key = packCell(gx, gy);
+        if (m_farBuildCells.contains(key) || !queued.insert(key).second) return;
+        needed.emplace_back(gx, gy);
+    };
+    auto addNeighborhood = [&](double x, double y) {
+        const int32_t gx = cellCoord(x);
+        const int32_t gy = cellCoord(y);
+        for (int32_t dx = -1; dx <= 1; ++dx)
+            for (int32_t dy = -1; dy <= 1; ++dy)
+                addCell(gx + dx, gy + dy);
+    };
+
+    auto areaIsMounted = [&](const PS::MapAreas::Area& area) {
+        if (!area.Mainland) return false;
+        const auto& att = *area.Mainland;
+        auto isQueued = [&](const std::string& level) {
+            return !level.empty() && m_mountedQueued.contains(ToLowerAscii(PS::MapAreas::NormalizeMainlandLevelPackage(level)));
+        };
+        if (isQueued(att.Level)) return true;
+        return std::any_of(att.Levels.begin(), att.Levels.end(), [&](const auto& e) { return isQueued(e.Level); });
+    };
+
+    for (const auto& area : areas) {
+        if (!PS::MapAreas::SameWorld(area.World, worldPath) || !IsFarBounds(area) || !area.RegionBridge.AllowBuilding) continue;
+        if (!areaIsMounted(area)) continue;
+        const int32_t gxMin = cellCoord(area.Min.X);
+        const int32_t gxMax = cellCoord(area.Max.X);
+        const int32_t gyMin = cellCoord(area.Min.Y);
+        const int32_t gyMax = cellCoord(area.Max.Y);
+        const int64_t count = static_cast<int64_t>(gxMax - gxMin + 1) * static_cast<int64_t>(gyMax - gyMin + 1);
+        if (count > 0 && count <= kMaxDirectAreaCells) {
+            for (int32_t gx = gxMin; gx <= gxMax; ++gx)
+                for (int32_t gy = gyMin; gy <= gyMax; ++gy)
+                    addCell(gx, gy);
+        } else {
+            addNeighborhood((area.Min.X + area.Max.X) * 0.5, (area.Min.Y + area.Max.Y) * 0.5);
+            if (area.Mainland && isFarPoint(area.Mainland->Origin[0], area.Mainland->Origin[1])) {
+                addNeighborhood(area.Mainland->Origin[0], area.Mainland->Origin[1]);
+            }
+        }
+    }
+    for (const auto& pos : playerPositions) {
+        if (isFarPoint(pos.X(), pos.Y())) addNeighborhood(pos.X(), pos.Y());
+    }
+    if (needed.empty()) return;
+
     auto* cellClass = ResolveClassByPathOrName(m_host, CellBuildingManagerClassPath, TEXT("CellBuildingManager"));
     if (!cellClass) return;
     auto* globalProp = CastField<FBoolProperty>(FindProp(cellClass, TEXT("bIsGlobal")));
     for (auto* obj : HostGetObjectsOfClass(m_host, cellClass)) {
         if (!IsLiveObject(obj) || !InWorld(obj, world)) continue;
-        if (globalProp && globalProp->GetPropertyValueInContainer(obj)) {
-            m_farBuildCellEnsured = true;
-            return;
+        if (globalProp && globalProp->GetPropertyValueInContainer(obj)) continue;
+        try {
+            FnCall location(m_host, obj, TEXT("/Script/Engine.Actor:K2_GetActorLocation"));
+            location.Invoke();
+            const auto loc = location.RetVector();
+            if (isFarPoint(loc.X(), loc.Y())) {
+                m_farBuildCells.insert(packCell(cellCoord(loc.X()), cellCoord(loc.Y())));
+            }
+        } catch (...) {}
+    }
+
+    size_t spawned = 0;
+    for (const auto& [gx, gy] : needed) {
+        const uint64_t key = packCell(gx, gy);
+        if (m_farBuildCells.contains(key)) continue;
+        const FVector center(
+            static_cast<double>(gx) * kBuildingCellSize + kBuildingCellSize * 0.5,
+            static_cast<double>(gy) * kBuildingCellSize + kBuildingCellSize * 0.5,
+            0.0);
+        try {
+            BoolFlagScope spawnScope(m_spawningInternalActor);
+            SpawnActorSafe(m_host, world, cellClass, center, FRotator{}, [](AActor* cell) {
+                cell->SetFlags(RF_Transient);
+                SetBoolProp(cell, TEXT("bIsGlobal"), false);
+            });
+            m_farBuildCells.insert(key);
+            ++spawned;
+        } catch (const std::exception& err) {
+            LogWarn(std::format("Failed to ensure far CellBuildingManager at ({},{}): {}", gx, gy, err.what()));
         }
     }
-    try {
-        BoolFlagScope spawnScope(m_spawningInternalActor);
-        SpawnActorSafe(m_host, world, cellClass, FVector(0.0, 0.0, 0.0), FRotator{}, [](AActor* cell) {
-            cell->SetFlags(RF_Transient);
-            SetBoolProp(cell, TEXT("bIsGlobal"), true);
-        });
-        m_farBuildCellEnsured = true;
-        LogVerbose("Ensured global CellBuildingManager (bIsGlobal=true) for far cooked regions.");
-    } catch (const std::exception& err) {
-        LogWarn(std::format("Failed to ensure global CellBuildingManager: {}", err.what()));
+    if (spawned > 0) {
+        LogInfo(std::format("Ensured {} spatial CellBuildingManager(s) (bIsGlobal=false) for mounted far regions.", spawned));
     }
 }
 

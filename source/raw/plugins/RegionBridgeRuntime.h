@@ -37,8 +37,8 @@ namespace RuneSchema::RegionBridge {
 //   3. Optionally spawn a lightweight transient AMapRegion for regions that set
 //      SpawnNativeRegion=true without baking one into their .umap.
 //   4. Enroll custom Location.Region.* GameplayTags into RegionSpecificGlobalWeatherActor
-//      and UtilitySpellPlacementVisualizer CDOs, and ensure a global CellBuildingManager
-//      for far-coordinate regions.
+//      and UtilitySpellPlacementVisualizer CDOs, and ensure spatial CellBuildingManager
+//      actors (bIsGlobal=false) for mounted far-coordinate regions without hijacking mainland cells.
 //   5. Register optional cooked MapLayer Texture2D overlays on the world map without
 //      touching T_WorldMap_Landmass or performing GPU ReadRenderTarget stalls.
 class RegionBridgeRuntime {
@@ -143,7 +143,7 @@ private:
     std::set<std::string> m_discoveryWarnings;
     std::vector<SpawnedRegion> m_spawnedRegions;
     std::vector<MountedRegionTag> m_mountedTags;
-    bool m_farBuildCellEnsured = false;
+    std::set<uint64_t> m_farBuildCells;
 
     WeakRef m_mapLayersWorld;
     std::string m_syncedLayersSignature;
@@ -196,7 +196,9 @@ private:
     void DestroySpawnedRegions(RC::Unreal::UWorld* expectedWorld);
     size_t EnrollWeatherTags(RC::Unreal::UWorld* world);
     size_t EnrollUtilityMagicTags(RC::Unreal::UWorld* world);
-    void EnsureGlobalBuildingCell(RC::Unreal::UWorld* world);
+    void EnsureFarBuildingCells(RC::Unreal::UWorld* world,
+                                const std::vector<PS::MapAreas::Area>& areas,
+                                const std::vector<RC::Unreal::FVector>& playerPositions = {});
     void SyncMapLayers(RC::Unreal::UWorld* world, const std::vector<PS::MapAreas::Area>& areas);
     void DestroyMapLayers(RC::Unreal::UWorld* expectedWorld);
 };

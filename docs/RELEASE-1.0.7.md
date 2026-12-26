@@ -6,8 +6,11 @@
   - Added sliding-window UE5 async asset prefetching across cooked recipes and manifest item lanes, alongside one-time static `LoadAsset_Blocking` contract validation and stack parameter frames.
   - Added an EXE+PAK-fingerprinted cooked building actor validation cache, single-pass building batching, and cached catalogue/property lookups. Clients store caches per executable under `%LOCALAPPDATA%\RSDragonwilds\RuneSchema\cache\`; dedicated servers store `server_`-prefixed caches under `<ServerRoot>\RSDragonwilds\Saved\RuneSchema\cache\` with zero AppData writes.
   - Added PE-fingerprinted positive and negative RVA caching for native discovery and RegionBridge, guaranteed background PAK census reuse, faster cooked shard JSON parsing, and zero-copy string reads across registries.
-- **World save & SPUD cleanup reliability:**
-  - Fixed active world SPUD load target resolution and added persisted save-registry snapshots so mod cleanup and world transitions stay scoped to the active world without stale state or unintended resets.
+- **World save, SPUD cleanup & stability preservation:**
+  - Fixed active world SPUD load target resolution (native C++ `USpudSubsystem::LoadGame` hook + dedicated-server `LOCALAPPDATA` `SaveGames` fallback) and added persisted save-registry snapshots so mod cleanup and world transitions stay scoped to the active world without stale state or unintended resets.
+  - Added structural stability preservation to `WorldBuildingSavePreflight`: when an uninstalled building mod's load-bearing pieces are removed, connected surviving vanilla and unaffected-mod neighbors are anchored (`bForceMaxStability = 1`) so Dominion's stability solver does not collapse connected structures on load (with matching Game Pass byte-verification), and `RestorePieces` restores symmetric neighbor back-links when the mod returns.
+- **Temple Woods / far-region stability (`RegionBridge`):**
+  - Replaced RegionBridge's global `(0, 0)` `ACellBuildingManager` with spatial far-region building cells (`bIsGlobal = false` on Dominion's native `25,200 cm` grid) so mainland world-partition streaming and mount controls around Temple Woods are never stalled or locked.
 - **Gentler multiplayer mod-mismatch handling:**
   - Added per-lane best-effort network identity alignment, non-blocking build notices, partial building authority counts, and quieter optional presentation diagnostics so an unrelated mismatch in one lane no longer blocks matching lanes.
 - **Split & combined Vortex FOMOD installers:**

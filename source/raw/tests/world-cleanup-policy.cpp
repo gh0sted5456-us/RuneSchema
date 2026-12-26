@@ -12,9 +12,19 @@ template<class F>static void Reject(F run){bool failed=false;try{run();}catch(..
 static void U32(P::Bytes& bytes,std::uint32_t value){const auto at=bytes.size();bytes.resize(at+4);P::PutU32(bytes,at,value);}
 static void Text(P::Bytes& bytes,const std::string& value){U32(bytes,static_cast<std::uint32_t>(value.size()+1));bytes.insert(bytes.end(),value.begin(),value.end());bytes.push_back(0);}
 static P::Bytes Chunk(const char* tag,const P::Bytes& payload){P::Bytes out(tag,tag+4);U32(out,static_cast<std::uint32_t>(payload.size()));out.insert(out.end(),payload.begin(),payload.end());return out;}
-static P::Bytes Piece(std::uint32_t id,const std::string& identity,std::initializer_list<std::uint32_t> links) {
-    P::Bytes out;U32(out,id);Text(out,identity);out.resize(out.size()+36,0); // finite position/orientation
-    U32(out,0);out.push_back(0);U32(out,static_cast<std::uint32_t>(links.size()));for(auto link:links)U32(out,link);return out;
+static P::Bytes Piece(std::uint32_t id,const std::string& identity,std::initializer_list<std::uint32_t> links,
+    double z=0.0,float stability=0.0f,bool forceMaxStability=false) {
+    P::Bytes out;U32(out,id);Text(out,identity);
+    const auto transformStart=out.size();
+    out.resize(transformStart+36,0); // Location[3] (24B) + Yaw (4B) + StabilityValue (4B) + FractionalHealth (4B)
+    std::memcpy(out.data()+transformStart+16,&z,sizeof(z));
+    std::memcpy(out.data()+transformStart+28,&stability,sizeof(stability));
+    U32(out,0);out.push_back(forceMaxStability?1u:0u);
+    U32(out,static_cast<std::uint32_t>(links.size()));for(auto link:links)U32(out,link);return out;
+}
+static P::Bytes WrapPces(const P::Bytes& rows) {
+    const auto pieces=Chunk("Pces",rows);P::Bytes payload;U32(payload,static_cast<std::uint32_t>(pieces.size()));payload.insert(payload.end(),pieces.begin(),pieces.end());
+    for(const auto* tag:{"CUST","NOBJ","LATS","LEVL","LVLS","SAVE"})payload=Chunk(tag,payload);return payload;
 }
 static P::Bytes World(bool stations) {
     auto rows=Piece(1,"vanilla-platform",stations?std::initializer_list<std::uint32_t>{2,3}:std::initializer_list<std::uint32_t>{3});
@@ -126,6 +136,78 @@ static void Transform() {
         const auto secondPass=P::RestorePieces(restored.bytes,retired.removedPieces,{"vanilla-platform","enabled-other-mod","retired-siege-piece"});
         Need(secondPass.restoredIds.empty()&&secondPass.remaining.empty(),
             "duplicate kept buildings were not retired when already present");
+        // Restored pieces must re-establish symmetric neighbor links on surviving pieces.
+        Need(afterRestore.pieces[0].id==1&&afterRestore.pieces[0].links==std::vector<std::uint32_t>({3,2,4}),
+            "restored building pieces did not restore symmetric back-links on surviving neighbors");
+    }
+    // Structural stability preservation: removing load-bearing modded pieces must anchor
+    // connected surviving vanilla and unaffected mod pieces so Dominion's stability solver
+    // does not prune/collapse the connected structure on load.
+    {
+        // Case A: Modded grounded foundation (1) supports vanilla wall (2) and unaffected mod roof (3).
+        P::Bytes rows;
+        for(const auto& row:{
+            Piece(1,"mod-foundation",{2},0.0,1515.0f,true),
+            Piece(2,"vanilla-wall",{1,3},150.0,1290.0f,false),
+            Piece(3,"other-mod-roof",{2},300.0,1050.0f,false)})
+            rows.insert(rows.end(),row.begin(),row.end());
+        const auto repair=P::RemoveUnresolved(WrapPces(rows),{"vanilla-wall","other-mod-roof"});
+        Need(repair.removedIds==std::vector<std::uint32_t>{1},"mod foundation not removed");
+        Need(repair.stabilizedIds==std::vector<std::uint32_t>{2},"connected vanilla wall not anchored when modded foundation removed");
+        const auto clean=P::Parse(repair.bytes);
+        Need(clean.pieces.size()==2&&clean.pieces[0].id==2&&clean.pieces[0].forceMaxStability
+            &&clean.pieces[1].id==3&&!clean.pieces[1].forceMaxStability,
+            "connected vanilla/other-mod stability preservation failed");
+    }
+    {
+        // Case B: Distant vanilla foundation (1) + load-bearing modded pillar (2, vertical equal-stability support)
+        // + vanilla upper floor (3) + vanilla decorative roof (4). Removing pillar (2) must anchor (3).
+        P::Bytes rows;
+        for(const auto& row:{
+            Piece(1,"vanilla-foundation",{2},0.0,1515.0f,true),
+            Piece(2,"mod-pillar",{1,3},150.0,1515.0f,false),
+            Piece(3,"vanilla-floor",{2,4},300.0,1515.0f,false),
+            Piece(4,"vanilla-roof",{3,1},450.0,1100.0f,false)})
+            rows.insert(rows.end(),row.begin(),row.end());
+        const auto repair=P::RemoveUnresolved(WrapPces(rows),{"vanilla-foundation","vanilla-floor","vanilla-roof"});
+        Need(repair.removedIds==std::vector<std::uint32_t>{2},"mod pillar not removed");
+        Need(repair.stabilizedIds==std::vector<std::uint32_t>{3},"vanilla floor supported vertically by modded pillar was not anchored");
+        const auto clean=P::Parse(repair.bytes);
+        Need(clean.pieces[0].forceMaxStability&&clean.pieces[1].forceMaxStability&&!clean.pieces[2].forceMaxStability,
+            "vertical support preservation mutated wrong pieces");
+    }
+    {
+        // Case C: Modded horizontal bridge (2) connects vanilla foundation (1) to vanilla wing (3,4) at equal stability.
+        // Removing bridge (2) severs wing (3,4) from all grounded anchors -> boundary piece (3) must be anchored.
+        P::Bytes rows;
+        for(const auto& row:{
+            Piece(1,"vanilla-foundation",{2},0.0,1515.0f,true),
+            Piece(2,"mod-bridge",{1,3},0.0,1200.0f,false),
+            Piece(3,"vanilla-floor",{2,4},0.0,1200.0f,false),
+            Piece(4,"other-mod-chest",{3},5.0,1200.0f,false)})
+            rows.insert(rows.end(),row.begin(),row.end());
+        const auto repair=P::RemoveUnresolved(WrapPces(rows),{"vanilla-foundation","vanilla-floor","other-mod-chest"});
+        Need(repair.removedIds==std::vector<std::uint32_t>{2},"mod bridge not removed");
+        Need(repair.stabilizedIds==std::vector<std::uint32_t>{3},"severed vanilla wing boundary piece was not anchored");
+        const auto clean=P::Parse(repair.bytes);
+        Need(clean.pieces[1].id==3&&clean.pieces[1].forceMaxStability&&!clean.pieces[2].forceMaxStability,
+            "severed component anchor promotion failed");
+    }
+    {
+        // Case D: Non-load-bearing decorative modded piece (3) sitting ON TOP of a supported vanilla floor (2)
+        // backed by vanilla foundation (1). Removing (3) must NOT promote (2).
+        P::Bytes rows;
+        for(const auto& row:{
+            Piece(1,"vanilla-foundation",{2},0.0,1515.0f,true),
+            Piece(2,"vanilla-floor",{1,3},150.0,1200.0f,false),
+            Piece(3,"mod-decor",{2},155.0,1000.0f,false)})
+            rows.insert(rows.end(),row.begin(),row.end());
+        const auto repair=P::RemoveUnresolved(WrapPces(rows),{"vanilla-foundation","vanilla-floor"});
+        Need(repair.removedIds==std::vector<std::uint32_t>{3},"decorative mod piece not removed");
+        Need(repair.stabilizedIds.empty(),"non-load-bearing decorative mod piece needlessly promoted supporting vanilla floor");
+        const auto clean=P::Parse(repair.bytes);
+        Need(clean.pieces[0].forceMaxStability&&!clean.pieces[1].forceMaxStability,
+            "decorative removal altered vanilla floor stability flag");
     }
     Reject([&]{P::RemoveUnresolved(original,{});});
     auto malformed=original;P::PutU32(malformed,4,1);Reject([&]{P::RemoveUnresolved(malformed,{"vanilla-platform"});});

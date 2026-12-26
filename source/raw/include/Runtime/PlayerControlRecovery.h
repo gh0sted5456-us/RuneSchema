@@ -20,6 +20,7 @@
 #include "SDK/Classes/KismetSystemLibrary.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
+#include "SDK/Structs/Custom/FScriptMapHelper.h"
 #include "SDK/WeakObjectHandle.h"
 #include "Utility/Logging.h"
 #include "Unreal/CoreUObject/UObject/Class.hpp"
@@ -286,6 +287,239 @@ inline bool FatalDamagePending(UObject* pawn) {
 // Collect only transitions from existing local observations. No new hooks,
 // traces or world scans. An unavailable observation is not a false ready bit.
 inline EntryGround::BorderTrace g_borderTrace;
+inline std::atomic<uint64_t> g_lastPartitionDiagMs{0};
+
+inline std::string ReadStreamingPackageName(UObject* stream) noexcept {
+    if (!Usable(stream)) return {};
+    try {
+        auto* cls = stream->GetClassPrivate();
+        if (auto* pkg = CastField<FNameProperty>(cls->GetPropertyByNameInChain(TEXT("PackageNameToLoad")));
+            pkg && DragonWilds::ReflectedContract::Fits(pkg, cls->GetPropertiesSize()) && pkg->GetElementSize() == sizeof(FName)) {
+            auto name = RC::to_string(pkg->ContainerPtrToValuePtr<FName>(stream)->ToString());
+            if (!name.empty() && name != "None") return name;
+        }
+        if (auto* fn = stream->GetFunctionByNameInChain(TEXT("GetWorldAssetPackageFName"))) {
+            AH::FunctionCall getPkg(stream, fn);
+            getPkg.Invoke();
+            return RC::to_string(getPkg.Result<FName>().ToString());
+        }
+    } catch (...) {}
+    return {};
+}
+
+// Read-only diagnostic for all 4 native gates of UWorldPartitionAwareComponent::CheckLocalCells
+// (WorldPartition streaming, SPUD MonitoredStreamingLevels, BuildingSubsystem/CellBuildingManager,
+// and LandscapeProxy async tasks). Runs only when partition_wait is already logged (throttled).
+inline void LogPartitionBlocker(UObject* pawn, UWorld* world, uint64_t now) noexcept {
+    if (!Usable(pawn) || !Usable(world) || Storefront::IsDedicatedServer()) return;
+    const uint64_t prev = g_lastPartitionDiagMs.load(std::memory_order_relaxed);
+    if (prev && now - prev < 2000) return;
+    g_lastPartitionDiagMs.store(now, std::memory_order_relaxed);
+    try {
+        namespace Contract = DragonWilds::ReflectedContract;
+        // Gate 1: WorldPartition streaming + StreamingLevels
+        int wpAllComplete = -1;
+        if (auto* aware = AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent")); Usable(aware)) {
+            if (auto* wpSub = AH::GetObjectRef(aware, TEXT("WorldPartitionSubsystem")); Usable(wpSub)) {
+                if (auto* fn = wpSub->GetFunctionByNameInChain(TEXT("IsAllStreamingCompleted"))) {
+                    AH::FunctionCall call(wpSub, fn);
+                    call.Invoke();
+                    wpAllComplete = call.Result<bool>() ? 1 : 0;
+                }
+            }
+        }
+        int slTotal = 0, slPending = 0;
+        std::string slPendingNames;
+        if (auto* slProp = CastField<FArrayProperty>(world->GetClassPrivate()->GetPropertyByNameInChain(TEXT("StreamingLevels")));
+            slProp && Contract::Fits(slProp, world->GetClassPrivate()->GetPropertiesSize())) {
+            if (auto* inner = CastField<FObjectProperty>(slProp->GetInner()); inner && inner->GetElementSize() == sizeof(UObject*)) {
+                FScriptArrayHelper arr(slProp, slProp->ContainerPtrToValuePtr<void>(world));
+                slTotal = arr.Num();
+                for (int i = 0; i < slTotal && i < 4096; ++i) {
+                    auto* st = inner->GetObjectPropertyValue(arr.GetRawPtr(i));
+                    if (!Usable(st)) continue;
+                    const bool wantLoad = ReadBool(st, TEXT("bShouldBeLoaded"), false);
+                    const bool wantVis = ReadBool(st, TEXT("bShouldBeVisible"), false);
+                    auto* lvl = AH::GetObjectRef(st, TEXT("LoadedLevel"));
+                    const bool isVis = Usable(lvl) && ReadBool(lvl, TEXT("bIsVisible"), false);
+                    if ((wantLoad && !Usable(lvl)) || (wantVis && !isVis)) {
+                        ++slPending;
+                        if (slPending <= 5) {
+                            auto pn = ReadStreamingPackageName(st);
+                            if (!slPendingNames.empty()) slPendingNames += ", ";
+                            slPendingNames += pn + "(lvl=" + (Usable(lvl) ? "1" : "0") + ",vis=" + (isVis ? "1" : "0") + ")";
+                        }
+                    }
+                }
+            }
+        }
+
+        // Gate 2: SPUD MonitoredStreamingLevels
+        int spudRestoring = -1, spudTotal = 0, spudUnrestored = 0, spudWrapSize = -1;
+        std::string spudUnrestoredNames;
+        if (auto* lib = FindObj(TEXT("/Script/Engine.Default__SubsystemBlueprintLibrary"))) {
+            if (auto* spudClass = AH::ResolveClass(TEXT("/Script/SPUD.SpudSubsystem"))) {
+                AH::FunctionCall get(lib, TEXT("/Script/Engine.SubsystemBlueprintLibrary:GetGameInstanceSubsystem"));
+                get.Arg(TEXT("ContextObject"), pawn).Arg(TEXT("Class"), spudClass).Invoke();
+                if (auto* spud = get.Result<UObject*>(); Usable(spud)) {
+                    spudRestoring = ReadBool(spud, TEXT("IsRestoringState"), false) ? 1 : 0;
+                    if (auto* mapProp = CastField<FMapProperty>(spud->GetClassPrivate()->GetPropertyByNameInChain(TEXT("MonitoredStreamingLevels")));
+                        mapProp && Contract::Fits(mapProp, spud->GetClassPrivate()->GetPropertiesSize())) {
+                        auto* keyProp = CastField<FObjectPropertyBase>(mapProp->GetKeyProp());
+                        auto* valProp = CastField<FObjectPropertyBase>(mapProp->GetValueProp());
+                        if (keyProp && valProp) {
+                            UECustom::FScriptMapHelper helper(mapProp, mapProp->ContainerPtrToValuePtr<void>(spud));
+                            helper.ForEachPair([&](void* kPtr, void* vPtr) {
+                                ++spudTotal;
+                                auto* ls = keyProp->GetObjectPropertyValue(kPtr);
+                                auto* wrap = valProp->GetObjectPropertyValue(vPtr);
+                                bool restored = true;
+                                if (!Usable(wrap)) {
+                                    restored = false;
+                                } else {
+                                    auto* wc = wrap->GetClassPrivate();
+                                    spudWrapSize = wc->GetPropertiesSize();
+                                    if (auto* lsProp = wc->GetPropertyByNameInChain(TEXT("LevelStreaming"))) {
+                                        const int off = lsProp->GetOffset_Internal() + static_cast<int>(sizeof(UObject*));
+                                        if (spudWrapSize >= off + 1) {
+                                            restored = (*(reinterpret_cast<const uint8_t*>(wrap) + off) != 0);
+                                        }
+                                    }
+                                }
+                                if (!restored) {
+                                    ++spudUnrestored;
+                                    if (spudUnrestored <= 6) {
+                                        auto pn = ReadStreamingPackageName(ls);
+                                        auto* lvl = Usable(ls) ? AH::GetObjectRef(ls, TEXT("LoadedLevel")) : nullptr;
+                                        const bool vis = Usable(lvl) && ReadBool(lvl, TEXT("bIsVisible"), false);
+                                        if (!spudUnrestoredNames.empty()) spudUnrestoredNames += ", ";
+                                        spudUnrestoredNames += (pn.empty() ? std::string("<unnamed>") : pn)
+                                            + "(lvl=" + (Usable(lvl) ? "1" : "0") + ",vis=" + (vis ? "1" : "0") + ")";
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Gate 3: BuildingSubsystem / GlobalBuildingManager / CellBuildingManager
+        int bldgCells = 0, bldgNotBegun = 0, bldgPendingLoad = 0, bldgPendingSpawn = 0, gbmRepActive = -1;
+        std::string bldgDetail;
+        if (auto* lib = FindObj(TEXT("/Script/Engine.Default__SubsystemBlueprintLibrary"))) {
+            if (auto* bsubClass = AH::ResolveClass(TEXT("/Script/Dominion.BuildingSubsystem"))) {
+                AH::FunctionCall get(lib, TEXT("/Script/Engine.SubsystemBlueprintLibrary:GetWorldSubsystem"));
+                get.Arg(TEXT("ContextObject"), pawn).Arg(TEXT("Class"), bsubClass).Invoke();
+                if (auto* bsub = get.Result<UObject*>(); Usable(bsub)) {
+                    if (auto* gbm = AH::GetObjectRef(bsub, TEXT("GlobalBuildingManager")); Usable(gbm)) {
+                        if (auto* rep = AH::GetObjectRef(gbm, TEXT("ReplicationComponent")); Usable(rep)) {
+                            try {
+                                AH::FunctionCall active(rep, TEXT("/Script/Engine.ActorComponent:IsActive"));
+                                active.Invoke();
+                                gbmRepActive = active.Result<bool>() ? 1 : 0;
+                            } catch (...) {}
+                        }
+                    }
+                }
+            }
+        }
+        if (auto* cellClass = AH::ResolveClass(TEXT("/Script/Dominion.CellBuildingManager"))) {
+            TArray<UObject*> cells;
+            UECustom::UObjectGlobals::GetObjectsOfClass(cellClass, cells, true);
+            for (auto* c : cells) {
+                if (!Usable(c) || c->GetWorld() != world) continue;
+                ++bldgCells;
+                bool begun = true;
+                try {
+                    AH::FunctionCall bp(c, TEXT("/Script/Engine.Actor:HasActorBegunPlay"));
+                    bp.Invoke();
+                    begun = bp.Result<bool>();
+                } catch (...) {}
+                if (!begun) ++bldgNotBegun;
+                int pLoad = 0, pSpawn = 0;
+                std::string pIds;
+                if (auto* arc = AH::GetObjectRef(c, TEXT("ActorRepresentationComponent")); Usable(arc)) {
+                    auto countMap = [&](const TCHAR* propName, int& outCount, bool collectIds) {
+                        if (auto* mp = CastField<FMapProperty>(arc->GetClassPrivate()->GetPropertyByNameInChain(propName));
+                            mp && Contract::Fits(mp, arc->GetClassPrivate()->GetPropertiesSize())) {
+                            auto* kp = CastField<FNumericProperty>(mp->GetKeyProp());
+                            UECustom::FScriptMapHelper h(mp, mp->ContainerPtrToValuePtr<void>(arc));
+                            h.ForEachPair([&](void* kPtr, void*) {
+                                ++outCount;
+                                if (collectIds && kp && outCount <= 6) {
+                                    if (!pIds.empty()) pIds += ",";
+                                    pIds += std::to_string(kp->GetUnsignedIntPropertyValue(kPtr));
+                                }
+                            });
+                        }
+                    };
+                    countMap(TEXT("PieceIDToPendingLoad"), pLoad, true);
+                    countMap(TEXT("PieceIDToPendingSpawn"), pSpawn, true);
+                }
+                bldgPendingLoad += pLoad;
+                bldgPendingSpawn += pSpawn;
+                if (!begun || pLoad > 0 || pSpawn > 0) {
+                    const auto cloc = AH::GetActorLocation(static_cast<AActor*>(c));
+                    if (!bldgDetail.empty()) bldgDetail += "; ";
+                    bldgDetail += RC::to_string(c->GetName()) + "@(" + std::to_string(static_cast<int>(cloc.X())) + ","
+                        + std::to_string(static_cast<int>(cloc.Y())) + ")[begun=" + (begun ? "1" : "0")
+                        + ",load=" + std::to_string(pLoad) + ",spawn=" + std::to_string(pSpawn)
+                        + (pIds.empty() ? "" : (",ids=" + pIds)) + "]";
+                }
+            }
+        }
+
+        // Gate 4: LandscapeProxy async tasks (+0x558) & component mismatch
+        int lsTotal = 0, lsAsyncBusy = 0, lsColMismatch = 0, lsPropSize = -1;
+        std::string lsDetail;
+        if (auto* lsClass = AH::ResolveClass(TEXT("/Script/Landscape.LandscapeProxy"))) {
+            TArray<UObject*> proxies;
+            UECustom::UObjectGlobals::GetObjectsOfClass(lsClass, proxies, true);
+            for (auto* p : proxies) {
+                if (!Usable(p) || p->GetWorld() != world) continue;
+                ++lsTotal;
+                const int sz = p->GetClassPrivate()->GetPropertiesSize();
+                if (lsPropSize < 0) lsPropSize = sz;
+                int32_t asyncNum = 0;
+                if (sz >= 0x560) {
+                    asyncNum = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(p) + 0x558);
+                    if (asyncNum != 0) ++lsAsyncBusy;
+                }
+                int lcNum = -1, ccNum = -1;
+                if (auto* lcProp = CastField<FArrayProperty>(p->GetClassPrivate()->GetPropertyByNameInChain(TEXT("LandscapeComponents")));
+                    lcProp && Contract::Fits(lcProp, sz)) {
+                    lcNum = FScriptArrayHelper(lcProp, lcProp->ContainerPtrToValuePtr<void>(p)).Num();
+                }
+                if (auto* ccProp = CastField<FArrayProperty>(p->GetClassPrivate()->GetPropertyByNameInChain(TEXT("CollisionComponents")));
+                    ccProp && Contract::Fits(ccProp, sz)) {
+                    ccNum = FScriptArrayHelper(ccProp, ccProp->ContainerPtrToValuePtr<void>(p)).Num();
+                }
+                if (lcNum >= 0 && ccNum >= 0 && lcNum != ccNum) ++lsColMismatch;
+                if (asyncNum != 0 || (lcNum >= 0 && ccNum >= 0 && lcNum != ccNum)) {
+                    if (lsDetail.size() < 260) {
+                        if (!lsDetail.empty()) lsDetail += "; ";
+                        lsDetail += RC::to_string(p->GetName()) + "(async=" + std::to_string(asyncNum)
+                            + ",lc=" + std::to_string(lcNum) + ",cc=" + std::to_string(ccNum) + ")";
+                    }
+                }
+            }
+        }
+
+        PS::ConsolidatedLog<LogLevel::Normal>(
+            STR("[RuneSchema] [PLAYER-CONTROL][PARTITION-DIAG] wp_complete={} sl={}/{} spud_restoring={} spud_mon={}/{} wrap_sz={} gbm_rep={} bldg_cells={} not_begun={} pend_load={} pend_spawn={} ls={} ls_async={} ls_col_mis={} ls_sz={}\n"),
+            wpAllComplete, slPending, slTotal, spudRestoring, spudUnrestored, spudTotal, spudWrapSize,
+            gbmRepActive, bldgCells, bldgNotBegun, bldgPendingLoad, bldgPendingSpawn,
+            lsTotal, lsAsyncBusy, lsColMismatch, lsPropSize);
+        if (!slPendingNames.empty() || !spudUnrestoredNames.empty() || !bldgDetail.empty() || !lsDetail.empty()) {
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][PARTITION-DIAG-DETAIL] sl=[{}] spud=[{}] bldg=[{}] ls=[{}]\n"),
+                PS::ToWideSafe(slPendingNames), PS::ToWideSafe(spudUnrestoredNames),
+                PS::ToWideSafe(bldgDetail), PS::ToWideSafe(lsDetail));
+        }
+    } catch (...) {}
+}
+
 inline void TraceBorder(UObject* pawn, uint64_t now, EntryGround::Block reason,
                         const std::string& input, int ready = -1, int frozen = -1) noexcept {
     if (!now || !g_borderTrace.Record(now,reason)) return;
@@ -308,6 +542,9 @@ inline void TraceBorder(UObject* pawn, uint64_t now, EntryGround::Block reason,
             now-g_borderTrace.since, PS::ToWideSafe(EntryGround::BlockName(reason)), PS::ToWideSafe(input),
             ready, frozen, ReadBool(pawn,TEXT("bWorldLoadedAroundCharacter"),false),
             loc.X(),loc.Y(),loc.Z(),restored,timeout);
+        if (reason == EntryGround::Block::Partition) {
+            LogPartitionBlocker(pawn, pawn->GetWorld(), now);
+        }
     } catch (...) {}
 }
 

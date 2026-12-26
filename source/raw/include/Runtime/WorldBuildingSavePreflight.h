@@ -10,6 +10,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -29,7 +30,11 @@ struct Piece {
     std::string persistenceId;
     std::size_t offset{};
     std::size_t end{};
+    std::size_t forceMaxStabilityOffset{};
     std::size_t linksOffset{};
+    double z{};
+    float stabilityValue{};
+    bool forceMaxStability{};
     std::vector<std::uint32_t> links;
 };
 
@@ -108,14 +113,18 @@ inline std::vector<Piece> ReadPieces(std::span<const std::uint8_t> data, const C
         cursor += 4;
         auto persistenceId = ReadString(data, cursor, pces.end);
         Require(pces.end - cursor >= 40, "truncated building transform");
+        double posZ = 0.0;
+        float stabilityValue = 0.0f;
         for (int i = 0; i < 3; ++i) {
             double position{};
             std::memcpy(&position, data.data() + cursor + i * 8, sizeof(position));
             Require(std::isfinite(position) && std::abs(position) < 100000000,
                 "invalid building position");
+            if (i == 2) posZ = position;
             float orientation{};
             std::memcpy(&orientation, data.data() + cursor + 24 + i * 4, sizeof(orientation));
             Require(std::isfinite(orientation), "invalid building orientation");
+            if (i == 1) stabilityValue = orientation;
         }
         cursor += 36;
         const auto anchors = U32(data, cursor);
@@ -126,7 +135,9 @@ inline std::vector<Piece> ReadPieces(std::span<const std::uint8_t> data, const C
         Require(pces.end - cursor >= std::size_t(anchors) * 8 + 5,
             "truncated building anchor metadata");
         cursor += std::size_t(anchors) * 8;
+        const auto forceMaxStabilityOffset = cursor;
         Require(data[cursor] <= 1, "unknown building record flag");
+        const bool forceMaxStability = data[cursor] != 0;
         ++cursor;
         const auto linksOffset = cursor;
         const auto linkCount = U32(data, cursor);
@@ -141,7 +152,8 @@ inline std::vector<Piece> ReadPieces(std::span<const std::uint8_t> data, const C
             cursor += 4;
         }
         result.push_back({ id, std::move(persistenceId), start, cursor,
-            linksOffset, std::move(links) });
+            forceMaxStabilityOffset, linksOffset, posZ, stabilityValue,
+            forceMaxStability, std::move(links) });
         Require(result.size() <= 100000, "excessive building records");
     }
     Require(cursor == pces.end, "building records do not consume Pces");
@@ -195,7 +207,104 @@ struct Repair {
     std::vector<std::uint32_t> removedIds;
     std::vector<std::string> removedPersistenceIds;
     std::vector<KeptPiece> removedPieces;
+    std::vector<std::uint32_t> stabilizedIds;
 };
+
+// Identifies surviving building pieces that would lose structural support when
+// unresolved modded pieces are removed, and promotes them to bForceMaxStability=1
+// so Dominion's UBuildingStabilityComponent does not cascade-destroy connected
+// vanilla and unaffected mod structures on load.
+inline std::unordered_set<std::uint32_t> ComputeStabilizedNeighbors(
+    const std::vector<Piece>& pieces,
+    const std::unordered_set<std::uint32_t>& removed) {
+    const std::size_t n = pieces.size();
+    std::unordered_map<std::uint32_t, std::size_t> idToIndex;
+    idToIndex.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) idToIndex.emplace(pieces[i].id, i);
+
+    std::vector<std::vector<std::size_t>> adj(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (const auto link : pieces[i].links) {
+            const auto it = idToIndex.find(link);
+            if (it == idToIndex.end() || it->second == i) continue;
+            adj[i].push_back(it->second);
+            adj[it->second].push_back(i);
+        }
+    }
+
+    // Connected components BEFORE removal: track which components had at least
+    // one grounded (bForceMaxStability == 1) anchor.
+    std::vector<int> preComp(n, -1);
+    std::vector<bool> preCompHasAnchor;
+    std::vector<std::size_t> stack;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (preComp[i] != -1) continue;
+        const int cid = static_cast<int>(preCompHasAnchor.size());
+        bool hasAnchor = false;
+        preComp[i] = cid;
+        stack.push_back(i);
+        while (!stack.empty()) {
+            const auto cur = stack.back();
+            stack.pop_back();
+            if (pieces[cur].forceMaxStability) hasAnchor = true;
+            for (const auto nxt : adj[cur]) {
+                if (preComp[nxt] == -1) {
+                    preComp[nxt] = cid;
+                    stack.push_back(nxt);
+                }
+            }
+        }
+        preCompHasAnchor.push_back(hasAnchor);
+    }
+
+    // Connected components AFTER removal: track surviving components that lost
+    // every grounded anchor they previously depended on.
+    std::vector<int> postComp(n, -1);
+    std::vector<bool> postCompHasAnchor;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (postComp[i] != -1 || removed.contains(pieces[i].id)) continue;
+        const int cid = static_cast<int>(postCompHasAnchor.size());
+        bool hasAnchor = false;
+        postComp[i] = cid;
+        stack.push_back(i);
+        while (!stack.empty()) {
+            const auto cur = stack.back();
+            stack.pop_back();
+            if (pieces[cur].forceMaxStability) hasAnchor = true;
+            for (const auto nxt : adj[cur]) {
+                if (postComp[nxt] == -1 && !removed.contains(pieces[nxt].id)) {
+                    postComp[nxt] = cid;
+                    stack.push_back(nxt);
+                }
+            }
+        }
+        postCompHasAnchor.push_back(hasAnchor);
+    }
+
+    std::unordered_set<std::uint32_t> stabilized;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& p = pieces[i];
+        if (removed.contains(p.id) || p.forceMaxStability) continue;
+        const bool lostComponentAnchor = preComp[i] >= 0 && preCompHasAnchor[preComp[i]]
+            && postComp[i] >= 0 && !postCompHasAnchor[postComp[i]];
+        bool needsAnchor = false;
+        for (const auto neighborIdx : adj[i]) {
+            const auto& r = pieces[neighborIdx];
+            if (!removed.contains(r.id)) continue;
+            if (r.forceMaxStability
+                || r.stabilityValue > p.stabilityValue + 1e-3f
+                || (r.stabilityValue > 0.0f
+                    && r.stabilityValue >= p.stabilityValue - 1e-3f
+                    && r.z < p.z - 1.0)
+                || lostComponentAnchor) {
+                needsAnchor = true;
+                break;
+            }
+        }
+        if (needsAnchor) stabilized.insert(p.id);
+    }
+    return stabilized;
+}
 
 inline Repair RemoveUnresolved(std::span<const std::uint8_t> original,
     const std::unordered_set<std::string>& livePersistenceIds) {
@@ -216,11 +325,18 @@ inline Repair RemoveUnresolved(std::span<const std::uint8_t> original,
         }
     if (removed.empty()) return result; // No-op: caller must not rewrite the save.
 
+    const auto stabilized = ComputeStabilizedNeighbors(parsed.pieces, removed);
+
     Bytes kept;
     for (const auto& piece : parsed.pieces) {
         if (removed.contains(piece.id)) continue;
+        const auto recordStart = kept.size();
         kept.insert(kept.end(), original.begin() + piece.offset,
             original.begin() + piece.linksOffset);
+        if (stabilized.contains(piece.id)) {
+            kept[recordStart + (piece.forceMaxStabilityOffset - piece.offset)] = 1;
+            result.stabilizedIds.push_back(piece.id);
+        }
         const auto countAt = kept.size();
         kept.resize(countAt + 4);
         std::uint32_t count = 0;
@@ -329,29 +445,65 @@ inline RestoreResult RestorePieces(std::span<const std::uint8_t> original,
 
     if (toRestore.empty()) return result;
 
-    Bytes appended;
+    // Collect symmetric back-links to restore on surviving pieces so the
+    // neighbor graph remains undirected (matching native SPUD saves).
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> backLinks;
     for (const auto& item : toRestore) {
-        appended.insert(appended.end(),
+        for (const auto link : item.parsed.links) {
+            if (allIds.contains(link) && !stagedIds.contains(link)) {
+                backLinks[link].push_back(item.kept.id);
+            }
+        }
+    }
+
+    Bytes rebuilt;
+    rebuilt.reserve(parsed.piecesChunk.length + toRestore.size() * 64);
+    for (const auto& piece : parsed.pieces) {
+        const auto blIt = backLinks.find(piece.id);
+        if (blIt == backLinks.end()) {
+            rebuilt.insert(rebuilt.end(), original.begin() + piece.offset,
+                original.begin() + piece.end);
+            continue;
+        }
+        std::vector<std::uint32_t> mergedLinks = piece.links;
+        for (const auto restoredNeighbor : blIt->second) {
+            if (mergedLinks.size() >= 4096) break;
+            if (std::find(mergedLinks.begin(), mergedLinks.end(), restoredNeighbor) == mergedLinks.end()) {
+                mergedLinks.push_back(restoredNeighbor);
+            }
+        }
+        rebuilt.insert(rebuilt.end(), original.begin() + piece.offset,
+            original.begin() + piece.linksOffset);
+        const auto countAt = rebuilt.size();
+        rebuilt.resize(countAt + 4 + mergedLinks.size() * 4);
+        PutU32(rebuilt, countAt, static_cast<std::uint32_t>(mergedLinks.size()));
+        for (std::size_t i = 0; i < mergedLinks.size(); ++i)
+            PutU32(rebuilt, countAt + 4 + i * 4, mergedLinks[i]);
+    }
+
+    for (const auto& item : toRestore) {
+        rebuilt.insert(rebuilt.end(),
             item.kept.rawBytes.begin(),
             item.kept.rawBytes.begin() + item.parsed.linksOffset);
-        const auto countAt = appended.size();
-        appended.resize(countAt + 4);
+        const auto countAt = rebuilt.size();
+        rebuilt.resize(countAt + 4);
         std::uint32_t linkCount = 0;
         for (const auto link : item.parsed.links) {
             if (allIds.contains(link)) {
-                const auto at = appended.size();
-                appended.resize(at + 4);
-                PutU32(appended, at, link);
+                const auto at = rebuilt.size();
+                rebuilt.resize(at + 4);
+                PutU32(rebuilt, at, link);
                 ++linkCount;
             }
         }
-        PutU32(appended, countAt, linkCount);
+        PutU32(rebuilt, countAt, linkCount);
         result.restoredIds.push_back(item.kept.id);
         result.restoredPersistenceIds.push_back(item.kept.persistenceId);
     }
 
-    const auto addition = appended.size();
-    Require(addition > 0 && addition <= 512u * 1024u * 1024u - original.size(),
+    Require(rebuilt.size() > parsed.piecesChunk.length, "restore did not grow Pces");
+    const auto addition = rebuilt.size() - parsed.piecesChunk.length;
+    Require(addition <= 512u * 1024u * 1024u - original.size(),
         "restored building payload exceeds save size limit");
     for (const auto& chunk : parsed.ancestors)
         Require(chunk.length <= std::numeric_limits<std::uint32_t>::max() - addition,
@@ -361,8 +513,8 @@ inline RestoreResult RestorePieces(std::span<const std::uint8_t> original,
 
     result.bytes.reserve(original.size() + addition);
     result.bytes.insert(result.bytes.end(), original.begin(),
-        original.begin() + parsed.piecesChunk.end);
-    result.bytes.insert(result.bytes.end(), appended.begin(), appended.end());
+        original.begin() + parsed.piecesChunk.start);
+    result.bytes.insert(result.bytes.end(), rebuilt.begin(), rebuilt.end());
     result.bytes.insert(result.bytes.end(), original.begin() + parsed.piecesChunk.end,
         original.end());
 

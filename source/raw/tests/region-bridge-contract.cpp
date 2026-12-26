@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
     // 2. Cooked-pak mount & native registration invariants:
     //    - Mounts cooked .umaps at normal background priority (0), never preempting vanilla World Partition
     //    - Adopts cooked AMapRegion actors and registers with WorldMapSubsystem
-    //    - Enrolls weather + utility magic tags and ensures global CellBuildingManager for far regions
+    //    - Enrolls weather + utility magic tags and ensures spatial CellBuildingManager(s) for mounted far regions
     assert(runtimeSrc.find("MountPakLevels") != std::string::npos);
     assert(runtimeSrc.contains("Discovery::Plan(occupied,declared,streamed)") &&
            runtimeSrc.contains("plan.at(item.key)") && runtimeSrc.contains("plan.at(area.Key())"));
@@ -74,7 +74,9 @@ int main(int argc, char** argv) {
            runtimeSrc.contains("spawnClass != mapRegionClass ? 100000.0"));
     assert(runtimeSrc.find("EnrollWeatherTags") != std::string::npos);
     assert(runtimeSrc.find("EnrollUtilityMagicTags") != std::string::npos);
-    assert(runtimeSrc.find("EnsureGlobalBuildingCell") != std::string::npos);
+    assert(runtimeSrc.find("EnsureFarBuildingCells") != std::string::npos);
+    assert(runtimeSrc.find("SetBoolProp(cell, TEXT(\"bIsGlobal\"), true)") == std::string::npos);
+    assert(runtimeSrc.find("SetBoolProp(cell, TEXT(\"bIsGlobal\"), false)") != std::string::npos);
     assert(runtimeSrc.find("SyncMapLayers") != std::string::npos);
     assert(runtimeSrc.find("Canvas_Backgrounds")!=std::string::npos);
     // Steam and Game Pass pass bIsCircular through AddMapIcon to InternalTickIcon.
