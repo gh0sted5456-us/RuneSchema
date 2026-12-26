@@ -9,8 +9,9 @@
 - **World save, SPUD cleanup & stability preservation:**
   - Fixed active world SPUD load target resolution (native C++ `USpudSubsystem::LoadGame` hook + dedicated-server `LOCALAPPDATA` `SaveGames` fallback) and added persisted save-registry snapshots so mod cleanup and world transitions stay scoped to the active world without stale state or unintended resets.
   - Added structural stability preservation to `WorldBuildingSavePreflight`: when an uninstalled building mod's load-bearing pieces are removed, connected surviving vanilla and unaffected-mod neighbors are anchored (`bForceMaxStability = 1`) so Dominion's stability solver does not collapse connected structures on load (with matching Game Pass byte-verification), and `RestorePieces` restores symmetric neighbor back-links when the mod returns.
-- **Temple Woods / far-region stability (`RegionBridge`):**
-  - Replaced RegionBridge's global `(0, 0)` `ACellBuildingManager` with spatial far-region building cells (`bIsGlobal = false` on Dominion's native `25,200 cm` grid) so mainland world-partition streaming and mount controls around Temple Woods are never stalled or locked.
+- **Temple Woods / far-region stability & mount control recovery (`RegionBridge` & `PlayerControlRecovery`):**
+  - Replaced RegionBridge's global `(0, 0)` `ACellBuildingManager` with spatial far-region building cells (`bIsGlobal = false` on Dominion's native `25,200 cm` grid) so mainland world-partition streaming around Temple Woods is never stalled.
+  - Updated `PlayerControlRecovery` to treat `DIM_Mounted`, pilotable, and occupant input modes as active gameplay modes (preventing mount lockouts during partition transitions) and to automatically clear permanently orphaned `PieceIDToPendingSpawn` entries on spatial `ACellBuildingManager` cells once World Partition streaming, SPUD restoration, and pending loads are completely idle.
 - **Gentler multiplayer mod-mismatch handling:**
   - Added per-lane best-effort network identity alignment, non-blocking build notices, partial building authority counts, and quieter optional presentation diagnostics so an unrelated mismatch in one lane no longer blocks matching lanes.
 - **Split & combined Vortex FOMOD installers:**

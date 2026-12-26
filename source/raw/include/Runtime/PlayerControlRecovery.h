@@ -135,9 +135,16 @@ inline std::optional<bool> IsPlayerReady(UObject* controller) noexcept {
     } catch (...) { return {}; }
 }
 
+inline bool IsGameplayInputMode(const std::string& modeLower) noexcept {
+    return modeLower.find("gameplay") != std::string::npos
+        || modeLower.find("mounted") != std::string::npos
+        || modeLower.find("pilotable") != std::string::npos
+        || modeLower.find("occupant") != std::string::npos;
+}
+
 inline bool IsLegitimateUiInputMode(const std::string& modeLower) noexcept {
     if (modeLower.empty() || modeLower == "none") return false;
-    if (modeLower.find("gameplay") != std::string::npos) return false;
+    if (IsGameplayInputMode(modeLower)) return false;
     if (modeLower.find("narrativeintro") != std::string::npos) return false;
     for (const char* allowed : {
         "inventory", "build", "crafting", "map", "chat", "conversation", "radial",
@@ -289,6 +296,164 @@ inline bool FatalDamagePending(UObject* pawn) {
 inline EntryGround::BorderTrace g_borderTrace;
 inline std::atomic<uint64_t> g_lastPartitionDiagMs{0};
 
+struct StuckCellPendingSpawn {
+    WeakObjectHandle cell;
+    int count = 0;
+    uint64_t firstKey = 0;
+    uint64_t firstSeenMs = 0;
+};
+inline std::vector<StuckCellPendingSpawn> g_stuckPendingSpawns;
+
+inline void ObserveStuckCellPendingSpawn(UObject* cell, int count, uint64_t firstKey, uint64_t now) noexcept {
+    std::erase_if(g_stuckPendingSpawns, [](const StuckCellPendingSpawn& e) { return !Usable(e.cell.Get()); });
+    for (auto& e : g_stuckPendingSpawns) {
+        if (e.cell.Get() == cell) {
+            if (e.count != count || e.firstKey != firstKey) {
+                e.count = count;
+                e.firstKey = firstKey;
+                e.firstSeenMs = now;
+            }
+            return;
+        }
+    }
+    g_stuckPendingSpawns.push_back({WeakObject(cell), count, firstKey, now});
+}
+
+// Heals a permanent Dominion deadlock where a global CellBuildingManager evicts a spatial cell's
+// SpawnService callbacks (SpawnService::EnqueueSpawn deduplicates by PieceID across all cells),
+// leaving PieceIDToPendingSpawn permanently non-empty and re-freezing the player on every border crossing.
+// Only clears entries on a spatial cell whose (count, firstKey) has been 100% unchanged for >= 400 ms
+// while World Partition, StreamingLevels, SPUD, Landscape async tasks, and all PieceIDToPendingLoad are idle.
+inline void HealOrphanedCellPendingSpawns(UObject* pawn, UWorld* world, uint64_t now) noexcept {
+    if (!Usable(pawn) || !Usable(world) || Storefront::IsDedicatedServer()) return;
+    try {
+        namespace Contract = DragonWilds::ReflectedContract;
+        // Gate 1: WorldPartition streaming complete and zero pending StreamingLevels
+        bool wpComplete = false;
+        if (auto* aware = AH::GetObjectRef(pawn, TEXT("WorldPartitionAwareComponent")); Usable(aware)) {
+            if (auto* wpSub = AH::GetObjectRef(aware, TEXT("WorldPartitionSubsystem")); Usable(wpSub)) {
+                if (auto* fn = wpSub->GetFunctionByNameInChain(TEXT("IsAllStreamingCompleted"))) {
+                    AH::FunctionCall call(wpSub, fn);
+                    call.Invoke();
+                    wpComplete = call.Result<bool>();
+                }
+            }
+        }
+        if (!wpComplete) return;
+        if (auto* slProp = CastField<FArrayProperty>(world->GetClassPrivate()->GetPropertyByNameInChain(TEXT("StreamingLevels")));
+            slProp && Contract::Fits(slProp, world->GetClassPrivate()->GetPropertiesSize())) {
+            if (auto* inner = CastField<FObjectProperty>(slProp->GetInner()); inner && inner->GetElementSize() == sizeof(UObject*)) {
+                FScriptArrayHelper arr(slProp, slProp->ContainerPtrToValuePtr<void>(world));
+                for (int i = 0; i < arr.Num() && i < 4096; ++i) {
+                    auto* st = inner->GetObjectPropertyValue(arr.GetRawPtr(i));
+                    if (!Usable(st)) continue;
+                    const bool wantLoad = ReadBool(st, TEXT("bShouldBeLoaded"), false);
+                    const bool wantVis = ReadBool(st, TEXT("bShouldBeVisible"), false);
+                    auto* lvl = AH::GetObjectRef(st, TEXT("LoadedLevel"));
+                    const bool isVis = Usable(lvl) && ReadBool(lvl, TEXT("bIsVisible"), false);
+                    if ((wantLoad && !Usable(lvl)) || (wantVis && !isVis)) return;
+                }
+            }
+        }
+        // Gate 2: SPUD idle and all monitored streaming levels restored
+        if (auto* lib = FindObj(TEXT("/Script/Engine.Default__SubsystemBlueprintLibrary"))) {
+            if (auto* spudClass = AH::ResolveClass(TEXT("/Script/SPUD.SpudSubsystem"))) {
+                AH::FunctionCall get(lib, TEXT("/Script/Engine.SubsystemBlueprintLibrary:GetGameInstanceSubsystem"));
+                get.Arg(TEXT("ContextObject"), pawn).Arg(TEXT("Class"), spudClass).Invoke();
+                if (auto* spud = get.Result<UObject*>(); Usable(spud)) {
+                    if (ReadBool(spud, TEXT("IsRestoringState"), false)) return;
+                    if (auto* mapProp = CastField<FMapProperty>(spud->GetClassPrivate()->GetPropertyByNameInChain(TEXT("MonitoredStreamingLevels")));
+                        mapProp && Contract::Fits(mapProp, spud->GetClassPrivate()->GetPropertiesSize())) {
+                        auto* valProp = CastField<FObjectPropertyBase>(mapProp->GetValueProp());
+                        if (valProp) {
+                            bool anyUnrestored = false;
+                            UECustom::FScriptMapHelper helper(mapProp, mapProp->ContainerPtrToValuePtr<void>(spud));
+                            helper.ForEachPair([&](void*, void* vPtr) {
+                                if (anyUnrestored) return;
+                                auto* wrap = valProp->GetObjectPropertyValue(vPtr);
+                                if (!Usable(wrap)) { anyUnrestored = true; return; }
+                                auto* wc = wrap->GetClassPrivate();
+                                if (auto* lsProp = wc->GetPropertyByNameInChain(TEXT("LevelStreaming"))) {
+                                    const int off = lsProp->GetOffset_Internal() + static_cast<int>(sizeof(UObject*));
+                                    if (wc->GetPropertiesSize() >= off + 1
+                                        && *(reinterpret_cast<const uint8_t*>(wrap) + off) == 0) {
+                                        anyUnrestored = true;
+                                    }
+                                }
+                            });
+                            if (anyUnrestored) return;
+                        }
+                    }
+                }
+            }
+        }
+        // Gate 3: Inspect all CellBuildingManagers in this world
+        auto* cellClass = AH::ResolveClass(TEXT("/Script/Dominion.CellBuildingManager"));
+        if (!cellClass) return;
+        TArray<UObject*> cells;
+        UECustom::UObjectGlobals::GetObjectsOfClass(cellClass, cells, true);
+        struct Candidate { UObject* cell; UObject* arc; FMapProperty* spawnProp; int count; uint64_t firstKey; };
+        std::vector<Candidate> candidates;
+        bool globalCellDrained = false;
+        for (auto* c : cells) {
+            if (!Usable(c) || c->GetWorld() != world) continue;
+            bool begun = true;
+            try {
+                AH::FunctionCall bp(c, TEXT("/Script/Engine.Actor:HasActorBegunPlay"));
+                bp.Invoke();
+                begun = bp.Result<bool>();
+            } catch (...) {}
+            if (!begun) return;
+            const bool isGlobal = ReadBool(c, TEXT("bIsGlobal"), false);
+            auto* arc = AH::GetObjectRef(c, TEXT("ActorRepresentationComponent"));
+            if (!Usable(arc)) continue;
+            int pLoad = 0, pSpawn = 0;
+            uint64_t firstKey = 0;
+            FMapProperty* spawnProp = nullptr;
+            if (auto* mp = CastField<FMapProperty>(arc->GetClassPrivate()->GetPropertyByNameInChain(TEXT("PieceIDToPendingLoad")));
+                mp && Contract::Fits(mp, arc->GetClassPrivate()->GetPropertiesSize())) {
+                UECustom::FScriptMapHelper h(mp, mp->ContainerPtrToValuePtr<void>(arc));
+                h.ForEachPair([&](void*, void*) { ++pLoad; });
+            }
+            if (pLoad > 0) return; // Active async piece loading still in progress
+            if (auto* mp = CastField<FMapProperty>(arc->GetClassPrivate()->GetPropertyByNameInChain(TEXT("PieceIDToPendingSpawn")));
+                mp && Contract::Fits(mp, arc->GetClassPrivate()->GetPropertiesSize())) {
+                spawnProp = mp;
+                auto* kp = CastField<FNumericProperty>(mp->GetKeyProp());
+                UECustom::FScriptMapHelper h(mp, mp->ContainerPtrToValuePtr<void>(arc));
+                h.ForEachPair([&](void* kPtr, void*) {
+                    ++pSpawn;
+                    if (pSpawn == 1 && kp) firstKey = kp->GetUnsignedIntPropertyValue(kPtr);
+                });
+            }
+            if (isGlobal) {
+                if (pSpawn == 0) globalCellDrained = true;
+            } else if (pSpawn > 0 && spawnProp) {
+                candidates.push_back({c, arc, spawnProp, pSpawn, firstKey});
+            }
+        }
+        if (candidates.empty()) return;
+        for (const auto& cand : candidates) {
+            ObserveStuckCellPendingSpawn(cand.cell, cand.count, cand.firstKey, now);
+            uint64_t stuckMs = 0;
+            for (const auto& e : g_stuckPendingSpawns) {
+                if (e.cell.Get() == cand.cell && e.count == cand.count && e.firstKey == cand.firstKey) {
+                    stuckMs = now >= e.firstSeenMs ? (now - e.firstSeenMs) : 0;
+                    break;
+                }
+            }
+            if (stuckMs < 400) continue;
+            UECustom::FScriptMapHelper helper(cand.spawnProp, cand.spawnProp->ContainerPtrToValuePtr<void>(cand.arc));
+            helper.Empty();
+            const auto cloc = AH::GetActorLocation(static_cast<AActor*>(cand.cell));
+            PS::ConsolidatedLog<LogLevel::Normal>(
+                STR("[RuneSchema] [PLAYER-CONTROL][CELL-DEADLOCK-HEALED] cell='{}'@({:.0f},{:.0f}) cleared_orphaned_spawn={} first_id={} stuck_ms={} global_cell_drained={}\n"),
+                cand.cell->GetName(), cloc.X(), cloc.Y(), cand.count, cand.firstKey, stuckMs, globalCellDrained ? 1 : 0);
+            std::erase_if(g_stuckPendingSpawns, [&](const StuckCellPendingSpawn& e) { return e.cell.Get() == cand.cell; });
+        }
+    } catch (...) {}
+}
+
 inline std::string ReadStreamingPackageName(UObject* stream) noexcept {
     if (!Usable(stream)) return {};
     try {
@@ -438,15 +603,19 @@ inline void LogPartitionBlocker(UObject* pawn, UWorld* world, uint64_t now) noex
                 } catch (...) {}
                 if (!begun) ++bldgNotBegun;
                 int pLoad = 0, pSpawn = 0;
+                uint64_t firstSpawnKey = 0;
                 std::string pIds;
+                const bool isGlobal = ReadBool(c, TEXT("bIsGlobal"), false);
                 if (auto* arc = AH::GetObjectRef(c, TEXT("ActorRepresentationComponent")); Usable(arc)) {
-                    auto countMap = [&](const TCHAR* propName, int& outCount, bool collectIds) {
+                    auto countMap = [&](const TCHAR* propName, int& outCount, bool collectIds, bool trackFirst) {
                         if (auto* mp = CastField<FMapProperty>(arc->GetClassPrivate()->GetPropertyByNameInChain(propName));
                             mp && Contract::Fits(mp, arc->GetClassPrivate()->GetPropertiesSize())) {
                             auto* kp = CastField<FNumericProperty>(mp->GetKeyProp());
                             UECustom::FScriptMapHelper h(mp, mp->ContainerPtrToValuePtr<void>(arc));
                             h.ForEachPair([&](void* kPtr, void*) {
                                 ++outCount;
+                                if (trackFirst && outCount == 1 && kp)
+                                    firstSpawnKey = kp->GetUnsignedIntPropertyValue(kPtr);
                                 if (collectIds && kp && outCount <= 6) {
                                     if (!pIds.empty()) pIds += ",";
                                     pIds += std::to_string(kp->GetUnsignedIntPropertyValue(kPtr));
@@ -454,8 +623,11 @@ inline void LogPartitionBlocker(UObject* pawn, UWorld* world, uint64_t now) noex
                             });
                         }
                     };
-                    countMap(TEXT("PieceIDToPendingLoad"), pLoad, true);
-                    countMap(TEXT("PieceIDToPendingSpawn"), pSpawn, true);
+                    countMap(TEXT("PieceIDToPendingLoad"), pLoad, true, false);
+                    countMap(TEXT("PieceIDToPendingSpawn"), pSpawn, true, true);
+                }
+                if (!isGlobal && begun && pLoad == 0 && pSpawn > 0) {
+                    ObserveStuckCellPendingSpawn(c, pSpawn, firstSpawnKey, now);
                 }
                 bldgPendingLoad += pLoad;
                 bldgPendingSpawn += pSpawn;
@@ -463,7 +635,8 @@ inline void LogPartitionBlocker(UObject* pawn, UWorld* world, uint64_t now) noex
                     const auto cloc = AH::GetActorLocation(static_cast<AActor*>(c));
                     if (!bldgDetail.empty()) bldgDetail += "; ";
                     bldgDetail += RC::to_string(c->GetName()) + "@(" + std::to_string(static_cast<int>(cloc.X())) + ","
-                        + std::to_string(static_cast<int>(cloc.Y())) + ")[begun=" + (begun ? "1" : "0")
+                        + std::to_string(static_cast<int>(cloc.Y())) + ")[g=" + (isGlobal ? "1" : "0")
+                        + ",begun=" + (begun ? "1" : "0")
                         + ",load=" + std::to_string(pLoad) + ",spawn=" + std::to_string(pSpawn)
                         + (pIds.empty() ? "" : (",ids=" + pIds)) + "]";
                 }
@@ -560,7 +733,7 @@ inline std::optional<Readiness> ObservePlayer(UObject* controller, UObject* pawn
         const auto input = ToLower(ReadInputModeTag(controller));
         const bool missing = input.empty() || input == "none";
         const bool ui = !missing && (IsLegitimateUiInputMode(input) ||
-            (input.find("gameplay") == std::string::npos && input.find("narrativeintro") == std::string::npos));
+            (!IsGameplayInputMode(input) && input.find("narrativeintro") == std::string::npos));
         if (ui && !traceNow) return {};
         auto* movement = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
         const auto mode = ReadMovementMode(movement);
@@ -592,7 +765,7 @@ inline std::optional<Readiness> ObservePlayer(UObject* controller, UObject* pawn
         AH::FunctionCall freezeQuery(movement, frozen);
         freezeQuery.Invoke();
         const Readiness state{*player, loaded->GetPropertyValueInContainer(pawn), freezeQuery.Result<bool>(),
-                              mode == 0, local && missing, input.find("gameplay") != std::string::npos};
+                              mode == 0, local && missing, IsGameplayInputMode(input)};
         if (traceNow) TraceBorder(pawn,traceNow,state.PartitionWait() ? Block::Partition :
             (!state.player ? Block::Player : Block::Movement),input,state.player,state.frozen);
         return state;
@@ -1301,7 +1474,7 @@ inline Path PollRecovery(EntryGround::RecoveryGate& gate, CellProbe& cells, uint
         (state->Route() == Path::Normal && elapsed < normalDelay) ||
         (state->Route() == Path::Stalled && !state->CanProbe(elapsed)) ||
         (state->PartitionWait() && (ReadBool(controller,TEXT("bCinematicMode"),false) ||
-            (local && ToLower(ReadInputModeTag(controller)).find("gameplay") == std::string::npos)))) {
+            (local && !IsGameplayInputMode(ToLower(ReadInputModeTag(controller))))))) {
         gate = {};
         return Path::Wait;
     }
@@ -1414,10 +1587,11 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     const bool stalled = path == Path::Stalled;
     if (path == Path::Wait || observed.Route() != path || ObservePlayer(controller, pawn, world, true) != observed) return;
     const bool partitionOnly = observed.PartitionWait();
-    if (partitionOnly && (hasIntroWidget || modeLower.find("gameplay") == std::string::npos ||
+    if (partitionOnly && (hasIntroWidget || !IsGameplayInputMode(modeLower) ||
                           ReadBool(controller,TEXT("bCinematicMode"),false))) return;
     if (observed.frozen && (!stalled || !RepairPartitionFreeze(controller, pawn, world, true))) return;
     released = partitionOnly;
+    if (partitionOnly) HealOrphanedCellPendingSpawns(pawn, world, GetTickCount64());
     if (stalled) {
         PS::ConsolidatedLog<LogLevel::Normal>(
             STR("[RuneSchema] [PLAYER-CONTROL][STALLED-ENTRY] cells=activated floor=stable player_ready={} world_loaded={} frozen={} movement_none={} no_input={}\n"),
@@ -1459,7 +1633,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     }
 
     const bool hasExplicitLockout = stuckInput || observed.frozen || hasIntroWidget || stuckIntroMode || stuckCinematic || stuckMove || stuckLook || stuckViewTarget;
-    const bool inGameplayMode = stuckInput || modeLower.find("gameplay") != std::string::npos;
+    const bool inGameplayMode = stuckInput || IsGameplayInputMode(modeLower);
     const bool actionableMovementNone = stuckMovementNone && allowLateMovementRestore && inGameplayMode;
 
     if (!hasExplicitLockout && !stuckFade && !actionableMovementNone) {
@@ -2330,6 +2504,7 @@ inline void Shutdown() noexcept {
         Detail::g_watchedController = {};
         Detail::g_watchedPawn = {};
         Detail::g_frozenSinceMs = 0;
+        Detail::g_stuckPendingSpawns.clear();
     }
     if (authorityTick != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(authorityTick);
     if (activeTick != RC::Unreal::Hook::ERROR_ID) RC::Unreal::Hook::UnregisterCallback(activeTick);

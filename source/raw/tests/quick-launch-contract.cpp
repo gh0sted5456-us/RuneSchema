@@ -407,8 +407,10 @@ int main(int argc,char** argv){
     Need(contains("!state->CanProbe(elapsed)") && contains("g_nextSampleMs = g_armedAtMs;") &&
          contains("observed.PartitionWait() || g_watchdogOnly") &&
          contains("!partitionOnly && (stuckMove || stuckLook)") && contains("!partitionOnly && stuckViewTarget") &&
-         contains("if (partitionOnly && (hasIntroWidget") && contains("[GROUND-RESULT]"),
-         "fast recovery uses current floor evidence and does not reset unrelated input or camera ownership");
+         contains("if (partitionOnly && (hasIntroWidget") && contains("[GROUND-RESULT]") &&
+         contains("IsGameplayInputMode") && contains("modeLower.find(\"mounted\")") &&
+         contains("HealOrphanedCellPendingSpawns"),
+         "fast recovery uses current floor evidence, supports mounted gameplay modes, heals orphaned pending spawns and does not reset unrelated input or camera ownership");
     const auto follow=control.find("inline void FollowWorldReadiness(");
     const auto guard=control.find("inline void EnsureMidSessionFreezeGuard(");
     const auto handling=control.find("if (state) FollowWorldReadiness(ctrl, pwn, world, *state, now);");
