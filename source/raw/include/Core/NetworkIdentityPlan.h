@@ -92,32 +92,47 @@ namespace PS::NetworkIdentityPlan {
         return ordered;
     }
 
-    inline std::string Fingerprint(std::span<const std::string> orderedPaths)
-    {
-        std::uint64_t hash = 14695981039346656037ULL;
-        const auto append = [&](std::string_view bytes) {
+    struct FingerprintHasher {
+        std::uint64_t Hash = 14695981039346656037ULL;
+        std::size_t Index = 0;
+
+        void AppendBytes(std::string_view bytes) noexcept
+        {
             for (const unsigned char byte : bytes)
             {
-                hash ^= byte;
-                hash *= 1099511628211ULL;
+                Hash ^= byte;
+                Hash *= 1099511628211ULL;
             }
-        };
-        for (std::size_t index = 0; index < orderedPaths.size(); ++index)
+        }
+
+        void Add(std::string_view path) noexcept
         {
             char indexText[std::numeric_limits<std::size_t>::digits10 + 1];
-            const auto end = std::to_chars(indexText, indexText + sizeof(indexText), index).ptr;
-            append(std::string_view(indexText, end));
-            append("=");
-            append(orderedPaths[index]);
-            append("\n");
+            const auto end = std::to_chars(indexText, indexText + sizeof(indexText), Index++).ptr;
+            AppendBytes(std::string_view(indexText, end));
+            AppendBytes("=");
+            AppendBytes(path);
+            AppendBytes("\n");
         }
-        constexpr char Hex[] = "0123456789abcdef";
-        std::string result(16, '0');
-        for (int offset = 15; offset >= 0; --offset)
+
+        std::string Finalize() const
         {
-            result[static_cast<std::size_t>(offset)] = Hex[hash & 0xf];
-            hash >>= 4;
+            constexpr char Hex[] = "0123456789abcdef";
+            std::string result(16, '0');
+            std::uint64_t h = Hash;
+            for (int offset = 15; offset >= 0; --offset)
+            {
+                result[static_cast<std::size_t>(offset)] = Hex[h & 0xf];
+                h >>= 4;
+            }
+            return result;
         }
-        return result;
+    };
+
+    inline std::string Fingerprint(std::span<const std::string> orderedPaths)
+    {
+        FingerprintHasher hasher;
+        for (const auto& path : orderedPaths) hasher.Add(path);
+        return hasher.Finalize();
     }
 }

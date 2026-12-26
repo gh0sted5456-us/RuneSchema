@@ -7,6 +7,7 @@
 #include "SDK/Structs/FSoftObjectPath.h"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Unreal/World.hpp"
+#include "SDK/WeakObjectHandle.h"
 #include "Utility/Logging.h"
 #include <cstddef>
 #include <cstdint>
@@ -27,50 +28,86 @@ public:
     ScopedAsyncPrefetcher() {
         using namespace RC;
         using namespace RC::Unreal;
-        m_function = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset"), false);
-        m_library = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, TEXT("/Script/Engine.Default__KismetSystemLibrary"), false);
-        m_contextField = m_function ? CastField<FObjectPropertyBase>(m_function->FindProperty(FName(TEXT("WorldContextObject"), FNAME_Find))) : nullptr;
-        m_assetField = m_function ? CastField<FSoftObjectProperty>(m_function->FindProperty(FName(TEXT("Asset"), FNAME_Find))) : nullptr;
-        m_latentField = m_function ? CastField<FStructProperty>(m_function->FindProperty(FName(TEXT("LatentInfo"), FNAME_Find))) : nullptr;
-        m_delegateField = m_function ? CastField<FDelegateProperty>(m_function->FindProperty(FName(TEXT("OnLoaded"), FNAME_Find))) : nullptr;
-        if (!m_function || !m_library || !m_contextField || !m_assetField || !m_latentField || !m_delegateField
-            || m_function->GetReturnProperty() || !m_function->HasAnyFunctionFlags(FUNC_Static)
-            || m_function->GetParmsSize()>256 || !m_latentField->GetStruct().Get()
-            || m_latentField->GetStruct()->GetPathName() != TEXT("/Script/Engine.LatentActionInfo"))
-            return;
-        std::size_t count = 0;
-        for (auto* field : TFieldRange<FProperty>(m_function, EFieldIterationFlags::Default)) {
-            if (field->HasAnyPropertyFlags(CPF_Parm)) {
-                ++count;
-                if (field->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm | CPF_ReferenceParm) || field->GetArrayDim() != 1
-                    || field->GetOffset_Internal() < 0 || field->GetElementSize() <= 0
-                    || field->GetOffset_Internal() + field->GetElementSize() > m_function->GetParmsSize())
-                    return;
+        struct CachedContract {
+            bool Checked = false;
+            bool Valid = false;
+            UFunction* Function = nullptr;
+            UObject* Library = nullptr;
+            FObjectPropertyBase* ContextField = nullptr;
+            FSoftObjectProperty* AssetField = nullptr;
+            FStructProperty* LatentField = nullptr;
+            int32_t ParamsSize = 0;
+        };
+        static CachedContract s_contract;
+        if (!s_contract.Checked) {
+            s_contract.Checked = true;
+            auto* fn = UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, TEXT("/Script/Engine.KismetSystemLibrary:LoadAsset"), false);
+            auto* lib = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, TEXT("/Script/Engine.Default__KismetSystemLibrary"), false);
+            auto* contextField = fn ? CastField<FObjectPropertyBase>(fn->FindProperty(FName(TEXT("WorldContextObject"), FNAME_Find))) : nullptr;
+            auto* assetField = fn ? CastField<FSoftObjectProperty>(fn->FindProperty(FName(TEXT("Asset"), FNAME_Find))) : nullptr;
+            auto* latentField = fn ? CastField<FStructProperty>(fn->FindProperty(FName(TEXT("LatentInfo"), FNAME_Find))) : nullptr;
+            auto* delegateField = fn ? CastField<FDelegateProperty>(fn->FindProperty(FName(TEXT("OnLoaded"), FNAME_Find))) : nullptr;
+            if (!fn || !lib || !contextField || !assetField || !latentField || !delegateField
+                || fn->GetReturnProperty() || !fn->HasAnyFunctionFlags(FUNC_Static)
+                || fn->GetParmsSize()>256 || !latentField->GetStruct().Get()
+                || latentField->GetStruct()->GetPathName() != TEXT("/Script/Engine.LatentActionInfo"))
+                return;
+            std::size_t count = 0;
+            for (auto* field : TFieldRange<FProperty>(fn, EFieldIterationFlags::Default)) {
+                if (field->HasAnyPropertyFlags(CPF_Parm)) {
+                    ++count;
+                    if (field->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm | CPF_ReferenceParm) || field->GetArrayDim() != 1
+                        || field->GetOffset_Internal() < 0 || field->GetElementSize() <= 0
+                        || field->GetOffset_Internal() + field->GetElementSize() > fn->GetParmsSize())
+                        return;
+                }
             }
+            if (count!=4) return;
+            auto* latentType = latentField->GetStruct().Get();
+            auto* linkage = CastField<FIntProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("Linkage")));
+            auto* uuid = CastField<FIntProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("UUID")));
+            auto* execution = CastField<FNameProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("ExecutionFunction")));
+            auto* callback = CastField<FObjectProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("CallbackTarget")));
+            if (!linkage || !uuid || !execution || !callback || latentField->GetElementSize() != sizeof(LatentArgs)
+                || contextField->GetElementSize() != sizeof(UObject*)
+                || assetField->GetSize() != sizeof(UECustom::TSoftObjectPtr<UObject>)
+                || linkage->GetOffset_Internal() != offsetof(LatentArgs, Linkage) || linkage->GetElementSize() != 4
+                || uuid->GetOffset_Internal() != offsetof(LatentArgs, Uuid) || uuid->GetElementSize() != 4
+                || execution->GetOffset_Internal() != offsetof(LatentArgs, ExecutionFunction) || execution->GetElementSize() != sizeof(FName)
+                || callback->GetOffset_Internal() != offsetof(LatentArgs,CallbackTarget) || callback->GetElementSize() != sizeof(UObject*))
+                return;
+            s_contract.Function = fn;
+            s_contract.Library = lib;
+            s_contract.ContextField = contextField;
+            s_contract.AssetField = assetField;
+            s_contract.LatentField = latentField;
+            s_contract.ParamsSize = fn->GetParmsSize();
+            s_contract.Valid = true;
         }
-        if (count!=4) return;
-        auto* latentType = m_latentField->GetStruct().Get();
-        auto* linkage = CastField<FIntProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("Linkage")));
-        auto* uuid = CastField<FIntProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("UUID")));
-        auto* execution = CastField<FNameProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("ExecutionFunction")));
-        auto* callback = CastField<FObjectProperty>(PropertyHelper::GetPropertyByName(latentType, TEXT("CallbackTarget")));
-        if (!linkage || !uuid || !execution || !callback || m_latentField->GetElementSize() != sizeof(LatentArgs)
-            || m_contextField->GetElementSize() != sizeof(UObject*)
-            || m_assetField->GetSize() != sizeof(UECustom::TSoftObjectPtr<UObject>)
-            || linkage->GetOffset_Internal() != offsetof(LatentArgs, Linkage) || linkage->GetElementSize() != 4
-            || uuid->GetOffset_Internal() != offsetof(LatentArgs, Uuid) || uuid->GetElementSize() != 4
-            || execution->GetOffset_Internal() != offsetof(LatentArgs, ExecutionFunction) || execution->GetElementSize() != sizeof(FName)
-            || callback->GetOffset_Internal() != offsetof(LatentArgs,CallbackTarget) || callback->GetElementSize() != sizeof(UObject*))
-            return;
+        if (!s_contract.Valid) return;
+        m_function = s_contract.Function;
+        m_library = s_contract.Library;
+        m_contextField = s_contract.ContextField;
+        m_assetField = s_contract.AssetField;
+        m_latentField = s_contract.LatentField;
+        m_paramsSize = s_contract.ParamsSize;
 
-        if (auto* instanceType = ActorHelper::ResolveClass(TEXT("/Script/Engine.GameInstance"))) {
-            TArray<UObject*> instances;
-            UECustom::UObjectGlobals::GetObjectsOfClass(instanceType, instances, true);
-            for (auto* instance : instances) {
-                if (instance && !instance->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_BeginDestroyed | RF_FinishDestroyed | RF_NeedLoad | RF_NeedPostLoad | RF_NeedInitialization))
-                    && instance->GetWorld()) {
-                    m_context = instance;
-                    break;
+        static PS::WeakObjectHandle s_cachedContext;
+        if (auto* cached = s_cachedContext.Get();
+            cached && !cached->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed | RF_NeedLoad | RF_NeedPostLoad | RF_NeedInitialization))
+            && cached->GetWorld()) {
+            m_context = cached;
+        }
+        if (!m_context) {
+            if (auto* instanceType = ActorHelper::ResolveClass(TEXT("/Script/Engine.GameInstance"))) {
+                TArray<UObject*> instances;
+                UECustom::UObjectGlobals::GetObjectsOfClass(instanceType, instances, true);
+                for (auto* instance : instances) {
+                    if (instance && !instance->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_BeginDestroyed | RF_FinishDestroyed | RF_NeedLoad | RF_NeedPostLoad | RF_NeedInitialization))
+                        && instance->GetWorld()) {
+                        m_context = instance;
+                        break;
+                    }
                 }
             }
         }
@@ -88,7 +125,7 @@ public:
             }
         }
         if (!m_context) return;
-        m_paramsSize = m_function->GetParmsSize();
+        s_cachedContext.Assign(m_context);
         m_ready = true;
     }
 

@@ -57,6 +57,7 @@
 #include "Utility/Logging.h"
 #include "Utility/StructuredDiagnosticB2.h"
 #include "Loader/DragonWildsAssetModLoader.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "Loader/RegistryPatchPlan.h"
 #include "Core/JsonPatchDirective.h"
 #include "Core/RegistryProvenance.h"
@@ -926,6 +927,11 @@ namespace DragonWilds {
         PS::AssetMetadata::Clear();
     }
 
+    bool DragonWildsAssetModLoader::WantsPhase(const EEngineLifecyclePhase& engineLifecyclePhase) const
+    {
+        return engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit;
+    }
+
     void DragonWildsAssetModLoader::OnLoad(const std::filesystem::path& loaderPath, const RC::StringType& modName, const EEngineLifecyclePhase& engineLifecyclePhase)
     {
         if (engineLifecyclePhase == EEngineLifecyclePhase::PostEngineInit)
@@ -935,7 +941,11 @@ namespace DragonWilds {
                 QueueData(data, modName, PS::StructuredDiagnosticB2::Utf8Path(relative));
             });
         }
-        else if (engineLifecyclePhase == EEngineLifecyclePhase::GameInstanceInit)
+    }
+
+    void DragonWildsAssetModLoader::OnFinalizeLoad(const EEngineLifecyclePhase& engineLifecyclePhase)
+    {
+        if (engineLifecyclePhase == EEngineLifecyclePhase::GameInstanceInit)
         {
             TryApplyPending();
             ApplyPendingPatches();
@@ -1288,6 +1298,13 @@ namespace DragonWilds {
         };
         std::map<std::string,VerificationSummary> summaries;
         std::vector<PendingObjectPatch> committedClassDefaults;
+        ScopedAsyncPrefetcher patchPrefetcher;
+        if (patchPrefetcher.Ready() && !pending.empty()) {
+            for (const auto& patch : pending) {
+                if (!patch.ObjectPath.empty()) patchPrefetcher.Queue(patch.ObjectPath);
+                if (!patch.ExpectedClass.empty()) patchPrefetcher.Queue(patch.ExpectedClass);
+            }
+        }
         for (const auto& patch : pending) try
         {
             const auto pathText = RC::to_string(patch.ObjectPath);
@@ -3239,11 +3256,35 @@ namespace DragonWilds {
             }
         }
         const auto* activeShortIndex = shortNameIndex.empty() ? nullptr : &shortNameIndex;
+        ScopedAsyncPrefetcher assetPrefetcher;
+        constexpr std::size_t AssetPrefetchWindow = 128;
+        std::vector<RC::StringType> prefetchPaths;
+        if (assetPrefetcher.Ready() && !m_pendingAssets.empty()) {
+            prefetchPaths.reserve(m_pendingAssets.size());
+            for (const auto& pending : m_pendingAssets) {
+                if (pending.Properties.contains("$Clone") && pending.Properties.at("$Clone").is_string()) {
+                    const auto src = NormalizeObjectPath(RC::to_generic_string(pending.Properties.at("$Clone").get_ref<const std::string&>()));
+                    if (src.starts_with(TEXT("/"))) prefetchPaths.push_back(src);
+                } else if (pending.ObjectPath.starts_with(TEXT("/"))) {
+                    prefetchPaths.push_back(pending.ObjectPath);
+                }
+            }
+        }
+        std::size_t assetPrefetchCursor = 0;
+        std::size_t assetConsumed = 0;
+        const auto advanceAssetPrefetch = [&](std::size_t step) {
+            assetConsumed += step;
+            if (!assetPrefetcher.Ready()) return;
+            const std::size_t target = std::min(prefetchPaths.size(), assetConsumed + AssetPrefetchWindow);
+            while (assetPrefetchCursor < target) assetPrefetcher.Queue(prefetchPaths[assetPrefetchCursor++]);
+        };
+        advanceAssetPrefetch(0);
         constexpr size_t detailLimit = 8;
         size_t detailLines = 0;
         size_t omittedDetails = 0;
         PS::ConsumeQueue(m_pendingAssets, [&](PendingAsset& pending)
         {
+            advanceAssetPrefetch(1);
             auto* it = &pending;
             UObject* object = nullptr;
             const bool isClone = it->Properties.contains("$Clone");

@@ -120,10 +120,9 @@ inline RC::Unreal::UObject* ResolveAssetBlocking(const std::string& path) {
     const auto wide = PS::ToWideSafe(path);
     if (auto* found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, wide.c_str(), false))
         return found;
-    if (auto* resolved = ActorHelper::ResolveObject(wide))
-        return resolved;
-    UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(wide)};
-    return UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
+    // ActorHelper::ResolveObject already attempts LoadAsset_Blocking when not resident;
+    // avoid a duplicate blocking ProcessEvent round-trip on missing paths.
+    return ActorHelper::ResolveObject(wide);
 }
 
 inline RC::Unreal::UClass* ResolveClassBlocking(const std::string& path) {
@@ -132,10 +131,7 @@ inline RC::Unreal::UClass* ResolveClassBlocking(const std::string& path) {
     const auto wide = PS::ToWideSafe(path);
     if (auto* found = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, wide.c_str(), false))
         return found;
-    if (auto* resolved = ActorHelper::ResolveClass(wide))
-        return resolved;
-    return UECustom::UKismetSystemLibrary::LoadClassAsset_Blocking(
-        UECustom::TSoftClassPtr<UObject>(UECustom::FSoftObjectPath(wide)));
+    return ActorHelper::ResolveClass(wide);
 }
 
 // Preloads every non-empty soft material reference in MountDataAsset.MaterialOverrides so
@@ -158,6 +154,14 @@ inline std::size_t PreloadMountMaterials(RC::Unreal::UObject* mountObj) {
         if (!softPtr) continue;
         const auto pkg = softPtr->Get().ObjectID.GetLongPackageFName().ToString();
         if (pkg.empty() || pkg == STR("None")) continue;
+        const auto assetName = softPtr->Get().ObjectID.AssetPath.GetAssetName().ToString();
+        if (!assetName.empty() && assetName != STR("None")) {
+            const auto full = pkg + STR(".") + assetName;
+            if (UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, full.c_str(), false)) {
+                ++loadedCount;
+                continue;
+            }
+        }
         if (UECustom::UKismetSystemLibrary::LoadAsset_Blocking(*softPtr)) ++loadedCount;
     }
     return loadedCount;

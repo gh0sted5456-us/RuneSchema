@@ -17,6 +17,7 @@
 #include "Utility/InlineHook.h"
 #include "Utility/JsonHelpers.h"
 #include "Loader/DragonWildsBlueprintModLoader.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "SDK/Classes/KismetSystemLibrary.h"
 #include "SDK/Helper/Memory.h"
 #include "SDK/Classes/Custom/UBlueprintGeneratedClass.h"
@@ -1945,6 +1946,16 @@ namespace DragonWilds {
     {
         if (data.is_array()) { for (const auto& entry : data) LoadUnsafe(entry,modName,source); return; }
         if (data.contains("$Patch") || data.contains("$Target")) return;
+        ScopedAsyncPrefetcher bpPrefetcher;
+        if (bpPrefetcher.Ready()) {
+            for (const auto& [assetName, assetData] : data.items()) {
+                if (assetData.is_object() && (assetData.contains("$Patch") || assetData.contains("$Target"))) continue;
+                if (PS::BlueprintPathRules::IsMountedBlueprintPath(assetName)) {
+                    const auto normalizedPath = PS::BlueprintPathRules::NormalizeBlueprintClassPath(assetName);
+                    if (!normalizedPath.empty()) bpPrefetcher.Queue(RC::to_generic_string(normalizedPath));
+                }
+            }
+        }
         constexpr size_t detailLimit = 8;
         size_t applied = 0;
         for (auto& [assetName, assetData] : data.items())
@@ -1966,8 +1977,12 @@ namespace DragonWilds {
                 }
                 const auto assetNameWide = RC::to_generic_string(normalizedPath);
 
-                auto softObjectPtr = UECustom::TSoftObjectPtr<UObject>(UECustom::FSoftObjectPath(assetNameWide));
-                auto asset = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(softObjectPtr);
+                auto* asset = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
+                    nullptr, nullptr, assetNameWide.c_str(), false);
+                if (!asset) {
+                    auto softObjectPtr = UECustom::TSoftObjectPtr<UObject>(UECustom::FSoftObjectPath(assetNameWide));
+                    asset = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(softObjectPtr);
+                }
                 if (!asset)
                 {
                     throw std::runtime_error(RC::fmt("Failed to apply blueprint changes, asset '%S' was invalid", assetNameWide.c_str()));

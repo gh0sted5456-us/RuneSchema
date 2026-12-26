@@ -495,6 +495,24 @@ namespace PS::CookedPakRegistryManifest {
         return true;
     }
 
+    // Pre-validated cache fast path: when no loose declarations were published yet,
+    // all manifests in the fingerprinted cache already passed PublishBatch validation.
+    // If any prior declarations exist, fall through to full PublishBatch conflict checking.
+    inline void PublishPrevalidatedBatch(std::vector<Manifest>&& batch) {
+        {
+            std::scoped_lock lock(Detail::Mutex);
+            if (Detail::Manifests.empty()) {
+                std::vector<std::shared_ptr<const Manifest>> next;
+                next.reserve(batch.size());
+                for (auto& manifest : batch)
+                    next.push_back(std::make_shared<const Manifest>(std::move(manifest)));
+                Detail::Manifests.swap(next);
+                return;
+            }
+        }
+        PublishBatch(batch);
+    }
+
     inline void Reset()
     {
         std::scoped_lock lock(Detail::Mutex);

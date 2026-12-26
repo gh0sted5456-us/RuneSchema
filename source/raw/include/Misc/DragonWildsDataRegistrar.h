@@ -5,6 +5,7 @@
 #include <string_view>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -117,6 +118,7 @@ namespace DragonWilds {
         std::vector<ManifestAttackCollection> m_manifestRangedCollections;
         std::vector<ManifestAttackCollection> m_registeredRangedCollections;
         std::set<RC::Unreal::UObject*> m_rejectedManifestAssets;
+        std::future<void> m_attributionSaveTask;
 
         bool ResolveBindings();
         void PreloadMountedPersistenceAssets();

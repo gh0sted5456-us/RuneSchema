@@ -221,14 +221,21 @@ namespace DragonWilds {
             UECustom::FScriptMapHelper reverse(reverseProperty,
                 reverseProperty->ContainerPtrToValuePtr<void>(subsystem));
             FScriptArrayHelper entries(arrayProperty, array);
-            std::vector<std::string> orderedPaths;
             const auto count = static_cast<std::size_t>(entries.Num());
             const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
-            orderedPaths.reserve(count);
-            if (includeOrdered) result.OrderedObjects.reserve(count);
+            const bool isItemSubsystem = (subsystemPath == "/Script/Dominion.ItemSubsystem");
+            std::vector<UObject*> entryObjects;
+            entryObjects.reserve(count);
+            std::vector<std::string> orderedPaths;
+            if (includeOrdered) {
+                orderedPaths.reserve(count);
+                result.OrderedObjects.reserve(count);
+            }
             std::unordered_set<UObject*> seen;
             seen.reserve(count);
+            PS::NetworkIdentityPlan::FingerprintHasher hasher;
             std::string pathScratch;
+            std::string normScratch;
             for (int32 index = 0; index < entries.Num(); ++index)
             {
                 UObject* object = nullptr;
@@ -238,39 +245,65 @@ namespace DragonWilds {
                     result.Detail = "network registry contains a null or duplicate object";
                     return result;
                 }
-                auto* stored = reverse.FindValue(&object);
-                std::uint16_t reverseId = 0;
-                if (!stored)
-                {
-                    result.Detail = "network registry reverse entry is missing";
-                    return result;
+                entryObjects.push_back(object);
+                const auto& cachedPath = CachedObjectPath(object, pathCache, pathScratch);
+                if (includeOrdered) {
+                    orderedPaths.push_back(cachedPath);
+                    if (isItemSubsystem) PS::NetworkIdentityPlan::NormalizeItemPath(orderedPaths.back(), subsystemPath);
+                    hasher.Add(orderedPaths.back());
+                    result.OrderedObjects.push_back(object);
+                } else if (isItemSubsystem) {
+                    normScratch = cachedPath;
+                    PS::NetworkIdentityPlan::NormalizeItemPath(normScratch, subsystemPath);
+                    hasher.Add(normScratch);
+                } else {
+                    hasher.Add(cachedPath);
                 }
-                std::memcpy(&reverseId, stored, sizeof(reverseId));
-                if (reverseId != static_cast<std::uint16_t>(index))
-                {
-                    result.Detail = "network registry forward/reverse IDs disagree";
-                    return result;
-                }
-                orderedPaths.push_back(CachedObjectPath(object, pathCache, pathScratch));
-                PS::NetworkIdentityPlan::NormalizeItemPath(orderedPaths.back(), subsystemPath);
-                if (includeOrdered) result.OrderedObjects.push_back(object);
             }
 
-            // Since all `count` entries in NetIdToData are distinct and each maps to its exact index
-            // in DataToNetIdMap, confirming DataToNetIdMap has exactly `count` entries proves a bijection.
+            // Single pass over reverse map proves exact bijection with entries[] without
+            // count virtual FindValue/GetValueTypeHash/Identical calls.
+            std::vector<std::uint8_t> reverseSeen(count, 0);
             std::size_t reverseCount = 0;
-            reverse.ForEachPair([&](void*, void*) { ++reverseCount; });
-            if (reverseCount != orderedPaths.size())
+            bool reverseValid = true;
+            std::string reverseError;
+            reverse.ForEachPair([&](void* keyPtr, void* valuePtr) {
+                ++reverseCount;
+                if (!reverseValid) return;
+                UObject* revObj = nullptr;
+                std::uint16_t reverseId = 0;
+                std::memcpy(&revObj, keyPtr, sizeof(revObj));
+                std::memcpy(&reverseId, valuePtr, sizeof(reverseId));
+                if (reverseId >= count || entryObjects[reverseId] != revObj)
+                {
+                    reverseValid = false;
+                    reverseError = "network registry forward/reverse IDs disagree";
+                    return;
+                }
+                if (reverseSeen[reverseId]++ != 0)
+                {
+                    reverseValid = false;
+                    reverseError = "network registry reverse map has extra or invalid entries";
+                }
+            });
+            if (!reverseValid)
             {
-                result.Detail = "network registry reverse map has extra or invalid entries";
+                result.Detail = std::move(reverseError);
+                return result;
+            }
+            if (reverseCount != count)
+            {
+                result.Detail = reverseCount < count
+                    ? "network registry reverse entry is missing"
+                    : "network registry reverse map has extra or invalid entries";
                 return result;
             }
             result.Valid = true;
             result.ReverseProperty = reverseProperty;
             result.ArrayProperty = arrayProperty;
-            result.Count = orderedPaths.size();
+            result.Count = count;
             result.Objects = std::move(seen);
-            result.Fingerprint = PS::NetworkIdentityPlan::Fingerprint(orderedPaths);
+            result.Fingerprint = hasher.Finalize();
             if (includeOrdered) result.OrderedPaths = std::move(orderedPaths);
             return result;
         }
@@ -604,48 +637,67 @@ namespace DragonWilds {
     static std::string RegistryFingerprint(
         const PS::SaveCleanup::RegistrySnapshot& snapshot)
     {
-        std::string result;
-        result.reserve(2 * 1024 * 1024);
-        const auto appendInt = [&](std::size_t value) {
-            char buf[32];
-            const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
-            if (ec == std::errc{}) result.append(buf, ptr);
+        std::uint64_t h1 = 14695981039346656037ULL;
+        std::uint64_t h2 = 0x9e3779b97f4a7c15ULL;
+        const auto mixByte = [&](unsigned char b) noexcept {
+            h1 ^= b;
+            h1 *= 1099511628211ULL;
+            h2 ^= static_cast<std::uint64_t>(b) + 0x517cc1b727220a95ULL + (h2 << 6) + (h2 >> 2);
         };
-        result += std::to_string(snapshot.ItemsComplete) + std::to_string(snapshot.RecipesComplete)
-            + std::to_string(snapshot.QuestsComplete) + std::to_string(snapshot.JournalsComplete)
-            + ":" + std::to_string(snapshot.QuestCompletedState.value_or(-1));
-        const auto append = [&](char label,
+        const auto mixBytes = [&](std::string_view sv) noexcept {
+            for (const unsigned char b : sv) mixByte(b);
+            mixByte(0xff);
+        };
+        const auto mixInt = [&](std::uint64_t v) noexcept {
+            for (int i = 0; i < 8; ++i) {
+                mixByte(static_cast<unsigned char>(v & 0xff));
+                v >>= 8;
+            }
+        };
+        mixByte(snapshot.ItemsComplete ? 1 : 0);
+        mixByte(snapshot.RecipesComplete ? 1 : 0);
+        mixByte(snapshot.QuestsComplete ? 1 : 0);
+        mixByte(snapshot.JournalsComplete ? 1 : 0);
+        mixByte(snapshot.SkillsComplete ? 1 : 0);
+        mixByte(snapshot.SpellsComplete ? 1 : 0);
+        mixByte(snapshot.MountsComplete ? 1 : 0);
+        mixByte(snapshot.MountUnlockersKnown ? 1 : 0);
+        mixInt(static_cast<std::uint64_t>(snapshot.QuestCompletedState.value_or(-1)));
+
+        std::vector<std::string_view> sorted;
+        const auto appendSet = [&](unsigned char label,
             const std::unordered_set<std::string>& values) {
-            std::vector<std::string_view> sorted;
+            sorted.clear();
             sorted.reserve(values.size());
             for (const auto& value : values) sorted.push_back(value);
             std::ranges::sort(sorted);
-            result.push_back(label);
-            appendInt(sorted.size());
-            result.push_back(':');
-            for (const auto value : sorted)
-            {
-                appendInt(value.size());
-                result.push_back('=');
-                result.append(value);
+            mixByte(label);
+            mixInt(sorted.size());
+            for (const auto value : sorted) {
+                mixInt(value.size());
+                mixBytes(value);
             }
-            result.push_back(';');
         };
-        append('I', snapshot.Items);
-        append('R', snapshot.Recipes);
-        append('Q', snapshot.Quests);
-        append('J', snapshot.Journals);
-        append('S', snapshot.Skills);
-        append('U', snapshot.Spells);
-        append('M', snapshot.Mounts);
-        for(const auto& [key,binding]:snapshot.Bindings)result+=key+"="+binding.Asset+"|"+binding.Class+"|"+binding.Owner+";";
-        result += snapshot.QuestsComplete ? "Q1" : "Q0";
-        result += snapshot.JournalsComplete ? "J1" : "J0";
-        result += snapshot.SkillsComplete ? "S1" : "S0";
-        result += snapshot.SpellsComplete ? "U1" : "U0";
-        result += snapshot.MountsComplete ? "M1" : "M0";
-        result += snapshot.MountUnlockersKnown ? "K1" : "K0";
-        return result;
+        appendSet('I', snapshot.Items);
+        appendSet('R', snapshot.Recipes);
+        appendSet('Q', snapshot.Quests);
+        appendSet('J', snapshot.Journals);
+        appendSet('S', snapshot.Skills);
+        appendSet('U', snapshot.Spells);
+        appendSet('M', snapshot.Mounts);
+        mixByte('B');
+        mixInt(snapshot.Bindings.size());
+        for (const auto& [key, binding] : snapshot.Bindings) {
+            mixBytes(key);
+            mixBytes(binding.Asset);
+            mixBytes(binding.Class);
+            mixBytes(binding.Owner);
+        }
+        constexpr char Hex[] = "0123456789abcdef";
+        std::string out(32, '0');
+        for (int i = 15; i >= 0; --i) { out[static_cast<std::size_t>(i)] = Hex[h1 & 0xf]; h1 >>= 4; }
+        for (int i = 31; i >= 16; --i) { out[static_cast<std::size_t>(i)] = Hex[h2 & 0xf]; h2 >>= 4; }
+        return out;
     }
 
     void DragonWildsDataRegistrar::AttachNativeLoadBoundary(const TCHAR* fullPath, const TCHAR* label,
@@ -1023,7 +1075,37 @@ namespace DragonWilds {
         PS::RecipeBatchWork::References<RC::StringType,PS::WeakObjectHandle> references;
         std::size_t indexedObjects=0;
         ScopedAsyncPrefetcher manifestPrefetcher;
-        constexpr std::size_t ManifestPrefetchWindow = 128;
+        constexpr std::size_t ManifestPrefetchWindow = 192;
+        // Build one continuous cross-manifest prefetch list so UE's async loader
+        // never drains between small mod lanes.
+        std::vector<RC::StringType> globalManifestPrefetch;
+        if (manifestPrefetcher.Ready()) {
+            const bool skillsEnabled = PS::PSConfig::Get()->IsLoaderEnabled("skills");
+            for (const auto& manifest : manifests) {
+                for (const auto& path : manifest.WearableMeshData)
+                    globalManifestPrefetch.push_back(PS::ToWideSafe(path.c_str()));
+                for (const auto& lane : manifest.AssetLanes) {
+                    if (lane.Name == "Buildings" || lane.Name == "Skills" || lane.Name == "SkillPerks"
+                        || lane.Name == "Enums" || lane.Name == "Journals" || lane.Name == "Lore")
+                        continue;
+                    if (PS::NativeDataFamilies::Gated(lane.Name, skillsEnabled)) continue;
+                    globalManifestPrefetch.reserve(globalManifestPrefetch.size() + lane.Paths.size());
+                    for (const auto& path : lane.Paths)
+                        globalManifestPrefetch.push_back(PS::ToWideSafe(path.c_str()));
+                }
+            }
+        }
+        std::size_t globalPrefetchCursor = 0;
+        std::size_t globalConsumedCursor = 0;
+        const auto pumpGlobalPrefetch = [&](std::size_t step) {
+            globalConsumedCursor += step;
+            if (!manifestPrefetcher.Ready()) return;
+            const std::size_t target = std::min(globalManifestPrefetch.size(), globalConsumedCursor + ManifestPrefetchWindow);
+            while (globalPrefetchCursor < target) {
+                manifestPrefetcher.Queue(globalManifestPrefetch[globalPrefetchCursor++]);
+            }
+        };
+        pumpGlobalPrefetch(0);
         // StaticFindObject checks Unreal's native O(1) hash table directly for both
         // manifest lanes and mounted mod candidates, avoiding an eager 70k-object
         // GetPathName() + WeakObjectHandle pre-index over vanilla assets.
@@ -1063,6 +1145,7 @@ namespace DragonWilds {
                 if (!meshDataClass) failedPath = "<native WearableEquipmentMeshData class unavailable>";
                 for (const auto& path : manifest.WearableMeshData)
                 {
+                    pumpGlobalPrefetch(1);
                     if (!failedPath.empty()) break;
                     const auto widePath = PS::ToWideSafe(path.c_str());
                     auto* object = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
@@ -1180,23 +1263,11 @@ namespace DragonWilds {
                 resolvedObjects.reserve(lane.Paths.size());
                 bool valid = true;
                 std::string failedPath;
-                std::vector<RC::StringType> widePaths;
-                widePaths.reserve(lane.Paths.size());
-                for (const auto& path : lane.Paths) widePaths.push_back(PS::ToWideSafe(path.c_str()));
-                std::size_t prefetchCursor = 0;
-                const auto advancePrefetch = [&](std::size_t currentIndex) {
-                    if (!manifestPrefetcher.Ready()) return;
-                    const std::size_t target = std::min(widePaths.size(), currentIndex + ManifestPrefetchWindow);
-                    while (prefetchCursor < target) {
-                        manifestPrefetcher.Queue(widePaths[prefetchCursor++]);
-                    }
-                };
-                advancePrefetch(0);
                 for (std::size_t pathIndex = 0; pathIndex < lane.Paths.size(); ++pathIndex)
                 {
-                    advancePrefetch(pathIndex + 1);
+                    pumpGlobalPrefetch(1);
                     const auto& path = lane.Paths[pathIndex];
-                    const auto& widePath = widePaths[pathIndex];
+                    const auto widePath = PS::ToWideSafe(path.c_str());
                     auto* object=references.Resolve(widePath,
                         [&]{return UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,widePath.c_str(),false);},
                         [&]{return ActorHelper::ResolveObject(widePath);},
@@ -1556,6 +1627,9 @@ namespace DragonWilds {
 
     void DragonWildsDataRegistrar::Shutdown()
     {
+        if (m_attributionSaveTask.valid()) {
+            try { m_attributionSaveTask.wait(); } catch (...) {}
+        }
         m_networkSyncLanes.clear();
         (void)PS::CharacterLoadAudit::End(m_nativePolicyAttempt);
         m_nativePolicyContext=nullptr;m_nativePolicyFunction=nullptr;m_nativePolicyParameters=nullptr;
@@ -2966,8 +3040,14 @@ namespace DragonWilds {
                             liveModdedAttribution.push_back({id, mod, PS::SaveCleanupAttribution::HumanizeAssetLeaf(b.Asset), kind, b.Asset});
                         }
                     }
-                    if (!liveModdedAttribution.empty()) {
-                        PS::SaveCleanupAttribution::SaveMergedCatalogEntries(liveModdedAttribution);
+                    if (!liveModdedAttribution.empty() && !PS::Storefront::IsDedicatedServer()) {
+                        if (m_attributionSaveTask.valid()) {
+                            try { m_attributionSaveTask.wait(); } catch (...) {}
+                        }
+                        m_attributionSaveTask = std::async(std::launch::async,
+                            [entries = std::move(liveModdedAttribution)]() mutable {
+                                try { PS::SaveCleanupAttribution::SaveMergedCatalogEntries(entries); } catch (...) {}
+                            });
                     }
                 } catch (...) {}
             }
@@ -3402,8 +3482,11 @@ namespace DragonWilds {
                     type, TEXT("InternalName")));
             return entry->second;
         };
+        const bool readOnlyFastPath = !m_registryCandidateFingerprint.empty();
+        std::unordered_map<std::wstring_view, UObject*> knownViews;
         std::unordered_map<RC::StringType, UObject*, TransparentWideHash, TransparentWideEqual> known;
-        known.reserve(65536);
+        if (readOnlyFastPath) knownViews.reserve(65536);
+        else known.reserve(65536);
         UECustom::FScriptMapHelper idMap(idMapProperty, idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
         idMap.ForEachPair([&](void* keyPtr, void* valuePtr) {
             auto* key = static_cast<FString*>(keyPtr);
@@ -3416,9 +3499,10 @@ namespace DragonWilds {
                 const auto roundTripView = property
                     ? FStringView(property->ContainerPtrToValuePtr<FString>(value))
                     : std::wstring_view{};
-                if (!property || roundTripView.empty()
-                    || roundTripView != keyView
-                    || !known.emplace(RC::StringType(keyView), value).second)
+                const bool inserted = property && !roundTripView.empty() && roundTripView == keyView
+                    && (readOnlyFastPath ? knownViews.emplace(keyView, value).second
+                                         : known.emplace(RC::StringType(keyView), value).second);
+                if (!inserted)
                 {
                     complete = false;
                     PS::Log<LogLevel::Error>(STR(
@@ -3436,14 +3520,16 @@ namespace DragonWilds {
             RC::to_string(RC::StringType(statusTag ? statusTag : TEXT("ITEM"))));
         if (computeStats)
         {
-            for (const auto& [identity, unused] : known)
-            {
-                (void)unused;
-                if (PS::RegistryProvenance::IsRuneSchemaItem(
-                        FStringViewToUtf8(identity)))
+            const auto countEntry = [&](std::wstring_view identity) {
+                if (PS::RegistryProvenance::IsRuneSchemaItem(FStringViewToUtf8(identity)))
                     ++stats->ExistingRuneSchema;
                 else
                     ++stats->ExistingCookedOrPak;
+            };
+            if (readOnlyFastPath) {
+                for (const auto& [identity, unused] : knownViews) { (void)unused; countEntry(identity); }
+            } else {
+                for (const auto& [identity, unused] : known) { (void)unused; countEntry(identity); }
             }
         }
 
@@ -3506,8 +3592,8 @@ namespace DragonWilds {
             }
             if (!anyWorkNeeded)
             {
-                const auto existing = known.find(pidView);
-                if (existing == known.end() || existing->second != candidate
+                const auto existing = knownViews.find(pidView);
+                if (existing == knownViews.end() || existing->second != candidate
                     || !baselineAudit.Objects.contains(candidate))
                 {
                     anyWorkNeeded = true;
@@ -3520,6 +3606,12 @@ namespace DragonWilds {
         if (!anyWorkNeeded)
         {
             return complete && baselineAudit.Valid;
+        }
+        if (readOnlyFastPath)
+        {
+            known.reserve(knownViews.size() + 64);
+            for (const auto& [k, v] : knownViews) known.emplace(RC::StringType(k), v);
+            knownViews.clear();
         }
         // Backfill Identity/AssetPath for any records collected before anyWorkNeeded flipped to true.
         for (auto& record : records)

@@ -22,6 +22,8 @@
 #include "Core/CharacterAppearance.h"
 #include "Core/StandaloneNetworkRegistry.h"
 #include "Core/UE4SSPackages.h"
+#include "Core/CookedRegistryCache.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "UE4SSProgram.hpp"
 #include "Runtime/MultiplayerPolicy.h"
 #include "Core/LocalModProfiles.h"
@@ -461,6 +463,40 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
     const auto started=std::chrono::steady_clock::now();
     PS::NativeAssetLoadTiming::Batch loads;
     const auto ms=[](auto from,auto to){return std::chrono::duration_cast<std::chrono::milliseconds>(to-from).count();};
+    const auto owners=PS::MountedModRegistryOwners::Snapshot();
+    const auto currentRoots=PS::PakDiscovery::ReadRoots();
+    const auto cacheFingerprint=PS::CookedRegistryCache::ComputeFingerprint(currentRoots,owners);
+    const auto cachePath=PS::CookedRegistryCache::CachePath(cacheFingerprint);
+    if(!cacheFingerprint.empty()&&!cachePath.empty()){
+        PS::CookedRegistryCache::Payload cached;
+        if(PS::CookedRegistryCache::Read(cachePath,cacheFingerprint,cached)){
+            bool keyCollision=false;
+            for(const auto& k:cached.Keys)if(m_keys.contains(k)){keyCollision=true;break;}
+            if(!keyCollision){
+                try{
+                    for(const auto& m:cached.Manifests)PS::HelpyCacheSources::DeclareManifest(m);
+                    if(!cached.Manifests.empty())PS::CookedPakRegistryManifest::PublishPrevalidatedBatch(std::move(cached.Manifests));
+                    for(const auto& e:cached.ModEntries)m_modEntries.push_back(e);
+                    for(const auto& a:cached.Audit)m_audit.push_back(a);
+                    for(const auto& k:cached.Keys)m_keys.insert(k);
+                    for(const auto& [declOwner,declSource]:cached.Declarations)
+                        PS::RegistryEnrollment::RecordDeclaration(declOwner,declSource);
+                    StopBackgroundPakCensus();
+                    PS::ConsolidatedLog<RC::LogLevel::Normal>(STR(
+                        "[RuneSchema] [summary] Timing (Registry): cache_hit=true, manifests={}, entries={}, elapsed={}ms.\n"),
+                        cached.Manifests.size(),cached.ModEntries.size(),ms(started,std::chrono::steady_clock::now()));
+                    return;
+                }catch(...){}
+            }
+        }
+    }
+    const std::size_t beforeEntriesCount=m_modEntries.size();
+    const std::size_t beforeAuditCount=m_audit.size();
+    const std::size_t beforeManifestsCount=PS::CookedPakRegistryManifest::ReadPublished().size();
+    const auto beforeKeysSnapshot=m_keys;
+    std::vector<std::pair<std::string,std::string>> recordedDeclarations;
+    bool anyDroppedOrRejected=false;
+    ScopedAsyncPrefetcher registryPrefetcher;
     std::set<std::string> handled,handledPackages,failedOwners,unindexedOwners;
     const auto markHandled=[&](const std::string& path){
         const auto folded=PS::CookedRegistryShards::Fold(path);
@@ -469,7 +505,6 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         handledPackages.insert(dot==std::string::npos?folded:folded.substr(0,dot));
     };
     std::vector<std::pair<std::string,std::string>> pendingShards;
-    const auto owners=PS::MountedModRegistryOwners::Snapshot();
     const std::set<std::string> enabledOwners(owners.begin(),owners.end());
     std::unordered_map<std::string,std::string> foldedOwners;
     foldedOwners.reserve(owners.size());
@@ -521,6 +556,10 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
             // even when another enabled PAK leaves metadata for it mounted.
             if(!enabledOwners.contains(root.Owner))return;
             const auto shardStart=std::chrono::steady_clock::now();
+            if(registryPrefetcher.Ready()&&root.Document.at("RegistryShards").is_array()){
+                for(const auto& entry:root.Document.at("RegistryShards"))
+                    if(entry.is_string())registryPrefetcher.Queue(PS::ToWideSafe(entry.get_ref<const std::string&>().c_str()));
+            }
             const auto group=PS::CookedRegistryShards::Resolve(path,root,[&](const std::string& child){
                 return readAsset(ActorHelper::ResolveObject(PS::ToWideSafe(child.c_str())),child,root.Owner);
             });
@@ -540,12 +579,17 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
             }catch(...){m_keys.swap(previousKeys);throw;}
             const auto shardPublished=std::chrono::steady_clock::now();
             for(const auto& manifest:group.Manifests)PS::HelpyCacheSources::DeclareManifest(manifest);
+            if(!group.Dropped.empty())anyDroppedOrRejected=true;
             ReportDropped(group.Owner,"pak:"+path,group.Dropped);
-            for(const auto& manifest:group.Manifests)ReportDropped(group.Owner,manifest.Source,manifest.Dropped);
+            for(const auto& manifest:group.Manifests){
+                if(!manifest.Dropped.empty())anyDroppedOrRejected=true;
+                ReportDropped(group.Owner,manifest.Source,manifest.Dropped);
+            }
             // A page left out was still seen; it is not "unindexed".
             for(const auto& [member,reason]:group.Dropped)markHandled(member);
             const auto cacheDeclared=std::chrono::steady_clock::now();
             PS::RegistryEnrollment::RecordDeclaration(group.Owner,"pak:"+path);
+            recordedDeclarations.emplace_back(group.Owner,"pak:"+path);
             for(const auto& member:group.Paths)markHandled(member);
             PS::Log<RC::LogLevel::Normal>(STR("[PAK-REGISTRY][SHARDS][READY] owner='{}' documents={} references={} bytes={} root='{}' resolve_ms={} publish_ms={} cache_ms={}.\n"),
                 PS::ToWideSafe(group.Owner.c_str()),group.Paths.size(),group.References,group.Bytes,PS::ToWideSafe(path.c_str()),
@@ -553,11 +597,14 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         }else{
             if(PS::CookedRegistryShards::ReservedShardPath(path)||(root.Document.is_object()&&root.Document.contains("RegistryShard")))
                 throw std::runtime_error("RegistryShard assets can only be enrolled through an enabled root index");
+            const std::size_t auditBeforeDoc=m_audit.size();
             LoadDocument(root.Document,root.Owner,"pak:"+path);
+            for(std::size_t ai=auditBeforeDoc;ai<m_audit.size();++ai)
+                if(m_audit[ai].value("Status",std::string{})=="Rejected")anyDroppedOrRejected=true;
+            recordedDeclarations.emplace_back(root.Owner,"pak:"+path);
         }
         PS::Log<RC::LogLevel::Normal>(STR("Registry: discovered cooked registry asset '{}' owned by '{}'.\n"),PS::ToWideSafe(path.c_str()),PS::ToWideSafe(root.Owner.c_str()));
     };
-    const auto currentRoots=PS::PakDiscovery::ReadRoots();
     const auto registryFiles=BuildRegistryFileTargets(owners);
     // Scan mounted container indexes once for both conventional roots and any /Registry/ or legacy candidates.
     // Reuse the background census started after GetPakFolders when roots and owners match; otherwise scan inline.
@@ -586,7 +633,17 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
     std::chrono::steady_clock::duration missingTime{};
     std::chrono::steady_clock::duration consumedTime{};
     // Conventional roots run first, independent of Asset Registry enumeration.
-    for(const auto& owner:PS::MountedModRegistryOwners::Snapshot()) {
+    if(registryPrefetcher.Ready()){
+        for(const auto& owner:owners){
+            for(const auto* prefix:{"DA_RuneSchemaRegistry_","DA_Registry_"}){
+                const auto name=std::string(prefix)+owner;
+                const auto pkg="/Game/Mods/"+owner+"/Registry/"+name;
+                if(packages.Complete&&!packages.Packages.contains(PS::CookedRegistryShards::Fold(pkg)))continue;
+                registryPrefetcher.Queue(PS::ToWideSafe((pkg+"."+name).c_str()));
+            }
+        }
+    }
+    for(const auto& owner:owners) {
       for(const auto* prefix:{"DA_RuneSchemaRegistry_","DA_Registry_"}){
         const auto name=std::string(prefix)+owner;
         const auto path="/Game/Mods/"+owner+"/Registry/"+name+"."+name;
@@ -679,6 +736,27 @@ void DragonWildsRegistryLoader::LoadCookedRegistries() {
         &&!failedOwners.contains(owner)&&unindexedOwners.insert(owner).second)
         reject(path,std::runtime_error("Unindexed registry shards were not enrolled; a complete enabled root is required"),owner);
     if(conventional)PS::Log<RC::LogLevel::Normal>(STR("Registry: directly loaded {} conventional cooked declaration{} missing from Asset Registry metadata.\n"),conventional,conventional==1?TEXT(""):TEXT("s"));
+    if(!cacheFingerprint.empty()&&!cachePath.empty()&&!anyDroppedOrRejected
+        &&failedOwners.empty()&&unindexedOwners.empty()){
+        const auto allPublished=PS::CookedPakRegistryManifest::ReadPublished();
+        if(allPublished.size()>beforeManifestsCount||m_modEntries.size()>beforeEntriesCount){
+            PS::CookedRegistryCache::Payload toSave;
+            for(std::size_t i=beforeManifestsCount;i<allPublished.size();++i){
+                if(!allPublished[i].Dropped.empty()){anyDroppedOrRejected=true;break;}
+                toSave.Manifests.push_back(allPublished[i]);
+            }
+            if(!anyDroppedOrRejected){
+                for(std::size_t i=beforeEntriesCount;i<m_modEntries.size();++i)
+                    toSave.ModEntries.push_back(m_modEntries[i]);
+                for(std::size_t i=beforeAuditCount;i<m_audit.size();++i)
+                    toSave.Audit.push_back(m_audit[i]);
+                for(const auto& k:m_keys)
+                    if(!beforeKeysSnapshot.contains(k))toSave.Keys.push_back(k);
+                toSave.Declarations=std::move(recordedDeclarations);
+                (void)PS::CookedRegistryCache::Write(cachePath,cacheFingerprint,toSave);
+            }
+        }
+    }
     const auto finished=std::chrono::steady_clock::now();
     PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] [PERF][REGISTRY][PROBES] complete={} misses={} misses_ms={} consume_ms={}\n"),
         packages.Complete,misses,std::chrono::duration_cast<std::chrono::milliseconds>(missingTime).count(),

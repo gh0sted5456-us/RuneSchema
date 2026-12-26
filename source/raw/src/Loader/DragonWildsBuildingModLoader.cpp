@@ -1273,8 +1273,69 @@ namespace DragonWilds {
         std::size_t cachedActors = 0;
         {
         ScopedCatalogueBatch catalogueBatch(m_catalogue);
+        ScopedAsyncPrefetcher buildingPrefetcher;
+        constexpr std::size_t BuildingPrefetchWindow = 128;
+        std::vector<RC::StringType> piecePrefetchPaths;
+        if (buildingPrefetcher.Ready()) {
+            piecePrefetchPaths.reserve(m_definitions.size());
+            for (const auto& def : m_definitions) {
+                if (def.AssetPath.starts_with(TEXT("/")) && !m_applied.contains(Identity(def.Owner, def.Key)))
+                    piecePrefetchPaths.push_back(def.AssetPath);
+            }
+        }
+        std::size_t piecePrefetchCursor = 0;
+        const auto pumpPiecePrefetch = [&](std::size_t currentIndex) {
+            if (!buildingPrefetcher.Ready()) return;
+            const std::size_t target = std::min(piecePrefetchPaths.size(), currentIndex + BuildingPrefetchWindow);
+            while (piecePrefetchCursor < target) buildingPrefetcher.Queue(piecePrefetchPaths[piecePrefetchCursor++]);
+        };
+        pumpPiecePrefetch(0);
+
+        // Cold-cache fast path: overlap loading of all uncached Blueprint BuildableActors
+        // across UE5's async loader pool instead of blocking one actor at a time.
+        std::vector<RC::StringType> coldActorPrefetchPaths;
+        if (buildingPrefetcher.Ready() && !catalogueBatch.State.DiskCacheReady && !m_definitions.empty()) {
+            std::unordered_set<RC::StringType> seenActorPaths;
+            seenActorPaths.reserve(m_definitions.size());
+            std::size_t scanIdx = 0;
+            for (const auto& def : m_definitions) {
+                pumpPiecePrefetch(++scanIdx);
+                if (m_applied.contains(Identity(def.Owner, def.Key))) continue;
+                RC::StringType actorPath;
+                if (def.Properties.contains("BuildableActor") && def.Properties.at("BuildableActor").is_string()) {
+                    actorPath = RC::to_generic_string(def.Properties.at("BuildableActor").get_ref<const std::string&>());
+                } else if (def.AssetPath.starts_with(TEXT("/"))) {
+                    if (auto* pieceObj = LoadObject(def.AssetPath)) {
+                        auto* srcClass = pieceObj->GetClassPrivate();
+                        if (srcClass) {
+                            auto [it, inserted] = catalogueBatch.State.BuildableActorProps.try_emplace(srcClass, nullptr);
+                            if (inserted) it->second = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(srcClass, TEXT("BuildableActor")));
+                            if (auto* soft = it->second ? it->second->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(pieceObj) : nullptr;
+                                soft && soft->ObjectID.AssetPath.GetPackageName() != NAME_None && soft->ObjectID.AssetPath.GetAssetName() != NAME_None) {
+                                actorPath = soft->ObjectID.AssetPath.GetPackageName().ToString()
+                                    + TEXT(".") + soft->ObjectID.AssetPath.GetAssetName().ToString();
+                            }
+                        }
+                    }
+                }
+                if (actorPath.starts_with(TEXT("/")) && seenActorPaths.insert(actorPath).second) {
+                    coldActorPrefetchPaths.push_back(std::move(actorPath));
+                }
+            }
+        }
+        std::size_t actorPrefetchCursor = 0;
+        const auto pumpActorPrefetch = [&](std::size_t currentIndex) {
+            if (!buildingPrefetcher.Ready() || coldActorPrefetchPaths.empty()) return;
+            const std::size_t target = std::min(coldActorPrefetchPaths.size(), currentIndex + BuildingPrefetchWindow);
+            while (actorPrefetchCursor < target) buildingPrefetcher.Queue(coldActorPrefetchPaths[actorPrefetchCursor++]);
+        };
+        pumpActorPrefetch(0);
+        std::size_t defLoopIdx = 0;
         for (const auto& definition : m_definitions)
         {
+            ++defLoopIdx;
+            pumpPiecePrefetch(defLoopIdx);
+            pumpActorPrefetch(defLoopIdx);
             const auto identity = Identity(definition.Owner, definition.Key);
             if (m_applied.contains(identity))
             {

@@ -1014,7 +1014,7 @@ namespace DragonWilds {
         m_referenceBatch=&batch;
         RefreshNativeRecipeIndex();
         ScopedAsyncPrefetcher recipePrefetcher;
-        constexpr std::size_t RecipePrefetchWindow = 128;
+        constexpr std::size_t RecipePrefetchWindow = 192;
         std::size_t prefetchCursor = 0;
         const auto advanceRecipePrefetch = [&](std::size_t currentIndex) {
             if (!recipePrefetcher.Ready()) return;
@@ -1727,7 +1727,15 @@ namespace DragonWilds {
             }
         }
         auto rowStruct = datatable->GetRowStruct();
-        auto* row = datatable->FindRowUnchecked(FName(placement.Row, FNAME_Add));
+        uint8* row = nullptr;
+        if (batch) {
+            auto& tableRows = batch->ResolvedRows[datatable];
+            auto [it, inserted] = tableRows.try_emplace(placement.Row, nullptr);
+            if (inserted) it->second = datatable->FindRowUnchecked(FName(placement.Row, FNAME_Add));
+            row = it->second;
+        } else {
+            row = datatable->FindRowUnchecked(FName(placement.Row, FNAME_Add));
+        }
         if (!rowStruct || !row)
         {
             reportFailure("target has no live row");
@@ -1759,45 +1767,57 @@ namespace DragonWilds {
     bool DragonWildsRecipeModLoader::PlaceInCategory(UObject* recipe, UScriptStruct* rowStruct, uint8* row, const RC::StringType& categoryLabel)
     {
         auto* batch=CurrentPlacementContext();
-        auto* labeledProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(rowStruct, TEXT("LabeledRecipes")));
-        if (!labeledProp)
-        {
-            throw std::runtime_error("target row does not expose LabeledRecipes; use Array for a processing-station recipe array");
+        FArrayProperty* labeledProp = nullptr;
+        FStructProperty* categoryProp = nullptr;
+        FTextProperty* labelProp = nullptr;
+        FArrayProperty* collectionProp = nullptr;
+        int32 categorySize = 0;
+        int32 collectionElementSize = 0;
+        if (batch) {
+            if (const auto foundLayout = batch->RowLayouts.find(rowStruct); foundLayout != batch->RowLayouts.end()) {
+                labeledProp = static_cast<FArrayProperty*>(foundLayout->second.LabeledProp);
+                categoryProp = static_cast<FStructProperty*>(foundLayout->second.CategoryProp);
+                labelProp = static_cast<FTextProperty*>(foundLayout->second.LabelProp);
+                collectionProp = static_cast<FArrayProperty*>(foundLayout->second.CollectionProp);
+                categorySize = foundLayout->second.CategorySize;
+                collectionElementSize = foundLayout->second.CollectionElemSize;
+            }
         }
-
-        auto* categoryProp = CastField<FStructProperty>(labeledProp->GetInner());
-        if (!categoryProp || !categoryProp->GetStruct())
-        {
-            throw std::runtime_error("LabeledRecipes does not contain the native category structure");
-        }
-
-        auto* labelProp = CastField<FTextProperty>(
-            PropertyHelper::GetPropertyByName(categoryProp->GetStruct().Get(), TEXT("Label")));
-        auto* collectionProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(categoryProp->GetStruct().Get(), TEXT("Collection")));
-        if (!labelProp || !collectionProp || !CastField<FSoftObjectProperty>(collectionProp->GetInner()))
-        {
-            throw std::runtime_error("LabeledRecipes does not expose the native Label/Collection soft-recipe layout");
-        }
-
-        if (collectionProp->GetInner()->GetElementSize() != static_cast<int32>(sizeof(UECustom::FSoftObjectPtr)))
-        {
-            throw std::runtime_error("LabeledRecipes element size does not match FSoftObjectPtr; placement refused");
+        if (!labeledProp) {
+            labeledProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(rowStruct, TEXT("LabeledRecipes")));
+            if (!labeledProp)
+                throw std::runtime_error("target row does not expose LabeledRecipes; use Array for a processing-station recipe array");
+            categoryProp = CastField<FStructProperty>(labeledProp->GetInner());
+            if (!categoryProp || !categoryProp->GetStruct())
+                throw std::runtime_error("LabeledRecipes does not contain the native category structure");
+            labelProp = CastField<FTextProperty>(PropertyHelper::GetPropertyByName(categoryProp->GetStruct().Get(), TEXT("Label")));
+            collectionProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(categoryProp->GetStruct().Get(), TEXT("Collection")));
+            if (!labelProp || !collectionProp || !CastField<FSoftObjectProperty>(collectionProp->GetInner()))
+                throw std::runtime_error("LabeledRecipes does not expose the native Label/Collection soft-recipe layout");
+            collectionElementSize = collectionProp->GetInner()->GetElementSize();
+            if (collectionElementSize != static_cast<int32>(sizeof(UECustom::FSoftObjectPtr)))
+                throw std::runtime_error("LabeledRecipes element size does not match FSoftObjectPtr; placement refused");
+            categorySize = categoryProp->GetElementSize();
+            if (labeledProp->GetArrayDim() != 1 || categoryProp->GetArrayDim() != 1 || categorySize <= 0)
+                throw std::runtime_error("Vendor category: invalid LabeledRecipes array layout");
+            for (auto* field : {static_cast<FProperty*>(labelProp), static_cast<FProperty*>(collectionProp)})
+                if (field->GetArrayDim() != 1 || field->GetOffset_Internal() < 0
+                    || field->GetElementSize() <= 0 || field->GetOffset_Internal() > categorySize
+                    || field->GetElementSize() > categorySize - field->GetOffset_Internal())
+                    throw std::runtime_error("Vendor category: label/collection is outside its reflected struct");
+            if (batch) {
+                batch->RowLayouts.emplace(rowStruct, CategoryRowLayout{
+                    labeledProp, categoryProp, labelProp, collectionProp, categorySize, collectionElementSize});
+            }
         }
 
         auto* labeledArray = labeledProp->ContainerPtrToValuePtr<FScriptArray>(row);
-        auto categorySize = categoryProp->GetElementSize();
-        if (labeledProp->GetArrayDim() != 1 || categoryProp->GetArrayDim() != 1
-            || categorySize <= 0 || labeledArray->Num() < 0
-            || (labeledArray->Num() && !labeledArray->GetData()))
+        if (labeledArray->Num() < 0 || (labeledArray->Num() && !labeledArray->GetData()))
             throw std::runtime_error("Vendor category: invalid LabeledRecipes array layout");
-        for (auto* field : {static_cast<FProperty*>(labelProp), static_cast<FProperty*>(collectionProp)})
-            if (field->GetArrayDim() != 1 || field->GetOffset_Internal() < 0
-                || field->GetElementSize() <= 0 || field->GetOffset_Internal() > categorySize
-                || field->GetElementSize() > categorySize - field->GetOffset_Internal())
-                throw std::runtime_error("Vendor category: label/collection is outside its reflected struct");
 
         const auto categoryLabelUtf8 = RC::to_string(categoryLabel);
         int32 categoryIndex = -1;
+        bool labelAlreadyVerified = false;
         if (batch && labeledArray->GetData())
         {
             auto& rowCache = batch->RowCategories[row];
@@ -1818,6 +1838,7 @@ namespace DragonWilds {
                 found != rowCache.Labels.end())
             {
                 categoryIndex = found->second;
+                labelAlreadyVerified = true;
             }
         }
         else if (labeledArray->GetData())
@@ -1844,6 +1865,7 @@ namespace DragonWilds {
             helper.Add(value);
             if (batch)
             {
+                batch->Category.Invalidate();
                 auto& rowCache = batch->RowCategories[row];
                 rowCache.Data = labeledArray->GetData();
                 rowCache.Num = labeledArray->Num();
@@ -1852,20 +1874,27 @@ namespace DragonWilds {
         }
 
         auto* categoryData = static_cast<uint8*>(labeledArray->GetData()) + categoryIndex * categorySize;
-        VendorCategoryLabel::RequireExact(categoryLabelUtf8,
-            VendorCategoryText::Read(categoryData, labelProp));
+        if (!labelAlreadyVerified)
+            VendorCategoryLabel::RequireExact(categoryLabelUtf8,
+                VendorCategoryText::Read(categoryData, labelProp));
         auto* collectionArray = collectionProp->ContainerPtrToValuePtr<FScriptArray>(categoryData);
-        auto collectionElementSize = collectionProp->GetInner()->GetElementSize();
 
-        auto recipeID = UECustom::FSoftObjectPath(recipe->GetPathName());
+        SoftRecipeKey recipeKey{};
+        if (batch) {
+            auto [it, inserted] = batch->RecipeSoftKeys.try_emplace(recipe);
+            if (inserted) {
+                const auto id = UECustom::FSoftObjectPath(recipe->GetPathName());
+                it->second = SoftRecipeKey{id.AssetPath.GetPackageName(), id.AssetPath.GetAssetName()};
+            }
+            recipeKey = it->second;
+        } else {
+            const auto id = UECustom::FSoftObjectPath(recipe->GetPathName());
+            recipeKey = SoftRecipeKey{id.AssetPath.GetPackageName(), id.AssetPath.GetAssetName()};
+        }
         if(collectionArray->Num()<0||(collectionArray->Num()&&!collectionArray->GetData()))
             throw std::runtime_error("Vendor category: invalid recipe collection storage");
-        const SoftRecipeKey recipeKey{recipeID.AssetPath.GetPackageName(),recipeID.AssetPath.GetAssetName()};
-        const auto batchKey=batch
-            ? RC::to_generic_string(std::to_string(reinterpret_cast<std::uintptr_t>(row)))+TEXT(":")+categoryLabel
-            : RC::StringType{};
         if(batch) {
-            if(batch->Category.Contains(batchKey,collectionArray->GetData(),collectionArray->Num(),recipeKey,[&](std::size_t index){
+            if(batch->Category.Contains(collectionArray,collectionArray->GetData(),collectionArray->Num(),recipeKey,[&](std::size_t index){
                 const auto* soft=reinterpret_cast<const UECustom::FSoftObjectPtr*>(static_cast<const uint8*>(collectionArray->GetData())+index*collectionElementSize);
                 return SoftRecipeKey{soft->ObjectID.AssetPath.GetPackageName(),soft->ObjectID.AssetPath.GetAssetName()};
             }))return false;
@@ -1880,8 +1909,8 @@ namespace DragonWilds {
                 // the cached weak pointer here: during GameInstance initialization UE may
                 // still be constructing the cloned recipe, and resolving/caching that weak
                 // handle can enter UE4SS with an object slot that is not live yet.
-                if (soft->ObjectID.AssetPath.GetPackageName() == recipeID.AssetPath.GetPackageName()
-                    && soft->ObjectID.AssetPath.GetAssetName() == recipeID.AssetPath.GetAssetName())
+                if (soft->ObjectID.AssetPath.GetPackageName() == recipeKey.Package
+                    && soft->ObjectID.AssetPath.GetAssetName() == recipeKey.Asset)
                 {
                     return false;
                 }
@@ -1893,7 +1922,8 @@ namespace DragonWilds {
         helper.InitializeValue(value);
 
         auto* soft = reinterpret_cast<UECustom::FSoftObjectPtr*>(value.GetData());
-        soft->ObjectID = recipeID;
+        soft->ObjectID = UECustom::FSoftObjectPath{};
+        soft->ObjectID.AssetPath = UECustom::FTopLevelAssetPath(recipeKey.Package, recipeKey.Asset);
         const auto countBefore=collectionArray->Num();
         helper.Add(value);
         if(collectionArray->Num()!=countBefore+1||!collectionArray->GetData())
@@ -1901,7 +1931,7 @@ namespace DragonWilds {
         const auto* appended=reinterpret_cast<const UECustom::FSoftObjectPtr*>(static_cast<const uint8*>(collectionArray->GetData())+countBefore*collectionElementSize);
         if(appended->ObjectID.AssetPath.GetPackageName()!=recipeKey.Package||appended->ObjectID.AssetPath.GetAssetName()!=recipeKey.Asset)
             throw std::runtime_error("Vendor category: appended recipe path did not verify");
-        if(batch)batch->Category.CommitAppend(batchKey,collectionArray->GetData(),collectionArray->Num(),recipeKey);
+        if(batch)batch->Category.CommitAppend(collectionArray,collectionArray->GetData(),collectionArray->Num(),recipeKey);
         return true;
     }
 

@@ -2,6 +2,7 @@
 #include "Core/RegistryEnrollment.h"
 #include "Generator/CharacterNativeData.h"
 #include "Loader/MountRuntime.h"
+#include "Loader/NativeAssetPrefetch.h"
 #include "Loader/SpellBookSkillOrderFix.h"
 #include "Utility/Config.h"
 #include "Utility/JsonHelpers.h"
@@ -224,7 +225,54 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         }
     };
 
+    // Prefetch all declared mount assets (meshes, anims, materials, icons, cameras, unlockers)
+    // asynchronously in a sliding window so UE5 streams them concurrently instead of blocking 1-by-1.
+    ScopedAsyncPrefetcher mountPrefetcher;
+    std::vector<RC::StringType> mountPrefetchQueue;
+    if (mountPrefetcher.Ready()) {
+        std::unordered_set<std::string> seenMountPaths;
+        const auto addPath = [&](const std::string& p) {
+            if (!p.empty() && p.front() == '/' && seenMountPaths.insert(p).second)
+                mountPrefetchQueue.push_back(PS::ToWideSafe(p));
+        };
+        const auto addOpt = [&](const std::optional<std::string>& p) { if (p) addPath(*p); };
+        const auto addCfg = [&](const PS::MountDefinitions::MountOverrides& cfg) {
+            addOpt(cfg.Icon);
+            addOpt(cfg.SkeletalMesh);
+            addOpt(cfg.AnimBP);
+            if (cfg.MaterialOverrides) for (const auto& m : *cfg.MaterialOverrides) addPath(m);
+            addOpt(cfg.MountedBlendSpace);
+            addOpt(cfg.MountingSequence);
+            addOpt(cfg.MountingMontage);
+            addOpt(cfg.UnmountingSequence);
+            addOpt(cfg.DismountMontage);
+            addOpt(cfg.IdleCameraProfile);
+            addOpt(cfg.WalkingCameraProfile);
+            addOpt(cfg.SprintingCameraProfile);
+            addOpt(cfg.FXData);
+            if (cfg.UnlockerItem) {
+                addPath(cfg.UnlockerItem->CookedItemPath);
+                addPath(cfg.UnlockerItem->Template);
+                addPath(cfg.UnlockerItem->Icon);
+                addPath(cfg.UnlockerItem->StaticMesh);
+            }
+        };
+        for (const auto& mount : newMounts) { addPath(mount.Template); addCfg(mount.Config); }
+        for (const auto& mount : cookedMounts) { addPath(mount.Path); addCfg(mount.Config); }
+        for (const auto& cat : categories) { addPath(cat.DefaultMount); }
+        addPath(PS::MountDefinitions::DefaultUnlockerCategoryIcon);
+        for (std::size_t i = 0; i < std::min<std::size_t>(mountPrefetchQueue.size(), 128); ++i)
+            mountPrefetcher.Queue(mountPrefetchQueue[i]);
+    }
+    std::size_t mountPrefetchCursor = std::min<std::size_t>(mountPrefetchQueue.size(), 128);
+    const auto pumpMountPrefetch = [&]() {
+        if (!mountPrefetcher.Ready()) return;
+        const std::size_t target = std::min(mountPrefetchQueue.size(), mountPrefetchCursor + 16);
+        while (mountPrefetchCursor < target) mountPrefetcher.Queue(mountPrefetchQueue[mountPrefetchCursor++]);
+    };
+
     for (const auto& mount : newMounts) {
+        pumpMountPrefetch();
         try {
             (void)MountRuntime::BuildNewMount(mount, m_createdObjects);
             recordUnlockRule(mount.Path, mount.Config);
@@ -246,6 +294,7 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     }
 
     for (const auto& mount : cookedMounts) {
+        pumpMountPrefetch();
         try {
             (void)MountRuntime::EnrollCookedMount(mount, m_createdObjects);
             recordUnlockRule(mount.Path, mount.Config);

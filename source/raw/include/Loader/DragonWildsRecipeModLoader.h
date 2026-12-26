@@ -120,7 +120,7 @@ namespace DragonWilds {
                 return std::hash<RC::Unreal::FName>{}(value.Package)^(std::hash<RC::Unreal::FName>{}(value.Asset)<<1);
             }
         };
-        using CategoryIndex=PS::RecipeBatchWork::AppendIndex<RC::StringType,SoftRecipeKey,SoftRecipeHash>;
+        using CategoryIndex=PS::RecipeBatchWork::AppendIndex<const void*,SoftRecipeKey,SoftRecipeHash>;
         using ProcessingBatch=PS::RecipeBatchWork::ProcessingAppends<void*,RC::Unreal::UObject*>;
         struct PlacementCosts {
             std::uint64_t CraftingNs=0,ProcessingNs=0;
@@ -130,6 +130,14 @@ namespace DragonWilds {
             const void* Data = nullptr;
             int32_t Num = -1;
             std::unordered_map<std::string, int32_t> Labels;
+        };
+        struct CategoryRowLayout {
+            void* LabeledProp = nullptr;
+            void* CategoryProp = nullptr;
+            void* LabelProp = nullptr;
+            void* CollectionProp = nullptr;
+            int32_t CategorySize = 0;
+            int32_t CollectionElemSize = 0;
         };
         struct PlacementContext {
             const DragonWildsRecipeModLoader* Owner=nullptr;
@@ -141,6 +149,9 @@ namespace DragonWilds {
             ProcessingBatch Processing;
             PlacementCosts Costs;
             std::unordered_map<const void*, RowCategoryCache> RowCategories;
+            std::unordered_map<const void*, CategoryRowLayout> RowLayouts;
+            std::unordered_map<const void*, std::unordered_map<RC::StringType, uint8_t*>> ResolvedRows;
+            std::unordered_map<const void*, SoftRecipeKey> RecipeSoftKeys;
         };
         inline static thread_local PlacementContext* s_placementContext=nullptr;
         std::atomic<std::uint64_t> m_placementRevision{0};
@@ -149,7 +160,7 @@ namespace DragonWilds {
             for(auto* current=s_placementContext;current;current=current->Before)if(current->Owner==this){
                 const auto revision=m_placementRevision.load(std::memory_order_acquire);
                 if(current->Revision!=revision){
-                    current->Revision=revision;current->Category.Invalidate();current->RowCategories.clear();
+                    current->Revision=revision;current->Category.Invalidate();current->RowCategories.clear();current->ResolvedRows.clear();
                     current->Interrupted=current->Processing.Invalidate()||current->Interrupted;
                 }
                 return current;
