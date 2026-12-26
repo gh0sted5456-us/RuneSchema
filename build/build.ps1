@@ -800,19 +800,26 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             $extraPath = Join-Path $payload $extra
             if (Test-Path -LiteralPath $extraPath -PathType Leaf) { Remove-Item -LiteralPath $extraPath -Force }
         }
-        # Split Helpy into its own standalone add-on package (Option A):
-        # Core RuneSchema archives exclude Helpy/, while RuneSchema-Helpy archives
-        # ship Helpy.exe, Helpy.dll, SDL3.dll, and public Helpy plugins separately
-        # (never leaking any local modmenu2.key into public release archives).
+        # Strip any private activation key from the public Helpy tree BEFORE
+        # packaging any public archive; local dev syncs under repo/plugins/RuneSchema
+        # still write it below when not in CI.
         $helpyPayload = Join-Path $payload 'Helpy'
+        Get-ChildItem -LiteralPath $helpyPayload -Filter '*.key' -File -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
+
+        # Main universal manual archive (RuneSchema-<Version>.zip) is the full
+        # merged RuneSchema Core + Helpy drop-in package.
+        $zip = Join-Path $DistRoot "$Name.zip"
+        if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+        Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal
+        & (Join-Path $BuildRoot 'build/package-runtime.ps1') -SourceArchive $zip -DestinationArchive $zip -RepositoryRoot $BuildRoot
+
+        # Split Helpy into its own standalone add-on staging tree for the
+        # Helpy-only archive, Core-only FOMOD, and Combined Core + Helpy FOMOD.
         $helpyPackageRoot = Join-Path $DistRoot "RuneSchema-Helpy-$Version"
         if (Test-Path -LiteralPath $helpyPackageRoot) { Remove-Item -LiteralPath $helpyPackageRoot -Recurse -Force }
         $helpyStage = Join-Path $helpyPackageRoot 'RuneSchema\Helpy'
         New-Item -ItemType Directory -Path (Split-Path -Parent $helpyStage) -Force | Out-Null
         Move-Item -LiteralPath $helpyPayload -Destination $helpyStage
-        # Strip any private activation key from the public Helpy staging tree;
-        # local dev syncs under repo/plugins/RuneSchema still write it below when not in CI.
-        Get-ChildItem -LiteralPath $helpyStage -Filter '*.key' -File -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
         $helpyVortexArchive = Join-Path $DistRoot "RuneSchema-Helpy-$Version-Vortex.zip"
         $helpyManualArchive = Join-Path $DistRoot "RuneSchema-Helpy-$Version.zip"
         foreach ($oldHelpyArchive in @($helpyVortexArchive, $helpyManualArchive)) {
@@ -821,10 +828,6 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         & (Join-Path $BuildRoot 'build/package-helpy-vortex.ps1') -HelpyRoot $helpyStage -OutputPath $helpyVortexArchive -ManualOutputPath $helpyManualArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
         Write-Host "Created $helpyManualArchive and $helpyVortexArchive" -ForegroundColor Green
 
-        $zip = Join-Path $DistRoot "$Name.zip"
-        if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-        Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal
-        & (Join-Path $BuildRoot 'build/package-runtime.ps1') -SourceArchive $zip -DestinationArchive $zip -RepositoryRoot $BuildRoot
         & (Join-Path $BuildRoot 'build/package-licenses.ps1') -RepositoryRoot $BuildRoot -PayloadRoot $payload | Out-Null
         # One Vortex archive covers Steam and Game Pass through its FOMOD step.
         foreach ($retired in @("$Name-Vortex-Steam.zip","$Name-Vortex-GamePass.zip")) {
