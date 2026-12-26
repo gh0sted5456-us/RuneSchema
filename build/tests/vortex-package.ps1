@@ -137,7 +137,25 @@ try{
     Need ($keyRejected -and !(Test-Path -LiteralPath (Join-Path $fixture 'helpy-key.zip'))) 'Helpy packaging must refuse private .key files'
     Remove-Item -LiteralPath (Join-Path $helpyFixture 'plugins/RuneSchema.ModMenu2/modmenu2.key')
 
-    # Combined Core + Helpy FOMOD contract verification
+    # Primary merged Core + Helpy payload FOMOD contract verification
+    $mergedFixture=Join-Path $fixture 'RuneSchemaMerged'
+    Copy-Item -LiteralPath $payload -Destination $mergedFixture -Recurse
+    Copy-Item -LiteralPath $helpyFixture -Destination (Join-Path $mergedFixture 'Helpy') -Recurse
+    $mergedOut=Join-Path $fixture 'Merged-Vortex.zip'
+    & (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $mergedFixture -OutputPath $mergedOut -Version '0.0.0.1' | Out-Null
+    $mStream=[IO.File]::OpenRead($mergedOut);$mZip=New-Object IO.Compression.ZipArchive($mStream,[IO.Compression.ZipArchiveMode]::Read,$false)
+    function ReadMergedEntry([string]$name){$entry=$mZip.GetEntry($name);Need ($null -ne $entry) "Missing merged archive entry: $name";$reader=New-Object IO.StreamReader($entry.Open());try{$reader.ReadToEnd()}finally{$reader.Dispose()}}
+    try{
+        [xml]$mConfig=ReadMergedEntry 'fomod/ModuleConfig.xml';[xml]$mInfo=ReadMergedEntry 'fomod/info.xml'
+        Need ($mInfo.fomod.Name -eq 'RuneSchema 0.0.0.1') 'Merged FOMOD name must identify the primary RuneSchema package'
+        $mSteps=@($mConfig.config.installSteps.installStep)
+        Need ($mSteps.Count -eq 4) 'Primary merged FOMOD installs the unified RuneSchema payload via the 4 platform steps'
+        Need ($null -ne $mZip.GetEntry('RuneSchema/dlls/main.dll') -and $null -ne $mZip.GetEntry('RuneSchema/Helpy/Helpy.exe') -and $null -ne $mZip.GetEntry('RuneSchema/Helpy/Helpy.dll') -and $null -ne $mZip.GetEntry('RuneSchema/Helpy/plugins/RuneSchema.HUD/dll/RuneSchema.HUD.dll')) 'Primary merged FOMOD must have Core and Helpy already merged inside RuneSchema/'
+        Need (@($mZip.Entries|Where-Object {$_.FullName -like 'HelpyCore/*' -or $_.FullName -like 'HelpyPlugins/*'}).Count -eq 0) 'Primary merged FOMOD must not split Helpy outside the RuneSchema/ payload'
+        Need (@($mZip.Entries|Where-Object {$_.Name -like '*.key'}).Count -eq 0) 'Primary merged FOMOD must never leak private .key files'
+    }finally{$mZip.Dispose();$mStream.Dispose()}
+
+    # Combined Core + Helpy FOMOD contract verification (optional -HelpyRoot mode)
     $combinedOut=Join-Path $fixture 'Combined-Vortex.zip'
     & (Join-Path $repo 'build/package-vortex.ps1') -RuneSchemaRoot $payload -HelpyRoot $helpyFixture -OutputPath $combinedOut -Version '0.0.0.1' | Out-Null
     $cStream=[IO.File]::OpenRead($combinedOut);$cZip=New-Object IO.Compression.ZipArchive($cStream,[IO.Compression.ZipArchiveMode]::Read,$false)

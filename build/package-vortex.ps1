@@ -276,11 +276,14 @@ $($helpyItems -join "`r`n")
         '  Steam / Epic / Dedicated Server (Windows & Linux/Proton): RSDragonwilds/Binaries/Win64/ue4ss/Mods/RuneSchema',
         '  Xbox Game Pass (Windows WinGDK): Content/RSDragonwilds/Binaries/WinGDK/ue4ss/Mods/RuneSchema (requires UE4SS_Signatures in Content/RSDragonwilds/Binaries/WinGDK/ue4ss/UE4SS_Signatures)'
     ) -join "`r`n"
-    $label=if($combinedHelpy){if($Version){"RuneSchema $Version (Combined Core + Helpy)"}else{'RuneSchema (Combined Core + Helpy)'}}else{if($Version){"RuneSchema Core $Version"}else{'RuneSchema Core'}}
-    $installIntro=if($combinedHelpy){
+    $hasMergedHelpy=Test-Path -LiteralPath (Join-Path $root 'Helpy/Helpy.exe') -PathType Leaf
+    $label=if($hasMergedHelpy){if($Version){"RuneSchema $Version"}else{'RuneSchema'}}elseif($combinedHelpy){if($Version){"RuneSchema $Version (Combined Core + Helpy)"}else{'RuneSchema (Combined Core + Helpy)'}}else{if($Version){"RuneSchema Core $Version"}else{'RuneSchema Core'}}
+    $installIntro=if($hasMergedHelpy){
+        "RuneSchema (Core + Helpy merged) manual and Vortex installation.`r`n`r`nUE4SS 4.0 must already work for your game or server, including any Game Pass signatures or Proton/Wine configuration. This package ships RuneSchema Core with the Helpy companion app and its plugins already merged inside the RuneSchema folder."
+    }elseif($combinedHelpy){
         "RuneSchema Combined (Core + Helpy) manual and Vortex installation.`r`n`r`nUE4SS 4.0 must already work for your game or server, including any Game Pass signatures or Proton/Wine configuration. This package installs RuneSchema Core and optionally the Helpy companion app and its plugins (all pre-selected by default)."
     }else{
-        "RuneSchema Core manual and Vortex installation.`r`n`r`nUE4SS 4.0 must already work for your game or server, including any Game Pass signatures or Proton/Wine configuration. This package installs RuneSchema Core only. The Helpy companion app and its optional plugins are available separately in RuneSchema-Helpy-$Version-Vortex.zip (or bundled in the Combined installer)."
+        "RuneSchema Core manual and Vortex installation.`r`n`r`nUE4SS 4.0 must already work for your game or server, including any Game Pass signatures or Proton/Wine configuration. This package installs RuneSchema Core only. The Helpy companion app and its optional plugins are available separately in RuneSchema-Helpy-$Version-Vortex.zip (or already merged in RuneSchema-$Version-Vortex.zip)."
     }
     $manualHelpyHint=if($combinedHelpy){
         "`r`nTo also install Helpy manually from this Combined archive, copy the contents of HelpyCore/ into RuneSchema/Helpy/ and any desired HelpyPlugins/<PluginId>/ folders into RuneSchema/Helpy/plugins/<PluginId>/."

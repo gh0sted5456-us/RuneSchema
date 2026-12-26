@@ -806,15 +806,30 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         $helpyPayload = Join-Path $payload 'Helpy'
         Get-ChildItem -LiteralPath $helpyPayload -Filter '*.key' -File -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
 
-        # Main universal manual archive (RuneSchema-<Version>.zip) is the full
-        # merged RuneSchema Core + Helpy drop-in package.
+        # Primary RuneSchema archives (both manual RuneSchema-<Version>.zip and
+        # Vortex RuneSchema-<Version>-Vortex.zip) ship Core + Helpy already merged
+        # inside the single RuneSchema/ payload folder.
         $zip = Join-Path $DistRoot "$Name.zip"
         if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
         Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal
         & (Join-Path $BuildRoot 'build/package-runtime.ps1') -SourceArchive $zip -DestinationArchive $zip -RepositoryRoot $BuildRoot
+        & (Join-Path $BuildRoot 'build/package-licenses.ps1') -RepositoryRoot $BuildRoot -PayloadRoot $payload | Out-Null
+
+        # One Vortex archive covers Steam and Game Pass through its FOMOD step.
+        foreach ($retired in @("$Name-Vortex-Steam.zip","$Name-Vortex-GamePass.zip")) {
+            $retiredPath=Join-Path $DistRoot $retired
+            if(Test-Path -LiteralPath $retiredPath){Remove-Item -LiteralPath $retiredPath}
+        }
+        $vortexArchive=Join-Path $DistRoot "$Name-Vortex.zip"
+        $coreVortexArchive=Join-Path $DistRoot "RuneSchema-Core-$Version-Vortex.zip"
+        foreach ($oldVortex in @($vortexArchive, $coreVortexArchive)) {
+            if(Test-Path -LiteralPath $oldVortex){Remove-Item -LiteralPath $oldVortex}
+        }
+        # Primary Combined FOMOD: RuneSchema + Helpy already merged in RuneSchema/.
+        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $vortexArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
 
         # Split Helpy into its own standalone add-on staging tree for the
-        # Helpy-only archive, Core-only FOMOD, and Combined Core + Helpy FOMOD.
+        # separate Helpy-only FOMOD/manual archive and Core-only FOMOD.
         $helpyPackageRoot = Join-Path $DistRoot "RuneSchema-Helpy-$Version"
         if (Test-Path -LiteralPath $helpyPackageRoot) { Remove-Item -LiteralPath $helpyPackageRoot -Recurse -Force }
         $helpyStage = Join-Path $helpyPackageRoot 'RuneSchema\Helpy'
@@ -828,21 +843,9 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         & (Join-Path $BuildRoot 'build/package-helpy-vortex.ps1') -HelpyRoot $helpyStage -OutputPath $helpyVortexArchive -ManualOutputPath $helpyManualArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
         Write-Host "Created $helpyManualArchive and $helpyVortexArchive" -ForegroundColor Green
 
-        & (Join-Path $BuildRoot 'build/package-licenses.ps1') -RepositoryRoot $BuildRoot -PayloadRoot $payload | Out-Null
-        # One Vortex archive covers Steam and Game Pass through its FOMOD step.
-        foreach ($retired in @("$Name-Vortex-Steam.zip","$Name-Vortex-GamePass.zip")) {
-            $retiredPath=Join-Path $DistRoot $retired
-            if(Test-Path -LiteralPath $retiredPath){Remove-Item -LiteralPath $retiredPath}
-        }
-        $vortexArchive=Join-Path $DistRoot "$Name-Vortex.zip"
-        $coreVortexArchive=Join-Path $DistRoot "RuneSchema-Core-$Version-Vortex.zip"
-        foreach ($oldVortex in @($vortexArchive, $coreVortexArchive)) {
-            if(Test-Path -LiteralPath $oldVortex){Remove-Item -LiteralPath $oldVortex}
-        }
-        # Ship 3 FOMODs: Combined (Core + Helpy), Core-only, and Helpy-only (built above).
-        & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -HelpyRoot $helpyStage -OutputPath $vortexArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
+        # Core-only FOMOD (no Helpy/).
         & (Join-Path $BuildRoot 'build/package-vortex.ps1') -RuneSchemaRoot $payload -OutputPath $coreVortexArchive -Version $Version -RepositoryRoot $BuildRoot | Out-Null
-        Write-Host "Created $vortexArchive (Combined FOMOD), $coreVortexArchive (Core FOMOD), and $helpyVortexArchive (Helpy FOMOD)" -ForegroundColor Green
+        Write-Host "Created $vortexArchive (Merged Core+Helpy FOMOD), $coreVortexArchive (Core FOMOD), and $helpyVortexArchive (Helpy FOMOD)" -ForegroundColor Green
     }
 
     Ensure-BuildDependencies
