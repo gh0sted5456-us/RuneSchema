@@ -222,7 +222,11 @@ try{
         }
         $setupPath=(Join-Path $win64Mock 'ue4ss/Mods/RuneSchema/tools/proton/proton-setup.sh').Replace('\','/')
         $dwmapiPath=(Join-Path $win64Mock 'ue4ss/Mods/RuneSchema/tools/proton/use-ue4ss-dwmapi.sh').Replace('\','/')
-        & $shExe $setupPath --fix --force 2>&1 | Out-Null
+        function Invoke-ShQuiet([string[]]$ShArgs){
+            $prev=$ErrorActionPreference
+            try{$ErrorActionPreference='Continue';& $shExe @ShArgs 2>&1 | Out-Null}finally{$ErrorActionPreference=$prev}
+        }
+        Invoke-ShQuiet @($setupPath,'--fix','--force')
         $modsContent=[IO.File]::ReadAllText((Join-Path $win64Mock 'ue4ss/Mods/mods.txt'))
         $regContent=[IO.File]::ReadAllText((Join-Path $pfxMock 'user.reg'))
         Need ($modsContent.Contains('ExistingMod : 1') -and $modsContent.Contains('RuneSchema : 1')) 'proton-setup.sh --fix must enable RuneSchema while preserving existing mods'
@@ -232,16 +236,16 @@ try{
         [IO.File]::AppendAllText((Join-Path $pfxMock 'user.reg'),"`n[Software\\\\Wine\\\\LaterKey]`n`"keep`"=`"yes`"`n")
         $modsNoRs=([IO.File]::ReadAllText((Join-Path $win64Mock 'ue4ss/Mods/mods.txt')) -replace 'RuneSchema\s*:\s*1','RuneSchema : 0')
         [IO.File]::WriteAllText((Join-Path $win64Mock 'ue4ss/Mods/mods.txt'),$modsNoRs,$utf8NoBom)
-        & $shExe $setupPath --fix --force 2>&1 | Out-Null
+        Invoke-ShQuiet @($setupPath,'--fix','--force')
         $modsAfter=[IO.File]::ReadAllText((Join-Path $win64Mock 'ue4ss/Mods/mods.txt'))
         $regAfter=[IO.File]::ReadAllText((Join-Path $pfxMock 'user.reg'))
         Need ($modsAfter.Contains('LaterUserMod : 1') -and $modsAfter.Contains('RuneSchema : 1')) 'Re-running proton-setup.sh --fix must not overwrite later mods from .before-runeschema'
         Need ($regAfter.Contains('LaterKey')) 'Re-running proton-setup.sh --fix must not overwrite later user.reg edits from .before-runeschema'
         # Verify use-ue4ss-dwmapi.sh --revert and --apply round-trip cleanly
-        & $shExe $dwmapiPath --revert 2>&1 | Out-Null
+        Invoke-ShQuiet @($dwmapiPath,'--revert')
         $regReverted=[IO.File]::ReadAllText((Join-Path $pfxMock 'user.reg'))
         Need (!$regReverted.Contains('"dwmapi"="native,builtin"') -and $regReverted.Contains('LaterKey')) 'use-ue4ss-dwmapi.sh --revert must remove dwmapi overrides while keeping other registry keys'
-        & $shExe $dwmapiPath --apply --force 2>&1 | Out-Null
+        Invoke-ShQuiet @($dwmapiPath,'--apply','--force')
         $regReapplied=[IO.File]::ReadAllText((Join-Path $pfxMock 'user.reg'))
         Need ($regReapplied.Contains('"dwmapi"="native,builtin"') -and $regReapplied.Contains('LaterKey')) 'use-ue4ss-dwmapi.sh --apply must re-apply dwmapi overrides for game and server'
     }

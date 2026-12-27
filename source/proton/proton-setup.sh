@@ -234,8 +234,10 @@ fi
 
 # The export check reads both DLLs without loading them.
 if [ -n "$host" ] && [ -f "$runeschema/dlls/main.dll" ]; then
-    if command -v python3 >/dev/null 2>&1; then
-        if python3 "$here/check-ue4ss-abi.py" "$runeschema/dlls/main.dll" "$host" | grep -q '"CompatibleExports": true'; then
+    if [ ! -f "$here/check-ue4ss-abi.py" ]; then
+        warn "check-ue4ss-abi.py not found beside proton-setup.sh; skipped the UE4SS export check."
+    elif command -v python3 >/dev/null 2>&1; then
+        if python3 "$here/check-ue4ss-abi.py" "$runeschema/dlls/main.dll" "$host" 2>/dev/null | grep -q '"CompatibleExports": true'; then
             say "  UE4SS exports everything RuneSchema needs."
         else
             bad "This UE4SS build does not export what RuneSchema needs. Install the supported UE4SS 4.0 build."

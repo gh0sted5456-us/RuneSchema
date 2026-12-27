@@ -21,6 +21,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache RuneSchema build dependencies and intermediates
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/dependencies
+            ${{ runner.temp }}/RSB-*
+          key: rs-win-${{ hashFiles('source/raw/CMakeLists.txt', 'source/helpy/CMakeLists.txt', 'source/rust/runeschema_core/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            rs-win-${{ hashFiles('source/raw/CMakeLists.txt', 'source/helpy/CMakeLists.txt', 'source/rust/runeschema_core/Cargo.toml') }}-
+            rs-win-
+
       - name: Build RuneSchema
         shell: cmd
         env:

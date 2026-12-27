@@ -927,7 +927,8 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
         )
         $rssavesTargets = @($rssavesTests | Where-Object { $_ -notin @('rssaves-blueprint-sections','rssaves-native-loading-policy','rssaves-skip-intro') }) + 'rssaves-lua'
         if (-not $PluginOnly) {
-            & ninja.exe -C $contractBuild -j 1 @rssavesTargets
+            & ninja.exe -C $contractBuild @rssavesTargets
+            if ($LASTEXITCODE) { & ninja.exe -C $contractBuild -j 1 @rssavesTargets }
             if ($LASTEXITCODE) { throw "RSSaves test build failed (exit $LASTEXITCODE)." }
             $rssavesPattern = '^(' + (($rssavesTests | ForEach-Object {[regex]::Escape($_)}) -join '|') + ')$'
             Invoke-Checked 'ctest.exe' @('--test-dir', $contractBuild, '--output-on-failure', '-R', $rssavesPattern) 'RSSaves tests'
@@ -935,7 +936,8 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
             if ($rssavesListed.Count -ne $rssavesTests.Count) { throw "Expected $($rssavesTests.Count) RSSaves tests, found $($rssavesListed.Count)." }
         }
 
-        & ninja.exe -C $contractBuild -j 1 @releaseContracts
+        & ninja.exe -C $contractBuild @releaseContracts
+        if ($LASTEXITCODE) { & ninja.exe -C $contractBuild -j 1 @releaseContracts }
         if ($LASTEXITCODE) { throw "Optional contract test build failed (exit $LASTEXITCODE)." }
 
         $contractPattern = '^(' + (($releaseContracts | ForEach-Object {[regex]::Escape($_)}) -join '|') + ')$'
