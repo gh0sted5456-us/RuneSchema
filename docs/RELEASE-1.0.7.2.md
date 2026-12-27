@@ -13,6 +13,11 @@
 - **Region-reveal `noexcept` crash fix (`RegionRevealGuard` & `PlayerControlRecovery`):**
   - Fixed the `0x40000015` (`std::terminate`) crash in `RegionRevealGuard::Detail::IsLocalFogComponent` when a fog component owner lacks a `Controller` property (e.g., remote `BP_PlayerController_C` on a Listen Server or `BP_PlayerState_C` during tutorials) by checking `GetPropertyByName` inside `try/catch`, and hardened the matching `noexcept` `GetObjectRef` sites in `PlayerControlRecovery`.
 
+## Credits
+
+- **Maxxfilth** — for finding the `RegionRevealGuard::IsLocalFogComponent` `noexcept` crash hole and providing the root-cause analysis and patch.
+- **SnackPacks** — for finding the Prayer save-cleanup and late Lua-mod registration holes, providing reproduction logs, and contributing part of the patches and test coverage.
+
 ## Updating
 
 Close Dragonwilds and exit Helpy, and stop dedicated servers before updating. Back up character and world saves, settings, activation keys, and add-ons. Update clients and servers together using `1.0.7.2` while keeping your matching UE4SS v4.0.0+ installation.

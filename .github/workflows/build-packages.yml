@@ -51,11 +51,18 @@ jobs:
           }
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            if ($releaseVersion -match '(?:HF|-alpha(?:\.\d+)?)$') {
-              gh release create $tag --title "RuneSchema $tag" --generate-notes --prerelease --latest=false
+            $notesFile = Join-Path docs "RELEASE-$releaseVersion.md"
+            $createArgs = @('release', 'create', $tag, '--title', "RuneSchema $tag")
+            if (Test-Path -LiteralPath $notesFile -PathType Leaf) {
+              $createArgs += @('--notes-file', $notesFile)
             } else {
-              gh release create $tag --title "RuneSchema $tag" --generate-notes
+              $createArgs += @('--generate-notes')
             }
+            if ($releaseVersion -match '(?:HF|-alpha(?:\.\d+)?)$') {
+              $createArgs += @('--prerelease', '--latest=false')
+            }
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw "Could not create release $tag." }
           }
           $packages = @(
             (Join-Path dist "RuneSchema-$releaseVersion.zip"),
