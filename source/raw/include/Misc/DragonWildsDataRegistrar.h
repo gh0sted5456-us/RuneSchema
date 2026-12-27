@@ -43,6 +43,9 @@ namespace DragonWilds {
         void ApplyNetworkIdentityOrder(const PS::NetworkIdentitySync::Permutations& order);
         void SetCharacterRegistryPreparation(std::function<void(RC::Unreal::UObject*)> prepare)
         { m_prepareCharacterRegistries=std::move(prepare); }
+        // Adds the building loader's verified IDs to the cleanup registry; runs before every character cleanup.
+        void SetBuildingRegistryPreparation(std::function<void()> prepare)
+        { m_prepareBuildingRegistry=std::move(prepare); }
         void Shutdown();
         ~DragonWildsDataRegistrar() { Shutdown(); }
 
@@ -111,6 +114,7 @@ namespace DragonWilds {
         std::unordered_map<std::string, std::string> m_publishedOwnerFingerprints;
         PS::PersistencePruner m_pruner;
         std::function<void(RC::Unreal::UObject*)> m_prepareCharacterRegistries;
+        std::function<void()> m_prepareBuildingRegistry;
         std::string m_registryCandidateFingerprint;
         unsigned m_registryCandidatePasses = 0;
         std::vector<RC::Unreal::UClass*> m_additionalWeaponAttackClasses;
