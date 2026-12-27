@@ -292,6 +292,8 @@ try {
             if ([string]::IsNullOrWhiteSpace($env:UEPSEUDO_READ_TOKEN)) {
                 throw 'GitHub Actions cannot build RuneSchema without a read token for the private UE4SS UEPseudo dependency. Configure the UEPSEUDO_READ_TOKEN repository secret with access to Re-UE4SS/UEPseudo, then rerun the build.'
             }
+            # Remove any GITHUB_TOKEN extraheader persisted by actions/checkout so Git never sends duplicate Authorization headers.
+            try { & git.exe -C $BuildRoot config --local --unset-all 'http.https://github.com/.extraheader' *> $null } catch {}
             $credential = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:UEPSEUDO_READ_TOKEN)"))
             $env:GIT_CONFIG_COUNT = '4'
             $env:GIT_CONFIG_KEY_3 = 'http.https://github.com/.extraheader'
