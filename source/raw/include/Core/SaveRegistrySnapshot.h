@@ -178,6 +178,16 @@ inline bool IncludeVerifiedBuildings(const std::vector<std::string>& ids) noexce
         CurrentRegistry=std::move(next);return true;
     }catch(...){return false;}
 }
+// Declared buildings that cannot be verified look the same as removed ones. Keep every building unlock and favorite then.
+inline void WithdrawBuildingCleanup() noexcept {
+    std::lock_guard lock(RegistryMutex);
+    if(!CurrentRegistry||!CurrentRegistry->BuildingsComplete)return;
+    try{
+        auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
+        next->BuildingsComplete=false;
+        CurrentRegistry=std::move(next);
+    }catch(...){CurrentRegistry.reset();} // Fail closed for deletion.
+}
 // An installed Lua mod can register a prayer or god after the startup snapshot was sealed.
 // Add live PersistenceIDs just before character cleanup; an unreadable live map withdraws that section's cleanup.
 inline bool IncludeVerifiedPrayers(const std::vector<std::string>& ids) noexcept {
