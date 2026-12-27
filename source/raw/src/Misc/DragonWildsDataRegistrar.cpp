@@ -950,6 +950,9 @@ namespace DragonWilds {
         PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
         PS::SaveCleanup::IncludeVerifiedSkills(LiveSkillIds());
         PS::SaveCleanup::IncludeVerifiedEquipmentEffects(LiveEquipmentEffectIds());
+        // Added buildings reach the native map only after the startup snapshot; without them this file pass removes their
+        // unlocks and favorites while the mod is still installed.
+        if(m_prepareBuildingRegistry)m_prepareBuildingRegistry();
         const auto registry = PS::SaveCleanup::ReadRegistry();
         if (!registry || !registry->AnyCleanable())
         {
@@ -1721,6 +1724,7 @@ namespace DragonWilds {
         if(m_characterJsonPostHook!=Hook::ERROR_ID)Hook::UnregisterCallback(m_characterJsonPostHook);
         m_characterJsonPostHook=Hook::ERROR_ID;
         m_prepareCharacterRegistries={};
+        m_prepareBuildingRegistry={};
         if (m_characterJsonHook != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_characterJsonHook);
         m_characterJsonHook = Hook::ERROR_ID;
@@ -1937,6 +1941,7 @@ namespace DragonWilds {
         PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
         PS::SaveCleanup::IncludeVerifiedSkills(LiveSkillIds());
         PS::SaveCleanup::IncludeVerifiedEquipmentEffects(LiveEquipmentEffectIds());
+        if(m_prepareBuildingRegistry)m_prepareBuildingRegistry();
         if(m_nativePolicyContext)PS::CharacterLoadAudit::Ambiguous();
         const auto auditToken=m_characterJsonPostHook!=Hook::ERROR_ID&&!m_nativePolicyContext&&GetCurrentThreadId()==m_registrationThread?PS::CharacterLoadAudit::Begin():0;
         bool gameplayPayload=false;

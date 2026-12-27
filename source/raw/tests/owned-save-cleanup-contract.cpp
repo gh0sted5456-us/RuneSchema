@@ -90,6 +90,13 @@ int main(int argc,char** argv){
         &&registrar.find("IncludeVerifiedGods(LiveGodIds())",beforeLoad)<registrar.find("m_pruner.PruneBeforeCharacterLoad",beforeLoad)
         &&registrar.find("IncludeVerifiedGods(LiveGodIds())",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles),
         "prayers and gods registered after the startup snapshot must be read before character cleanup");
+    const auto buildingSetup=mainLoader.find("SetBuildingRegistryPreparation(");
+    need(registrar.find("m_prepareBuildingRegistry();",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles)
+        &&registrar.find("m_prepareBuildingRegistry();",beforeLoad)<registrar.find("m_pruner.PruneBeforeCharacterLoad",beforeLoad)
+        &&buildingSetup!=mainLoader.npos
+        &&mainLoader.find("CleanupExpectations()",buildingSetup)<mainLoader.find("IncludeVerifiedBuildings(ids)",buildingSetup)
+        &&mainLoader.find("WithdrawBuildingCleanup()",buildingSetup)!=mainLoader.npos,
+        "declared buildings must be added, or building cleanup withdrawn, before both character cleanup passes");
     need(registrar.find("OwnedContent::CompareSnapshot")==registrar.npos
         && registrar.find("OwnedContent::CommitSnapshot")==registrar.npos,
         "automatic pruning still depends on an ownership ledger");

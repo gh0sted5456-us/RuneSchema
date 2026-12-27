@@ -335,6 +335,28 @@ int Run() {
         Require(afterBuildings.get()!=live.get()&&afterBuildings->Buildings.contains("bldg-batch-1")&&afterBuildings->Buildings.contains("bldg-batch-2")&&afterBuildings->Buildings.size()==live->Buildings.size()+2);
         Require(IncludeVerifiedBuildings({"bldg-batch-1","bldg-batch-2"}));
         Require(ReadRegistry().get()==afterBuildings.get());
+        {
+            // An installed mod's piece is missing from the startup snapshot: cleanup would remove its unlock and favorite.
+            auto startup=std::make_shared<RegistrySnapshot>(registry);
+            for(int i=0;i<15;++i)startup->Buildings.insert("bldg_"+std::to_string(i));
+            startup->BuildingsComplete=true;
+            const Json character={{"GameProgress",{{"Progress",{
+                {"BuildingsUnlocked",{"bldg_0","bldg_installed","bldg_removed"}},
+                {"BuildingPiecesNew",{"bldg_installed"}},
+                {"BuildingsFavourited",{"bldg_installed","bldg_removed"}}}}}}};
+            const auto progress=[&]{return PlanAvailable(character,*ReadRegistry()).Save["GameProgress"]["Progress"];};
+            PublishRegistry(*startup);
+            Require(progress()["BuildingsFavourited"].empty());
+            Require(IncludeVerifiedBuildings({"bldg_installed"}));
+            Require(progress()["BuildingsUnlocked"]==Json::array({"bldg_0","bldg_installed"}));
+            Require(progress()["BuildingPiecesNew"]==Json::array({"bldg_installed"}));
+            Require(progress()["BuildingsFavourited"]==Json::array({"bldg_installed"}));
+            // The building loader could not verify its declarations: nothing building-related is removed.
+            PublishRegistry(*startup);WithdrawBuildingCleanup();
+            Require(!ReadRegistry()->BuildingsComplete&&startup->BuildingsComplete);
+            Require(progress()==character["GameProgress"]["Progress"]);
+            PublishRegistry(*afterBuildings);
+        }
         live=afterBuildings;
         Require(Plan(movedOwners,{},false,live.get(),false,true,true).Save["GameProgress"]["QuestProgress"]==movedOwners["GameProgress"]["QuestProgress"]);
         auto mixed=assetSave;mixed["GameProgress"]["Inventory"]["0"]["ItemData"]=clone;

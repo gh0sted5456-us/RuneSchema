@@ -2123,18 +2123,24 @@ namespace DragonWilds {
             if(controller&&world&&WorldCleanupReceipt.Pending(controller,controller->GetWorld())&&controller->GetWorld()==world
                 &&m_registryBridge.PublishCleanupNotice(controller,WorldCleanupReceipt.Removed,WorldCleanupReceipt.Mod,WorldCleanupReceipt.Summary))WorldCleanupReceipt.Acknowledge(controller);
         };
-        m_dataRegistrar.SetCharacterRegistryPreparation([this,npcService](RC::Unreal::UObject* context){
+        m_dataRegistrar.SetCharacterRegistryPreparation([npcService](RC::Unreal::UObject* context){
             npcService->PrepareQuests(context);
-            if(m_buildingLoader){
-                try{
-                    const auto expectations=m_buildingLoader->CleanupExpectations();
-                    std::vector<std::string> ids;
-                    ids.reserve(expectations.size());
-                    for(const auto& expected:expectations)
-                        if(!expected.id.empty())ids.push_back(expected.id);
-                    if(!ids.empty())PS::SaveCleanup::IncludeVerifiedBuildings(ids);
-                }catch(...){}
-            }
+        });
+        m_dataRegistrar.SetBuildingRegistryPreparation([this]{
+            if(!m_buildingLoader)return;
+            try{
+                const auto expectations=m_buildingLoader->CleanupExpectations();
+                std::vector<std::string> ids;
+                ids.reserve(expectations.size());
+                for(const auto& expected:expectations)
+                    if(!expected.id.empty())ids.push_back(expected.id);
+                if(!PS::SaveCleanup::IncludeVerifiedBuildings(ids))PS::SaveCleanup::WithdrawBuildingCleanup();
+            }catch(const std::exception& error){
+                PS::SaveCleanup::WithdrawBuildingCleanup();
+                PS::Log<LogLevel::Warning>(STR(
+                    "[SAVE-CLEANUP][BUILDINGS][DEFERRED] Declared buildings could not be verified: {}. Character building unlocks and favorites were left unchanged.\n"),
+                    PS::ToWideSafe(error.what()));
+            }catch(...){PS::SaveCleanup::WithdrawBuildingCleanup();}
         });
         m_registryBridge.QuestControl=[npcService](RC::Unreal::UObject* player,const std::string& quest,
             const std::string& action,const std::string& payload){
