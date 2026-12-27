@@ -39,6 +39,11 @@ inline SelectedWorldSave SelectWorldSaveFile(const std::filesystem::path& primar
 inline bool BlanketAtEntry(bool sessionValue,bool savedValue,bool atWorldEntry) {
     return atWorldEntry?savedValue:sessionValue;
 }
+// A dedicated server always loads its own world with the listen flag set. On a
+// client the flag keeps its cautious reading: no local file is touched.
+inline bool RemoteWorldLoad(bool clientLoadingListen,bool dedicatedServer) {
+    return clientLoadingListen&&!dedicatedServer;
+}
 inline bool LocalSlotEligible(std::wstring_view slot,bool clientLoadingListen) {
     if(clientLoadingListen||slot.empty()||slot.size()>511||slot==L"<unavailable>"
         ||slot==L"EnhancedInputUserSettings"||slot.back()==L'.'||slot.back()==L' ')
