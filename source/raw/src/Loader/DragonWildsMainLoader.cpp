@@ -313,6 +313,25 @@ namespace {
         return live;
     }
 
+    // One world's live IDs. A broken building mod is named here instead of
+    // switching the check off for every other piece in the base.
+    std::unordered_set<std::string> ReadWorldLiveBuildingIds(DragonWilds::DragonWildsBuildingModLoader& buildingLoader,
+        const std::wstring& slot,const std::unordered_set<std::string>& present)
+    {
+        std::vector<std::string> failed;
+        auto live=ReadValidatedLiveBuildingIds(buildingLoader.CleanupExpectations(&present,&failed));
+        if(!failed.empty()) {
+            constexpr std::size_t shown=5;
+            std::string names;
+            for(std::size_t i=0;i<failed.size()&&i<shown;++i)names+=(i?"; ":"")+failed[i];
+            if(failed.size()>shown)names+="; and "+std::to_string(failed.size()-shown)+" more";
+            PS::Log<LogLevel::Warning>(STR(
+                "[SAVE-CLEANUP][BUILDINGS][BROKEN-MOD] world='{}': Installed building mod content did not load: {}. Its pieces cannot load in this world; any found are archived so the rest of the base can load. Repair or update that mod, then restore them in Helpy.\n"),
+                slot,PS::ToWideSafe(names));
+        }
+        return live;
+    }
+
     fs::path BackupWorldBuildingPayload(const std::wstring& slot,std::span<const std::uint8_t> original,bool enteringWorld=true);
 
     bool RSSavesWorldMirror(const std::wstring& slot, std::span<const std::uint8_t> bytes, const char* reason)
@@ -768,7 +787,7 @@ namespace {
             for(const auto& piece:parsed.pieces)present.insert(piece.persistenceId);
             for(const auto& piece:kept)present.insert(piece.persistenceId);
         }
-        const auto live=ReadValidatedLiveBuildingIds(buildingLoader->CleanupExpectations(&present));
+        const auto live=ReadWorldLiveBuildingIds(*buildingLoader,std::wstring(slot),present);
         auto window=std::make_shared<PS::WorldCleanupPolicy::MenuWindow>();
         struct CloseBeforeNativeLoad {
             std::shared_ptr<PS::WorldCleanupPolicy::MenuWindow> Window;
@@ -1165,7 +1184,7 @@ namespace {
                                             if(parsed.pieces.empty())return PS::WorldBuildingSavePreflight::Repair{};
                                             if(!NativeWorldBuildingLoader)throw std::runtime_error("building loader is unavailable for Game Pass world cleanup");
                                             std::unordered_set<std::string> present;for(const auto& piece:parsed.pieces)present.insert(piece.persistenceId);
-                                            const auto live=ReadValidatedLiveBuildingIds(NativeWorldBuildingLoader->CleanupExpectations(&present));
+                                            const auto live=ReadWorldLiveBuildingIds(*NativeWorldBuildingLoader,ActiveSpudLoadSlot,present);
                                             return PS::WorldBuildingSavePreflight::RemoveUnresolved(original,live);
                                         }();
                                         const bool loadEligible = PS::WorldCleanupPolicy::ArchiveEligible(
@@ -1818,6 +1837,7 @@ namespace DragonWilds {
     {
         if(GetCurrentThreadId()!=m_cleanupThread||m_cleanupPrepared)return;
         m_cleanupPrepared=true;
+        clientLoadingListen=PS::WorldCleanupPolicy::RemoteWorldLoad(clientLoadingListen,PS::Storefront::IsDedicatedServer());
         if(beforeWorldRead)WorldCleanupReceipt.Begin(!clientLoadingListen?std::wstring(slot):std::wstring{});
         if(beforeWorldRead&&!clientLoadingListen&&!PS::WorldCleanupPolicy::LocalSlotEligible(slot,false)) {
             PS::CodedLog<LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupContractUnsafe,STR(

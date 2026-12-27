@@ -588,17 +588,25 @@ namespace DragonWilds {
     }
 
     std::vector<PS::WorldBuildingRegistryValidation::Expected>
-    DragonWildsBuildingModLoader::CleanupExpectations(const std::unordered_set<std::string>* present)
+    DragonWildsBuildingModLoader::CleanupExpectations(const std::unordered_set<std::string>* present,
+        std::vector<std::string>* failed)
     {
         if (!PS::PSConfig::Get()->IsLoaderEnabled("buildings") || !HasInitialized())
             throw std::runtime_error("building loader is disabled or uninitialized; enabled building identities cannot be certified");
-        if (!m_cleanupDiscoveryFailure.empty()) throw std::runtime_error(m_cleanupDiscoveryFailure);
+        // A rejected document or entry never became a definition, so nothing registers its pieces.
+        if (!m_cleanupDiscoveryFailure.empty()
+            && !PS::WorldBuildingRegistryValidation::SetAsideFailed(true, m_cleanupDiscoveryFailure, failed))
+            throw std::runtime_error(m_cleanupDiscoveryFailure);
         std::vector<PS::WorldBuildingRegistryValidation::Expected> result;
         result.reserve(m_definitions.size());
         std::unordered_map<UClass*, FStrProperty*> persistenceIdFields;
         for (const auto& definition : m_definitions) {
             if(present&&definition.Declared&&!present->contains(definition.DeclaredPersistenceID))continue;
             const auto identity = Identity(definition.Owner, definition.Key);
+            const auto label = "owner='" + RC::to_string(definition.Owner)
+                + "' key='" + RC::to_string(definition.Key) + "'";
+            if (PS::WorldBuildingRegistryValidation::SetAsideFailed(
+                    m_failedDefinitions.contains(identity), label, failed)) continue;
             auto* object = GetValidBuilding(identity);
             // Frontend package changes can retire a direct export before the world refresh callback.
             if(!object&&!definition.Clone){
@@ -607,8 +615,6 @@ namespace DragonWilds {
                     resolved->SetRootSet();RememberBuilding(identity,resolved);object=resolved;
                 }
             }
-            const auto label = "owner='" + RC::to_string(definition.Owner)
-                + "' key='" + RC::to_string(definition.Key) + "'";
             // World preflight precedes menu application; a verified enabled object must be protected meanwhile.
             if (!object)
                 throw std::runtime_error("enabled building identity is unresolved: " + label);
@@ -1342,6 +1348,7 @@ namespace DragonWilds {
                 continue;
             }
 
+            m_failedDefinitions.insert(identity); // Until every step below has passed.
             const auto tLoad0 = std::chrono::steady_clock::now();
             UObject* source = nullptr;
             auto* building = LoadBuilding(definition, result, &source);
@@ -1446,6 +1453,7 @@ namespace DragonWilds {
             }
 
             m_applied.insert(identity);
+            m_failedDefinitions.erase(identity);
             result.Loaded++;
         }
         uniqueActors = catalogueBatch.State.ValidatedActorClasses.size();

@@ -13,6 +13,16 @@ struct ReverseEntry { std::uintptr_t object; std::uint16_t index; };
 struct InternalEntry { std::string name; std::uintptr_t object; };
 enum class ExpectedMode { RequireRegistered, ProtectPendingDefinition };
 
+// A definition that failed to apply is never registered in a world, so its saved
+// pieces cannot load there. Callers that pass a list get it reported and continue
+// with the rest; any other definition still has to resolve.
+inline bool SetAsideFailed(bool failedToApply, const std::string& label,
+    std::vector<std::string>* failed) {
+    if (!failed || !failedToApply) return false;
+    failed->push_back(label);
+    return true;
+}
+
 inline std::unordered_set<std::string> Validate(const std::vector<Entry>& persistence,
     const std::vector<std::uintptr_t>& netIds, const std::vector<Expected>& expected,
     const std::vector<ReverseEntry>& reverse = {},

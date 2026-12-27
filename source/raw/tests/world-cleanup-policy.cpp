@@ -44,6 +44,9 @@ static void Policies() {
     for(const auto* slot:{L"",L"<unavailable>",L"../Other",L"..\\Other",L"C:\\Other",L"/Other",L"\\\\server\\share",L"EnhancedInputUserSettings",L"World.",L"World ",L"World\nOther"})
         Need(!LocalSlotEligible(slot,false),"unsafe selected slot accepted");
     Need(!LocalSlotEligible(L"DYE",true),"network client can edit a local world");
+    Need(RemoteWorldLoad(true,false)&&!LocalSlotEligible(L"DYE",RemoteWorldLoad(true,false)),"client listen load can edit a local world");
+    Need(!RemoteWorldLoad(true,true)&&LocalSlotEligible(L"ModTestServer",RemoteWorldLoad(true,true)),"dedicated server skipped its own world");
+    Need(!RemoteWorldLoad(false,false)&&!RemoteWorldLoad(false,true),"local world load treated as remote");
     Need(CharacterEntryEligible(true,L"L_Gameplay"),"gameplay entry rejected");
     Need(!CharacterEntryEligible(false,L"L_Gameplay"),"unverified gameplay context accepted");
     for(const auto* world:{L"",L"<unavailable>",L"L_FrontEnd",L"L_MainMenu",L"CharacterPreview",L"CharacterSelection"})
@@ -98,6 +101,31 @@ static void Transform() {
         const auto pending=V::Validate({{"vanilla-platform",1}},{1},{{"Dye","dye_station","dye-station",2}},{{1,0}},{{"platform",1}},V::ExpectedMode::ProtectPendingDefinition);
         Need(P::RemoveUnresolved(World(false),pending).bytes.empty(),"An enabled but pending dye station falsely blocked a world containing other buildings");
         Need(P::RemoveUnresolved(World(true),pending).bytes.empty(),"An enabled pending station already in the world was incorrectly removed");
+    }
+    {namespace V=PS::WorldBuildingRegistryValidation;
+        // One broken mod: only pieces nothing can load are removed; other mods, registered or still pending, stay.
+        P::Bytes rows;
+        for(const auto& row:{Piece(1,"vanilla-platform",{2,3,4}),Piece(2,"removed-mod",{1}),Piece(3,"broken-mod",{1}),Piece(4,"pending-mod",{1})})
+            rows.insert(rows.end(),row.begin(),row.end());
+        const auto world=WrapPces(rows);
+        struct Definition{const char* key;const char* id;std::uintptr_t object;bool failed;};
+        const auto removed=[&](std::initializer_list<Definition> definitions,std::vector<std::string>* failed){
+            std::vector<V::Expected> expected;
+            for(const auto& row:definitions){
+                if(V::SetAsideFailed(row.failed,row.key,failed))continue;
+                if(!row.object)throw std::runtime_error("unresolved");
+                expected.push_back({"Mod",row.key,row.id,row.object});
+            }
+            return P::RemoveUnresolved(world,V::Validate({{"vanilla-platform",1}},{1},expected,{{1,0}},{},
+                V::ExpectedMode::ProtectPendingDefinition)).removedIds;
+        };
+        std::vector<std::string> failed;
+        Need(removed({{"broken","",0,true},{"pending","pending-mod",2,false}},&failed)==std::vector<std::uint32_t>({2,3}),
+            "one broken building mod changed which pieces are removed");
+        Need(failed==std::vector<std::string>{"broken"},"broken building mod was not reported");
+        // Not proven broken, or a caller that needs every definition: still no cleanup at all.
+        Reject([&]{removed({{"unresolved","",0,false},{"pending","pending-mod",2,false}},&failed);});
+        Reject([&]{removed({{"broken","",0,true},{"pending","pending-mod",2,false}},nullptr);});
     }
     const auto original=World(true);
     Need(P::Parse(original).pieces.size()==3,"fixture parse failed");
