@@ -11,7 +11,14 @@ int main(int argc,char** argv){
     const auto expectation=buildings.find("DragonWildsBuildingModLoader::CleanupExpectations("),expectationEnd=buildings.find("DragonWildsBuildingModLoader::~",expectation);
     const auto expectationBody=buildings.substr(expectation,expectationEnd-expectation);
     Check(expectationBody.find("m_applied.contains")==std::string::npos&&expectationBody.find("if(present&&!present->contains(id))continue;")!=std::string::npos,"Pre-world cleanup must protect verified pending building IDs and scope expectations to the selected world");
-    Check(mainLoader.find("if(parsed.pieces.empty())return PS::WorldBuildingSavePreflight::Repair{};")!=std::string::npos&&mainLoader.find("CleanupExpectations(&present)")!=std::string::npos,"Game Pass cleanup must not require unrelated building definitions for an empty or differently populated world");
+    Check(mainLoader.find("if(parsed.pieces.empty())return PS::WorldBuildingSavePreflight::Repair{};")!=std::string::npos&&mainLoader.find("CleanupExpectations(&present,&failed)")!=std::string::npos,"Game Pass cleanup must not require unrelated building definitions for an empty or differently populated world");
+    const auto prepare=mainLoader.find("DragonWildsMainLoader::PrepareWorldSaveCleanup("),remote=mainLoader.find("clientLoadingListen=PS::WorldCleanupPolicy::RemoteWorldLoad(clientLoadingListen,PS::Storefront::IsDedicatedServer());",prepare);
+    Check(prepare!=std::string::npos&&remote!=std::string::npos&&remote<mainLoader.find("WorldCleanupReceipt.Begin",prepare)&&remote<mainLoader.find("if(clientLoadingListen)return;",prepare),"A dedicated server must run the world preflight on its own listen-flagged load");
+    Check(mainLoader.find("ReadWorldLiveBuildingIds(*buildingLoader,")!=std::string::npos&&mainLoader.find("ReadWorldLiveBuildingIds(*NativeWorldBuildingLoader,")!=std::string::npos,"Both world lanes must survive one broken building mod");
+    const auto setAside=expectationBody.find("m_failedDefinitions.contains(identity), label, failed)) continue;");
+    Check(setAside!=std::string::npos&&setAside<expectationBody.find("GetValidBuilding(identity)"),"A building that failed to apply must not block or protect world cleanup");
+    const auto apply=buildings.find("DragonWildsBuildingModLoader::ApplyDefinitions()"),marked=buildings.find("m_failedDefinitions.insert(identity);",apply),applied=buildings.find("m_applied.insert(identity);",apply);
+    Check(marked!=std::string::npos&&marked<buildings.find("LoadBuilding(definition, result, &source)",apply)&&buildings.find("m_failedDefinitions.erase(identity);",applied)<buildings.find("result.Loaded++;",applied),"Only a definition whose application was tried and failed may be set aside");
     const auto runtime=Read(source/"raw/src/Generator/HelpyMapRuntime.cpp");
     for(const auto* field:{"TEXT(\"Pages\")","TEXT(\"Collection\")","TEXT(\"Label\")","TEXT(\"DisplayIcon\")","\"Categories\"","\"CategoryId\"","\"Group\""})
         Check(runtime.find(field)!=std::string::npos,"Native menu label/icon/hierarchy contract regressed");
