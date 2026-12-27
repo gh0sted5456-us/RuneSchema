@@ -15,8 +15,7 @@
 
 ## Credits
 
-- **Maxxfilth** — for finding the `RegionRevealGuard::IsLocalFogComponent` `noexcept` crash hole and providing the root-cause analysis and patch.
-- **SnackPacks** — for finding the Prayer save-cleanup and late Lua-mod registration holes, providing reproduction logs, and contributing part of the patches and test coverage.
+- **Maxxfilth (SnackPacks)** — for finding the `RegionRevealGuard::IsLocalFogComponent` `noexcept` crash hole, the Prayer save-cleanup hole, and the late Lua-mod registration edge case, providing root-cause analysis and reproduction logs, and contributing part of the patches and test coverage.
 
 ## Updating
 
