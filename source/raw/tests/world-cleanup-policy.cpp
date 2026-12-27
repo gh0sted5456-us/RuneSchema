@@ -44,9 +44,10 @@ static void Policies() {
     for(const auto* slot:{L"",L"<unavailable>",L"../Other",L"..\\Other",L"C:\\Other",L"/Other",L"\\\\server\\share",L"EnhancedInputUserSettings",L"World.",L"World ",L"World\nOther"})
         Need(!LocalSlotEligible(slot,false),"unsafe selected slot accepted");
     Need(!LocalSlotEligible(L"DYE",true),"network client can edit a local world");
-    Need(RemoteWorldLoad(true,false)&&!LocalSlotEligible(L"DYE",RemoteWorldLoad(true,false)),"client listen load can edit a local world");
-    Need(!RemoteWorldLoad(true,true)&&LocalSlotEligible(L"ModTestServer",RemoteWorldLoad(true,true)),"dedicated server skipped its own world");
-    Need(!RemoteWorldLoad(false,false)&&!RemoteWorldLoad(false,true),"local world load treated as remote");
+    Need(RemoteWorldLoad(true,false)&&!LocalSlotEligible(L"DYE",RemoteWorldLoad(true,false)),"remote network client join can edit a local world");
+    Need(!RemoteWorldLoad(true,false,true)&&LocalSlotEligible(L"CoopHost",RemoteWorldLoad(true,false,true)),"hosted co-op listen server skipped its own local SPUD world");
+    Need(!RemoteWorldLoad(true,true,true)&&!RemoteWorldLoad(true,true,false)&&LocalSlotEligible(L"ModTestServer",RemoteWorldLoad(true,true,true)),"dedicated server skipped its own world");
+    Need(!RemoteWorldLoad(false,false,true)&&!RemoteWorldLoad(false,false,false)&&!RemoteWorldLoad(false,true,true),"local world load treated as remote");
     Need(CharacterEntryEligible(true,L"L_Gameplay"),"gameplay entry rejected");
     Need(!CharacterEntryEligible(false,L"L_Gameplay"),"unverified gameplay context accepted");
     for(const auto* world:{L"",L"<unavailable>",L"L_FrontEnd",L"L_MainMenu",L"CharacterPreview",L"CharacterSelection"})

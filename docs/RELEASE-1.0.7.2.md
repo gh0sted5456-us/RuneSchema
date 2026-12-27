@@ -5,7 +5,7 @@
 - **Unhindered first-try character entry, complete save-schema cleanup & manual-only recovery (`SaveCleanup`, `CharacterEntryRecovery`, `NativePersistenceRecovery`, `RSSaves`, `Helpy`):**
   - Eliminated the multi-attempt refusal / loadout-stripping retry loop (`AcceptPlayerState` / `LoadoutRetry`) and ensured `dom.PersistenceStrictMode = 0` applies reliably even without a local world context, so characters enter smoothly on the first try with no reject message and without stripping valid worn armor, skills, or progress.
   - Expanded character save cleanup across every remaining persistence field audited against Dominion's loader: `BuildingsUnlocked`/`BuildingPiecesNew`/`BuildingsFavourited`, dangling `Loadout` `PlayerInventoryItemIndex` refs, item `MagicalHeldEquipmentEffect`/`PhysicalHeldEquipmentEffect` (stripping only the missing effect while keeping valid armor/weapons intact), `Sustenance.FoodBuffPersistenceId`, `Hydration.DrinkBuffPersistenceId`, `Food`/`Potions` buffs & cooldowns, `UtilityMagic.Cooldowns[].Spell`, and `QuestTrackedMain`/`QuestTrackedTask`, plus live pre-cleanup refresh for Prayers, Gods, Skills, and EquipmentEffects.
-  - Fixed two ways a removed building mod could still empty a base. Dedicated servers now run the world preflight on their own world load (it was skipped because servers load with the listen flag), and one broken building mod no longer switches the check off for the rest of the base; it is named in the log as `[SAVE-CLEANUP][BUILDINGS][BROKEN-MOD]`.
+  - Fixed two ways a removed building mod could still empty a base. Dedicated servers and hosted co-op listen servers now run the world preflight on their own local SPUD world load (previously skipped because `USpudSubsystem::LoadGame` sets `bClientLoadingListen` to append `?Listen`), and one broken building mod no longer switches the check off for the rest of the base; it is named in the log as `[SAVE-CLEANUP][BUILDINGS][BROKEN-MOD]`.
   - Disabled automatic re-injection of removed items, skills, unlocks, and world buildings on load (fixing the `MountsUnlockedList` retention mismatch as well): removed mod records are cleanly archived in RSSaves / Recovery Vault and only restored when you explicitly click **Restore** in Helpy > Vault > Recovery.
   - Fixed the save-file cleanup pass removing `BuildingsUnlocked`, `BuildingPiecesNew` and `BuildingsFavourited` records of installed building mods on world entry. Both character cleanup passes now add the building loader's verified IDs first; if they cannot be verified, building cleanup is skipped and logged as `[SAVE-CLEANUP][BUILDINGS][DEFERRED]`.
 - **Prayer & God Save Cleanup, RSSaves Restore & Progress Retention (`SaveCleanup`, `SaveRegistrySnapshot`, `ProgressRetention`):**
@@ -21,7 +21,7 @@
 
 ## Credits
 
-- **Maxxfilth (SnackPacks)** — for finding the `RegionRevealGuard::IsLocalFogComponent` `noexcept` crash hole, the Prayer save-cleanup hole, and the late Lua-mod registration edge case, providing root-cause analysis and reproduction logs, and contributing part of the patches and test coverage.
+- **Maxxfilth (SnackPacks)** — for finding the `RegionRevealGuard::IsLocalFogComponent` `noexcept` crash hole, the Prayer save-cleanup hole, the late Lua-mod registration edge case, the installed building-mod unlock/favorite cleanup bug (PR #7), and the dedicated-server/listen-flag & broken-mod base-wipe bugs (PR #8), providing root-cause analysis and reproduction logs, and contributing the patches and test coverage.
 
 ## Updating
 

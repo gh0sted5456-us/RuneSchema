@@ -39,9 +39,13 @@ inline SelectedWorldSave SelectWorldSaveFile(const std::filesystem::path& primar
 inline bool BlanketAtEntry(bool sessionValue,bool savedValue,bool atWorldEntry) {
     return atWorldEntry?savedValue:sessionValue;
 }
-// A dedicated server always loads its own world with the listen flag set. On a
-// client the flag keeps its cautious reading: no local file is touched.
-inline bool RemoteWorldLoad(bool clientLoadingListen,bool dedicatedServer) {
+// USpudSubsystem::LoadGame(SlotName, bClientLoadingListen) always reads a local
+// %sSaveGames/%s.sav file and only uses bClientLoadingListen to append "?Listen"
+// when hosting a co-op listen server or dedicated server. A remote client joining
+// another host arrives via LoadMapPre (beforeWorldRead=false) with a pending net
+// game and never invokes local SPUD::LoadGame.
+inline bool RemoteWorldLoad(bool clientLoadingListen,bool dedicatedServer,bool beforeWorldRead=false) {
+    if(beforeWorldRead)return false;
     return clientLoadingListen&&!dedicatedServer;
 }
 inline bool LocalSlotEligible(std::wstring_view slot,bool clientLoadingListen) {

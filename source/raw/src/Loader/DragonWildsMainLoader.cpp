@@ -1837,7 +1837,7 @@ namespace DragonWilds {
     {
         if(GetCurrentThreadId()!=m_cleanupThread||m_cleanupPrepared)return;
         m_cleanupPrepared=true;
-        clientLoadingListen=PS::WorldCleanupPolicy::RemoteWorldLoad(clientLoadingListen,PS::Storefront::IsDedicatedServer());
+        clientLoadingListen=PS::WorldCleanupPolicy::RemoteWorldLoad(clientLoadingListen,PS::Storefront::IsDedicatedServer(),beforeWorldRead);
         if(beforeWorldRead)WorldCleanupReceipt.Begin(!clientLoadingListen?std::wstring(slot):std::wstring{});
         if(beforeWorldRead&&!clientLoadingListen&&!PS::WorldCleanupPolicy::LocalSlotEligible(slot,false)) {
             PS::CodedLog<LogLevel::Warning>(PS::Diagnostics::Id::WorldCleanupContractUnsafe,STR(
@@ -2147,7 +2147,7 @@ namespace DragonWilds {
             npcService->PrepareQuests(context);
         });
         m_dataRegistrar.SetBuildingRegistryPreparation([this]{
-            if(!m_buildingLoader)return;
+            if(!m_buildingLoader){PS::SaveCleanup::WithdrawBuildingCleanup();return;}
             try{
                 const auto expectations=m_buildingLoader->CleanupExpectations();
                 std::vector<std::string> ids;
