@@ -308,12 +308,7 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                 }
             }
 
-            // Prayer.SelectedPrayers (favorites), respecting kept-progress so uninstalled prayers are never re-injected.
-            if (const auto* oldPrayer = detail::ChildObj(*oldGame, "Prayer"); oldPrayer && oldPrayer->is_object()) {
-                if (auto* curPrayer = detail::ChildObj(*game, "Prayer"); curPrayer && curPrayer->is_object()) {
-                    note("SelectedPrayers", detail::UnionStringArray(*curPrayer, *oldPrayer, "SelectedPrayers", detail::ReadKeptSet(kept, "SelectedPrayers")));
-                }
-            }
+            // Prayer.SelectedPrayers (favorites) is a player choice, not progress: a removed favorite must stay removed.
 
             // Version-agnostic future GameProgress section retention: if a future game update adds
             // a new top-level GameProgress section and a subsequent save drops it completely, retain it.

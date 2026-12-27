@@ -182,6 +182,36 @@ int main() try {
         }}
     };
 
+    // A failed declaration elsewhere must not leave an id behind that makes the game refuse the player state.
+    PS::RegistryEnrollment::Reject("prayers:Other:/Game/X", "build failed", PS::RegistryEnrollment::IdentityKind::Prayer);
+    PS::RegistryEnrollment::Reject("Other:registry.json", "dropped entry");
+    const auto unhealthyPlan = PS::SaveCleanup::PlanAvailable(save, reg);
+    const auto unhealthy = unhealthyPlan.Save.at("GameProgress");
+    Require(unhealthy.at("Progress").at("PrayersUnlocked") == json::array({"VANILLA_PRAYER_0"})
+        && unhealthy.at("Prayer").at("EquippedPrayer") == "", "An unrelated failed declaration must not keep unknown prayer ids");
+    Require(!partial.CanClean(PS::RegistryEnrollment::IdentityKind::Prayer), "A partly read prayer map must still refuse cleanup");
+
+    // Still unhealthy: an installed prayer that failed to build is only kept, and returns once it builds again.
+    const auto unhealthyKept = PS::SaveCleanup::KeptProgressFrom({unhealthyPlan.Removed.begin(), unhealthyPlan.Removed.end()});
+    const auto waiting = PS::SaveCleanup::RestoreKeptProgress(unhealthyPlan.Save, unhealthyKept, reg);
+    Require(waiting.Save == unhealthyPlan.Save && waiting.Remaining.at("PrayersUnlocked") == json::array({"MOD_SOUL_SPLIT"}),
+        "A prayer that failed to build must stay kept");
+    // Live reads before cleanup: a partial read never drops a startup id, an empty read removes nothing.
+    auto built = reg;
+    built.Prayers.insert("MOD_SOUL_SPLIT");
+    PS::SaveCleanup::PublishRegistry(built);
+    (void)PS::SaveCleanup::IncludeVerifiedPrayers({"VANILLA_PRAYER_0"});
+    const auto returned = PS::SaveCleanup::RestoreKeptProgress(unhealthyPlan.Save, unhealthyKept, *PS::SaveCleanup::ReadRegistry()).Save.at("GameProgress");
+    Require(returned.at("Progress").at("PrayersUnlocked") == json::array({"VANILLA_PRAYER_0", "MOD_SOUL_SPLIT"})
+        && returned.at("Prayer").at("EquippedPrayer") == "MOD_SOUL_SPLIT" && returned.at("Prayer").at("SelectedPrayers").size() == 2,
+        "A prayer that builds again must return with its unlock, favorite and equipped slot");
+    PS::SaveCleanup::PublishRegistry(reg);
+    (void)PS::SaveCleanup::IncludeVerifiedPrayers({});
+    Require(PS::SaveCleanup::PlanAvailable(save, *PS::SaveCleanup::ReadRegistry()).Save.at("GameProgress").at("Progress").at("PrayersUnlocked")
+        == save.at("GameProgress").at("Progress").at("PrayersUnlocked"), "An empty live prayer read must remove no prayer id");
+    PS::SaveCleanup::PublishRegistry({});
+    PS::RegistryEnrollment::Reset();
+
     const auto cleaned = PS::SaveCleanup::PlanAvailable(save, reg);
     Require(cleaned.Removed.size() == 5, "Expected 5 removed prayer/god entries (unlocked, equipped, active, selected, aligned god)");
     const auto& gp = cleaned.Save.at("GameProgress");

@@ -177,7 +177,8 @@ int main(int argc, char** argv) try {
             "RevealedFog":{"RevealedRegionsBitmap":15},
             "RevealedLandmarks":["lm1"],
             "MapCustomization":{"Pins":[{"Id":"home"}]},
-            "Character":{"Mount":{"MountsUnlockedList":["mount_bird","mount_dragon"]}}
+            "Character":{"Mount":{"MountsUnlockedList":["mount_bird","mount_dragon"]}},
+            "Prayer":{"SelectedPrayers":["pr_1","pr_unfavorited"]}
           }})";
         // Outgoing vanilla save drops building unlocks, favourites, fog bit, mount, and does not annotate held items.
         const std::string outgoingSave = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":21,
@@ -198,7 +199,8 @@ int main(int argc, char** argv) try {
             "RevealedFog":{"RevealedRegionsBitmap":1},
             "RevealedLandmarks":[],
             "MapCustomization":{"Pins":[]},
-            "Character":{"Mount":{"MountsUnlockedList":["mount_bird"]}}
+            "Character":{"Mount":{"MountsUnlockedList":["mount_bird"]}},
+            "Prayer":{"SelectedPrayers":["pr_1"]}
           }})";
         // bld_uninstalled and pr_uninstalled are currently held in rssaves.kept-progress for a removed mod and must not be re-injected.
         const std::string keptProgress = R"({"BuildingsUnlocked":["bld_uninstalled"],"PrayersUnlocked":["pr_uninstalled"]})";
@@ -214,6 +216,7 @@ int main(int argc, char** argv) try {
         CHECK(Has(gp["Progress"]["ItemsPickedUp"], "mod_axe") && Has(gp["Progress"]["ItemsPickedUp"], "mod_helm") && Has(gp["Progress"]["ItemsPickedUp"], "i1"));
         CHECK(Has(gp["Progress"]["SpellsUnlocked"], "sp_1"));
         CHECK(Has(gp["Progress"]["PrayersUnlocked"], "pr_1") && !Has(gp["Progress"]["PrayersUnlocked"], "pr_uninstalled"));
+        CHECK(!Has(gp["Prayer"]["SelectedPrayers"], "pr_unfavorited")); // the player removed this favorite
         CHECK(Has(gp["Progress"]["KilledOnceAIs"], "boss_dragon"));
         CHECK(Has(gp["Journal"]["UnlockedEntries"], "j2") && !Has(gp["Journal"]["UnreadEntries"], "j2"));
         CHECK(gp["RevealedFog"]["RevealedRegionsBitmap"] == 15);

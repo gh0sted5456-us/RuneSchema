@@ -31,7 +31,9 @@ struct RegistrySnapshot {
     }
     bool Ready()const{return RegistryEnrollment::Healthy()&&ItemsComplete&&RecipesComplete&&Items.size()>=500 && Recipes.size()>=300;}
     bool CanClean(RegistryEnrollment::IdentityKind kind)const{
-        if(!RegistryEnrollment::Healthy(kind))return false;
+        // The game refuses the whole player state over one PrayersUnlocked id its live prayer map lacks, so retaining an
+        // unknown prayer because some declaration failed protects nothing. A completely read live map is the authority.
+        if(kind!=RegistryEnrollment::IdentityKind::Prayer&&!RegistryEnrollment::Healthy(kind))return false;
         switch(kind){case RegistryEnrollment::IdentityKind::Item:return ItemsComplete&&MountUnlockersKnown&&Items.size()>=500;
         case RegistryEnrollment::IdentityKind::Recipe:return RecipesComplete&&Recipes.size()>=300;
         case RegistryEnrollment::IdentityKind::Quest:return QuestsComplete&&QuestCompletedState.has_value();
@@ -91,8 +93,7 @@ struct RegistrySnapshot {
             else add("mounts", "count=" + std::to_string(Mounts.size()) + "<5");
         }
         if (!CanClean(RegistryEnrollment::IdentityKind::Prayer)) {
-            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Prayer)) add("prayers", "loader_unhealthy");
-            else if (!PrayersComplete) add("prayers", "incomplete");
+            if (!PrayersComplete) add("prayers", "incomplete");
             else add("prayers", "count=" + std::to_string(Prayers.size()) + "<11");
         }
         if (!CanClean(RegistryEnrollment::IdentityKind::God)) {
