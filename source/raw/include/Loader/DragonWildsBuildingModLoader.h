@@ -31,7 +31,8 @@ namespace DragonWilds {
         void SetNetworkOrder(std::vector<std::string> order) noexcept;
         void ImportCookedDefinitions();
         std::vector<RC::StringType> CookedReferencePaths() const;
-        std::vector<PS::WorldBuildingRegistryValidation::Expected> CleanupExpectations(const std::unordered_set<std::string>* present=nullptr);
+        std::vector<PS::WorldBuildingRegistryValidation::Expected> CleanupExpectations(const std::unordered_set<std::string>* present=nullptr,
+            std::vector<std::string>* failed=nullptr);
         void RejectCleanup(const std::string& reason);
         std::function<void(const nlohmann::json&,const RC::StringType&)> ImportPlacements;
         nlohmann::json PlanToolImport(const nlohmann::json& data);
@@ -150,6 +151,7 @@ namespace DragonWilds {
         std::unordered_map<RC::StringType, int32_t> m_buildingIndices;
         std::unordered_map<RC::StringType, PS::WeakObjectHandle> m_buildingHandles;
         std::unordered_set<RC::StringType> m_applied;
+        std::unordered_set<RC::StringType> m_failedDefinitions;
         std::unordered_set<RC::StringType> m_unlocks;
         std::unordered_set<std::string> m_ownedProfileRows;
         std::vector<RC::Unreal::UObject*> m_createdBuildings;
