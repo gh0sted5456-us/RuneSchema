@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -41,8 +42,8 @@ struct RegistrySnapshot {
         case RegistryEnrollment::IdentityKind::UtilitySpell:return SpellsComplete&&Spells.size()>=10;
         // The base game registers 5+ MountDataAssets; require loader health and completeness before pruning.
         case RegistryEnrollment::IdentityKind::Mount:return MountsComplete&&Mounts.size()>=5;
-        // The base game registers 8+ PrayerDataAssets; require PrayerDataSubsystem completeness before pruning.
-        case RegistryEnrollment::IdentityKind::Prayer:return PrayersComplete&&Prayers.size()>=8;
+        // The base game registers 11+ PrayerDataAssets; require PrayerDataSubsystem completeness before pruning.
+        case RegistryEnrollment::IdentityKind::Prayer:return PrayersComplete&&Prayers.size()>=11;
         // Require GodDataSubsystem completeness before pruning AlignedGod.
         case RegistryEnrollment::IdentityKind::God:return GodsComplete&&!Gods.empty();}return false;
     }
@@ -90,7 +91,7 @@ struct RegistrySnapshot {
         if (!CanClean(RegistryEnrollment::IdentityKind::Prayer)) {
             if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Prayer)) add("prayers", "loader_unhealthy");
             else if (!PrayersComplete) add("prayers", "incomplete");
-            else add("prayers", "count=" + std::to_string(Prayers.size()) + "<8");
+            else add("prayers", "count=" + std::to_string(Prayers.size()) + "<11");
         }
         if (!CanClean(RegistryEnrollment::IdentityKind::God)) {
             if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::God)) add("gods", "loader_unhealthy");
@@ -166,6 +167,32 @@ inline bool IncludeVerifiedBuildings(const std::vector<std::string>& ids) noexce
         for(auto& id:missing)next->Buildings.insert(std::move(id));
         CurrentRegistry=std::move(next);return true;
     }catch(...){return false;}
+}
+// An installed Lua mod can register a prayer or god after the startup snapshot was sealed.
+// Add live PersistenceIDs just before character cleanup; an unreadable live map withdraws that section's cleanup.
+inline bool IncludeVerifiedPrayers(const std::vector<std::string>& ids) noexcept {
+    std::lock_guard lock(RegistryMutex);
+    if(!CurrentRegistry)return false;
+    try{
+        const auto known=[&](const std::string& id){return id.empty()||id.size()>1024||CurrentRegistry->Prayers.contains(id);};
+        if(ids.empty()?!CurrentRegistry->PrayersComplete:std::all_of(ids.begin(),ids.end(),known))return !ids.empty();
+        auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
+        if(ids.empty())next->PrayersComplete=false;
+        for(const auto& id:ids)if(!known(id))next->Prayers.insert(id);
+        CurrentRegistry=std::move(next);return !ids.empty();
+    }catch(...){CurrentRegistry.reset();return false;} // Fail closed for deletion.
+}
+inline bool IncludeVerifiedGods(const std::vector<std::string>& ids) noexcept {
+    std::lock_guard lock(RegistryMutex);
+    if(!CurrentRegistry)return false;
+    try{
+        const auto known=[&](const std::string& id){return id.empty()||id.size()>1024||CurrentRegistry->Gods.contains(id);};
+        if(ids.empty()?!CurrentRegistry->GodsComplete:std::all_of(ids.begin(),ids.end(),known))return !ids.empty();
+        auto next=std::make_shared<RegistrySnapshot>(*CurrentRegistry);
+        if(ids.empty())next->GodsComplete=false;
+        for(const auto& id:ids)if(!known(id))next->Gods.insert(id);
+        CurrentRegistry=std::move(next);return !ids.empty();
+    }catch(...){CurrentRegistry.reset();return false;} // Fail closed for deletion.
 }
 inline bool IncludeVerifiedBuilding(const std::string& id) noexcept {
     std::lock_guard lock(RegistryMutex);

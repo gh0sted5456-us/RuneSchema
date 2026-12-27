@@ -26,7 +26,7 @@ void Rejects(auto&& fn, const std::string& label) {
 
 PS::SaveCleanup::RegistrySnapshot CertifiedPrayerRegistry() {
     PS::SaveCleanup::RegistrySnapshot reg;
-    for (int i = 0; i < 8; ++i) reg.Prayers.insert("VANILLA_PRAYER_" + std::to_string(i));
+    for (int i = 0; i < 11; ++i) reg.Prayers.insert("VANILLA_PRAYER_" + std::to_string(i));
     reg.PrayersComplete = true;
     reg.Gods.insert("VANILLA_GOD_SARADOMIN");
     reg.Gods.insert("VANILLA_GOD_ZAMORAK");
@@ -160,10 +160,10 @@ int main() try {
     Require(reg.CanClean(PS::RegistryEnrollment::IdentityKind::Prayer), "Certified prayer registry must be cleanable");
     Require(reg.CanClean(PS::RegistryEnrollment::IdentityKind::God), "Certified god registry must be cleanable");
 
-    // Incomplete registry (<8 prayers) must refuse to prune prayers
+    // Incomplete registry (<11 prayers) must refuse to prune prayers
     PS::SaveCleanup::RegistrySnapshot partial = reg;
-    partial.Prayers.erase("VANILLA_PRAYER_7");
-    Require(!partial.CanClean(PS::RegistryEnrollment::IdentityKind::Prayer), "Incomplete prayer registry (<8) must refuse cleanup");
+    partial.Prayers.erase("VANILLA_PRAYER_10");
+    Require(!partial.CanClean(PS::RegistryEnrollment::IdentityKind::Prayer), "Incomplete prayer registry (<11) must refuse cleanup");
 
     const json save = {
         {"GameProgress", {

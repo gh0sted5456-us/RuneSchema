@@ -118,7 +118,8 @@ and world before continuing normal play.
 
 The check is designed to let a character load after a mod was removed and its
 saved items or progress no longer exist. It covers supported saved identities
-such as items, recipes, quests, and journal or lore entries.
+such as items, recipes, quests, and journal or lore entries. It also covers
+unlocked, favorite, equipped, and active prayers as well as aligned gods.
 
 RuneSchema does not remove a valid entry just because it came from a PAK. If the
 PAK item loaded and joined the correct live list, its identity remains valid.

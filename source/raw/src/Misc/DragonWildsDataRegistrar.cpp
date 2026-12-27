@@ -644,6 +644,42 @@ namespace DragonWilds {
             || path == TEXT("/Script/Dominion.DominionPlayerController:OnPersonalInventoryLoadedFromSave");
     }
 
+    // Read-only: live PersistenceIDs in PrayerDataSubsystem / GodDataSubsystem so Lua mods that
+    // register prayers or gods after the startup snapshot are never treated as orphans.
+    static std::vector<std::string> LiveSubsystemPersistenceIds(const TCHAR* subsystemClassPath)
+    {
+        std::vector<std::string> ids;
+        auto* subsystemClass = ActorHelper::ResolveClass(subsystemClassPath);
+        if (!subsystemClass) return ids;
+        TArray<UObject*> subsystems;
+        UECustom::UObjectGlobals::GetObjectsOfClass(subsystemClass, subsystems, true);
+        for (auto* subsystem : subsystems)
+        {
+            if (!subsystem || subsystem->HasAnyFlags(static_cast<EObjectFlags>(
+                    RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                continue;
+            auto* map = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
+                subsystem->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
+            if (!map || !CastField<FStrProperty>(map->GetKeyProp())) continue;
+            UECustom::FScriptMapHelper view(map, map->ContainerPtrToValuePtr<void>(subsystem));
+            view.ForEachPair([&](void* keyPtr, void*) {
+                auto* key = static_cast<FString*>(keyPtr);
+                if (key && key->GetCharArray().Num() > 1) ids.push_back(FStringToUtf8(key));
+            });
+        }
+        return ids;
+    }
+
+    static std::vector<std::string> LivePrayerIds()
+    {
+        return LiveSubsystemPersistenceIds(TEXT("/Script/Dominion.PrayerDataSubsystem"));
+    }
+
+    static std::vector<std::string> LiveGodIds()
+    {
+        return LiveSubsystemPersistenceIds(TEXT("/Script/Dominion.GodDataSubsystem"));
+    }
+
     static std::string RegistryFingerprint(
         const PS::SaveCleanup::RegistrySnapshot& snapshot)
     {
@@ -858,7 +894,7 @@ namespace DragonWilds {
         }
         if (const auto published = PS::SaveCleanup::ReadRegistry()) {
             PS::ConsolidatedLog<LogLevel::Normal>(STR(
-                "[RuneSchema] [REGISTRY][HEALTH] certified={} items={}({}) recipes={}({}) quests={}({}) journal={}({}) skills={}({}) spells={}({}) mounts={}({}) buildings={}({}) pending_declarations={} enrollment_healthy={}.\n"),
+                "[RuneSchema] [REGISTRY][HEALTH] certified={} items={}({}) recipes={}({}) quests={}({}) journal={}({}) skills={}({}) spells={}({}) mounts={}({}) prayers={}({}) gods={}({}) buildings={}({}) pending_declarations={} enrollment_healthy={}.\n"),
                 published->AnyCleanable(),
                 published->Items.size(), published->ItemsComplete ? TEXT("ok") : TEXT("off"),
                 published->Recipes.size(), published->RecipesComplete ? TEXT("ok") : TEXT("off"),
@@ -867,6 +903,8 @@ namespace DragonWilds {
                 published->Skills.size(), published->SkillsComplete ? TEXT("ok") : TEXT("off"),
                 published->Spells.size(), published->SpellsComplete ? TEXT("ok") : TEXT("off"),
                 published->Mounts.size(), published->MountsComplete ? TEXT("ok") : TEXT("off"),
+                published->Prayers.size(), published->PrayersComplete ? TEXT("ok") : TEXT("off"),
+                published->Gods.size(), published->GodsComplete ? TEXT("ok") : TEXT("off"),
                 published->Buildings.size(), published->BuildingsComplete ? TEXT("ok") : TEXT("off"),
                 PS::RegistryEnrollment::PendingCount(), PS::RegistryEnrollment::Healthy());
         } else {
@@ -893,6 +931,9 @@ namespace DragonWilds {
             return;
         }
 
+        // An installed Lua mod can register a prayer or god after the startup snapshot; include live IDs before cleanup.
+        PS::SaveCleanup::IncludeVerifiedPrayers(LivePrayerIds());
+        PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
         const auto registry = PS::SaveCleanup::ReadRegistry();
         if (!registry || !registry->AnyCleanable())
         {
@@ -1876,6 +1917,8 @@ namespace DragonWilds {
         if(m_prepareCharacterRegistries)try{m_prepareCharacterRegistries(context);}
         catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR(
             "[PERSISTENCE-PRUNER][PENDING-IDENTITIES] Quest preparation is incomplete: {}. Only declared pending identities are retained; general cleanup continues.\n"),PS::ToWideSafe(error.what()));}
+        PS::SaveCleanup::IncludeVerifiedPrayers(LivePrayerIds());
+        PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
         if(m_nativePolicyContext)PS::CharacterLoadAudit::Ambiguous();
         const auto auditToken=m_characterJsonPostHook!=Hook::ERROR_ID&&!m_nativePolicyContext&&GetCurrentThreadId()==m_registrationThread?PS::CharacterLoadAudit::Begin():0;
         bool gameplayPayload=false;

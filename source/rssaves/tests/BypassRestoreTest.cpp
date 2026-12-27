@@ -158,6 +158,7 @@ int main(int argc, char** argv) try {
               "RecipesUnlocked":["rec_1","rec_mod"],
               "ItemsPickedUp":["i1"],
               "SpellsUnlocked":["sp_1"],
+              "PrayersUnlocked":["pr_1","pr_uninstalled"],
               "KilledOnceAIs":["boss_dragon"]
             },
             "Journal":{"UnlockedEntries":["j1","j2"],"UnreadEntries":[]},
@@ -178,6 +179,7 @@ int main(int argc, char** argv) try {
               "RecipesUnlocked":["rec_1"],
               "ItemsPickedUp":[],
               "SpellsUnlocked":[],
+              "PrayersUnlocked":[],
               "KilledOnceAIs":[]
             },
             "Journal":{"UnlockedEntries":["j1"],"UnreadEntries":["j2"]},
@@ -186,8 +188,8 @@ int main(int argc, char** argv) try {
             "MapCustomization":{"Pins":[]},
             "Character":{"Mount":{"MountsUnlockedList":["mount_bird"]}}
           }})";
-        // bld_uninstalled is currently held in rssaves.kept-progress for a removed mod and must not be re-injected.
-        const std::string keptProgress = R"({"BuildingsUnlocked":["bld_uninstalled"]})";
+        // bld_uninstalled and pr_uninstalled are currently held in rssaves.kept-progress for a removed mod and must not be re-injected.
+        const std::string keptProgress = R"({"BuildingsUnlocked":["bld_uninstalled"],"PrayersUnlocked":["pr_uninstalled"]})";
         const auto retained = RetainProgressOnSave(outgoingSave, prevSave, keptProgress);
         CHECK(!retained.document.empty() && !retained.retained.empty());
         const auto doc = Json::parse(retained.document);
@@ -199,6 +201,7 @@ int main(int argc, char** argv) try {
         CHECK(Has(gp["Progress"]["RecipesUnlocked"], "rec_mod"));
         CHECK(Has(gp["Progress"]["ItemsPickedUp"], "mod_axe") && Has(gp["Progress"]["ItemsPickedUp"], "mod_helm") && Has(gp["Progress"]["ItemsPickedUp"], "i1"));
         CHECK(Has(gp["Progress"]["SpellsUnlocked"], "sp_1"));
+        CHECK(Has(gp["Progress"]["PrayersUnlocked"], "pr_1") && !Has(gp["Progress"]["PrayersUnlocked"], "pr_uninstalled"));
         CHECK(Has(gp["Progress"]["KilledOnceAIs"], "boss_dragon"));
         CHECK(Has(gp["Journal"]["UnlockedEntries"], "j2") && !Has(gp["Journal"]["UnreadEntries"], "j2"));
         CHECK(gp["RevealedFog"]["RevealedRegionsBitmap"] == 15);

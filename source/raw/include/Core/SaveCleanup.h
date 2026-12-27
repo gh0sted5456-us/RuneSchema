@@ -718,7 +718,8 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
     restoreIdArray("MilestoneMaterialsPickedUp","Progress","MilestoneMaterialsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
     restoreIdArray("SpellsUnlocked","Progress","SpellsUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell),liveSpell);
     restoreIdArray("PrayersUnlocked","Progress","PrayersUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::Prayer),livePrayer);
-    restoreIdArray("SelectedPrayers","Prayer","SelectedPrayers",registry.CanClean(RegistryEnrollment::IdentityKind::Prayer),livePrayer);
+    const bool canRestorePrayerSection=registry.CanClean(RegistryEnrollment::IdentityKind::Prayer)&&game.contains("Prayer")&&game["Prayer"].is_object();
+    restoreIdArray("SelectedPrayers","Prayer","SelectedPrayers",canRestorePrayerSection,livePrayer);
     // Recover historical badge IDs without replacing unfamiliar save layouts or granting spells.
     const bool canRestoreBadges=!game.contains("Progress")||(game["Progress"].is_object()
         &&(!game["Progress"].contains("SpellsNew")||game["Progress"]["SpellsNew"].is_array()));
@@ -907,10 +908,9 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
         }
     }
     if(keptProgress.contains("EquippedPrayer")&&keptProgress["EquippedPrayer"].is_array()){
-        if(!registry.CanClean(RegistryEnrollment::IdentityKind::Prayer)){
+        if(!canRestorePrayerSection){
             if(!keptProgress["EquippedPrayer"].empty())result.Remaining["EquippedPrayer"]=keptProgress["EquippedPrayer"];
         }else{
-            if(!game.contains("Prayer")||!game["Prayer"].is_object())game["Prayer"]=Json::object();
             auto& prayer=game["Prayer"];
             Json rem=Json::array();
             for(const auto& v:keptProgress["EquippedPrayer"]){
@@ -929,11 +929,11 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
             if(!rem.empty())result.Remaining["EquippedPrayer"]=std::move(rem);
         }
     }
+    const bool canRestoreGodSection=registry.CanClean(RegistryEnrollment::IdentityKind::God)&&game.contains("Prayer")&&game["Prayer"].is_object();
     if(keptProgress.contains("AlignedGod")&&keptProgress["AlignedGod"].is_array()){
-        if(!registry.CanClean(RegistryEnrollment::IdentityKind::God)){
+        if(!canRestoreGodSection){
             if(!keptProgress["AlignedGod"].empty())result.Remaining["AlignedGod"]=keptProgress["AlignedGod"];
         }else{
-            if(!game.contains("Prayer")||!game["Prayer"].is_object())game["Prayer"]=Json::object();
             auto& prayer=game["Prayer"];
             Json rem=Json::array();
             for(const auto& v:keptProgress["AlignedGod"]){

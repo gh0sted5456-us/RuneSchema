@@ -433,6 +433,84 @@ int Run() {
         Require(sawRemovedSkill);
         Require(PlanAvailable(autoClean.Save,spellRegistry).Save==autoClean.Save);
 
+        // Prayers: a removed mod's id leaves every prayer field; registered ids and unrelated prayer state stay.
+        {
+            auto prayers=registry;
+            for(int i=0;i<11;++i)prayers.Prayers.insert("prayer"+std::to_string(i));
+            Require(!prayers.CanClean(VerifiedKind::Prayer)); // Not certified until the live map was read.
+            prayers.PrayersComplete=true;
+            Require(prayers.CanClean(VerifiedKind::Prayer));
+            auto saved=assetSave;
+            saved["GameProgress"]["Progress"]["PrayersUnlocked"]={"prayer0","removed-prayer","prayer1"};
+            saved["GameProgress"]["Prayer"]={{"PrayerPoints",40},{"EquippedPrayer","removed-prayer"},{"ActivePrayer","removed-prayer"},
+                {"ActivePrayerRemainingTime",12.5},{"SelectedPrayers",{"prayer1","removed-prayer","prayer0"}},{"AlignedGod",""}};
+            const auto clean=PlanAvailable(saved,prayers);
+            const auto& game=clean.Save["GameProgress"];
+            Require(game["Progress"]["PrayersUnlocked"]==Json::array({"prayer0","prayer1"}));
+            Require(game["Prayer"]["SelectedPrayers"]==Json::array({"prayer1","prayer0"}));
+            Require(game["Prayer"]["EquippedPrayer"]==""&&game["Prayer"]["ActivePrayer"]==""&&game["Prayer"]["ActivePrayerRemainingTime"]==0);
+            Require(game["Prayer"]["PrayerPoints"]==40&&game["Prayer"]["AlignedGod"]=="");
+            std::set<std::string> kinds;
+            for(const auto& row:clean.Removed)if(row["Id"]=="removed-prayer")kinds.insert(row["Kind"].get<std::string>());
+            Require((kinds==std::set<std::string>{"PrayersUnlocked","SelectedPrayers","EquippedPrayer","ActivePrayer"}));
+            Require(PlanAvailable(clean.Save,prayers).Save==clean.Save);
+
+            // An unknown equipped id is cleared on its own; a registered active prayer keeps its timer.
+            auto equipped=clean.Save;
+            equipped["GameProgress"]["Prayer"]["EquippedPrayer"]="removed-prayer";
+            equipped["GameProgress"]["Prayer"]["ActivePrayer"]="prayer0";
+            equipped["GameProgress"]["Prayer"]["ActivePrayerRemainingTime"]=7.5;
+            const auto equippedClean=PlanAvailable(equipped,prayers).Save["GameProgress"]["Prayer"];
+            Require(equippedClean["EquippedPrayer"]==""&&equippedClean["ActivePrayer"]=="prayer0"&&equippedClean["ActivePrayerRemainingTime"]==7.5);
+
+            // An incomplete prayer registry changes nothing, base-game ids included, and says so.
+            auto unread=prayers;unread.PrayersComplete=false;
+            auto partial=prayers;partial.Prayers.erase("prayer0");
+            for(const auto& incomplete:{unread,partial}){
+                Require(!incomplete.CanClean(VerifiedKind::Prayer)&&incomplete.ReadinessReport().find("prayers(")!=std::string::npos);
+                const auto kept=PlanAvailable(saved,incomplete);
+                Require(kept.Save["GameProgress"]["Progress"]["PrayersUnlocked"]==saved["GameProgress"]["Progress"]["PrayersUnlocked"]);
+                Require(kept.Save["GameProgress"]["Prayer"]==saved["GameProgress"]["Prayer"]);
+                bool reported=false;for(const auto& row:kept.Skipped)if(row["Section"]=="Prayers")reported=true;
+                Require(reported);
+            }
+
+            // A declared prayer that is still pending is not an orphan.
+            PS::RegistryEnrollment::Await("prayer:test",VerifiedKind::Prayer,"removed-prayer");
+            const auto pendingPrayer=PlanAvailable(saved,prayers).Save;
+            PS::RegistryEnrollment::Complete("prayer:test");
+            Require(pendingPrayer["GameProgress"]["Progress"]["PrayersUnlocked"]==saved["GameProgress"]["Progress"]["PrayersUnlocked"]);
+            Require(pendingPrayer["GameProgress"]["Prayer"]==saved["GameProgress"]["Prayer"]);
+
+            // Unfamiliar entries and layouts are retained and reported; readable neighbors are still cleaned.
+            auto unfamiliar=saved;
+            unfamiliar["GameProgress"]["Progress"]["PrayersUnlocked"]={"prayer0",7,"removed-prayer"};
+            unfamiliar["GameProgress"]["Prayer"]["SelectedPrayers"]="removed-prayer";
+            const auto retained=PlanAvailable(unfamiliar,prayers);
+            Require(retained.Save["GameProgress"]["Progress"]["PrayersUnlocked"]==Json::array({"prayer0",7}));
+            Require(retained.Save["GameProgress"]["Prayer"]==unfamiliar["GameProgress"]["Prayer"]);
+            bool listReported=false,layoutReported=false;
+            for(const auto& row:retained.Skipped){if(row["Section"]=="PrayersUnlocked")listReported=true;if(row["Section"]=="Prayer")layoutReported=true;}
+            Require(listReported&&layoutReported);
+            unfamiliar["GameProgress"]["Progress"]["PrayersUnlocked"]="removed-prayer";
+            Require(PlanAvailable(unfamiliar,prayers).Save["GameProgress"]["Progress"]["PrayersUnlocked"]=="removed-prayer");
+
+            // A prayer an installed Lua mod registered after the startup snapshot joins it before cleanup.
+            Require(!IncludeVerifiedPrayers({"removed-prayer"})); // No published registry: nothing to extend.
+            PublishRegistry(prayers);const auto sealed=ReadRegistry();
+            Require(IncludeVerifiedPrayers({"prayer0","prayer1"})&&ReadRegistry().get()==sealed.get());
+            Require(IncludeVerifiedPrayers({"prayer0","removed-prayer"}));
+            const auto refreshed=ReadRegistry();
+            Require(refreshed->Prayers.size()==12&&!sealed->Prayers.contains("removed-prayer"));
+            Require(PlanAvailable(saved,*refreshed).Save["GameProgress"]["Prayer"]==saved["GameProgress"]["Prayer"]);
+            Require(IncludeVerifiedIdentity(VerifiedKind::Prayer,"prayer-late")&&ReadRegistry()->Prayers.contains("prayer-late"));
+            // The live map could not be read: prayer cleanup is withdrawn, other sections stay certified.
+            Require(!IncludeVerifiedPrayers({}));
+            const auto withdrawn=ReadRegistry();
+            Require(withdrawn&&!withdrawn->CanClean(VerifiedKind::Prayer)&&withdrawn->CanClean(VerifiedKind::Item));
+            PublishRegistry({});
+        }
+
         // SaveCleanupAttribution: resolves item/building/skill IDs + asset paths to owning mods, enriches Removed rows, and persists receipts.
         {
             const auto tempDir=std::filesystem::temp_directory_path()/("rs-cleanup-attr-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));

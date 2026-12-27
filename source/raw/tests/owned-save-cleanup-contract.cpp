@@ -84,6 +84,12 @@ int main(int argc,char** argv){
         &&assetLoader.find("RegistryEnrollment::Await(\"clone:\"")!=assetLoader.npos
         &&assetLoader.find("RegistryEnrollment::Complete(\"clone:\"")!=assetLoader.npos,
         "world-dependent registration is not completed before character cleanup");
+    const auto cleanFiles=registrar.find("::CleanLocalCharacterSaves(");
+    need(registrar.find("IncludeVerifiedPrayers(LivePrayerIds())",beforeLoad)<registrar.find("m_pruner.PruneBeforeCharacterLoad",beforeLoad)
+        &&registrar.find("IncludeVerifiedPrayers(LivePrayerIds())",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles)
+        &&registrar.find("IncludeVerifiedGods(LiveGodIds())",beforeLoad)<registrar.find("m_pruner.PruneBeforeCharacterLoad",beforeLoad)
+        &&registrar.find("IncludeVerifiedGods(LiveGodIds())",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles),
+        "prayers and gods registered after the startup snapshot must be read before character cleanup");
     need(registrar.find("OwnedContent::CompareSnapshot")==registrar.npos
         && registrar.find("OwnedContent::CommitSnapshot")==registrar.npos,
         "automatic pruning still depends on an ownership ledger");

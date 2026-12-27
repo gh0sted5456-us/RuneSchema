@@ -210,6 +210,8 @@ int main() try {
     for (int i = 0; i < 12; ++i) fullReg.Skills.insert("skill" + std::to_string(i));
     for (int i = 0; i < 12; ++i) fullReg.Spells.insert("spell" + std::to_string(i));
     for (int i = 0; i < 12; ++i) fullReg.Buildings.insert("bldg" + std::to_string(i));
+    for (int i = 0; i < 11; ++i) fullReg.Prayers.insert("prayer" + std::to_string(i));
+    fullReg.PrayersComplete = true;
     fullReg.Journals.insert("journal0");
     fullReg.Quests.insert("quest0");
     fullReg.QuestCompletedState = 4;
@@ -229,8 +231,11 @@ int main() try {
                 {"ItemsPickedUp", {"item0", "mod-item"}},
                 {"MilestoneMaterialsPickedUp", {"mod-item"}},
                 {"SpellsUnlocked", {"spell0", "mod-spell"}},
-                {"SpellsNew", {"mod-spell"}}
+                {"SpellsNew", {"mod-spell"}},
+                {"PrayersUnlocked", {"prayer0", "mod-prayer"}}
             }},
+            {"Prayer", {{"EquippedPrayer", "mod-prayer"}, {"ActivePrayer", "mod-prayer"}, {"ActivePrayerRemainingTime", 3.5},
+                {"SelectedPrayers", {"mod-prayer", "prayer0"}}}},
             {"Spellcasting", {{"SelectedSpells", {"spell0", "mod-spell", ""}}}},
             {"Journal", {{"UnlockedEntries", {"journal0", "mod-journal"}}, {"UnreadEntries", {"mod-journal"}}}},
             {"QuestProgress", {
@@ -263,6 +268,10 @@ int main() try {
     Need(plan9.Save["GameProgress"]["Progress"]["SpellsNew"] == Json::array({"mod-spell"}) && !rssaves.progress.contains("SpellsNew"), "badge history was unnecessarily removed and stashed");
     Need(rssaves.progress["SelectedSpells"].size() == 1 && rssaves.progress["SelectedSpells"][0]["Slot"] == 1
          && rssaves.progress["SelectedSpells"][0]["Id"] == "mod-spell", "SelectedSpells slot not kept");
+    Need(rssaves.progress["PrayersUnlocked"] == Json::array({"mod-prayer"}), "PrayersUnlocked not kept");
+    Need(rssaves.progress["SelectedPrayers"] == Json::array({"mod-prayer"}), "SelectedPrayers not kept");
+    Need(rssaves.progress["EquippedPrayer"] == Json::array({"mod-prayer"}), "EquippedPrayer not kept");
+    Need(!rssaves.progress.contains("ActivePrayer"), "a running prayer timer must not be kept");
     Need(rssaves.progress["JournalUnlocked"] == Json::array({"mod-journal"}), "JournalUnlocked not kept");
     Need(rssaves.progress["JournalUnread"] == Json::array({"mod-journal"}), "JournalUnread not kept");
     Need(rssaves.progress["Quests"].size() == 1 && rssaves.progress["Quests"][0]["QuestId"] == "mod-quest", "Quest record not kept");
@@ -280,6 +289,15 @@ int main() try {
     Need(RSSavesKept::Commit(call, waitSess, SaveCleanup::PlanAvailable(waitingDoc, fullReg).Removed).empty()
          && rssaves.writes == writesBeforeWait, "redundant write while waiting for mods");
 
+    // 9b2. An uncertified prayer registry restores nothing and loses nothing, even for an id it lists.
+    auto noPrayers = fullReg;
+    noPrayers.Prayers.insert("mod-prayer");
+    noPrayers.PrayersComplete = false;
+    const auto unready = SaveCleanup::RestoreKeptProgress(afterPlayWithoutMods, rssaves.progress, noPrayers);
+    Need(unready.Save == afterPlayWithoutMods && unready.Remaining["PrayersUnlocked"] == Json::array({"mod-prayer"})
+         && unready.Remaining["SelectedPrayers"] == Json::array({"mod-prayer"})
+         && unready.Remaining["EquippedPrayer"] == Json::array({"mod-prayer"}), "uncertified prayer registry lost kept prayers");
+
     // 9c. Mods reinstalled: EVERY system auto-restores cleanly before Dragonwilds loads!
     auto restoredReg = fullReg;
     restoredReg.Skills.insert("mod-skill");
@@ -287,8 +305,16 @@ int main() try {
     restoredReg.Buildings.insert("mod-bldg");
     restoredReg.Items.insert("mod-item");
     restoredReg.Spells.insert("mod-spell");
+    restoredReg.Prayers.insert("mod-prayer");
     restoredReg.Journals.insert("mod-journal");
     restoredReg.Quests.insert("mod-quest");
+    // The player picked another prayer meanwhile: the unlock returns once and their choice wins.
+    auto chosenDoc = afterPlayWithoutMods;
+    chosenDoc["GameProgress"]["Progress"]["PrayersUnlocked"].push_back("mod-prayer");
+    chosenDoc["GameProgress"]["Prayer"]["EquippedPrayer"] = "prayer0";
+    const auto chosen = SaveCleanup::RestoreKeptProgress(chosenDoc, rssaves.progress, restoredReg);
+    Need(chosen.Save["GameProgress"]["Progress"]["PrayersUnlocked"] == Json::array({"prayer0", "mod-prayer"}), "restored prayer was duplicated");
+    Need(chosen.Save["GameProgress"]["Prayer"]["EquippedPrayer"] == "prayer0" && !chosen.Remaining.contains("EquippedPrayer"), "restore replaced the player's equipped prayer");
     auto restoredDoc = afterPlayWithoutMods;
     auto restoreSess = RSSavesKept::Begin(call, "beef01", restoredDoc, restoredReg);
     Need(restoreSess.ChangedDocument(), "full-system restore did not modify document");
@@ -299,6 +325,10 @@ int main() try {
     Need(restoredDoc["GameProgress"]["Progress"]["ItemsPickedUp"] == Json::array({"item0", "mod-item"}), "ItemsPickedUp not restored");
     Need(restoredDoc["GameProgress"]["Progress"]["SpellsUnlocked"] == Json::array({"spell0", "mod-spell"}), "SpellsUnlocked not restored");
     Need(restoredDoc["GameProgress"]["Spellcasting"]["SelectedSpells"][1] == "mod-spell", "SelectedSpells wheel slot not restored");
+    Need(restoredDoc["GameProgress"]["Progress"]["PrayersUnlocked"] == Json::array({"prayer0", "mod-prayer"}), "PrayersUnlocked not restored");
+    Need(restoredDoc["GameProgress"]["Prayer"]["SelectedPrayers"] == Json::array({"prayer0", "mod-prayer"}), "SelectedPrayers not restored");
+    Need(restoredDoc["GameProgress"]["Prayer"]["EquippedPrayer"] == "mod-prayer" && restoredDoc["GameProgress"]["Prayer"]["ActivePrayer"] == "",
+        "EquippedPrayer not restored, or an old prayer was reactivated");
     Need(restoredDoc["GameProgress"]["Journal"]["UnlockedEntries"] == Json::array({"journal0", "mod-journal"}), "JournalUnlocked not restored");
     Need(restoredDoc["GameProgress"]["QuestProgress"]["Quests"].size() == 2, "Quest not restored");
     Need(restoredDoc["GameProgress"]["QuestProgress"]["QuestLocations"].size() == 1, "QuestLocation not restored");
