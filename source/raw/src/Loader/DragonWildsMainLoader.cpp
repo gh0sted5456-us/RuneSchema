@@ -480,18 +480,11 @@ namespace {
         const auto kept = usePreloaded
             ? std::move(ActivePreloadedWorldPreflight->Kept)
             : (enteringWorld ? RSSavesWorldReadKeptBuildings(slotName) : std::vector<Preflight::KeptPiece>{});
+        // Never auto-restore kept world buildings on load; restoring removed buildings is a manual
+        // choice in Helpy Save Management (Recovery Vault). Keep existing archived records untouched.
         Preflight::RestoreResult restored;
-        if (!kept.empty()) {
-            try {
-                restored = Preflight::RestorePieces(original, kept, live);
-            } catch (const std::exception& error) {
-                PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Kept-building restore skipped for '{}': {}.\n"),
-                    slotName, PS::ToWideSafe(error.what()));
-                restored = {};
-                restored.remaining = kept;
-            }
-        }
-        const Preflight::Bytes& working = !restored.restoredIds.empty() ? restored.bytes : original;
+        restored.remaining = kept;
+        const Preflight::Bytes& working = original;
         auto repair = Preflight::RemoveUnresolved(working, live);
         if (repair.removedIds.empty() && restored.restoredIds.empty()) {
             if (!kept.empty() && restored.remaining.size() != kept.size())
@@ -1166,32 +1159,8 @@ namespace {
                                     auto parsed = PS::WorldBuildingSavePreflight::Parse(
                                         original);
                                     try {
-                                        // Restore previously removed building pieces if their mods are back.
-                                        if (NativeWorldBuildingLoader && PS::WorldCleanupPolicy::ArchiveEligible(ActiveSpudLoadSlot, loadingListen, position, limit, count)) {
-                                            const auto kept = RSSavesWorldReadKeptBuildings(ActiveSpudLoadSlot);
-                                            if (!kept.empty()) {
-                                                try {
-                                                    std::unordered_set<std::string> presentKept;
-                                                    for (const auto& piece : kept) presentKept.insert(piece.persistenceId);
-                                                    const auto liveKept = ReadValidatedLiveBuildingIds(NativeWorldBuildingLoader->CleanupExpectations(&presentKept));
-                                                    const auto restored = PS::WorldBuildingSavePreflight::RestorePieces(original, kept, liveKept);
-                                                    if (!restored.restoredIds.empty()) {
-                                                        (void)RSSavesWorldMirror(ActiveSpudLoadSlot, original, "Before restore");
-                                                        replaceNativeBuffer(restored.bytes);
-                                                        RSSavesWorldWriteKeptBuildings(ActiveSpudLoadSlot, restored.remaining);
-                                                        parsed = PS::WorldBuildingSavePreflight::Parse(original);
-                                                        PS::ConsoleNotice(STR(
-                                                            "[RuneSchema] [summary] Save restore | world='{}' | restored kept buildings={} | remaining={}.\n"),
-                                                            ActiveSpudLoadSlot, restored.restoredIds.size(), restored.remaining.size());
-                                                    } else if (restored.remaining.size() != kept.size()) {
-                                                        RSSavesWorldWriteKeptBuildings(ActiveSpudLoadSlot, restored.remaining);
-                                                    }
-                                                } catch (const std::exception& error) {
-                                                    PS::Log<LogLevel::Warning>(STR("[RS-SAVE-005] Kept-building restore skipped for '{}': {}.\n"),
-                                                        ActiveSpudLoadSlot, PS::ToWideSafe(error.what()));
-                                                }
-                                            }
-                                        }
+                                        // Never auto-restore kept world buildings on Game Pass load; restoring removed
+                                        // buildings is a manual choice in Helpy Save Management (Recovery Vault).
                                         const auto repair=[&]{
                                             if(parsed.pieces.empty())return PS::WorldBuildingSavePreflight::Repair{};
                                             if(!NativeWorldBuildingLoader)throw std::runtime_error("building loader is unavailable for Game Pass world cleanup");

@@ -2998,18 +2998,7 @@ inline void RenderVaultAndRecovery() {
                 // ---------- TAB 2: RECOVERY (IDENTICAL PLACARDS FOR KEPT MOD ITEMS + KEPT PROGRESS) ----------
                 const std::string recTabLabel = "Recovery (" + std::to_string(Vault.RecoveryItems.size()) + ")###rv-tab-recovery";
                 if (ImGui::BeginTabItem(recTabLabel.c_str())) {
-                    ImGui::BeginDisabled(busy);
-                    bool hold = HoldInVault;
-                    if (HelpyImGuiTheme::Toggle("Hold returned mod items in Recovery tab (GE-style)", &hold)) {
-                        try {
-                            PS::RSSavesVaultSettings::SetHoldItemsInVault(hold, root);
-                            HoldInVault = hold;
-                            Status = hold
-                                ? "GE-style mode ON: returned mod items wait in the Recovery tab until you claim or move them to a Vault box."
-                                : "Auto-restore mode ON: returned items auto-fill free bag slots; overflow waits in Recovery.";
-                        } catch (const std::exception& e) { Status = e.what(); }
-                    }
-                    ImGui::EndDisabled();
+                    ImGui::TextDisabled("Manual recovery mode: removed mod items, skills, unlocks, and world buildings stay archived here until you manually Restore or Delete them.");
 
                     VaultFilters();
                     const std::string qRec = LowerAscii(RightSearch);
@@ -3231,16 +3220,20 @@ inline void RenderVaultAndRecovery() {
                         for (const auto& w : Vault.RSSavesSnapshot.WorldBuildings) keptWorldCount += w.PieceCount;
                         ImGui::Text("RSSaves Kept Records (%zu skills, %zu unlocks, %zu world buildings)",
                             keptSkillCount, keptProgressCount, keptWorldCount);
-                        ImGui::TextDisabled("Held by RSSaves when a mod is disabled or removed. Expand to inspect IDs or permanently delete orphaned records:");
+                        ImGui::TextDisabled("Archived by RSSaves when a mod is removed (never auto-reinjected). Choose Restore to put back into your save, or Delete permanently:");
 
-                        struct PendingKeptDeleteAction {
-                            enum class Kind { None, ProgressEntry, ProgressSection, ProgressAll, Skill, WorldBuildings } ActionKind = Kind::None;
+                        struct PendingKeptAction {
+                            enum class Kind {
+                                None,
+                                DeleteProgressEntry, DeleteProgressSection, DeleteProgressAll, DeleteSkill, DeleteWorldBuildings,
+                                RestoreProgressEntry, RestoreProgressSection, RestoreProgressAll, RestoreSkill, RestoreAllSkills, RestoreWorldBuildings
+                            } ActionKind = Kind::None;
                             std::string Guid;
                             std::string CharacterName;
                             std::string Section;
                             std::string Key;
                         };
-                        PendingKeptDeleteAction pendingKeptDelete;
+                        PendingKeptAction pendingKeptAction;
 
                         if (keptSkillCount == 0 && keptProgressCount == 0 && keptWorldCount == 0) {
                             ImGui::TextDisabled("  No kept skills, unlocks, or world buildings are waiting.");
@@ -3252,14 +3245,22 @@ inline void RenderVaultAndRecovery() {
                                     + " skill(s), " + std::to_string(c.ProgressTotal()) + " unlock(s))###kept-char";
                                 const bool charOpen = ImGui::TreeNodeEx(charHeader.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
                                 if (charOpen) {
-                                    // Clear all kept progress for this character
+                                    // Restore / Clear all kept progress for this character
                                     if (c.ProgressTotal() > 0) {
+                                        ImGui::BeginDisabled(busy || !GameStopped);
+                                        if (ImGui::SmallButton("Restore All Unlocks##all")) {
+                                            pendingKeptAction = {PendingKeptAction::Kind::RestoreProgressAll, c.Guid, c.DisplayName, {}, {}};
+                                        }
+                                        ImGui::EndDisabled();
+                                        if (!GameStopped && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                            HelpyImGuiTheme::Tooltip("Close Dragonwilds before restoring kept unlocks directly into your save.");
+                                        ImGui::SameLine();
                                         const std::string clearAllConfirmKey = "all|" + c.Guid;
                                         const bool armed = (PendingKeptDeleteConfirm == clearAllConfirmKey);
                                         ImGui::PushStyleColor(ImGuiCol_Button, armed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
                                         if (ImGui::SmallButton(armed ? "Confirm Clear All Unlocks##all" : "Clear All Unlocks##all")) {
                                             if (armed) {
-                                                pendingKeptDelete = {PendingKeptDeleteAction::Kind::ProgressAll, c.Guid, c.DisplayName, {}, {}};
+                                                pendingKeptAction = {PendingKeptAction::Kind::DeleteProgressAll, c.Guid, c.DisplayName, {}, {}};
                                                 PendingKeptDeleteConfirm.clear();
                                             } else {
                                                 PendingKeptDeleteConfirm = clearAllConfirmKey;
@@ -3276,6 +3277,11 @@ inline void RenderVaultAndRecovery() {
                                     if (!c.Skills.empty()) {
                                         const std::string skillHdr = "Kept Skills (" + std::to_string(c.Skills.size()) + ")###kept-skills";
                                         if (ImGui::TreeNodeEx(skillHdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                                            ImGui::BeginDisabled(busy || !GameStopped);
+                                            if (ImGui::SmallButton("Restore All Skills##skall")) {
+                                                pendingKeptAction = {PendingKeptAction::Kind::RestoreAllSkills, c.Guid, c.DisplayName, "Skills", {}};
+                                            }
+                                            ImGui::EndDisabled();
                                             for (const auto& [skillId, xp] : c.Skills) {
                                                 ImGui::PushID(skillId.c_str());
                                                 const std::string confirmKey = "skill|" + c.Guid + "|" + skillId;
@@ -3284,10 +3290,16 @@ inline void RenderVaultAndRecovery() {
                                                 ImGui::SameLine();
                                                 if (ImGui::SmallButton("Copy##sk")) ImGui::SetClipboardText(skillId.c_str());
                                                 ImGui::SameLine();
+                                                ImGui::BeginDisabled(busy || !GameStopped);
+                                                if (ImGui::SmallButton("Restore##sk")) {
+                                                    pendingKeptAction = {PendingKeptAction::Kind::RestoreSkill, c.Guid, c.DisplayName, "Skills", skillId};
+                                                }
+                                                ImGui::EndDisabled();
+                                                ImGui::SameLine();
                                                 ImGui::PushStyleColor(ImGuiCol_Button, armed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
                                                 if (ImGui::SmallButton(armed ? "Confirm##sk" : "Delete##sk")) {
                                                     if (armed) {
-                                                        pendingKeptDelete = {PendingKeptDeleteAction::Kind::Skill, c.Guid, c.DisplayName, "Skills", skillId};
+                                                        pendingKeptAction = {PendingKeptAction::Kind::DeleteSkill, c.Guid, c.DisplayName, "Skills", skillId};
                                                         PendingKeptDeleteConfirm.clear();
                                                     } else {
                                                         PendingKeptDeleteConfirm = confirmKey;
@@ -3312,12 +3324,18 @@ inline void RenderVaultAndRecovery() {
                                             const std::string secHdr = sectionName + " (" + std::to_string(arr.size()) + ")###kept-sec";
                                             const bool secOpen = ImGui::TreeNodeEx(secHdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
                                             if (secOpen) {
+                                                ImGui::BeginDisabled(busy || !GameStopped);
+                                                if (ImGui::SmallButton("Restore Section##sec")) {
+                                                    pendingKeptAction = {PendingKeptAction::Kind::RestoreProgressSection, c.Guid, c.DisplayName, sectionName, {}};
+                                                }
+                                                ImGui::EndDisabled();
+                                                ImGui::SameLine();
                                                 const std::string secConfirmKey = "sec|" + c.Guid + "|" + sectionName;
                                                 const bool secArmed = (PendingKeptDeleteConfirm == secConfirmKey);
                                                 ImGui::PushStyleColor(ImGuiCol_Button, secArmed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
                                                 if (ImGui::SmallButton(secArmed ? "Confirm Clear Section##sec" : "Clear Section##sec")) {
                                                     if (secArmed) {
-                                                        pendingKeptDelete = {PendingKeptDeleteAction::Kind::ProgressSection, c.Guid, c.DisplayName, sectionName, {}};
+                                                        pendingKeptAction = {PendingKeptAction::Kind::DeleteProgressSection, c.Guid, c.DisplayName, sectionName, {}};
                                                         PendingKeptDeleteConfirm.clear();
                                                     } else {
                                                         PendingKeptDeleteConfirm = secConfirmKey;
@@ -3362,12 +3380,18 @@ inline void RenderVaultAndRecovery() {
                                                     ImGui::SameLine();
                                                     if (ImGui::SmallButton("Copy##row")) ImGui::SetClipboardText(lookupId.empty() ? rawKey.c_str() : lookupId.c_str());
                                                     ImGui::SameLine();
+                                                    ImGui::BeginDisabled(busy || !GameStopped);
+                                                    if (ImGui::SmallButton("Restore##row")) {
+                                                        pendingKeptAction = {PendingKeptAction::Kind::RestoreProgressEntry, c.Guid, c.DisplayName, sectionName, rawKey};
+                                                    }
+                                                    ImGui::EndDisabled();
+                                                    ImGui::SameLine();
                                                     const std::string rowConfirmKey = "row|" + c.Guid + "|" + sectionName + "|" + rawKey;
                                                     const bool rowArmed = (PendingKeptDeleteConfirm == rowConfirmKey);
                                                     ImGui::PushStyleColor(ImGuiCol_Button, rowArmed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
                                                     if (ImGui::SmallButton(rowArmed ? "Confirm##row" : "Delete##row")) {
                                                         if (rowArmed) {
-                                                            pendingKeptDelete = {PendingKeptDeleteAction::Kind::ProgressEntry, c.Guid, c.DisplayName, sectionName, rawKey};
+                                                            pendingKeptAction = {PendingKeptAction::Kind::DeleteProgressEntry, c.Guid, c.DisplayName, sectionName, rawKey};
                                                             PendingKeptDeleteConfirm.clear();
                                                         } else {
                                                             PendingKeptDeleteConfirm = rowConfirmKey;
@@ -3396,12 +3420,18 @@ inline void RenderVaultAndRecovery() {
                                         ImGui::PushID(w.Slot.c_str());
                                         ImGui::Text("World '%s': %zu kept building piece(s)", w.Slot.c_str(), w.PieceCount);
                                         ImGui::SameLine();
+                                        ImGui::BeginDisabled(busy || !GameStopped);
+                                        if (ImGui::SmallButton("Restore Buildings##wb")) {
+                                            pendingKeptAction = {PendingKeptAction::Kind::RestoreWorldBuildings, {}, {}, w.Slot, {}};
+                                        }
+                                        ImGui::EndDisabled();
+                                        ImGui::SameLine();
                                         const std::string wConfirmKey = "world|" + w.Slot;
                                         const bool wArmed = (PendingKeptDeleteConfirm == wConfirmKey);
                                         ImGui::PushStyleColor(ImGuiCol_Button, wArmed ? ImVec4(0.68f, 0.18f, 0.18f, 1.0f) : ImVec4(0.32f, 0.16f, 0.16f, 1.0f));
                                         if (ImGui::SmallButton(wArmed ? "Confirm##wb" : "Delete##wb")) {
                                             if (wArmed) {
-                                                pendingKeptDelete = {PendingKeptDeleteAction::Kind::WorldBuildings, {}, {}, w.Slot, {}};
+                                                pendingKeptAction = {PendingKeptAction::Kind::DeleteWorldBuildings, {}, {}, w.Slot, {}};
                                                 PendingKeptDeleteConfirm.clear();
                                             } else {
                                                 PendingKeptDeleteConfirm = wConfirmKey;
@@ -3419,30 +3449,48 @@ inline void RenderVaultAndRecovery() {
                             }
                         }
 
-                        if (pendingKeptDelete.ActionKind != PendingKeptDeleteAction::Kind::None) {
+                        if (pendingKeptAction.ActionKind != PendingKeptAction::Kind::None) {
                             try {
                                 std::size_t deletedCount = 0;
-                                switch (pendingKeptDelete.ActionKind) {
-                                    case PendingKeptDeleteAction::Kind::ProgressEntry:
-                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptDelete.Guid, pendingKeptDelete.Section, pendingKeptDelete.Key);
-                                        Status = "Permanently deleted " + std::to_string(deletedCount) + " kept " + pendingKeptDelete.Section + " entry from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                switch (pendingKeptAction.ActionKind) {
+                                    case PendingKeptAction::Kind::DeleteProgressEntry:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptAction.Guid, pendingKeptAction.Section, pendingKeptAction.Key);
+                                        Status = "Permanently deleted " + std::to_string(deletedCount) + " kept " + pendingKeptAction.Section + " entry from RSSaves (" + pendingKeptAction.CharacterName + ").";
                                         break;
-                                    case PendingKeptDeleteAction::Kind::ProgressSection:
-                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptDelete.Guid, pendingKeptDelete.Section);
-                                        Status = "Permanently cleared " + std::to_string(deletedCount) + " kept " + pendingKeptDelete.Section + " entries from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                    case PendingKeptAction::Kind::DeleteProgressSection:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptAction.Guid, pendingKeptAction.Section);
+                                        Status = "Permanently cleared " + std::to_string(deletedCount) + " kept " + pendingKeptAction.Section + " entries from RSSaves (" + pendingKeptAction.CharacterName + ").";
                                         break;
-                                    case PendingKeptDeleteAction::Kind::ProgressAll:
-                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptDelete.Guid, {});
-                                        Status = "Permanently cleared " + std::to_string(deletedCount) + " kept unlock(s) from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                    case PendingKeptAction::Kind::DeleteProgressAll:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptProgressEntry(root, pendingKeptAction.Guid, {});
+                                        Status = "Permanently cleared " + std::to_string(deletedCount) + " kept unlock(s) from RSSaves (" + pendingKeptAction.CharacterName + ").";
                                         break;
-                                    case PendingKeptDeleteAction::Kind::Skill:
-                                        deletedCount = PS::RecoveryVault::DeleteKeptSkill(root, pendingKeptDelete.Guid, pendingKeptDelete.Key);
-                                        Status = "Permanently deleted kept skill '" + pendingKeptDelete.Key + "' from RSSaves (" + pendingKeptDelete.CharacterName + ").";
+                                    case PendingKeptAction::Kind::DeleteSkill:
+                                        deletedCount = PS::RecoveryVault::DeleteKeptSkill(root, pendingKeptAction.Guid, pendingKeptAction.Key);
+                                        Status = "Permanently deleted kept skill '" + pendingKeptAction.Key + "' from RSSaves (" + pendingKeptAction.CharacterName + ").";
                                         break;
-                                    case PendingKeptDeleteAction::Kind::WorldBuildings:
-                                        if (PS::RecoveryVault::DeleteKeptWorldBuildings(root, pendingKeptDelete.Section)) {
-                                            Status = "Permanently deleted kept world buildings for '" + pendingKeptDelete.Section + "' (backup saved in vault-backups/deleted-kept-buildings).";
+                                    case PendingKeptAction::Kind::DeleteWorldBuildings:
+                                        if (PS::RecoveryVault::DeleteKeptWorldBuildings(root, pendingKeptAction.Section)) {
+                                            Status = "Permanently deleted kept world buildings for '" + pendingKeptAction.Section + "' (backup saved in vault-backups/deleted-kept-buildings).";
                                         }
+                                        break;
+                                    case PendingKeptAction::Kind::RestoreProgressEntry:
+                                        Status = PS::RecoveryVault::RestoreKeptProgressToSave(root, pendingKeptAction.Guid, pendingKeptAction.Section, pendingKeptAction.Key).Summary;
+                                        break;
+                                    case PendingKeptAction::Kind::RestoreProgressSection:
+                                        Status = PS::RecoveryVault::RestoreKeptProgressToSave(root, pendingKeptAction.Guid, pendingKeptAction.Section).Summary;
+                                        break;
+                                    case PendingKeptAction::Kind::RestoreProgressAll:
+                                        Status = PS::RecoveryVault::RestoreKeptProgressToSave(root, pendingKeptAction.Guid).Summary;
+                                        break;
+                                    case PendingKeptAction::Kind::RestoreSkill:
+                                        Status = PS::RecoveryVault::RestoreKeptSkillToSave(root, pendingKeptAction.Guid, pendingKeptAction.Key).Summary;
+                                        break;
+                                    case PendingKeptAction::Kind::RestoreAllSkills:
+                                        Status = PS::RecoveryVault::RestoreKeptSkillToSave(root, pendingKeptAction.Guid).Summary;
+                                        break;
+                                    case PendingKeptAction::Kind::RestoreWorldBuildings:
+                                        Status = PS::RecoveryVault::RestoreKeptWorldBuildingsToSave(root, pendingKeptAction.Section).Summary;
                                         break;
                                     default:
                                         break;
@@ -3451,7 +3499,7 @@ inline void RenderVaultAndRecovery() {
                                 UpdateVaultMtimeCache(root);
                                 ++VaultDataRevision;
                             } catch (const std::exception& e) {
-                                Status = std::string("Could not delete RSSaves kept record: ") + e.what();
+                                Status = std::string("Kept record action failed: ") + e.what();
                             }
                         }
                     }

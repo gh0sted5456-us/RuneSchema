@@ -327,10 +327,11 @@ std::size_t PersistencePruner::PruneCharacterJson(FString& characterJson, SaveCl
                 "Player Protection skipped unfamiliar section(s) ["+skippedNames+"] on '"+who+"' (retained safely; see RuneSchema.log).");
         }
 
-        // RSSaves keeps what cleanup removes; registered kept items (including Loadout gear) come back now.
+        // RSSaves archives what cleanup removes without automatically re-injecting it on load;
+        // restoring removed items, skills, or unlocks is a manual choice in Helpy Save Management.
         const RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PluginHost::Call("RuneSchema.Core",service,request);};
-        const auto kept=RSSavesKept::Begin(keptCall,characterId,cleaned.Save,*registry,RSSavesVaultSettings::HoldItemsInVault(),
-            RestoreAttempts::Path(RSSavesVaultSettings::RSSavesRoot(),characterId));
+        const auto kept=RSSavesKept::Begin(keptCall,characterId,cleaned.Save,*registry,/*holdItemsInVault=*/true,
+            RestoreAttempts::Path(RSSavesVaultSettings::RSSavesRoot(),characterId),/*countMisses=*/true,/*autoRestoreProgressAndSkills=*/false);
         if(!kept.Available&&!kept.Problem.empty()&&kept.Problem.find("Plugin service unavailable")==std::string::npos)
             Log<LogLevel::Warning>(STR("[PERSISTENCE-PRUNER][RSSAVES][UNAVAILABLE] Kept records could not be read: {}. Cleanup continues without keeping.\n"),ToWideSafe(kept.Problem));
         if(kept.ChangedDocument()){

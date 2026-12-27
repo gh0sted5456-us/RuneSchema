@@ -35,13 +35,13 @@ inline fs::path SettingsPath(const fs::path& root = {}) {
 inline bool HoldItemsInVault(const fs::path& root = {}) noexcept {
     try {
         const auto path = SettingsPath(root);
-        if (path.empty() || !fs::is_regular_file(path)) return false;
+        if (path.empty() || !fs::is_regular_file(path)) return true;
         std::ifstream in(path, std::ios::binary);
-        if (!in) return false;
+        if (!in) return true;
         const auto doc = Json::parse(in, nullptr, false);
-        return doc.is_object() && doc.value("format", 0) == 1 && doc.value("holdItemsInVault", false);
+        return !doc.is_object() || doc.value("format", 0) != 1 || doc.value("holdItemsInVault", true);
     } catch (...) {
-        return false;
+        return true;
     }
 }
 

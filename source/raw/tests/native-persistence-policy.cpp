@@ -5,15 +5,13 @@
 using namespace PS::NativePersistencePolicy;
 int main(){
     for(bool bypass:{false,true})for(const auto* mode:{"vanilla","lessRestrictive","quickLaunch"}){
-        assert(SessionRequested(false,bypass,mode)==(std::string_view(mode)!="vanilla"));
+        assert(SessionRequested(false,bypass,mode));
         assert(SessionRequested(true,bypass,mode));
-        assert(BypassRequested(false,bypass,mode)==(bypass||std::string_view(mode)!="vanilla"));
+        assert(BypassRequested(false,bypass,mode));
         assert(!BypassRequested(true,bypass,mode));
-        // Direct native loads have no reflected preflight token; rejection fallback still applies.
-        assert(BypassRequested(false,bypass,mode)==(SessionRequested(false,bypass,mode)||bypass));
     }
-    // Player state is never accepted after a rejection unless Save Bypass is explicitly on.
-    assert(PlayerStateBypassRequested(true)&&!PlayerStateBypassRequested(false));
+    // Client player-state acceptance is always enabled (paired with RSSaves progress protection).
+    assert(PlayerStateBypassRequested(true)&&PlayerStateBypassRequested(false));
     assert(Parse(" 0 ")==false&&Parse("True")==true&&Parse("1")==true);
     assert(!Parse("")&&!Parse("missing")&&!Parse("42")&&!Parse("false; other.command"));
     Lease lease;bool strict=true;int reads=0;std::vector<bool> writes;

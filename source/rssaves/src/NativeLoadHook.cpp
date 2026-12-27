@@ -60,7 +60,7 @@ bool RetainSkills(std::string& document, const std::string& sections, const std:
             Note(log, "Skill registry unavailable; character skill entries are unchanged");
             return false;
         }
-        auto pass = saves::native::RetainSkills(sections.c_str(), document, previous, registered);
+        auto pass = saves::native::RetainSkills(sections.c_str(), document, previous, registered, /*restoreKept=*/false);
         if (!pass.kept.empty())
             Note(log, "Kept XP of " + std::to_string(pass.kept.size()) +
                  " unregistered skill(s) out of this load: " + Describe(pass.kept));
@@ -181,81 +181,18 @@ PrimaryLoad ApplyPrimaryLoad(void* frame, RC::Unreal::FStrProperty* text, RC::Un
     std::string document = result.replaced ? result.document : bytes;
     const bool skills = (provided || result.recovered) && RetainSkills(document, sections, previous, log);
 
-    // The game refused this character's last load:
-    // Stage 1: unequip hand, ammo and quick slots (items stay in Inventory; worn gear stays equipped).
-    // Stage 2 (or if Stage 1 had no reference slots): also move worn Loadout pieces to Inventory or
-    // PersonalInventory, and write a durable splice backup for any piece that cannot fit in either.
-    bool unequipped = false;
-    auto appliedStage = saves::native::RetryStage::None;
+    // Never strip valid worn armor or hand/ammo slots via refused-load retries; clear any stale
+    // refused-loads.txt entry left by an earlier version so valid equipment always stays equipped.
+    const bool unequipped = false;
+    const auto appliedStage = saves::native::RetryStage::None;
     const std::string preRetryDocument = document;
-    const auto applyStage2 = [&](const char* movedPrefix, const char* emptyMsg) {
-        auto fullPass = saves::native::UnequipAllLoadout(document);
-        if (!fullPass.slots.empty()) {
-            std::string backupPath;
-            if (!fullPass.unplaced.empty())
-                backupPath = saves::native::SaveUnplacedLoadoutBackup(sections, character, fullPass.unplaced, preRetryDocument);
-            document = std::move(fullPass.document);
-            unequipped = true;
-            appliedStage = saves::native::RetryStage::AllLoadout;
-            if (log) {
-                std::string msg = std::string(movedPrefix) + " (to inventory=" +
-                                  std::to_string(fullPass.movedToInventory) + ", to personal storage=" +
-                                  std::to_string(fullPass.movedToPersonal);
-                if (fullPass.malformedCleared)
-                    msg += ", malformed cleared=" + std::to_string(fullPass.malformedCleared);
-                if (!fullPass.unplaced.empty())
-                    msg += ", backed up for Recovery Vault/splicing=" + std::to_string(fullPass.unplaced.size()) + " at " + backupPath;
-                msg += ")";
-                if (!fullPass.itemDetails.empty()) {
-                    msg += " [";
-                    for (std::size_t i = 0; i < fullPass.itemDetails.size() && i < 8; ++i) {
-                        if (i) msg += "; ";
-                        msg += fullPass.itemDetails[i];
-                    }
-                    if (fullPass.itemDetails.size() > 8)
-                        msg += "; +" + std::to_string(fullPass.itemDetails.size() - 8) + " more";
-                    msg += "]";
-                }
-                msg += ".";
-                log(msg);
-            }
-        } else {
-            appliedStage = saves::native::RetryStage::AllLoadout;
-            if (log) log(emptyMsg);
-        }
-    };
     try {
-        if (!character.empty()) {
-            const auto stage = saves::native::TakeRefusedStage(sections, character);
-            if (stage == saves::native::RetryStage::References) {
-                auto pass = saves::native::UnequipInventoryLoadout(document);
-                if (!pass.slots.empty()) {
-                    std::string slots;
-                    for (const auto& detail : pass.itemDetails) slots += (slots.empty() ? "" : "; ") + detail;
-                    if (slots.empty())
-                        for (const auto& slot : pass.slots) slots += (slots.empty() ? "" : ", ") + slot;
-                    document = std::move(pass.document);
-                    unequipped = true;
-                    appliedStage = saves::native::RetryStage::References;
-                    if (log) log("Loadout retry (stage 1): the game refused this character's last load. Unequipped loadout slot(s) [" + slots +
-                                 "] for this load; those items stay in the inventory. Re-equip them in game.");
-                } else {
-                    // No hand/ammo/quick slots were equipped; escalate directly to moving worn equipment.
-                    applyStage2("Loadout retry (stage 2): moved equipped items out of Loadout",
-                                "Loadout retry: the game refused this character's last load, but no loadout items are equipped to retry without.");
-                }
-            } else if (stage == saves::native::RetryStage::AllLoadout) {
-                applyStage2("Loadout retry (stage 2): stage 1 was refused; moved worn equipment out of Loadout",
-                            "Loadout retry (stage 2): no worn loadout items remain to move out of Loadout.");
-            }
-        }
-    } catch (const std::exception& e) {
-        if (log) log(std::string("Loadout retry skipped; the loadout is unchanged: ") + e.what());
-    }
+        if (!character.empty()) (void)saves::native::TakeRefusedStage(sections, character);
+    } catch (const std::exception&) {}
     if (!character.empty() && !rosterOnlyLoad && preRetryDocument.find("\"GameProgress\"") != std::string::npos) {
         saves::native::NoteSupplied(character, appliedStage);
         // Kept in memory only; written to disk if RuneSchema reports that Save Bypass entered this load.
-        // Keep the pre-retry copy so Save Bypass restore still sees the original worn Loadout pieces.
+        // Keep the complete document so Save Bypass restore preserves progress and valid worn Loadout pieces.
         saves::native::NoteSuppliedDocument(character, preRetryDocument);
     }
 

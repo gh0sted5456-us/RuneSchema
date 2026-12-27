@@ -52,12 +52,27 @@ void Check(UFunction* function,bool getter){
 bool IsLiveWorldContext(UObject* context) noexcept {
     return context && !context->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed)) && context->GetWorld();
 }
+UObject* ResolveLiveWorldContext(UObject* context) noexcept {
+    if (IsLiveWorldContext(context)) return context;
+    try {
+        auto* worldClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, TEXT("/Script/Engine.World"), false);
+        if (!worldClass) return nullptr;
+        TArray<UObject*> worlds;
+        UECustom::UObjectGlobals::GetObjectsOfClass(worldClass, worlds, false);
+        for (auto* w : worlds) {
+            if (!w || w->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed))) continue;
+            if (w->GetWorld()) return w;
+        }
+    } catch (...) {}
+    return nullptr;
+}
 void ExecuteConsoleCommand(UObject* context, const std::string& command) {
-    if(!IsLiveWorldContext(context))
+    UObject* liveContext = ResolveLiveWorldContext(context);
+    if(!liveContext)
         throw std::runtime_error("Native recovery requires a live world context");
     auto* function=Function(TEXT("/Script/Engine.KismetSystemLibrary:ExecuteConsoleCommand"));Check(function,false);
     DragonWilds::ActorHelper::FunctionCall call(Library(),function);
-    call.Arg(TEXT("WorldContextObject"),context).StringArg(TEXT("Command"),command)
+    call.Arg(TEXT("WorldContextObject"),liveContext).StringArg(TEXT("Command"),command)
         .Arg(TEXT("SpecificPlayer"),static_cast<UObject*>(nullptr));call.Invoke();
 }
 }
@@ -75,11 +90,12 @@ void EnsureSessionPolicy(UObject* context) noexcept{
     const auto& launch=PSConfig::Get()->GetSettings().quickLaunch;
     const bool requested=NativePersistencePolicy::SessionRequested(Storefront::IsDedicatedServer(),
         PSConfig::Get()->GetSettings().persistence.allowCorruptCharacterEntry,launch.mode);
-    if(!requested||!context)return;
+    UObject* liveContext=ResolveLiveWorldContext(context);
+    if(!requested||!liveContext)return;
     if(sessionThread&&sessionThread!=GetCurrentThreadId())return;
     sessionThread=GetCurrentThreadId();
     const auto outcome=NativePersistencePolicy::Hold(sessionLease,true,ReadStrictMode,
-        [context](bool strict){WriteStrictMode(context,strict);});
+        [liveContext](bool strict){WriteStrictMode(liveContext,strict);});
     if(sessionOutcome==outcome)return;sessionOutcome=outcome;
     try{
         if(outcome==NativePersistencePolicy::Outcome::Applied||outcome==NativePersistencePolicy::Outcome::AlreadyTolerant)

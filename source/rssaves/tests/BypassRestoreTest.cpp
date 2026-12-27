@@ -103,16 +103,28 @@ int main(int argc, char** argv) try {
     CHECK(RestoreAfterBypass(after, R"({"meta_data":{"char_guid":"0000"},"GameProgress":{}})").restored.empty());
     CHECK(RestoreAfterBypass("not json", before).restored.empty());
 
-    // When Inventory is completely full, worn Loadout pieces move to PersonalInventory first;
-    // when PersonalInventory is also full, remaining pieces are returned for manual-splice backup.
+    // When Loadout slots are empty after a bypassed load, valid worn armor is restored directly
+    // back into its original Loadout slot (so armor is never needlessly stripped); occupied Loadout
+    // slots spill to Inventory -> PersonalInventory -> manual-splice backup.
     const std::string fullBefore = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":10,
       "GameProgress":{"Inventory":{"0":{"GUID":"i0","ItemData":"a"},"1":{"GUID":"i1","ItemData":"b"},"MaxSlotIndex":1},
         "PersonalInventory":{"0":{"GUID":"p0","ItemData":"c"},"MaxSlotIndex":1},
         "Loadout":{"0":{"GUID":"helm","ItemData":"h"},"1":{"GUID":"body","ItemData":"bd"},"MaxSlotIndex":11}}})";
-    const std::string fullAfter = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":11,
+    const std::string fullAfterEmpty = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":11,
       "GameProgress":{"Inventory":{"0":{"GUID":"i0","ItemData":"a"},"1":{"GUID":"i1","ItemData":"b"},"MaxSlotIndex":1},
         "PersonalInventory":{"0":{"GUID":"p0","ItemData":"c"},"MaxSlotIndex":1},
         "Loadout":{"MaxSlotIndex":11}}})";
+    const auto keepArmorMerge = RestoreAfterBypass(fullAfterEmpty, fullBefore);
+    const auto keepArmorOut = Json::parse(keepArmorMerge.document);
+    CHECK(keepArmorOut["GameProgress"]["Loadout"]["0"]["GUID"] == "helm");
+    CHECK(keepArmorOut["GameProgress"]["Loadout"]["1"]["GUID"] == "body");
+    CHECK(keepArmorMerge.unplacedLoadout.empty());
+
+    // When both Loadout slots are already occupied by other items, worn pieces spill to PersonalInventory then backup.
+    const std::string fullAfter = R"({"Version":86,"meta_data":{"char_guid":"B3ED6B3E4ED2CFE4F3807A8CF1630849"},"SaveCount":11,
+      "GameProgress":{"Inventory":{"0":{"GUID":"i0","ItemData":"a"},"1":{"GUID":"i1","ItemData":"b"},"MaxSlotIndex":1},
+        "PersonalInventory":{"0":{"GUID":"p0","ItemData":"c"},"MaxSlotIndex":1},
+        "Loadout":{"0":{"GUID":"other0","ItemData":"o0"},"1":{"GUID":"other1","ItemData":"o1"},"MaxSlotIndex":11}}})";
     const auto fullMerge = RestoreAfterBypass(fullAfter, fullBefore);
     const auto fullOut = Json::parse(fullMerge.document);
     // Slot 0 (helm) fits into PersonalInventory slot 1; slot 1 (body) overflows to manual-splice backup.

@@ -294,13 +294,15 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                 }
             }
 
-            // Character.Mount.MountsUnlockedList
+            // Character.Mount.MountsUnlockedList (respect both MountsUnlockedList and legacy MountsUnlocked kept keys)
             if (const auto* oldChar = detail::ChildObj(*oldGame, "Character"); oldChar && oldChar->is_object()) {
                 if (const auto* oldMount = detail::ChildObj(*oldChar, "Mount"); oldMount && oldMount->is_object()) {
                     if (auto* curChar = detail::ChildObj(*game, "Character"); curChar && curChar->is_object()) {
                         if (!detail::ChildObj(*curChar, "Mount")) (*curChar)["Mount"] = detail::OrderedJson::object();
                         if (auto* curMount = detail::ChildObj(*curChar, "Mount"); curMount && curMount->is_object()) {
-                            note("MountsUnlocked", detail::UnionStringArray(*curMount, *oldMount, "MountsUnlockedList", detail::ReadKeptSet(kept, "MountsUnlocked")));
+                            auto skipMounts = detail::ReadKeptSet(kept, "MountsUnlockedList");
+                            for (const auto& legacy : detail::ReadKeptSet(kept, "MountsUnlocked")) skipMounts.insert(legacy);
+                            note("MountsUnlocked", detail::UnionStringArray(*curMount, *oldMount, "MountsUnlockedList", skipMounts));
                         }
                     }
                 }

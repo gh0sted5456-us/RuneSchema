@@ -85,8 +85,13 @@ int main(int argc, char** argv) { try {
     auto primary = LoadPrimary(journal.c_str(), mods.c_str(), saved, true);
     Require(primary.document.find("j4ssaves.kept-skills") != std::string::npos, "kept record is not embedded");
 
-    // The skill is registered again: its XP returns. The record stays until a save carries it.
-    pass = RetainSkills(mods.c_str(), primary.document, {}, modded);
+    // Manual-only mode (restoreKept = false): keeps unregistered skills on removal, does NOT auto-reinject when registered again.
+    const auto manualPass = RetainSkills(mods.c_str(), primary.document, {}, modded, /*restoreKept=*/false);
+    Require(!manualPass.changed && manualPass.restored.empty() && XpOf(manualPass.document, "mod.herblore") == -1,
+            "manual-only mode unexpectedly auto-reinjected kept skill");
+
+    // The skill is registered again: its XP returns when restoreKept is true. The record stays until a save carries it.
+    pass = RetainSkills(mods.c_str(), primary.document, {}, modded, /*restoreKept=*/true);
     Require(pass.changed && pass.restored.size() == 1 && XpOf(pass.document, "mod.herblore") == 50 &&
             XpOf(pass.document, "base.attack") == 15, "kept XP was not restored");
     Require(Inspect(pass.document).section == Inspect(primary.document).section, "restore changed the mod sections");

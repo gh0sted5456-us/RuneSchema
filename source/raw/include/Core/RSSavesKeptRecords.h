@@ -38,11 +38,13 @@ struct Session {
     }
 };
 
-// Reads the character's kept records and puts registered items, skills, and progress back into document.
-// When holdItemsInVault is true (GE-style Recovery Vault mode), kept items remain in RSSaves for manual claim.
+// Reads the character's kept records. When holdItemsInVault is true, kept items remain archived for
+// manual claim in Save Management; when autoRestoreProgressAndSkills is false, kept progress and
+// skills also remain archived for manual restoration in Save Management instead of auto-reinjecting.
 inline Session Begin(const Call& call, const std::string& character, Json& document,
                      const SaveCleanup::RegistrySnapshot& registry, bool holdItemsInVault = false,
-                     const std::filesystem::path& attemptsPath = {}, bool countMisses = true) {
+                     const std::filesystem::path& attemptsPath = {}, bool countMisses = true,
+                     bool autoRestoreProgressAndSkills = true) {
     Session session;
     session.Character = character;
     if (character.empty()) return session;
@@ -75,29 +77,33 @@ inline Session Begin(const Call& call, const std::string& character, Json& docum
             if (docChanged) working = std::move(restoredItems.Save);
         }
 
-        auto restoredProgress = SaveCleanup::RestoreKeptProgress(working, session.Progress, registry, policy);
-        session.RemainingProgress = std::move(restoredProgress.Remaining);
-        bool progressChanged = false;
-        for (auto& row : restoredProgress.Restored) {
-            if (!row.contains("Retired")) progressChanged = true;
-            session.Restored.push_back(std::move(row));
-        }
-        if (progressChanged) {
-            working = std::move(restoredProgress.Save);
-            docChanged = true;
-        }
-
-        if (reply.contains("Skills") && reply["Skills"].is_object() && !reply["Skills"].empty()) {
-            auto restoredSkills = SaveCleanup::RestoreKeptSkills(working, reply["Skills"], registry, policy);
-            session.RetiredSkills = std::move(restoredSkills.Retired);
-            bool skillsChanged = false;
-            for (auto& row : restoredSkills.Restored) {
-                if (!row.contains("Retired")) skillsChanged = true;
+        if (!autoRestoreProgressAndSkills) {
+            session.RemainingProgress = session.Progress;
+        } else {
+            auto restoredProgress = SaveCleanup::RestoreKeptProgress(working, session.Progress, registry, policy);
+            session.RemainingProgress = std::move(restoredProgress.Remaining);
+            bool progressChanged = false;
+            for (auto& row : restoredProgress.Restored) {
+                if (!row.contains("Retired")) progressChanged = true;
                 session.Restored.push_back(std::move(row));
             }
-            if (skillsChanged) {
-                working = std::move(restoredSkills.Save);
+            if (progressChanged) {
+                working = std::move(restoredProgress.Save);
                 docChanged = true;
+            }
+
+            if (reply.contains("Skills") && reply["Skills"].is_object() && !reply["Skills"].empty()) {
+                auto restoredSkills = SaveCleanup::RestoreKeptSkills(working, reply["Skills"], registry, policy);
+                session.RetiredSkills = std::move(restoredSkills.Retired);
+                bool skillsChanged = false;
+                for (auto& row : restoredSkills.Restored) {
+                    if (!row.contains("Retired")) skillsChanged = true;
+                    session.Restored.push_back(std::move(row));
+                }
+                if (skillsChanged) {
+                    working = std::move(restoredSkills.Save);
+                    docChanged = true;
+                }
             }
         }
 

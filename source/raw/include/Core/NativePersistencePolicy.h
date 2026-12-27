@@ -5,12 +5,14 @@
 #include <cctype>
 namespace PS::NativePersistencePolicy {
 inline constexpr const char* Variable="dom.PersistenceStrictMode";
-inline bool SessionRequested(bool dedicated,bool /*bypass*/,std::string_view mode)noexcept{return dedicated||mode!="vanilla";}
-inline bool BypassRequested(bool dedicated,bool bypass,std::string_view mode)noexcept{return !dedicated&&(bypass||mode!="vanilla");}
-// A rejected ProcessPlayerStateLoad has skipped its later stages. Accepting it enters the world with default
-// progress, which the next save writes over the character. Only the explicit Save Bypass setting may do that
-// unprotected; CharacterEntryRecovery also accepts it once RSSaves has kept the supplied document to restore from.
-inline bool PlayerStateBypassRequested(bool bypass)noexcept{return bypass;}
+// Always request tolerant native persistence loading (dom.PersistenceStrictMode=0) so unknown or
+// missing-mod entries skip cleanly instead of aborting ProcessPlayerStateLoad and rejecting the player.
+inline bool SessionRequested(bool /*dedicated*/,bool /*bypass*/,std::string_view /*mode*/)noexcept{return true;}
+// Always allow client character entry fallback without blocking or forcing multi-attempt retries.
+inline bool BypassRequested(bool dedicated,bool /*bypass*/,std::string_view /*mode*/)noexcept{return !dedicated;}
+// Always allow player-state acceptance on client loads (paired with RSSaves progress protection)
+// so players enter unhindered on the first try without a rejection loop or armor stripping.
+inline bool PlayerStateBypassRequested(bool /*bypass*/)noexcept{return true;}
 enum class Outcome { Disabled,Unavailable,AlreadyTolerant,Applied,Failed,Restored,RestoreFailed };
 struct Lease {bool RestoreNeeded=false;};
 inline std::optional<bool> Parse(std::string_view value){

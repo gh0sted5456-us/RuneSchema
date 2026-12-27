@@ -605,6 +605,69 @@ int Run() {
         PS::SaveUnlockAnnotations::ApplyRestoredUnlockAnnotations(restored,captured);
         Require(restored["GameProgress"]["MapCustomization"]["WaypointLocation"]==Json::array({0,0,0}));
         Require(restored["GameProgress"]["MapCustomization"]["Pins"].size()==1);
+        // Complete save-schema audit coverage: buildings unlocks, dangling Loadout inventory refs,
+        // item HeldEquipmentEffects (stripped without removing armor/weapon), Food/Drink/Potion buffs,
+        // UtilityMagic spell cooldowns, and QuestTrackedMain / QuestTrackedTask.
+        {
+            RegistrySnapshot full=registry;
+            for(int i=0;i<15;++i)full.Buildings.insert("bldg_"+std::to_string(i));
+            full.BuildingsComplete=true;
+            full.EquipmentEffects={"eff_valid"};
+            full.EquipmentEffectsComplete=true;
+            full.Quests={"quest_valid"};
+            full.QuestsComplete=true;
+            full.QuestCompletedState=2;
+            std::unordered_set<std::string> utilitySpells;
+            for(int i=0;i<12;++i)utilitySpells.insert("spell_"+std::to_string(i));
+            full.SetSpellRegistries(utilitySpells,{"combat_0"},true,true);
+
+            Json dirty={{"GameProgress",{
+                {"Inventory",{
+                    {"0",{{"ItemData","item0"},{"GUID","g0"},{"MagicalHeldEquipmentEffect","eff_gone"},{"PhysicalHeldEquipmentEffect","eff_valid"}}},
+                    {"MaxSlotIndex",5}
+                }},
+                {"Loadout",{
+                    {"0",{{"ItemData","item0"},{"GUID","armor_keep"},{"PhysicalHeldEquipmentEffect",{{"PersistenceID","eff_gone"},{"Lifetime",10.0}}}}},
+                    {"7",{{"PlayerInventoryItemIndex",99}}},
+                    {"8",{{"PlayerInventoryItemIndex",0}}},
+                    {"MaxSlotIndex",11}
+                }},
+                {"Progress",{
+                    {"BuildingsUnlocked",{"bldg_0","bldg_removed"}},
+                    {"BuildingPiecesNew",{"bldg_removed"}},
+                    {"BuildingsFavourited",{"bldg_0","bldg_removed"}}
+                }},
+                {"Character",{
+                    {"Sustenance",{{"SustenanceValue",88},{"SustenanceDecayBuffer",0},{"FoodBuffPersistenceId","mod_food_gone"},{"FoodBuffTimeRemaining",120},{"FoodBuffItemTags",Json::array()}}},
+                    {"Hydration",{{"HydrationValue",77},{"HydrationDecayBuffer",0},{"DrinkBuffPersistenceId","mod_drink_gone"},{"DrinkBuffTimeRemaining",60}}},
+                    {"Potions",{{"ActivePotions",Json::array({{{"PotionPersistenceID","mod_potion_gone"},{"PotionTimeRemaining",30}},{{"PotionPersistenceID","item0"},{"PotionTimeRemaining",20}}})}}},
+                    {"UtilityMagic",{{"Cooldowns",Json::array({{{"Spell","mod_spell_gone"},{"TimeElapsed",5.0}},{{"Spell","spell_0"},{"TimeElapsed",2.0}}})}}}
+                }},
+                {"QuestProgress",{
+                    {"Quests",Json::array()},
+                    {"QuestTrackedMain","mod_quest_gone"},
+                    {"QuestTrackedTask","mod_quest_gone"}
+                }}
+            }}};
+            const auto out=PlanAvailable(dirty,full);
+            const auto& gp=out.Save["GameProgress"];
+            // Valid armor & weapon kept intact, only missing HeldEquipmentEffect stripped.
+            Require(gp["Inventory"].contains("0")&&!gp["Inventory"]["0"].contains("MagicalHeldEquipmentEffect")&&gp["Inventory"]["0"]["PhysicalHeldEquipmentEffect"]=="eff_valid");
+            Require(gp["Loadout"].contains("0")&&gp["Loadout"]["0"]["GUID"]=="armor_keep"&&!gp["Loadout"]["0"].contains("PhysicalHeldEquipmentEffect"));
+            // Dangling Loadout slot 7 removed, valid Loadout slot 8 kept.
+            Require(!gp["Loadout"].contains("7")&&gp["Loadout"].contains("8"));
+            // Missing building unlocks cleaned, valid ones kept.
+            Require(gp["Progress"]["BuildingsUnlocked"]==Json::array({"bldg_0"}));
+            Require(gp["Progress"]["BuildingPiecesNew"].empty());
+            Require(gp["Progress"]["BuildingsFavourited"]==Json::array({"bldg_0"}));
+            // Missing food/drink/potion buffs & spell cooldowns removed; base stats & valid buffs kept.
+            Require(gp["Character"]["Sustenance"]["SustenanceValue"]==88&&!gp["Character"]["Sustenance"].contains("FoodBuffPersistenceId"));
+            Require(gp["Character"]["Hydration"]["HydrationValue"]==77&&!gp["Character"]["Hydration"].contains("DrinkBuffPersistenceId"));
+            Require(gp["Character"]["Potions"]["ActivePotions"].size()==1&&gp["Character"]["Potions"]["ActivePotions"][0]["PotionPersistenceID"]=="item0");
+            Require(gp["Character"]["UtilityMagic"]["Cooldowns"].size()==1&&gp["Character"]["UtilityMagic"]["Cooldowns"][0]["Spell"]=="spell_0");
+            // QuestTrackedMain & QuestTrackedTask cleared.
+            Require(gp["QuestProgress"]["QuestTrackedMain"]==""&&gp["QuestProgress"]["QuestTrackedTask"]=="");
+        }
     }
     PublishRegistry({});Require(!ReadRegistry() && snapshot->Ready());
     return 0;

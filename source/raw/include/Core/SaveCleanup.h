@@ -117,50 +117,92 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
     if(registry) {
         if(!registry->AnyCleanable())throw std::runtime_error("No applicable registry is certified; unknown-ID cleanup refused");
         std::set<std::string> removedSlots;
+        const bool canCleanItems=registry->CanClean(RegistryEnrollment::IdentityKind::Item);
+        const bool canCleanEffects=registry->CanClean(RegistryEnrollment::IdentityKind::EquipmentEffect);
         for(const auto* section:{"Inventory","PersonalInventory","Loadout"}) {
-            if(!registry->CanClean(RegistryEnrollment::IdentityKind::Item))continue;
+            if(!canCleanItems&&!canCleanEffects)continue;
             if(!game.contains(section))continue;
             auto& entries=game.at(section);
             if(!entries.is_object())throw std::runtime_error("Unsupported inventory/loadout save layout");
             for(auto it=entries.begin();it!=entries.end();) {
                 if(it.key()=="MaxSlotIndex"){++it;continue;}
-                const auto& item=it.value();
+                auto& item=it.value();
                 if(!item.is_object() || (item.contains("ItemData") && !item.at("ItemData").is_string())) {
+                    if(!canCleanItems){++it;continue;}
                     if(unresolvedOnly) {retainUnknown(section);++it;continue;}
                     result.Removed.push_back({{"Kind",section},{"Id",it.key()},{"Slot",it.key()},{"Mod","Malformed native record"}});
                     it=entries.erase(it);continue;
                 }
+                bool remove=false;
                 const auto id=item.value("ItemData",std::string{});
-                bool remove=!id.empty() && !registry->Items.contains(id)
-                    && !RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id);
-                if(std::string_view(section)=="Loadout" && SavedLoadout::InventoryReference(item)) {
-                    const auto& index=item.at("PlayerInventoryItemIndex");
-                    if(!index.is_number_integer() || index<0 || index>std::numeric_limits<int>::max()) {
-                        if(unresolvedOnly) {retainUnknown(section);++it;continue;}
-                        result.Removed.push_back({{"Kind",section},{"Id",it.key()},{"Slot",it.key()},{"Mod","Malformed equipped inventory index"}});
-                        it=entries.erase(it);continue;
+                if(canCleanItems) {
+                    remove=!id.empty() && !registry->Items.contains(id)
+                        && !RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id);
+                    if(std::string_view(section)=="Loadout" && SavedLoadout::InventoryReference(item)) {
+                        const auto& index=item.at("PlayerInventoryItemIndex");
+                        if(!index.is_number_integer() || index<0 || index>std::numeric_limits<int>::max()) {
+                            if(unresolvedOnly) {retainUnknown(section);++it;continue;}
+                            result.Removed.push_back({{"Kind",section},{"Id",it.key()},{"Slot",it.key()},{"Mod","Malformed equipped inventory index"}});
+                            it=entries.erase(it);continue;
+                        }
+                        const auto invSlot=std::to_string(index.get<int>());
+                        const bool missingInInventory=game.contains("Inventory")&&game["Inventory"].is_object()&&!game["Inventory"].contains(invSlot);
+                        remove=remove || removedSlots.contains(invSlot) || missingInInventory;
                     }
-                    remove=remove || removedSlots.contains(std::to_string(item.at("PlayerInventoryItemIndex").get<int>()));
                 }
                 if(remove) {
                     if(std::string_view(section)=="Inventory")removedSlots.insert(it.key());
                     result.Removed.push_back({{"Kind",section},{"Id",id.empty()?it.key():id},{"Slot",it.key()},{"Mod","Registry-unknown (owner unavailable)"},
                         {"Record",item}});
                     it=entries.erase(it);
-                }else ++it;
+                }else {
+                    // Strip only unknown HeldEquipmentEffectData enchantments/infusions while keeping the valid item/armor intact.
+                    if(canCleanEffects && !SavedLoadout::InventoryReference(item)) {
+                        for(const auto* effectKey:{"MagicalHeldEquipmentEffect","PhysicalHeldEquipmentEffect"}) {
+                            if(!item.contains(effectKey))continue;
+                            std::string effectId;
+                            if(item[effectKey].is_string())effectId=item[effectKey].get<std::string>();
+                            else if(item[effectKey].is_object()) {
+                                for(const auto* idKey:{"PersistenceID","PersistenceId","Id","EffectId"}) {
+                                    if(item[effectKey].contains(idKey)&&item[effectKey][idKey].is_string()){effectId=item[effectKey][idKey].get<std::string>();break;}
+                                }
+                            }
+                            if(!effectId.empty()&&!registry->EquipmentEffects.contains(effectId)
+                                &&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::EquipmentEffect,effectId)) {
+                                result.Removed.push_back({{"Kind",effectKey},{"Id",effectId},{"Slot",it.key()},{"Mod","Registry-unknown (owner unavailable)"}});
+                                item.erase(effectKey);
+                            }
+                        }
+                    }
+                    ++it;
+                }
             }
         }
         if((eraseProgress || pruneRegistryProgress) && game.contains("Progress")) {
             auto& progress=game.at("Progress");
             if(!progress.is_object())throw std::runtime_error("Unsupported item/recipe progress layout");
-            // NEW badges are historical notifications, not live spell/equipment identities.
-            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","PrayersUnlocked"}) {
+            // SpellsNew holds historical notification badges (including non-spell badges) and is retained.
+            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","BuildingsUnlocked","BuildingPiecesNew","BuildingsFavourited","SpellsUnlocked","PrayersUnlocked"}) {
                 if(!progress.contains(field))continue;
                 auto& entries=progress.at(field);
                 if(!entries.is_array())throw std::runtime_error("Unsupported item/recipe unlock list");
-                const auto kind=std::string_view(field).starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe
-                    :std::string_view(field).starts_with("Spells")?RegistryEnrollment::IdentityKind::UtilitySpell
-                    :std::string_view(field).starts_with("Prayers")?RegistryEnrollment::IdentityKind::Prayer
+                const std::string_view fsv(field);
+                const bool isBuilding=fsv=="BuildingsUnlocked"||fsv=="BuildingPiecesNew"||fsv=="BuildingsFavourited";
+                if(isBuilding) {
+                    if(!registry->BuildingsComplete||registry->Buildings.empty())continue;
+                    for(auto it=entries.begin();it!=entries.end();) {
+                        if(!it->is_string()){if(unresolvedOnly){retainUnknown(field);++it;continue;}throw std::runtime_error("Malformed building unlock identity");}
+                        const auto bid=it->get<std::string>();
+                        if(!bid.empty()&&!registry->Buildings.contains(bid)) {
+                            result.Removed.push_back({{"Kind",field},{"Id",*it},{"Mod","Registry-unknown (owner unavailable)"}});
+                            it=entries.erase(it);
+                        }else ++it;
+                    }
+                    continue;
+                }
+                const auto kind=fsv.starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe
+                    :fsv.starts_with("Spells")?RegistryEnrollment::IdentityKind::UtilitySpell
+                    :fsv.starts_with("Prayers")?RegistryEnrollment::IdentityKind::Prayer
                     :RegistryEnrollment::IdentityKind::Item;
                 const auto& known=kind==RegistryEnrollment::IdentityKind::Recipe?registry->Recipes
                     :kind==RegistryEnrollment::IdentityKind::UtilitySpell?registry->Spells
@@ -169,7 +211,6 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
                 if(!registry->CanClean(kind))continue;
                 for(auto it=entries.begin();it!=entries.end();) {
                     if(!it->is_string()){if(unresolvedOnly){retainUnknown(field);++it;continue;}throw std::runtime_error("Malformed item/recipe unlock identity");}
-                    // `kind` resolved above for Items, Recipes, UtilitySpells, and Prayers.
                     if(!known.contains(it->get<std::string>())&&!RegistryEnrollment::IsPending(kind,it->get<std::string>())) {
                         result.Removed.push_back({{"Kind",field},{"Id",*it},{"Mod","Registry-unknown (owner unavailable)"}});it=entries.erase(it);
                     }else ++it;
@@ -246,10 +287,10 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             }
         }
     }
-    if(registry && registry->CanClean(RegistryEnrollment::IdentityKind::Mount) && game.contains("Character")) {
+    if(registry && game.contains("Character")) {
         auto& character=game.at("Character");
         if(!character.is_object())throw std::runtime_error("Unsupported character save layout");
-        if(character.contains("Mount")) {
+        if(registry->CanClean(RegistryEnrollment::IdentityKind::Mount) && character.contains("Mount")) {
             auto& mount=character.at("Mount");
             if(!mount.is_object())throw std::runtime_error("Unsupported character Mount save layout");
             if(mount.contains("MountsUnlockedList")) {
@@ -287,6 +328,96 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
                         }
                         mount["MountEquipped"]=fallback;
                     }
+                }
+            }
+        }
+        // Clean active food, drink, and potion buffs referencing removed modded consumables without touching base stats.
+        if(registry->CanClean(RegistryEnrollment::IdentityKind::Item)) {
+            const auto unknownItem=[&](const std::string& id){
+                return !id.empty()&&!registry->Items.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Item,id);
+            };
+            if(character.contains("Sustenance") && character["Sustenance"].is_object()) {
+                auto& sust=character["Sustenance"];
+                if(sust.contains("FoodBuffPersistenceId") && sust["FoodBuffPersistenceId"].is_string()) {
+                    const auto fid=sust["FoodBuffPersistenceId"].get<std::string>();
+                    if(unknownItem(fid)) {
+                        result.Removed.push_back({{"Kind","FoodBuff"},{"Id",fid},{"Mod","Registry-unknown (owner unavailable)"}});
+                        sust.erase("FoodBuffPersistenceId");
+                        sust.erase("FoodBuffTimeRemaining");
+                        sust.erase("FoodBuffItemTags");
+                    }
+                }
+            }
+            if(character.contains("Hydration") && character["Hydration"].is_object()) {
+                auto& hyd=character["Hydration"];
+                if(hyd.contains("DrinkBuffPersistenceId") && hyd["DrinkBuffPersistenceId"].is_string()) {
+                    const auto did=hyd["DrinkBuffPersistenceId"].get<std::string>();
+                    if(unknownItem(did)) {
+                        result.Removed.push_back({{"Kind","DrinkBuff"},{"Id",did},{"Mod","Registry-unknown (owner unavailable)"}});
+                        hyd.erase("DrinkBuffPersistenceId");
+                        hyd.erase("DrinkBuffTimeRemaining");
+                    }
+                }
+            }
+            const auto cleanConsumableContainer=[&](Json& obj,const char* kind,std::initializer_list<const char*> idKeys,std::initializer_list<const char*> siblingKeys) {
+                if(!obj.is_object())return;
+                for(const auto* key:idKeys) {
+                    if(obj.contains(key)&&obj[key].is_string()) {
+                        const auto cid=obj[key].get<std::string>();
+                        if(unknownItem(cid)) {
+                            result.Removed.push_back({{"Kind",kind},{"Id",cid},{"Mod","Registry-unknown (owner unavailable)"}});
+                            obj.erase(key);
+                            for(const auto* sib:siblingKeys)obj.erase(sib);
+                        }
+                    }
+                }
+                for(auto it=obj.begin();it!=obj.end();) {
+                    if(it.value().is_array()) {
+                        auto& arr=it.value();
+                        for(auto ait=arr.begin();ait!=arr.end();) {
+                            std::string cid;
+                            if(ait->is_string())cid=ait->get<std::string>();
+                            else if(ait->is_object()) {
+                                for(const auto* key:idKeys) {
+                                    if(ait->contains(key)&&(*ait)[key].is_string()){cid=(*ait)[key].get<std::string>();break;}
+                                }
+                            }
+                            if(unknownItem(cid)) {
+                                result.Removed.push_back({{"Kind",kind},{"Id",cid},{"Mod","Registry-unknown (owner unavailable)"}});
+                                ait=arr.erase(ait);
+                            }else ++ait;
+                        }
+                        ++it;
+                    } else if(it.value().is_object()) {
+                        std::string cid;
+                        for(const auto* key:idKeys) {
+                            if(it.value().contains(key)&&it.value()[key].is_string()){cid=it.value()[key].get<std::string>();break;}
+                        }
+                        if(unknownItem(cid)) {
+                            result.Removed.push_back({{"Kind",kind},{"Id",cid},{"Mod","Registry-unknown (owner unavailable)"}});
+                            it=obj.erase(it);
+                        } else ++it;
+                    } else ++it;
+                }
+            };
+            if(character.contains("Food") && character["Food"].is_object())
+                cleanConsumableContainer(character["Food"],"FoodBuff",{"FoodBuffPersistenceId","FoodPersistenceId","ItemData"},{"FoodBuffTimeRemaining","FoodBuffItemTags"});
+            if(character.contains("Potions") && character["Potions"].is_object())
+                cleanConsumableContainer(character["Potions"],"PotionBuff",{"PotionPersistenceID","CooldownPotionPersistenceID","CooldownPotionID","ItemData"},{"PotionTimeRemaining","PotionCooldownTimeRemaining"});
+        }
+        // Clean utility spell cooldowns referencing removed spells.
+        if(registry->CanClean(RegistryEnrollment::IdentityKind::UtilitySpell) && character.contains("UtilityMagic") && character["UtilityMagic"].is_object()) {
+            auto& um=character["UtilityMagic"];
+            if(um.contains("Cooldowns") && um["Cooldowns"].is_array()) {
+                auto& cooldowns=um["Cooldowns"];
+                for(auto it=cooldowns.begin();it!=cooldowns.end();) {
+                    std::string sid;
+                    if(it->is_object()&&it->contains("Spell")&&(*it)["Spell"].is_string())sid=(*it)["Spell"].get<std::string>();
+                    else if(it->is_string())sid=it->get<std::string>();
+                    if(!sid.empty()&&!registry->Spells.contains(sid)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::UtilitySpell,sid)) {
+                        result.Removed.push_back({{"Kind","SpellCooldown"},{"Id",sid},{"Mod","Registry-unknown (owner unavailable)"}});
+                        it=cooldowns.erase(it);
+                    }else ++it;
                 }
             }
         }
@@ -349,16 +480,17 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             }
         }
         progress["Quests"]=std::move(retained);
-        if(progress.contains("QuestTracked")) {
-            if(!progress.at("QuestTracked").is_string()) {if(!unresolvedOnly)throw std::runtime_error("Unsupported tracked quest identity");}
+        for(const auto* trackedKey:{"QuestTracked","QuestTrackedMain","QuestTrackedTask"}) {
+            if(!progress.contains(trackedKey))continue;
+            if(!progress.at(trackedKey).is_string()) {if(!unresolvedOnly)throw std::runtime_error("Unsupported tracked quest identity");}
             else {
-            const auto tracked=progress.at("QuestTracked").get<std::string>();
-            const bool unresolvedTracked=registry&&!unfamiliarIdentity&&IsOrphanQuest(tracked,*registry);
-            if(!completedIds.contains(tracked)&&!unfamiliarIds.contains(tracked)&&(removed.contains(tracked) || unresolvedTracked)) {
-                if(unresolvedTracked && !removed.contains(tracked))
-                    result.Removed.push_back({{"Kind","Quest tracked"},{"Id",tracked},{"Mod","Registry-unknown (owner unavailable)"}});
-                progress["QuestTracked"]="";
-            }
+                const auto tracked=progress.at(trackedKey).get<std::string>();
+                const bool unresolvedTracked=registry&&!unfamiliarIdentity&&IsOrphanQuest(tracked,*registry);
+                if(!completedIds.contains(tracked)&&!unfamiliarIds.contains(tracked)&&(removed.contains(tracked) || unresolvedTracked)) {
+                    if(unresolvedTracked && !removed.contains(tracked))
+                        result.Removed.push_back({{"Kind","Quest tracked"},{"Id",tracked},{"Mod","Registry-unknown (owner unavailable)"}});
+                    progress[trackedKey]="";
+                }
             }
         }
         for(const auto& location:completedLocations)locations.erase(location);
@@ -559,8 +691,8 @@ inline Json KeptProgressFrom(const std::vector<Json>& removed){
         if(!row.is_object())continue;
         const auto kind=row.value("Kind",std::string{});
         const auto id=row.contains("Id")&&row["Id"].is_string()?row["Id"].get<std::string>():std::string{};
-        if(kind=="RecipesUnlocked"||kind=="RecipesNew"||kind=="ItemsPickedUp"
-            ||kind=="MilestoneMaterialsPickedUp"||kind=="SpellsUnlocked"||kind=="SpellsNew"
+        if(kind=="RecipesUnlocked"||kind=="RecipesNew"||kind=="BuildingsUnlocked"||kind=="BuildingPiecesNew"||kind=="BuildingsFavourited"
+            ||kind=="ItemsPickedUp"||kind=="MilestoneMaterialsPickedUp"||kind=="SpellsUnlocked"||kind=="SpellsNew"
             ||kind=="PrayersUnlocked"||kind=="EquippedPrayer"||kind=="SelectedPrayers"||kind=="AlignedGod"
             ||kind=="MountsUnlockedList"||kind=="MountEquipped"){
             addId(kind.c_str(),id);
@@ -1011,14 +1143,17 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
     if(!inventory.empty())run("Inventory / loadout",inventory);
     for(const auto* section:{"Progress","Journal"})if(game.contains(section)){
         if(!game[section].is_object()){result.Skipped.push_back({{"Section",section},{"Reason","Unsupported section layout; retained"}});continue;}
-        const auto keys=std::string_view(section)=="Progress"?std::vector<std::string>{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","SpellsNew","PrayersUnlocked"}:std::vector<std::string>{"UnlockedEntries","UnreadEntries"};
+        const auto keys=std::string_view(section)=="Progress"?std::vector<std::string>{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","BuildingsUnlocked","BuildingPiecesNew","BuildingsFavourited","SpellsUnlocked","SpellsNew","PrayersUnlocked"}:std::vector<std::string>{"UnlockedEntries","UnreadEntries"};
         for(const auto& key:keys)if(game[section].contains(key))run(section,{{section,{{key,game[section][key]}}}},key);
     }
     if(game.contains("Spellcasting"))run("Spellcasting",{{"Spellcasting",game["Spellcasting"]}});
     if(game.contains("Prayer"))run("Prayer",{{"Prayer",game["Prayer"]}});
     if(game.contains("Character")){
         if(!game["Character"].is_object())result.Skipped.push_back({{"Section","Character"},{"Reason","Unsupported section layout; retained"}});
-        else if(game["Character"].contains("Mount"))run("Character",{{"Character",{{"Mount",game["Character"]["Mount"]}}}},"Mount");
+        else {
+            for(const auto* sub:{"Mount","Sustenance","Hydration","Food","Potions","UtilityMagic"})
+                if(game["Character"].contains(sub))run("Character",{{"Character",{{sub,game["Character"][sub]}}}},sub);
+        }
     }
     if(game.contains("QuestProgress"))run("QuestProgress",{{"QuestProgress",game["QuestProgress"]}});
     // The game refuses a whole character when a saved skill Id has no registered SkillData (for example a removed

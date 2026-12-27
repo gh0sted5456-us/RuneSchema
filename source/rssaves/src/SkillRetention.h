@@ -22,14 +22,11 @@ struct SkillPass {
     std::string problem;              // Set when the kept record could not be stored. The load still proceeds.
 };
 
-// Removes GameProgress.Skills.Skills entries whose Id is not in registered, keeps their XP in the
-// character's j4ssaves.kept-skills section, and supplies kept XP again once its skill is registered.
-// previous is J4SSaves' earlier complete copy of the same character (may be empty); its unregistered
-// entries are kept too when another mod already removed them from document.
-// An empty registered set means the registry is unknown: the document is returned unchanged.
-// Documents that are not a complete character (roster-only, unreadable) are returned unchanged.
+// Removes GameProgress.Skills.Skills entries whose Id is not in registered and keeps their XP in
+// the character's j4ssaves.kept-skills section. When restoreKept is false (default at load), kept
+// skills are NOT automatically re-injected so restoring them stays a manual Save Management choice.
 SkillPass RetainSkills(const char* sections, std::string_view document, std::string_view previous,
-                       const std::unordered_set<std::string>& registered);
+                       const std::unordered_set<std::string>& registered, bool restoreKept = true);
 
 // Adds skill XP that another pass removed (RuneSchema's pre-load cleanup) to the character's
 // j4ssaves.kept-skills record, keeping the higher XP per Id. Returns a problem, or empty on success.

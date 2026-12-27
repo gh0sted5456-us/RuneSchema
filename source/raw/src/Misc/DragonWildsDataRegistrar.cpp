@@ -680,6 +680,16 @@ namespace DragonWilds {
         return LiveSubsystemPersistenceIds(TEXT("/Script/Dominion.GodDataSubsystem"));
     }
 
+    static std::vector<std::string> LiveSkillIds()
+    {
+        return LiveSubsystemPersistenceIds(TEXT("/Script/Dominion.SkillSubsystem"));
+    }
+
+    static std::vector<std::string> LiveEquipmentEffectIds()
+    {
+        return LiveSubsystemPersistenceIds(TEXT("/Script/Dominion.HeldEquipmentEffectDataSubsystem"));
+    }
+
     static std::string RegistryFingerprint(
         const PS::SaveCleanup::RegistrySnapshot& snapshot)
     {
@@ -710,6 +720,7 @@ namespace DragonWilds {
         mixByte(snapshot.MountUnlockersKnown ? 1 : 0);
         mixByte(snapshot.PrayersComplete ? 1 : 0);
         mixByte(snapshot.GodsComplete ? 1 : 0);
+        mixByte(snapshot.EquipmentEffectsComplete ? 1 : 0);
         mixInt(static_cast<std::uint64_t>(snapshot.QuestCompletedState.value_or(-1)));
 
         std::vector<std::string_view> sorted;
@@ -735,6 +746,7 @@ namespace DragonWilds {
         appendSet('M', snapshot.Mounts);
         appendSet('P', snapshot.Prayers);
         appendSet('G', snapshot.Gods);
+        appendSet('E', snapshot.EquipmentEffects);
         mixByte('B');
         mixInt(snapshot.Bindings.size());
         for (const auto& [key, binding] : snapshot.Bindings) {
@@ -894,7 +906,7 @@ namespace DragonWilds {
         }
         if (const auto published = PS::SaveCleanup::ReadRegistry()) {
             PS::ConsolidatedLog<LogLevel::Normal>(STR(
-                "[RuneSchema] [REGISTRY][HEALTH] certified={} items={}({}) recipes={}({}) quests={}({}) journal={}({}) skills={}({}) spells={}({}) mounts={}({}) prayers={}({}) gods={}({}) buildings={}({}) pending_declarations={} enrollment_healthy={}.\n"),
+                "[RuneSchema] [REGISTRY][HEALTH] certified={} items={}({}) recipes={}({}) quests={}({}) journal={}({}) skills={}({}) spells={}({}) mounts={}({}) prayers={}({}) gods={}({}) effects={}({}) buildings={}({}) pending_declarations={} enrollment_healthy={}.\n"),
                 published->AnyCleanable(),
                 published->Items.size(), published->ItemsComplete ? TEXT("ok") : TEXT("off"),
                 published->Recipes.size(), published->RecipesComplete ? TEXT("ok") : TEXT("off"),
@@ -905,6 +917,7 @@ namespace DragonWilds {
                 published->Mounts.size(), published->MountsComplete ? TEXT("ok") : TEXT("off"),
                 published->Prayers.size(), published->PrayersComplete ? TEXT("ok") : TEXT("off"),
                 published->Gods.size(), published->GodsComplete ? TEXT("ok") : TEXT("off"),
+                published->EquipmentEffects.size(), published->EquipmentEffectsComplete ? TEXT("ok") : TEXT("off"),
                 published->Buildings.size(), published->BuildingsComplete ? TEXT("ok") : TEXT("off"),
                 PS::RegistryEnrollment::PendingCount(), PS::RegistryEnrollment::Healthy());
         } else {
@@ -914,6 +927,7 @@ namespace DragonWilds {
         }
         PS::Log<LogLevel::Normal>(STR(
             "[REGISTRY][LIFECYCLE][SEALED] Startup registration completed once for this game execution; world transitions are read-only.\n"));
+        PS::NativePersistenceRecovery::EnsureSessionPolicy(nullptr);
     }
 
     void DragonWildsDataRegistrar::CleanLocalCharacterSaves(std::wstring_view selectedName,std::string_view expectedGuid)
@@ -934,6 +948,8 @@ namespace DragonWilds {
         // An installed Lua mod can register a prayer or god after the startup snapshot; include live IDs before cleanup.
         PS::SaveCleanup::IncludeVerifiedPrayers(LivePrayerIds());
         PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
+        PS::SaveCleanup::IncludeVerifiedSkills(LiveSkillIds());
+        PS::SaveCleanup::IncludeVerifiedEquipmentEffects(LiveEquipmentEffectIds());
         const auto registry = PS::SaveCleanup::ReadRegistry();
         if (!registry || !registry->AnyCleanable())
         {
@@ -992,15 +1008,15 @@ namespace DragonWilds {
                 auto startupRegistry = *registry;
                 startupRegistry.QuestsComplete = false;
                 startupRegistry.JournalsComplete = false;
-                // RSSaves keeps what this removes; registered kept items come back first.
+                // RSSaves archives what this removes without automatically re-injecting removed items, skills, or unlocks.
                 const PS::RSSavesKept::Call keptCall=[](const std::string& service,const std::string& request){return PS::PluginHost::Call("RuneSchema.Core",service,request);};
                 const auto characterGuid=source.contains("meta_data")&&source["meta_data"].is_object()?source["meta_data"].value("char_guid",std::string{}):std::string{};
                 const auto characterName=source.contains("meta_data")&&source["meta_data"].is_object()?source["meta_data"].value("char_name",std::string{}):path.stem().string();
                 const auto runtimeName=std::string(PS::Storefront::MappingCachePlatform(PS::Storefront::CurrentDetection()));
                 bool restoredUnlocksChanged=false;
                 try{restoredUnlocksChanged=PS::SaveBackups::ConsumeRestoredUnlocks(PS::SavePruneBackup::Directory(runtimeName),characterGuid,source);}catch(...){}
-                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry,PS::RSSavesVaultSettings::HoldItemsInVault(),
-                    PS::RestoreAttempts::Path(PS::RSSavesVaultSettings::RSSavesRoot(),characterGuid),false);
+                const auto kept=PS::RSSavesKept::Begin(keptCall,characterGuid,source,startupRegistry,/*holdItemsInVault=*/true,
+                    PS::RestoreAttempts::Path(PS::RSSavesVaultSettings::RSSavesRoot(),characterGuid),/*countMisses=*/false,/*autoRestoreProgressAndSkills=*/false);
                 const auto commitKept=[&](const std::vector<nlohmann::json>& rows){
                     if(!kept.Available)return;
                     const auto problem=PS::RSSavesKept::Commit(keptCall,kept,rows);
@@ -1919,6 +1935,8 @@ namespace DragonWilds {
             "[PERSISTENCE-PRUNER][PENDING-IDENTITIES] Quest preparation is incomplete: {}. Only declared pending identities are retained; general cleanup continues.\n"),PS::ToWideSafe(error.what()));}
         PS::SaveCleanup::IncludeVerifiedPrayers(LivePrayerIds());
         PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
+        PS::SaveCleanup::IncludeVerifiedSkills(LiveSkillIds());
+        PS::SaveCleanup::IncludeVerifiedEquipmentEffects(LiveEquipmentEffectIds());
         if(m_nativePolicyContext)PS::CharacterLoadAudit::Ambiguous();
         const auto auditToken=m_characterJsonPostHook!=Hook::ERROR_ID&&!m_nativePolicyContext&&GetCurrentThreadId()==m_registrationThread?PS::CharacterLoadAudit::Begin():0;
         bool gameplayPayload=false;
@@ -2819,6 +2837,7 @@ namespace DragonWilds {
         bool combatSpellsReady = false;
         bool prayersReady = false;
         bool godsReady = false;
+        bool equipmentEffectsReady = false;
         std::unordered_set<std::string> utilitySpellIds, combatSpellIds;
         std::size_t rangedEquipmentCollections = 0;
         std::size_t rangedQuickAttacks = 0;
@@ -2926,6 +2945,11 @@ namespace DragonWilds {
                     target = &snapshot.Gods;
                     godsReady = true;
                 }
+                else if (RC::StringType(binding.StatusTag) == TEXT("EQUIPMENT-EFFECT"))
+                {
+                    target = &snapshot.EquipmentEffects;
+                    equipmentEffectsReady = true;
+                }
                 UECustom::FScriptMapHelper idMap(
                     idMapProperty,
                     idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
@@ -3006,6 +3030,7 @@ namespace DragonWilds {
             if(combatSpellBinding)combatSpellsReady = combatSpellsReady && cleanBinding;
             if(classPath==PrayerDataClassPath)prayersReady=prayersReady&&cleanBinding;
             if(classPath==GodDataClassPath)godsReady=godsReady&&cleanBinding;
+            if(RC::StringType(binding.StatusTag)==TEXT("EQUIPMENT-EFFECT"))equipmentEffectsReady=equipmentEffectsReady&&cleanBinding;
             if (!foundSubsystem && binding.CleanupAuthority)
             {
                 const auto statusKey = RC::to_string(
@@ -3065,6 +3090,7 @@ namespace DragonWilds {
         snapshot.QuestsComplete = questsReady && !snapshot.Quests.empty();
         snapshot.PrayersComplete = prayersReady && !snapshot.Prayers.empty();
         snapshot.GodsComplete = godsReady && !snapshot.Gods.empty();
+        snapshot.EquipmentEffectsComplete = equipmentEffectsReady && !snapshot.EquipmentEffects.empty();
         snapshot.SetSpellRegistries(std::move(utilitySpellIds), std::move(combatSpellIds), spellsReady, combatSpellsReady);
         snapshot.QuestCompletedState=QuestRegistry::NativeRegistry::CompletedState();
         if (auto* journalClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(

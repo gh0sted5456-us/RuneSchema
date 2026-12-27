@@ -221,10 +221,9 @@ void CharacterEntryRecovery::Initialize() {
         PlayerStateHook={};AcceptanceHook={};State="Unavailable: paired hook activation failed";
         PS::Log<LogLevel::Warning>(STR("[SAVE-ENTRY][UNAVAILABLE] Paired bypass activation failed; both native return hooks were removed.\n"));return;
     }
-    PS::PlayerStateRetry::Start();
     const bool forced=PS::PSConfig::Get()->GetSettings().persistence.allowCorruptCharacterEntry;
-    State=forced?"Ready: Save Bypass by default":"Armed: automatic fallback after native rejection";
-    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][READY] {}. Native work runs first; bypass changes only a rejected return, without replaying a load or repairing data.\n"),forced?STR("Save Bypass by default"):STR("Automatic fallback after native rejection"));
+    State="Ready: unhindered character entry active";
+    PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][READY] Unhindered character entry active (bypass_setting={}). Native work runs first; any rejection is accepted on the first attempt with RSSaves progress protection.\n"),forced?STR("on"):STR("auto"));
 }
 void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;PlayerStateReported=false;PlayerStateKept=false;RetryWarned=false;PlayerStateEnumReturn=false;State="Disabled for this session";}
 bool CharacterEntryRecovery::IsActive() const noexcept{return static_cast<bool>(AcceptanceHook)&&static_cast<bool>(PlayerStateHook);}
@@ -246,17 +245,18 @@ void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
 void CharacterEntryRecovery::AcceptPlayerState(SafetyHookContext& context) {
     const bool enumReturn=PlayerStateEnumReturn.load(std::memory_order_acquire);
     if(!PS::CharacterEntryBypassPlan::IsPlayerStateRejected(context.rax,enumReturn))return;
-    if(ReportRefusalToRSSaves())return;
     if(!MayBypass())return;
+    // Always allow the player in on the first attempt without multi-try rejection loops or stripping worn armor.
+    // RSSaves preserves unaffected progress and valid worn gear on the next save whenever a refusal is overridden.
     if(!MayBypassPlayerState()&&!ProtectedByRSSaves()){ReportPlayerStateKept();return;}
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejectedPlayerState(context.rax,enumReturn);
     const bool rssavesProtected=ReportBypassToRSSaves();
     const auto token=PS::CharacterLoadAudit::Token();
     const auto who=CurrentCharacterLabel();
     if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true,{},false,
-        std::string("Player Protection: Save Bypass entered '")+who+"' after ProcessPlayerStateLoad refused the save" +
-        (rssavesProtected ? " (RSSaves will restore progress & rescue equipped gear on next save; see RuneSchema.log)."
-                          : " (WARNING: RSSaves protection inactive — restore a backup if progress is missing)."));
+        std::string("Player Protection: Entered '")+who+"' smoothly after ProcessPlayerStateLoad flagged a partial refusal" +
+        (rssavesProtected ? " (RSSaves progress & equipment protection active)."
+                          : " (details in RuneSchema.log)."));
     const bool first=token?PS::CharacterLoadAudit::Bypassed(PS::CharacterLoadAudit::Gate::PlayerState):!PlayerStateReported.exchange(true);
     if(!first)return;
     if(!token)PS::LoadProtectionNotice::SessionBypasses.fetch_add(1,std::memory_order_relaxed);

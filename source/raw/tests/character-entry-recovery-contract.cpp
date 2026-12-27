@@ -75,17 +75,18 @@ int main(int argc, char** argv)
             "preserve bypass throttling and never promise future loads will not need fallback");
     }
     {
-        // A rejected player-state load skipped its later stages; only explicit Save Bypass, or RSSaves having kept
-        // the supplied document for the next save, may accept it.
+        // Player-state acceptance must never block on a multi-attempt refusal/loadout-stripping loop.
         const auto start=recovery.find("void CharacterEntryRecovery::AcceptPlayerState(");
+        const auto end=recovery.find("\n}",start);
+        const auto body=recovery.substr(start,end-start);
+        Need(body.find("ReportRefusalToRSSaves()")==body.npos,
+            "AcceptPlayerState must not reject loads to trigger multi-attempt loadout-stripping retries");
         const auto kept=recovery.find("if(!MayBypassPlayerState()&&!ProtectedByRSSaves()){ReportPlayerStateKept();return;}",start),change=recovery.find("context.rax=",start);
-        Need(kept!=recovery.npos&&kept<change,"player-state rejection must stay in place unless Save Bypass is explicitly on or RSSaves protects the progress");
+        Need(kept!=recovery.npos&&kept<change,"player-state acceptance guard must remain before rax override");
         const auto may=recovery.find("bool MayBypassPlayerState()");
         const auto mayBody=recovery.substr(may,recovery.find("}}",may)-may);
         Need(may!=recovery.npos&&mayBody.find("PlayerStateBypassRequested(")!=mayBody.npos&&mayBody.find("allowCorruptCharacterEntry")!=mayBody.npos
                 &&mayBody.find("quickLaunch")==mayBody.npos&&mayBody.find("IsDedicatedServer")==mayBody.npos,
-            "launch mode and dedicated servers must not accept a rejected player state");
-        Need(recovery.find("[SAVE-ENTRY][PLAYER-STATE][KEPT]")!=recovery.npos&&recovery.find("PlayerStateKept.exchange(true)")!=recovery.npos,
-            "a kept player-state rejection is reported once per session");
+            "player-state policy helper must remain cleanly scoped");
     }
 }

@@ -358,6 +358,22 @@ int main() try {
         "GE-style Vault mode auto-restored item instead of holding it in Vault");
     Need(vaultDoc["GameProgress"]["Progress"]["RecipesUnlocked"] == Json::array({"recipe0", "mod-recipe"}),
         "GE-style Vault mode should still auto-restore kept recipes");
+
+    // 10b. Manual-only mode (holdItemsInVault = true, autoRestoreProgressAndSkills = false):
+    //      NOTHING is auto-restored on load (items, progress, AND skills all stay archived for manual Save Management).
+    rssaves = FakeRSSaves{};
+    rssaves.items = Json::array({{{"Section", "Inventory"}, {"Slot", "1"}, {"Record", {{"GUID", "g-man"}, {"ItemData", "mod-item"}}}}});
+    rssaves.revision = 1;
+    rssaves.progress = Json{{"RecipesUnlocked", Json::array({"mod-recipe"})}, {"PrayersUnlocked", Json::array({"mod-prayer"})}};
+    rssaves.progressRevision = 1;
+    rssaves.skills["mod-skill"] = 9500;
+    auto manualDoc = afterPlayWithoutMods;
+    manualDoc["GameProgress"]["Inventory"] = {{"MaxSlotIndex", 5}};
+    const auto manualBefore = manualDoc;
+    auto manualSess = RSSavesKept::Begin(call, "beef01", manualDoc, restoredReg, /*holdItemsInVault=*/true, {}, true, /*autoRestoreProgressAndSkills=*/false);
+    Need(!manualSess.ChangedDocument() && manualDoc == manualBefore, "manual-only mode must not auto-restore anything");
+    Need(manualSess.Remaining.size() == 1 && manualSess.RemainingProgress["RecipesUnlocked"] == Json::array({"mod-recipe"})
+         && manualSess.RemainingProgress["PrayersUnlocked"] == Json::array({"mod-prayer"}), "manual-only mode must preserve all kept records");
     {RSSavesKept::Session session;session.Available=true;session.Character="marker-only";
         const auto update=RSSavesKept::Update(session, {{{"Kind","SpellsNew"},{"Id","native-ability-marker"}}});
         Need(update&&update->at("Progress").at("SpellsNew")==Json::array({"native-ability-marker"}),"new-spell marker was not kept by RSSaves");

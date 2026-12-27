@@ -266,12 +266,12 @@ int main(int argc, char** argv) {
         snap = ScanVault(tempRoot);
         Need(snap.Characters.empty() && snap.WorldBuildings.empty(), "Final kept-records deletion did not clear snapshot");
 
-        // 3. Test HoldItemsInVault settings toggle
-        Need(!PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "Default HoldItemsInVault must be false");
-        PS::RSSavesVaultSettings::SetHoldItemsInVault(true, tempRoot);
-        Need(PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "HoldItemsInVault did not persist true");
+        // 3. Test HoldItemsInVault settings toggle (manual-only default is true)
+        Need(PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "Default HoldItemsInVault must be true (manual-only)");
         PS::RSSavesVaultSettings::SetHoldItemsInVault(false, tempRoot);
         Need(!PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "HoldItemsInVault did not persist false");
+        PS::RSSavesVaultSettings::SetHoldItemsInVault(true, tempRoot);
+        Need(PS::RSSavesVaultSettings::HoldItemsInVault(tempRoot), "HoldItemsInVault did not persist true");
 
         // 4. Test PC-wide RecoveryVaultFile: Save A -> Vault (provenance preserved) -> Save B (backup + GUID safety)
         namespace RVF = PS::RecoveryVaultFile;

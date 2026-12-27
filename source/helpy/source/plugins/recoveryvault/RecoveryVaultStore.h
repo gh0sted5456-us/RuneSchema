@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 #include "RSSavesWorldStore.h"
 #include "CrossPlatformSaveConverter.h"
+#include "Runtime/WorldBuildingSavePreflight.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -1143,6 +1144,412 @@ inline bool DeleteKeptWorldBuildings(const fs::path& j4sRoot, const std::string&
     fs::create_directories(backupDir, ec);
     fs::copy_file(file, backupDir / file.filename(), fs::copy_options::overwrite_existing, ec);
     return fs::remove(file, ec);
+}
+
+struct ManualRestoreOutcome {
+    std::size_t RestoredCount = 0;
+    std::size_t SteamFilesUpdated = 0;
+    std::size_t GamePassQueued = 0;
+    std::string Summary;
+};
+
+namespace Detail {
+inline bool ApplySkillRestoreToDoc(nlohmann::ordered_json& doc, const std::vector<std::pair<std::string, std::int64_t>>& skills) {
+    if (!doc.is_object() || !doc.contains("GameProgress") || !doc["GameProgress"].is_object() || skills.empty()) return false;
+    auto& game = doc["GameProgress"];
+    if (!game.contains("Skills") || !game["Skills"].is_object()) game["Skills"] = nlohmann::ordered_json::object();
+    if (!game["Skills"].contains("Skills") || !game["Skills"]["Skills"].is_array()) game["Skills"]["Skills"] = nlohmann::ordered_json::array();
+    auto& list = game["Skills"]["Skills"];
+    bool changed = false;
+    for (const auto& [skillId, xp] : skills) {
+        if (skillId.empty()) continue;
+        bool found = false;
+        for (auto& row : list) {
+            if (!row.is_object() || row.value("Id", std::string{}) != skillId) continue;
+            found = true;
+            const std::int64_t curXp = row.contains("Xp") && row["Xp"].is_number()
+                ? static_cast<std::int64_t>(row["Xp"].get<double>()) : 0;
+            if (curXp < xp) { row["Xp"] = xp; changed = true; }
+            break;
+        }
+        if (!found) {
+            list.push_back(nlohmann::ordered_json{{"Id", skillId}, {"Xp", xp}});
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+inline bool ApplyProgressRestoreToDoc(nlohmann::ordered_json& doc, const std::string& sectionKey, const Json& entries) {
+    if (!doc.is_object() || !doc.contains("GameProgress") || !doc["GameProgress"].is_object() || !entries.is_array() || entries.empty()) return false;
+    auto& game = doc["GameProgress"];
+    bool changed = false;
+    auto appendUniqueStrings = [&](nlohmann::ordered_json& parent, const char* targetKey) {
+        if (!parent.contains(targetKey) || !parent[targetKey].is_array()) parent[targetKey] = nlohmann::ordered_json::array();
+        auto& arr = parent[targetKey];
+        std::set<std::string> present;
+        for (const auto& v : arr) if (v.is_string()) present.insert(v.get<std::string>());
+        for (const auto& v : entries) {
+            if (!v.is_string()) continue;
+            const auto id = v.get<std::string>();
+            if (!id.empty() && present.insert(id).second) { arr.push_back(id); changed = true; }
+        }
+    };
+    if (sectionKey == "RecipesUnlocked" || sectionKey == "RecipesNew" || sectionKey == "BuildingsUnlocked"
+        || sectionKey == "BuildingPiecesNew" || sectionKey == "BuildingsFavourited" || sectionKey == "ItemsPickedUp"
+        || sectionKey == "MilestoneMaterialsPickedUp" || sectionKey == "SpellsUnlocked" || sectionKey == "SpellsNew"
+        || sectionKey == "PrayersUnlocked") {
+        if (!game.contains("Progress") || !game["Progress"].is_object()) game["Progress"] = nlohmann::ordered_json::object();
+        appendUniqueStrings(game["Progress"], sectionKey.c_str());
+    } else if (sectionKey == "JournalUnlocked" || sectionKey == "JournalUnread") {
+        if (!game.contains("Journal") || !game["Journal"].is_object()) game["Journal"] = nlohmann::ordered_json::object();
+        appendUniqueStrings(game["Journal"], sectionKey == "JournalUnlocked" ? "UnlockedEntries" : "UnreadEntries");
+    } else if (sectionKey == "SelectedPrayers") {
+        if (!game.contains("Prayer") || !game["Prayer"].is_object()) game["Prayer"] = nlohmann::ordered_json::object();
+        appendUniqueStrings(game["Prayer"], "SelectedPrayers");
+    } else if (sectionKey == "EquippedPrayer" || sectionKey == "AlignedGod") {
+        if (!game.contains("Prayer") || !game["Prayer"].is_object()) game["Prayer"] = nlohmann::ordered_json::object();
+        const auto cur = game["Prayer"].value(sectionKey, std::string{});
+        for (const auto& v : entries) {
+            if (v.is_string() && !v.get<std::string>().empty() && cur.empty()) {
+                game["Prayer"][sectionKey] = v.get<std::string>();
+                changed = true;
+                break;
+            }
+        }
+    } else if (sectionKey == "MountsUnlockedList") {
+        if (!game.contains("Character") || !game["Character"].is_object()) game["Character"] = nlohmann::ordered_json::object();
+        if (!game["Character"].contains("Mount") || !game["Character"]["Mount"].is_object()) game["Character"]["Mount"] = nlohmann::ordered_json::object();
+        appendUniqueStrings(game["Character"]["Mount"], "MountsUnlockedList");
+    } else if (sectionKey == "MountEquipped") {
+        if (!game.contains("Character") || !game["Character"].is_object()) game["Character"] = nlohmann::ordered_json::object();
+        if (!game["Character"].contains("Mount") || !game["Character"]["Mount"].is_object()) game["Character"]["Mount"] = nlohmann::ordered_json::object();
+        const auto cur = game["Character"]["Mount"].value("MountEquipped", std::string{});
+        for (const auto& v : entries) {
+            if (v.is_string() && !v.get<std::string>().empty() && v.get<std::string>() != "None"
+                && (cur.empty() || cur == "None" || cur == "MountDataAsset:DA_Mount_Terrorbird_00_00")) {
+                game["Character"]["Mount"]["MountEquipped"] = v.get<std::string>();
+                changed = true;
+                break;
+            }
+        }
+    } else if (sectionKey == "SelectedSpells") {
+        if (game.contains("Spellcasting") && game["Spellcasting"].is_object()
+            && game["Spellcasting"].contains("SelectedSpells") && game["Spellcasting"]["SelectedSpells"].is_array()) {
+            auto& slots = game["Spellcasting"]["SelectedSpells"];
+            std::set<std::string> bound;
+            for (const auto& s : slots) if (s.is_string() && !s.get<std::string>().empty()) bound.insert(s.get<std::string>());
+            for (const auto& entry : entries) {
+                if (!entry.is_object() || !entry.contains("Slot") || !entry["Slot"].is_number_integer()
+                    || !entry.contains("Id") || !entry["Id"].is_string()) continue;
+                const int idx = entry["Slot"].get<int>();
+                const auto id = entry["Id"].get<std::string>();
+                if (idx >= 0 && static_cast<std::size_t>(idx) < slots.size() && !id.empty() && !bound.contains(id)
+                    && slots[static_cast<std::size_t>(idx)].is_string() && slots[static_cast<std::size_t>(idx)].get<std::string>().empty()) {
+                    slots[static_cast<std::size_t>(idx)] = id;
+                    bound.insert(id);
+                    changed = true;
+                }
+            }
+        }
+    } else if (sectionKey == "Quests") {
+        if (!game.contains("QuestProgress") || !game["QuestProgress"].is_object()) game["QuestProgress"] = nlohmann::ordered_json::object();
+        if (!game["QuestProgress"].contains("Quests") || !game["QuestProgress"]["Quests"].is_array()) game["QuestProgress"]["Quests"] = nlohmann::ordered_json::array();
+        auto& target = game["QuestProgress"]["Quests"];
+        std::set<std::string> present;
+        for (const auto& r : target) if (r.is_object() && r.contains("QuestId") && r["QuestId"].is_string()) present.insert(r["QuestId"].get<std::string>());
+        for (const auto& row : entries) {
+            if (!row.is_object() || !row.contains("QuestId") || !row["QuestId"].is_string()) continue;
+            const auto id = row["QuestId"].get<std::string>();
+            if (!id.empty() && present.insert(id).second) {
+                const auto dumped = row.dump();
+                auto parsed = nlohmann::ordered_json::parse(dumped.begin(), dumped.end(), nullptr, false);
+                if (!parsed.is_discarded()) { target.push_back(std::move(parsed)); changed = true; }
+            }
+        }
+    } else if (sectionKey == "QuestLocations") {
+        if (!game.contains("QuestProgress") || !game["QuestProgress"].is_object()) game["QuestProgress"] = nlohmann::ordered_json::object();
+        if (!game["QuestProgress"].contains("QuestLocations") || !game["QuestProgress"]["QuestLocations"].is_array()) game["QuestProgress"]["QuestLocations"] = nlohmann::ordered_json::array();
+        auto& target = game["QuestProgress"]["QuestLocations"];
+        std::set<std::string> present;
+        for (const auto& r : target) if (r.is_object() && r.contains("QuestLocationId") && r["QuestLocationId"].is_string()) present.insert(r["QuestLocationId"].get<std::string>());
+        for (const auto& row : entries) {
+            if (!row.is_object() || !row.contains("QuestLocationId") || !row["QuestLocationId"].is_string()) continue;
+            const auto id = row["QuestLocationId"].get<std::string>();
+            if (!id.empty() && present.insert(id).second) {
+                const auto dumped = row.dump();
+                auto parsed = nlohmann::ordered_json::parse(dumped.begin(), dumped.end(), nullptr, false);
+                if (!parsed.is_discarded()) { target.push_back(std::move(parsed)); changed = true; }
+            }
+        }
+    } else if (sectionKey == "QuestTracked") {
+        if (!game.contains("QuestProgress") || !game["QuestProgress"].is_object()) game["QuestProgress"] = nlohmann::ordered_json::object();
+        const auto cur = game["QuestProgress"].value("QuestTracked", std::string{});
+        for (const auto& v : entries) {
+            if (v.is_string() && !v.get<std::string>().empty() && cur.empty()) {
+                game["QuestProgress"]["QuestTracked"] = v.get<std::string>();
+                changed = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
+template<class MutateDoc>
+inline void ApplyCharacterSaveMutation(const fs::path& j4sRoot, const std::string& guid,
+    const std::string& backupTag, MutateDoc&& mutateDoc, ManualRestoreOutcome& out) {
+    // Update native_characters in RSSaves.sqlite3 / WinGdkNative.sqlite3 when present.
+    std::vector<fs::path> dbs = { PS::RSSavesRoot::DatabaseFile(j4sRoot), j4sRoot / L"WinGdkNative.sqlite3" };
+    for (const auto& dbPath : dbs) {
+        std::error_code ec;
+        if (!fs::is_regular_file(dbPath, ec)) continue;
+        const auto utf8Path = RSSavesWorldStore::WideToUtf8(dbPath.wstring());
+        sqlite3* rawDb = nullptr;
+        if (sqlite3_open_v2(utf8Path.c_str(), &rawDb, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK || !rawDb) {
+            if (rawDb) sqlite3_close(rawDb);
+            continue;
+        }
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(rawDb, sqlite3_close);
+        sqlite3_busy_timeout(rawDb, 250);
+        if (sqlite3_exec(rawDb, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) continue;
+        try {
+            sqlite3_stmt* sel = nullptr;
+            if (sqlite3_prepare_v2(rawDb, "SELECT revision, payload FROM native_characters WHERE character = ?1", -1, &sel, nullptr) == SQLITE_OK && sel) {
+                std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> selStmt(sel, sqlite3_finalize);
+                sqlite3_bind_text(sel, 1, guid.c_str(), -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(sel) == SQLITE_ROW) {
+                    const auto rev = sqlite3_column_int64(sel, 0);
+                    const auto* pPtr = reinterpret_cast<const char*>(sqlite3_column_blob(sel, 1));
+                    const int pLen = sqlite3_column_bytes(sel, 1);
+                    if (pPtr && pLen > 0) {
+                        auto doc = nlohmann::ordered_json::parse(pPtr, pPtr + pLen, nullptr, false);
+                        if (!doc.is_discarded() && mutateDoc(doc)) {
+                            const auto dumped = doc.dump();
+                            sqlite3_stmt* upd = nullptr;
+                            if (sqlite3_prepare_v2(rawDb, "UPDATE native_characters SET payload = ?1, revision = ?2 WHERE character = ?3 AND revision = ?4", -1, &upd, nullptr) == SQLITE_OK && upd) {
+                                std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> updStmt(upd, sqlite3_finalize);
+                                sqlite3_bind_blob(upd, 1, dumped.data(), static_cast<int>(dumped.size()), SQLITE_TRANSIENT);
+                                sqlite3_bind_int64(upd, 2, rev + 1);
+                                sqlite3_bind_text(upd, 3, guid.c_str(), -1, SQLITE_TRANSIENT);
+                                sqlite3_bind_int64(upd, 4, rev);
+                                sqlite3_step(upd);
+                            }
+                        }
+                    }
+                }
+            }
+            sqlite3_exec(rawDb, "COMMIT", nullptr, nullptr, nullptr);
+        } catch (...) {
+            sqlite3_exec(rawDb, "ROLLBACK", nullptr, nullptr, nullptr);
+        }
+    }
+
+    const auto chars = PS::CrossPlatformSaveConverter::DiscoverCharacters(j4sRoot);
+    for (const auto& entry : chars) {
+        if (NormalizeGuid(entry.CharacterGuid) != guid) continue;
+        const bool isGp = (entry.SourcePlatform == PS::CrossPlatformSaveConverter::Platform::GamePass);
+        const std::string raw = isGp
+            ? (entry.QueuedPending
+                ? PS::RSSavesWorldStore::ReadBinary(entry.SourceFile, 16 * 1024 * 1024)
+                : PS::GamePassXavCodec::ReadWgsBlobShared(entry.SourceFile, 16 * 1024 * 1024))
+            : PS::RSSavesWorldStore::ReadBinary(entry.SourceFile, 16 * 1024 * 1024);
+        auto doc = nlohmann::ordered_json::parse(raw.begin(), raw.end(), nullptr, false);
+        if (doc.is_discarded() || !doc.contains("meta_data")
+            || NormalizeGuid(doc["meta_data"].value("char_guid", std::string{})) != guid
+            || !doc.contains("GameProgress") || !doc["GameProgress"].is_object())
+            continue;
+        if (!mutateDoc(doc)) continue;
+        const auto qPath = PS::RSSavesVaultSettings::GamePassQueuePath(guid, j4sRoot);
+        if (isGp && (qPath.empty() || (entry.SourceFile != qPath && fs::exists(qPath))))
+            throw std::runtime_error("Game Pass queue already has a pending transfer. Launch and load first, or refresh.");
+        const auto prefix = backupTag + "-" + guid + (isGp ? "-gp-" : "-steam-");
+        PS::CrossPlatformSaveConverter::detail::BackupJson(j4sRoot,
+            prefix + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()), raw);
+        if (isGp) {
+            doc["__rs_full_character_replace"] = true;
+            PS::RSSavesWorldStore::WriteAtomicVerified(qPath, doc.dump());
+            ++out.GamePassQueued;
+        } else {
+            PS::RSSavesWorldStore::WriteAtomicVerified(entry.SourceFile, doc.dump(1, '\t'));
+            ++out.SteamFilesUpdated;
+        }
+    }
+}
+} // namespace Detail
+
+// Manually restores one kept skill (or all kept skills when skillId is empty) back into the
+// character's save and retires it from j4ssaves.kept-skills.
+inline ManualRestoreOutcome RestoreKeptSkillToSave(const fs::path& j4sRoot, const std::string& rawGuid,
+    const std::string& skillId = {}) {
+    ManualRestoreOutcome out;
+    const auto guid = NormalizeGuid(rawGuid);
+    if (guid.empty()) throw std::runtime_error("Invalid character GUID");
+
+    std::vector<std::pair<std::string, std::int64_t>> selected;
+    const auto snap = ScanVault(j4sRoot);
+    for (const auto& c : snap.Characters) {
+        if (c.Guid != guid) continue;
+        for (const auto& [id, xp] : c.Skills) {
+            if (skillId.empty() || id == skillId) selected.emplace_back(id, xp);
+        }
+    }
+    if (selected.empty()) return out;
+
+    Detail::ApplyCharacterSaveMutation(j4sRoot, guid, "manual-skill-restore",
+        [&](nlohmann::ordered_json& doc) { return Detail::ApplySkillRestoreToDoc(doc, selected); }, out);
+
+    // Retire restored skills from j4ssaves.kept-skills without scrubbing them from the save we just wrote.
+    Detail::UpdateOrDeleteSection(j4sRoot, rawGuid, KeptSkillsOwner, [&](Json& doc, bool& isEmpty) -> bool {
+        if (!doc.contains("skills") || !doc["skills"].is_object()) { isEmpty = true; return true; }
+        auto& skills = doc["skills"];
+        std::size_t retired = 0;
+        for (const auto& [id, _] : selected) retired += skills.erase(id);
+        isEmpty = skills.empty();
+        return retired > 0;
+    });
+
+    out.RestoredCount = selected.size();
+    out.Summary = "Manually restored " + std::to_string(out.RestoredCount) + " skill(s)";
+    if (out.SteamFilesUpdated > 0) out.Summary += " to Steam/Epic save";
+    if (out.GamePassQueued > 0) out.Summary += (out.SteamFilesUpdated > 0 ? " & queued for Game Pass" : " (queued for Game Pass next load)");
+    out.Summary += ".";
+    return out;
+}
+
+// Manually restores kept progress (one entry, one section, or all sections) back into the
+// character's save and retires those entries from rssaves.kept-progress.
+inline ManualRestoreOutcome RestoreKeptProgressToSave(const fs::path& j4sRoot, const std::string& rawGuid,
+    const std::string& sectionKey = {}, const std::string& entryKey = {}) {
+    ManualRestoreOutcome out;
+    const auto guid = NormalizeGuid(rawGuid);
+    if (guid.empty()) throw std::runtime_error("Invalid character GUID");
+
+    std::map<std::string, Json> selected;
+    std::size_t totalCount = 0;
+    const auto snap = ScanVault(j4sRoot);
+    for (const auto& c : snap.Characters) {
+        if (c.Guid != guid || !c.Progress.is_object()) continue;
+        for (const auto& [sec, arr] : c.Progress.items()) {
+            if (!arr.is_array() || (!sectionKey.empty() && sec != sectionKey)) continue;
+            Json picked = Json::array();
+            for (const auto& el : arr) {
+                const std::string key = el.is_string() ? el.get<std::string>() : el.dump();
+                if (entryKey.empty() || key == entryKey) picked.push_back(el);
+            }
+            if (!picked.empty()) {
+                totalCount += picked.size();
+                selected[sec] = std::move(picked);
+            }
+        }
+    }
+    if (selected.empty()) return out;
+
+    Detail::ApplyCharacterSaveMutation(j4sRoot, guid, "manual-progress-restore",
+        [&](nlohmann::ordered_json& doc) {
+            bool any = false;
+            for (const auto& [sec, entries] : selected)
+                if (Detail::ApplyProgressRestoreToDoc(doc, sec, entries)) any = true;
+            return any;
+        }, out);
+
+    // Retire restored entries from rssaves.kept-progress without scrubbing the save.
+    Detail::UpdateOrDeleteSection(j4sRoot, rawGuid, KeptProgressOwner, [&](Json& doc, bool& isEmpty) -> bool {
+        if (!doc.contains("progress") || !doc["progress"].is_object()) { isEmpty = true; return true; }
+        auto& prog = doc["progress"];
+        std::size_t retired = 0;
+        for (const auto& [sec, picked] : selected) {
+            auto it = prog.find(sec);
+            if (it == prog.end() || !it->is_array()) continue;
+            std::set<std::string> removeKeys;
+            for (const auto& el : picked) removeKeys.insert(el.is_string() ? el.get<std::string>() : el.dump());
+            Json remaining = Json::array();
+            for (const auto& el : *it) {
+                const std::string key = el.is_string() ? el.get<std::string>() : el.dump();
+                if (removeKeys.contains(key)) { ++retired; continue; }
+                remaining.push_back(el);
+            }
+            if (remaining.empty()) prog.erase(it);
+            else *it = std::move(remaining);
+        }
+        isEmpty = true;
+        for (const auto& [k, v] : prog.items()) {
+            if (v.is_array() && !v.empty()) { isEmpty = false; break; }
+        }
+        return retired > 0;
+    });
+
+    out.RestoredCount = totalCount;
+    out.Summary = "Manually restored " + std::to_string(out.RestoredCount) + " unlock(s)";
+    if (out.SteamFilesUpdated > 0) out.Summary += " to Steam/Epic save";
+    if (out.GamePassQueued > 0) out.Summary += (out.SteamFilesUpdated > 0 ? " & queued for Game Pass" : " (queued for Game Pass next load)");
+    out.Summary += ".";
+    return out;
+}
+
+// Manually restores archived kept world buildings back into a world save (.sav or queued Game Pass import)
+// with a pre-restore backup and retires restored pieces from worlds/kept-buildings/<slot>.json.
+inline ManualRestoreOutcome RestoreKeptWorldBuildingsToSave(const fs::path& j4sRoot, const std::string& slot) {
+    ManualRestoreOutcome out;
+    if (!RSSavesWorldStore::ValidSlot(slot)) throw std::runtime_error("Invalid world slot name");
+    const auto worldsRoot = j4sRoot / L"worlds";
+    const auto keptStored = RSSavesWorldStore::ReadKeptBuildings(worldsRoot, slot);
+    if (keptStored.empty()) return out;
+
+    std::vector<PS::WorldBuildingSavePreflight::KeptPiece> keptPieces;
+    keptPieces.reserve(keptStored.size());
+    std::unordered_set<std::string> allowAll;
+    for (const auto& p : keptStored) {
+        keptPieces.push_back({p.Id, p.PersistenceId, p.RawBytes});
+        allowAll.insert(p.PersistenceId);
+    }
+
+    const auto localSaveChars = PS::RSSavesRoot::LocalSaveCharactersDir(j4sRoot);
+    const auto localSaveGames = localSaveChars.empty() ? fs::path{} : (localSaveChars.parent_path() / L"SaveGames");
+    const auto localSav = localSaveGames.empty() ? fs::path{} : (localSaveGames / RSSavesWorldStore::Utf8ToWide(slot + ".sav"));
+    const auto mirrorSav = worldsRoot / L"latest" / RSSavesWorldStore::Utf8ToWide(slot + ".sav");
+    std::error_code ec;
+    const bool hasLocalSav = !localSav.empty() && fs::is_regular_file(localSav, ec);
+    const bool hasMirrorSav = fs::is_regular_file(mirrorSav, ec);
+    if (!hasLocalSav && !hasMirrorSav)
+        throw std::runtime_error("World save '" + slot + ".sav' was not found locally or in RSSaves world mirror.");
+
+    const fs::path sourceSav = hasLocalSav ? localSav : mirrorSav;
+    const std::string rawStr = RSSavesWorldStore::ReadBinary(sourceSav, RSSavesWorldStore::MaximumWorldBytes);
+    const std::vector<std::uint8_t> origBytes(rawStr.begin(), rawStr.end());
+    const auto restored = PS::WorldBuildingSavePreflight::RestorePieces(origBytes, keptPieces, allowAll);
+    if (restored.restoredIds.empty()) {
+        if (restored.remaining.size() != keptPieces.size()) {
+            std::vector<RSSavesWorldStore::KeptBuilding> rem;
+            for (const auto& r : restored.remaining) rem.push_back({r.id, r.persistenceId, r.rawBytes});
+            RSSavesWorldStore::WriteKeptBuildings(worldsRoot, slot, rem);
+        }
+        out.Summary = "All kept building pieces for '" + slot + "' were already present in the world save.";
+        return out;
+    }
+
+    (void)RSSavesWorldStore::MirrorWorld(worldsRoot, slot, rawStr, "Before manual building restore");
+    const std::string restoredStr(restored.bytes.begin(), restored.bytes.end());
+    if (hasLocalSav) {
+        RSSavesWorldStore::WriteAtomicVerified(localSav, restoredStr);
+        ++out.SteamFilesUpdated;
+    } else {
+        const auto importPath = RSSavesWorldStore::ImportPath(worldsRoot, slot);
+        RSSavesWorldStore::WriteAtomicVerified(importPath, restoredStr);
+        ++out.GamePassQueued;
+    }
+
+    std::vector<RSSavesWorldStore::KeptBuilding> rem;
+    rem.reserve(restored.remaining.size());
+    for (const auto& r : restored.remaining) rem.push_back({r.id, r.persistenceId, r.rawBytes});
+    RSSavesWorldStore::WriteKeptBuildings(worldsRoot, slot, rem);
+
+    out.RestoredCount = restored.restoredIds.size();
+    out.Summary = "Manually restored " + std::to_string(out.RestoredCount) + " building piece(s) to world '" + slot + "'";
+    if (out.SteamFilesUpdated > 0) out.Summary += " on disk";
+    else if (out.GamePassQueued > 0) out.Summary += " (queued for Game Pass next load)";
+    out.Summary += ".";
+    return out;
 }
 
 } // namespace PS::RecoveryVault

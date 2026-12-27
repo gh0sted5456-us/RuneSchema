@@ -100,7 +100,7 @@ void Raise(std::map<std::string, std::int64_t>& kept, const std::string& id, std
 }
 
 SkillPass RetainSkills(const char* sections, std::string_view document, std::string_view previous,
-                       const std::unordered_set<std::string>& registered) {
+                       const std::unordered_set<std::string>& registered, bool restoreKept) {
     SkillPass pass{std::string(document)};
     if (!sections || registered.empty() || document.empty()) return pass;
     std::optional<Document> character;
@@ -150,8 +150,8 @@ SkillPass RetainSkills(const char* sections, std::string_view document, std::str
             }
         } catch (const std::runtime_error&) {}
     }
-    // 3. Kept skills that are registered again come back. A record retires once the save carries it.
-    for (auto it = kept.begin(); it != kept.end();) {
+    // 3. Kept skills are only re-injected when restoreKept is explicitly requested (manual restore).
+    if (restoreKept) for (auto it = kept.begin(); it != kept.end();) {
         const auto& [id, xp] = *it;
         if (!registered.contains(id)) { ++it; continue; }
         auto row = std::find_if(remaining.begin(), remaining.end(),

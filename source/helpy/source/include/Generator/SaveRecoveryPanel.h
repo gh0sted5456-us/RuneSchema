@@ -1432,10 +1432,8 @@ inline void RenderCleanupLogPane(){
                             ImGui::TextDisabled("%s",ev.KeptByRSSaves?"Check deleted pak/JSON mods (kept by RSSaves)":"Check deleted pak/JSON mods (snapshot backup only)");
                         else if(!ev.KeptByRSSaves)
                             ImGui::TextDisabled("Re-enable '%s' & restore snapshot (RSSaves inactive)",modName.c_str());
-                        else if(vaultHold)
-                            ImGui::TextDisabled("Re-enable '%s' & claim in Recovery Vault",modName.c_str());
                         else
-                            ImGui::TextDisabled("Re-enable '%s' to restore automatically",modName.c_str());
+                            ImGui::TextDisabled("Re-enable '%s' & restore manually in Vault > Recovery",modName.c_str());
                     }
                     ImGui::EndTable();
                 }

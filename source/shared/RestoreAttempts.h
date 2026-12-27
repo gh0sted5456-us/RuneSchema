@@ -15,8 +15,9 @@ inline std::string Key(std::string_view kind,const std::string& id){
     if(id.empty())return {};
     if(kind=="Inventory"||kind=="PersonalInventory"||kind=="Loadout"||kind=="ItemsPickedUp"||kind=="MilestoneMaterialsPickedUp")return "Item:"+id;
     if(kind=="RecipesUnlocked"||kind=="RecipesNew")return "Recipe:"+id;
+    if(kind=="BuildingsUnlocked"||kind=="BuildingPiecesNew"||kind=="BuildingsFavourited")return "Building:"+id;
     if(kind=="UnlockedEntries"||kind=="UnreadEntries")return "Journal:"+id;
-    if(kind=="SpellsUnlocked"||kind=="SelectedSpells")return "Spell:"+id;
+    if(kind=="SpellsUnlocked"||kind=="SpellsNew"||kind=="SelectedSpells")return "Spell:"+id;
     if(kind=="PrayersUnlocked"||kind=="SelectedPrayers"||kind=="EquippedPrayer"||kind=="ActivePrayer")return "Prayer:"+id;
     if(kind=="AlignedGod")return "God:"+id;
     if(kind=="MountsUnlockedList"||kind=="MountEquipped")return "Mount:"+id;
