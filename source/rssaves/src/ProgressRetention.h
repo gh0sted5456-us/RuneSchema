@@ -213,6 +213,7 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                     note("ItemsPickedUp", detail::UnionStringArray(*prog, *oldProg, "ItemsPickedUp", detail::ReadKeptSet(kept, "ItemsPickedUp")));
                     note("MilestoneMaterialsPickedUp", detail::UnionStringArray(*prog, *oldProg, "MilestoneMaterialsPickedUp", detail::ReadKeptSet(kept, "MilestoneMaterialsPickedUp")));
                     note("SpellsUnlocked", detail::UnionStringArray(*prog, *oldProg, "SpellsUnlocked", detail::ReadKeptSet(kept, "SpellsUnlocked"), "SpellsNew"));
+                    note("PrayersUnlocked", detail::UnionStringArray(*prog, *oldProg, "PrayersUnlocked", detail::ReadKeptSet(kept, "PrayersUnlocked")));
                     note("KilledOnceAIs", detail::UnionStringArray(*prog, *oldProg, "KilledOnceAIs", noSkip));
 
                     // Version-agnostic future Progress string-array retention: any new unlock/progress
@@ -222,7 +223,7 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                         "BuildingsUnlocked", "BuildingPiecesNew", "BuildingsFavourited",
                         "RecipesUnlocked", "RecipesNew",
                         "ItemsPickedUp", "MilestoneMaterialsPickedUp",
-                        "SpellsUnlocked", "SpellsNew", "KilledOnceAIs"
+                        "SpellsUnlocked", "SpellsNew", "PrayersUnlocked", "KilledOnceAIs"
                     };
                     for (auto it = oldProg->begin(); it != oldProg->end(); ++it) {
                         const auto& k = it.key();
@@ -305,12 +306,19 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                 }
             }
 
+            // Prayer.SelectedPrayers (favorites), respecting kept-progress so uninstalled prayers are never re-injected.
+            if (const auto* oldPrayer = detail::ChildObj(*oldGame, "Prayer"); oldPrayer && oldPrayer->is_object()) {
+                if (auto* curPrayer = detail::ChildObj(*game, "Prayer"); curPrayer && curPrayer->is_object()) {
+                    note("SelectedPrayers", detail::UnionStringArray(*curPrayer, *oldPrayer, "SelectedPrayers", detail::ReadKeptSet(kept, "SelectedPrayers")));
+                }
+            }
+
             // Version-agnostic future GameProgress section retention: if a future game update adds
             // a new top-level GameProgress section and a subsequent save drops it completely, retain it.
             static const std::set<std::string> kManagedSections = {
                 "Inventory", "PersonalInventory", "Loadout", "Progress", "Journal",
                 "RevealedFog", "RevealedLandmarks", "MapCustomization", "Character",
-                "Skills", "QuestProgress", "Spellcasting", "Version"
+                "Skills", "QuestProgress", "Spellcasting", "Prayer", "Version"
             };
             for (auto it = oldGame->begin(); it != oldGame->end(); ++it) {
                 const auto& k = it.key();

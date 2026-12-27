@@ -143,13 +143,13 @@ inline bool ValidModToken(std::string_view token) {
 
 inline bool IsStockMountOrNamespace(std::string_view token) {
     const auto low = LowerAscii(token);
-    static constexpr std::array<std::string_view, 44> stock{{
+    static constexpr std::array<std::string_view, 46> stock{{
         "game", "script", "engine", "dominion", "minimapplugin", "niagara", "paper2d", "umg",
         "temp", "audiomodulation", "chaos", "controlrig", "enhancedinput", "gltfexporter",
         "landmass", "metasound", "moviescene", "spud", "water", "runeschema",
         "runeschemanetworking", "runeschemaquestitems", "runeschemaregionbridge", "runeschemamountbridge",
         "skill", "skills", "item", "items", "location", "quest", "quests", "recipe", "recipes",
-        "spell", "spells", "difficulty", "building", "buildings", "journal", "lore", "equipment",
+        "spell", "spells", "prayer", "prayers", "difficulty", "building", "buildings", "journal", "lore", "equipment",
         "mount", "mounts", "mountdataasset"
     }};
     return std::find(stock.begin(), stock.end(), low) != stock.end();
@@ -345,6 +345,7 @@ inline std::string ClassifyLoaderFolder(const std::string& relLower) {
     if (relLower.find("skills/") != std::string::npos) return "Skill";
     if (relLower.find("quests/") != std::string::npos) return "Quest";
     if (relLower.find("spells/") != std::string::npos) return "Spell";
+    if (relLower.find("prayers/") != std::string::npos) return "Prayer";
     if (relLower.find("journal/") != std::string::npos || relLower.find("lore/") != std::string::npos) return "Journal";
     if (relLower.find("mounts/") != std::string::npos) return "Mount";
     if (relLower.find("equipment/") != std::string::npos || relLower.find("assets/") != std::string::npos) return "Item";

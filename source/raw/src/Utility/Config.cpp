@@ -65,6 +65,7 @@ namespace PS {
         if (name == "nameplates") return v.nameplates;
         if (name == "niagara") return v.niagara;
         if (name == "players") return v.players;
+        if (name == "prayers") return v.prayers;
         if (name == "raw") return v.raw;
         if (name == "recipes") return v.recipes;
         if (name == "regions") return v.regions;
@@ -100,6 +101,7 @@ namespace PS {
         if (name == "niagara") return v.niagara;
         if (name == "npc") return v.npc;
         if (name == "players") return v.players;
+        if (name == "prayers") return v.prayers;
         if (name == "quests") return v.quests;
         if (name == "registry") return v.registry;
         if (name == "raw") return v.raw;

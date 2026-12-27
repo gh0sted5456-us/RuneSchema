@@ -102,6 +102,7 @@
 #include "Loader/DragonWildsNiagaraLoader.h"
 #include "Loader/DragonWildsSkillLoader.h"
 #include "Loader/DragonWildsSpellLoader.h"
+#include "Loader/DragonWildsPrayerLoader.h"
 #include "Loader/DragonWildsMountLoader.h"
 #include "Loader/DragonWildsRegistryLoader.h"
 #include "Loader/DragonWildsMainLoader.h"
@@ -2117,8 +2118,9 @@ namespace DragonWilds {
         RegisterLoader(std::make_unique<DragonWildsRegistryLoader>(m_registryBridge));
         RegisterLoader(std::make_unique<DragonWildsGameplayEffectLoader>());
         RegisterLoader(std::make_unique<DragonWildsNiagaraLoader>());
-        // Utility spell, skill, and mount declarations are read at GameInstance startup, before the data registrar enrolls them.
+        // Utility spell, prayer, skill, and mount declarations are read at GameInstance startup, before the data registrar enrolls them.
         RegisterLoader(std::make_unique<DragonWildsSpellLoader>());
+        RegisterLoader(std::make_unique<DragonWildsPrayerLoader>());
         RegisterLoader(std::make_unique<DragonWildsSkillLoader>());
         RegisterLoader(std::make_unique<DragonWildsMountLoader>());
         RegisterLoader(std::make_unique<DragonWildsEnumLoader>());

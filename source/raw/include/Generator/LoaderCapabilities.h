@@ -10,7 +10,7 @@ struct LoaderCapability {
     bool AuthoredSearch, StarterPatch, Clone, Append;
     const char* Purpose;
 };
-inline constexpr std::array<LoaderCapability,26> LoaderCapabilities{{
+inline constexpr std::array<LoaderCapability,27> LoaderCapabilities{{
     {"assets","Assets",false,true,true,true,"Edit or clone item data, icons, stats and supported appearance metadata."},
     {"blueprints","Blueprints",false,true,false,true,"Edit reflected class/component defaults and supported appearance rules; no Blueprint class cloning."},
     {"buildings","Buildings",false,false,true,false,"Register or clone BuildingPieceData and patch authored definitions; not a workstation Blueprint compiler."},
@@ -27,6 +27,7 @@ inline constexpr std::array<LoaderCapability,26> LoaderCapabilities{{
     {"niagara","Niagara",true,false,false,false,"Reusable cooked Niagara attachments and user parameters referenced by visual effects. Restart to apply changes."},
     {"npc","NPCs",true,false,false,false,"Persistent AI, Human or Resource visuals. DialogueID starts Talk; an optional VendorID binds the shop its dialogue can open. VendorID alone opens Trade. Restart to apply."},
     {"players","Players",false,false,false,false,"Player profiles, archetypes, nameplates and activity rules; patch existing authored rule IDs."},
+    {"prayers","Prayers",false,false,false,false,"Create or patch PrayerDataAsset and GodDataAsset definitions and auto-generated SkillPerkModule_Prayer unlock perks. Restart to apply."},
     {"quests","Quests",false,false,false,false,"Per-character native fetch quests; local save/reload tested. Requires npc and dialogue for interaction. Optional objective locations are experimental. Restart to apply."},
     {"raw","Raw",false,true,false,true,"Add or patch DataTable rows, including loot and stat data."},
     {"recipes","Recipes",true,false,false,false,"Station recipes and patches; VendorID offers feed shared stores with verified purchase/reload support."},

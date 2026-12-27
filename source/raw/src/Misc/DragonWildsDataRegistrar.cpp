@@ -91,6 +91,8 @@
 #include "Loader/BinkVideoResolver.h"
 #include "Loader/MovieSubloader.h"
 #include "Core/SkillDefinitions.h"
+#include "Core/PrayerDefinitions.h"
+#include "Loader/PrayerRuntime.h"
 #include "Loader/EquipmentWearableBridge.h"
 #include "Unreal/UAssetRegistryHelpers.hpp"
 #include "Unreal/UAssetRegistry.hpp"
@@ -558,6 +560,8 @@ namespace DragonWilds {
     static constexpr const TCHAR* RecipeDataClassPath = TEXT("/Script/Dominion.RecipeData");
     static constexpr const TCHAR* QuestDataClassPath = TEXT("/Script/Dominion.QuestData");
     static constexpr const TCHAR* UtilitySpellDataClassPath = TEXT("/Script/Dominion.UtilitySpellData");
+    static constexpr const TCHAR* PrayerDataClassPath = TEXT("/Script/Dominion.PrayerDataAsset");
+    static constexpr const TCHAR* GodDataClassPath = TEXT("/Script/Dominion.GodDataAsset");
     static constexpr const TCHAR* JournalSubsystemClassPath = TEXT("/Script/Dominion.JournalSubsystem");
 
     static constexpr struct {
@@ -587,6 +591,12 @@ namespace DragonWilds {
         { TEXT("/Script/Dominion.HeldEquipmentEffectData"),
             TEXT("/Script/Dominion.HeldEquipmentEffectDataSubsystem"), nullptr, false,
             TEXT("EQUIPMENT-EFFECT") },
+        { TEXT("/Script/Dominion.GodDataAsset"),
+            TEXT("/Script/Dominion.GodDataSubsystem"), nullptr, true,
+            TEXT("GOD") },
+        { TEXT("/Script/Dominion.PrayerDataAsset"),
+            TEXT("/Script/Dominion.PrayerDataSubsystem"), nullptr, true,
+            TEXT("PRAYER") },
     };
 
     static bool IsCharacterJsonLoadFunction(UFunction* function)
@@ -662,6 +672,8 @@ namespace DragonWilds {
         mixByte(snapshot.SpellsComplete ? 1 : 0);
         mixByte(snapshot.MountsComplete ? 1 : 0);
         mixByte(snapshot.MountUnlockersKnown ? 1 : 0);
+        mixByte(snapshot.PrayersComplete ? 1 : 0);
+        mixByte(snapshot.GodsComplete ? 1 : 0);
         mixInt(static_cast<std::uint64_t>(snapshot.QuestCompletedState.value_or(-1)));
 
         std::vector<std::string_view> sorted;
@@ -685,6 +697,8 @@ namespace DragonWilds {
         appendSet('S', snapshot.Skills);
         appendSet('U', snapshot.Spells);
         appendSet('M', snapshot.Mounts);
+        appendSet('P', snapshot.Prayers);
+        appendSet('G', snapshot.Gods);
         mixByte('B');
         mixInt(snapshot.Bindings.size());
         for (const auto& [key, binding] : snapshot.Bindings) {
@@ -1241,6 +1255,8 @@ namespace DragonWilds {
                         if (lane.Name == "Quests") return tag == "QUEST";
                         if (lane.Name == "CombatSpells") return tag == "COMBAT-SPELL";
                         if (lane.Name == "UtilitySpells") return tag == "UTILITY-SPELL";
+                        if (lane.Name == "Prayers") return tag == "PRAYER";
+                        if (lane.Name == "Gods") return tag == "GOD";
                         if (lane.Name == "EquipmentEffects") return tag == "EQUIPMENT-EFFECT";
                         return false;
                     });
@@ -1942,11 +1958,13 @@ namespace DragonWilds {
     {
         const bool skills=PS::PSConfig::Get()->IsLoaderEnabled("skills");
         const bool spells=PS::PSConfig::Get()->IsLoaderEnabled("spells");
+        const bool prayers=PS::PSConfig::Get()->IsLoaderEnabled("prayers");
         const std::size_t createdBefore = m_createdSkills.size();
         bool mutated = false;
         // JSON skills are built first; then every mod skill gets its own ESkill value before the first one enrolls.
         if(skills){CreateDeclaredNewSkills();AssignSkillTypes();PlaceNewSkillsInMenu();}
         if(spells)CreateNewSpellUnlockPerks();
+        if(prayers)CreateNewPrayerUnlockPerks();
         if (m_createdSkills.size() != createdBefore) mutated = true;
         const auto refused=[&](const std::string& path){return m_skillTypeRefused.contains(PS::CookedPakRegistryManifest::Detail::Fold(path));};
         for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes){
@@ -1959,7 +1977,7 @@ namespace DragonWilds {
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
         if(!skills){
-            if(spells&&!m_newPerkPaths.empty()){
+            if((spells||prayers)&&!m_newPerkPaths.empty()){
                 for(const auto& [owner,entry]:m_newPerkPaths)
                     if (EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second))
                         mutated = true;
@@ -1992,7 +2010,7 @@ namespace DragonWilds {
         for(const auto& manifest:PS::CookedPakRegistryManifest::ReadPublished())for(const auto& lane:manifest.AssetLanes){
             if(lane.Name!=PS::NativeDataFamilies::SkillPerks.Lane)continue;
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,PS::NativeDataFamilies::SkillPerks,lane.Paths);
-            if(enrolled){mutated = true; UtilitySpellRuntime::BacklinkCookedSkillPerkSpells(lane.Paths,m_createdSkills);}
+            if(enrolled){mutated = true; UtilitySpellRuntime::BacklinkCookedSkillPerkSpells(lane.Paths,m_createdSkills); PrayerRuntime::BacklinkCookedSkillPerkPrayers(lane.Paths);}
             if(m_registryStatusReported.insert("cooked-family:"+manifest.Source+":SkillPerks:summary").second&&skillDetail)
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
@@ -2096,6 +2114,10 @@ namespace DragonWilds {
             if(!perk.Spell.empty()){
                 module(TEXT("/Script/Dominion.SkillPerkModule_Spell"),STR("SpellData"),perk.Spell);
                 (void)UtilitySpellRuntime::LinkSpellOwningPerkByPath(perk.Spell,object,m_createdSkills);
+            }
+            if(!perk.Prayer.empty()){
+                module(TEXT("/Script/Dominion.SkillPerkModule_Prayer"),STR("PrayerData"),perk.Prayer);
+                (void)PrayerRuntime::LinkPrayerOwningPerkByPath(perk.Prayer,object,false);
             }
             if(!perk.Recipes.empty())module(TEXT("/Script/Dominion.SkillPerkModule_Recipes"),STR("RecipesToUnlock"),perk.Recipes);
             if(!modules.empty())set(object,STR("PerkModules"),modules);
@@ -2616,6 +2638,122 @@ namespace DragonWilds {
             PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SPELLS][UNLOCK] {} auto-generated spell unlock perk(s) built.\n"),built);
     }
 
+    void DragonWildsDataRegistrar::CreateDeclaredNewPrayersAndGods()
+    {
+        if(m_newPrayersCreated)return;
+        m_newPrayersCreated=true;
+        const auto fold=[](const std::string& value){return PS::CookedPakRegistryManifest::Detail::Fold(value);};
+        const auto declaredGods=PS::PrayerDefinitions::NewGodRegistry::Get().Snapshot();
+        if(!declaredGods.empty()){
+            std::vector<std::string> rows;
+            std::size_t built=0;
+            for(const auto& god:declaredGods){
+                const auto wide=PS::ToWideSafe(god.Path);
+                try{
+                    (void)PrayerRuntime::BuildNewGod(god,m_createdPrayers);
+                    rows.push_back(fold(god.Path)+"|"+god.PersistenceID+"|"+god.InternalName+"|"+fold(god.Template));
+                    ++built;
+                    if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("prayers"))
+                        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][NEW-GOD] owner='{}' god='{}' built (PersistenceID {}).\n"),
+                            PS::ToWideSafe(god.Owner),wide,PS::ToWideSafe(god.PersistenceID));
+                }catch(const std::exception& error){
+                    PS::RegistryEnrollment::RecordDeclaration(god.Owner,god.Source,"NewGods: "+std::string(error.what()));
+                    PS::RegistryEnrollment::Reject("prayers:"+god.Owner+":"+god.Path,error.what(),PS::RegistryEnrollment::IdentityKind::God);
+                    PS::Log<LogLevel::Warning>(STR("[PRAYERS][NEW-GOD] owner='{}' god='{}' was not built: {}; it is not enrolled.\n"),
+                        PS::ToWideSafe(god.Owner),wide,PS::ToWideSafe(error.what()));
+                }
+            }
+            std::ranges::sort(rows);
+            PS::NetworkIdentityState::Publish("prayers:NewGods",PS::NetworkIdentityPlan::Fingerprint(rows));
+            if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("prayers"))
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][NEW-GOD] {} of {} JSON god(s) built.\n"),built,declaredGods.size());
+        }
+        const auto declaredPrayers=PS::PrayerDefinitions::NewPrayerRegistry::Get().Snapshot();
+        if(!declaredPrayers.empty()){
+            std::vector<std::string> rows;
+            std::size_t built=0;
+            for(const auto& prayer:declaredPrayers){
+                const auto wide=PS::ToWideSafe(prayer.Path);
+                try{
+                    (void)PrayerRuntime::BuildNewPrayer(prayer,m_createdPrayers);
+                    rows.push_back(fold(prayer.Path)+"|"+prayer.PersistenceID+"|"+prayer.InternalName+"|"+fold(prayer.Template));
+                    ++built;
+                    if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("prayers"))
+                        PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][NEW] owner='{}' prayer='{}' built (PersistenceID {}).\n"),
+                            PS::ToWideSafe(prayer.Owner),wide,PS::ToWideSafe(prayer.PersistenceID));
+                }catch(const std::exception& error){
+                    PS::RegistryEnrollment::RecordDeclaration(prayer.Owner,prayer.Source,"NewPrayers: "+std::string(error.what()));
+                    PS::RegistryEnrollment::Reject("prayers:"+prayer.Owner+":"+prayer.Path,error.what(),PS::RegistryEnrollment::IdentityKind::Prayer);
+                    PS::Log<LogLevel::Warning>(STR("[PRAYERS][NEW] owner='{}' prayer='{}' was not built: {}; it is not enrolled.\n"),
+                        PS::ToWideSafe(prayer.Owner),wide,PS::ToWideSafe(error.what()));
+                }
+            }
+            std::ranges::sort(rows);
+            PS::NetworkIdentityState::Publish("prayers:NewPrayers",PS::NetworkIdentityPlan::Fingerprint(rows));
+            if(PS::PSConfig::Get()->IsLoaderLoggingEnabled("prayers"))
+                PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][NEW] {} of {} JSON prayer(s) built.\n"),built,declaredPrayers.size());
+        }
+    }
+
+    void DragonWildsDataRegistrar::ApplyDeclaredPrayerAndGodPatches()
+    {
+        if(m_prayerPatchesApplied)return;
+        m_prayerPatchesApplied=true;
+        const auto godPatches=PS::PrayerDefinitions::GodPatchRegistry::Get().Snapshot();
+        std::size_t godsApplied=0;
+        for(const auto& patch:godPatches){
+            try{
+                PrayerRuntime::ApplyGodPatch(patch);
+                ++godsApplied;
+            }catch(const std::exception& error){
+                PS::Log<LogLevel::Warning>(STR("[PRAYERS][PATCH-GOD] owner='{}' god='{}' was not patched: {}.\n"),
+                    PS::ToWideSafe(patch.Owner),PS::ToWideSafe(patch.Path),PS::ToWideSafe(error.what()));
+            }
+        }
+        const auto prayerPatches=PS::PrayerDefinitions::PrayerPatchRegistry::Get().Snapshot();
+        std::size_t prayersApplied=0;
+        for(const auto& patch:prayerPatches){
+            try{
+                PrayerRuntime::ApplyPrayerPatch(patch);
+                ++prayersApplied;
+            }catch(const std::exception& error){
+                PS::Log<LogLevel::Warning>(STR("[PRAYERS][PATCH] owner='{}' prayer='{}' was not patched: {}.\n"),
+                    PS::ToWideSafe(patch.Owner),PS::ToWideSafe(patch.Path),PS::ToWideSafe(error.what()));
+            }
+        }
+        if((godsApplied||prayersApplied)&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("prayers"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][PATCH] applied {} god patch(es) and {} prayer patch(es).\n"),godsApplied,prayersApplied);
+    }
+
+    void DragonWildsDataRegistrar::CreateNewPrayerUnlockPerks()
+    {
+        if(m_prayerUnlockPerksCreated)return;
+        m_prayerUnlockPerksCreated=true;
+        const auto declared=PS::PrayerDefinitions::NewPrayerRegistry::Get().Snapshot();
+        if(declared.empty())return;
+        std::size_t built=0;
+        for(const auto& prayer:declared){
+            if(prayer.Unlock){
+                try{
+                    (void)PrayerRuntime::BuildPrayerUnlockPerk(prayer,m_createdSkills);
+                    auto& entry=m_newPerkPaths[prayer.Owner];
+                    if(entry.first.empty())entry.first=prayer.Source;
+                    entry.second.push_back(prayer.Unlock->PerkPath);
+                    ++built;
+                }catch(const std::exception& error){
+                    PS::RegistryEnrollment::RecordDeclaration(prayer.Owner,prayer.Source,"NewPrayers unlock perk "+prayer.Id+": "+error.what());
+                    PS::Log<LogLevel::Warning>(STR("[PRAYERS][UNLOCK] owner='{}' prayer='{}' unlock perk was not built: {}.\n"),
+                        PS::ToWideSafe(prayer.Owner),PS::ToWideSafe(prayer.Path),PS::ToWideSafe(error.what()));
+                }
+            }else if(!prayer.OwningPerk.empty()){
+                if(auto* perk=ActorHelper::ResolveObject(PS::ToWideSafe(prayer.OwningPerk)))
+                    (void)PrayerRuntime::LinkPrayerOwningPerkByPath(prayer.Path,perk,true);
+            }
+        }
+        if(built&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("prayers"))
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][UNLOCK] {} auto-generated prayer unlock perk(s) built.\n"),built);
+    }
+
     void DragonWildsDataRegistrar::RegisterAll()
     {
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
@@ -2624,6 +2762,7 @@ namespace DragonWilds {
         // Build JSON UtilitySpellData assets before taking the class snapshot so UtilitySpellDataSubsystem
         // discovers and enrolls them alongside vanilla and cooked mod utility spells.
         if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) CreateDeclaredNewSpells();
+        if (PS::PSConfig::Get()->IsLoaderEnabled("prayers")) CreateDeclaredNewPrayersAndGods();
         // Registration below neither loads nor creates subsystems or data
         // assets, so each class is scanned once per pass. The scope ends with
         // this pass: the confirmation pass observes the live objects again.
@@ -2635,6 +2774,8 @@ namespace DragonWilds {
         bool questsReady = false;
         bool spellsReady = false;
         bool combatSpellsReady = false;
+        bool prayersReady = false;
+        bool godsReady = false;
         std::unordered_set<std::string> utilitySpellIds, combatSpellIds;
         std::size_t rangedEquipmentCollections = 0;
         std::size_t rangedQuickAttacks = 0;
@@ -2732,6 +2873,16 @@ namespace DragonWilds {
                     target = &combatSpellIds;
                     combatSpellsReady = true;
                 }
+                else if (classPath == PrayerDataClassPath)
+                {
+                    target = &snapshot.Prayers;
+                    prayersReady = true;
+                }
+                else if (classPath == GodDataClassPath)
+                {
+                    target = &snapshot.Gods;
+                    godsReady = true;
+                }
                 UECustom::FScriptMapHelper idMap(
                     idMapProperty,
                     idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
@@ -2810,6 +2961,8 @@ namespace DragonWilds {
             if(classPath==QuestDataClassPath)questsReady=questsReady&&cleanBinding;
             if(classPath==UtilitySpellDataClassPath)spellsReady=spellsReady&&cleanBinding;
             if(combatSpellBinding)combatSpellsReady = combatSpellsReady && cleanBinding;
+            if(classPath==PrayerDataClassPath)prayersReady=prayersReady&&cleanBinding;
+            if(classPath==GodDataClassPath)godsReady=godsReady&&cleanBinding;
             if (!foundSubsystem && binding.CleanupAuthority)
             {
                 const auto statusKey = RC::to_string(
@@ -2861,11 +3014,14 @@ namespace DragonWilds {
         }
 
         if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) ApplyDeclaredUtilitySpellPatchesAndSettings();
-        // Enroll dependent cooked families only after the established item/recipe/spell passes.
+        if (PS::PSConfig::Get()->IsLoaderEnabled("prayers")) ApplyDeclaredPrayerAndGodPatches();
+        // Enroll dependent cooked families only after the established item/recipe/spell/prayer passes.
         if (RegisterDeclaredNativeFamilies())
             BootClassSnapshot::Invalidate();
         snapshot.ItemsComplete=itemsReady;snapshot.RecipesComplete=recipesReady;
         snapshot.QuestsComplete = questsReady && !snapshot.Quests.empty();
+        snapshot.PrayersComplete = prayersReady && !snapshot.Prayers.empty();
+        snapshot.GodsComplete = godsReady && !snapshot.Gods.empty();
         snapshot.SetSpellRegistries(std::move(utilitySpellIds), std::move(combatSpellIds), spellsReady, combatSpellsReady);
         snapshot.QuestCompletedState=QuestRegistry::NativeRegistry::CompletedState();
         if (auto* journalClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
@@ -3069,9 +3225,9 @@ namespace DragonWilds {
                 m_registrySummaryReported = true;
                 const auto published=PS::SaveCleanup::ReadRegistry();
                 if(published&&published->AnyCleanable())PS::Log<LogLevel::Normal>(STR(
-                    "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}, skills={}, spells={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
+                    "[REGISTRY][PERSISTENCE-PRUNER][READY] base game and loaded paks: items={}, recipes={}, quests={}, journal={}, skills={}, spells={}, prayers={}, gods={}. Each section uses its own certification; unavailable sections do not block other cleanup.\n"),
                     snapshot.Items.size(), snapshot.Recipes.size(),
-                    snapshot.Quests.size(), snapshot.Journals.size(), snapshot.Skills.size(), snapshot.Spells.size());
+                    snapshot.Quests.size(), snapshot.Journals.size(), snapshot.Skills.size(), snapshot.Spells.size(), snapshot.Prayers.size(), snapshot.Gods.size());
                 else PS::Log<LogLevel::Warning>(STR("[REGISTRY][PERSISTENCE-PRUNER][DEFERRED] Registry enrollment is not certified ({}); automatic character pruning remains disabled. Non-blocking: native loading continues; individually verified content remains eligible for its own runtime checks.\n"),
                     PS::ToWideSafe(snapshot.ReadinessReport()));
             }

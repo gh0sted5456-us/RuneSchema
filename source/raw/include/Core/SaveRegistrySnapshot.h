@@ -13,8 +13,8 @@ struct RegistrySnapshot {
     struct Binding {std::string Asset,Class,Owner;bool operator==(const Binding&)const=default;};
     std::map<std::string,Binding> Bindings; // Exact live kind:ID -> asset/class/provider; recovery only, never pruning authority.
     std::unordered_map<std::string,std::string> ItemAssets; // Live item PersistenceID -> UObject path (Recovery Vault claim lookup).
-    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells,Buildings,Mounts;
-    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false,BuildingsComplete=false,MountsComplete=false;
+    std::unordered_set<std::string> Items,Recipes,Quests,Journals,Skills,Spells,Buildings,Mounts,Prayers,Gods;
+    bool QuestsComplete=false,JournalsComplete=false,SkillsComplete=false,SpellsComplete=false,BuildingsComplete=false,MountsComplete=false,PrayersComplete=false,GodsComplete=false;
     bool ItemsComplete=true,RecipesComplete=true;
     // Generated mount unlocker items carry ids hashed from the mounts declarations, so they are only recognisable
     // when the mounts loader ran, stayed healthy and finished this session. Otherwise no item is pruned.
@@ -40,7 +40,11 @@ struct RegistrySnapshot {
         // The base game registers 30+ utility spells; fewer than 10 means UtilitySpellDataSubsystem was incomplete.
         case RegistryEnrollment::IdentityKind::UtilitySpell:return SpellsComplete&&Spells.size()>=10;
         // The base game registers 5+ MountDataAssets; require loader health and completeness before pruning.
-        case RegistryEnrollment::IdentityKind::Mount:return MountsComplete&&Mounts.size()>=5;}return false;
+        case RegistryEnrollment::IdentityKind::Mount:return MountsComplete&&Mounts.size()>=5;
+        // The base game registers 8+ PrayerDataAssets; require PrayerDataSubsystem completeness before pruning.
+        case RegistryEnrollment::IdentityKind::Prayer:return PrayersComplete&&Prayers.size()>=8;
+        // Require GodDataSubsystem completeness before pruning AlignedGod.
+        case RegistryEnrollment::IdentityKind::God:return GodsComplete&&!Gods.empty();}return false;
     }
     std::string ReadinessReport() const {
         std::string report;
@@ -83,9 +87,19 @@ struct RegistrySnapshot {
             else if (!MountsComplete) add("mounts", "incomplete");
             else add("mounts", "count=" + std::to_string(Mounts.size()) + "<5");
         }
+        if (!CanClean(RegistryEnrollment::IdentityKind::Prayer)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::Prayer)) add("prayers", "loader_unhealthy");
+            else if (!PrayersComplete) add("prayers", "incomplete");
+            else add("prayers", "count=" + std::to_string(Prayers.size()) + "<8");
+        }
+        if (!CanClean(RegistryEnrollment::IdentityKind::God)) {
+            if (!RegistryEnrollment::Healthy(RegistryEnrollment::IdentityKind::God)) add("gods", "loader_unhealthy");
+            else if (!GodsComplete) add("gods", "incomplete");
+            else add("gods", "empty");
+        }
         return report.empty() ? std::string("all_ready") : report;
     }
-    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)||CanClean(RegistryEnrollment::IdentityKind::Mount);}
+    bool AnyCleanable()const{return CanClean(RegistryEnrollment::IdentityKind::Item)||CanClean(RegistryEnrollment::IdentityKind::Recipe)||CanClean(RegistryEnrollment::IdentityKind::Quest)||CanClean(RegistryEnrollment::IdentityKind::Journal)||CanClean(RegistryEnrollment::IdentityKind::Skill)||CanClean(RegistryEnrollment::IdentityKind::UtilitySpell)||CanClean(RegistryEnrollment::IdentityKind::Mount)||CanClean(RegistryEnrollment::IdentityKind::Prayer)||CanClean(RegistryEnrollment::IdentityKind::God);}
 };
 inline std::mutex RegistryMutex;
 inline std::shared_ptr<const RegistrySnapshot> CurrentRegistry;
@@ -112,6 +126,8 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
             case VerifiedKind::Skill: existing=&CurrentRegistry->Skills; break;
             case VerifiedKind::UtilitySpell: existing=&CurrentRegistry->Spells; break;
             case VerifiedKind::Mount: existing=&CurrentRegistry->Mounts; break;
+            case VerifiedKind::Prayer: existing=&CurrentRegistry->Prayers; break;
+            case VerifiedKind::God: existing=&CurrentRegistry->Gods; break;
             default: return false;
         }
         if(existing->contains(id))return true;
@@ -125,6 +141,8 @@ inline bool IncludeVerifiedIdentity(VerifiedKind kind,const std::string& id) noe
             case VerifiedKind::Skill: target=&next->Skills; break;
             case VerifiedKind::UtilitySpell: target=&next->Spells; break;
             case VerifiedKind::Mount: target=&next->Mounts; break;
+            case VerifiedKind::Prayer: target=&next->Prayers; break;
+            case VerifiedKind::God: target=&next->Gods; break;
             default: return false;
         }
         if(!target->insert(id).second)return true;

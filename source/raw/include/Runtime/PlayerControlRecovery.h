@@ -70,6 +70,17 @@ inline bool Usable(UObject* obj) noexcept {
         RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed));
 }
 
+inline UObject* TryGetObjectRef(UObject* obj, const TCHAR* propName) noexcept {
+    if (!Usable(obj)) return nullptr;
+    try {
+        auto* cls = obj->GetClassPrivate();
+        if (!cls || !DragonWilds::PropertyHelper::GetPropertyByName(cls, propName)) return nullptr;
+        return AH::GetObjectRef(obj, propName);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 inline std::string ToLower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -1468,7 +1479,7 @@ inline Path PollRecovery(EntryGround::RecoveryGate& gate, CellProbe& cells, uint
         PS::ConsolidatedLog<LogLevel::Normal>(
             STR("[RuneSchema] [PLAYER-CONTROL][WAIT] elapsed_ms={} state_valid={} player_ready={} world_loaded={} input_mode='{}' movement_mode={}\n"),
             elapsed,bool(state),state ? int(state->player) : -1,ReadBool(pawn,TEXT("bWorldLoadedAroundCharacter"),false),
-            PS::ToWideSafe(ReadInputModeTag(controller)),ReadMovementMode(AH::GetObjectRef(pawn,TEXT("CharacterMovement"))));
+            PS::ToWideSafe(ReadInputModeTag(controller)),ReadMovementMode(TryGetObjectRef(pawn,TEXT("CharacterMovement"))));
     }
     if (!state || state->Route() == Path::Wait ||
         (state->Route() == Path::Normal && elapsed < normalDelay) ||
@@ -1575,7 +1586,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     if (!IsLocalGameplayController(controller) || !Usable(pawn)) return;
     auto* world = controller->GetWorld();
     if (!world || pawn->GetWorld() != world) return;
-    if (AH::GetObjectRef(controller, TEXT("Pawn")) != pawn) return;
+    if (TryGetObjectRef(controller, TEXT("Pawn")) != pawn) return;
 
     const auto inputMode = ReadInputModeTag(controller);
     const auto modeLower = ToLower(inputMode);
@@ -1603,7 +1614,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
     const bool stuckLook = IsMoveOrLookIgnored(controller, TEXT("/Script/Engine.Controller:IsLookInputIgnored"));
 
     bool stuckFade = false;
-    auto* camera = AH::GetObjectRef(controller, TEXT("PlayerCameraManager"));
+    auto* camera = TryGetObjectRef(controller, TEXT("PlayerCameraManager"));
     if (Usable(camera) && ReadBool(camera, TEXT("bEnableFading"), false)) {
         try {
             if (auto* fp = CastField<FNumericProperty>(
@@ -1614,7 +1625,7 @@ inline void InspectAndRestore(UObject* controller, UObject* pawn, bool allowLate
         } catch (...) {}
     }
 
-    auto* charMove = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
+    auto* charMove = TryGetObjectRef(pawn, TEXT("CharacterMovement"));
     const bool stuckMovementNone = ReadMovementMode(charMove) == 0;
 
     bool stuckViewTarget = false;
@@ -2184,7 +2195,7 @@ inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noex
             }
         }
         if (!IsLocalGameplayController(ctrl)) return;
-        if (AH::GetObjectRef(ctrl, TEXT("Pawn")) != pwn) return;
+        if (TryGetObjectRef(ctrl, TEXT("Pawn")) != pwn) return;
         auto* world = ctrl->GetWorld();
         const auto state = ObservePlayer(ctrl, pwn, world, true, now);
         LocalReady::CheckRetry(ctrl,pwn,world,state,now);
@@ -2297,8 +2308,8 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchd
         }
         bool released = false;
         InspectAndRestore(ctrl, pwn, late, path, observed, released);
-        if (observed.PartitionWait() && Usable(ctrl) && Usable(pwn) && AH::GetObjectRef(ctrl,TEXT("Pawn")) == pwn) {
-            const auto mode = ReadMovementMode(AH::GetObjectRef(pwn,TEXT("CharacterMovement")));
+        if (observed.PartitionWait() && Usable(ctrl) && Usable(pwn) && TryGetObjectRef(ctrl,TEXT("Pawn")) == pwn) {
+            const auto mode = ReadMovementMode(TryGetObjectRef(pwn,TEXT("CharacterMovement")));
             const bool loaded = ReadBool(pwn,TEXT("bWorldLoadedAroundCharacter"),false);
             if (!loaded && (mode == 1 || mode == 2) && g_watchedPawn.Get() == pwn &&
                 g_watchedController.Get() == ctrl && g_readinessWorld.Get() == world && generation == g_generation) {

@@ -18,6 +18,7 @@
 #include "Core/NativeDataFamilies.h"
 #include "Core/SkillDefinitions.h"
 #include "Core/SpellDefinitions.h"
+#include "Core/PrayerDefinitions.h"
 #include "SDK/WeakObjectHandle.h"
 
 namespace RC::Unreal {
@@ -146,6 +147,18 @@ namespace DragonWilds {
         bool m_spellPatchesApplied = false;
         bool m_spellUnlockPerksCreated = false;
         std::set<RC::Unreal::UObject*> m_createdSpells;
+        // Once, before the PrayerDataSubsystem / GodDataSubsystem pass: builds each NewGods GodDataAsset
+        // and NewPrayers PrayerDataAsset at /Game/RuneSchema/<Mod>/Prayers/{GOD,PRAYER}_<Id> (rooted).
+        void CreateDeclaredNewPrayersAndGods();
+        // Once, after PrayerDataSubsystem / GodDataSubsystem enrollment: applies Gods and Prayers overrides.
+        void ApplyDeclaredPrayerAndGodPatches();
+        // Once, after CreateDeclaredNewSkills: builds auto-generated SkillPerkData unlock perks
+        // (SkillPerkModule_Prayer) for NewPrayers with an Unlock block and retries explicit OwningPerk links.
+        void CreateNewPrayerUnlockPerks();
+        bool m_newPrayersCreated = false;
+        bool m_prayerPatchesApplied = false;
+        bool m_prayerUnlockPerksCreated = false;
+        std::set<RC::Unreal::UObject*> m_createdPrayers;
         // Once, before AssignSkillTypes: builds each NewSkills skill as a copy of its template SkillData at
         // /Game/RuneSchema/<Mod>/Skills/SKILL_<Id> (rooted), so it enrolls like a cooked mod skill.
         void CreateDeclaredNewSkills();

@@ -86,9 +86,14 @@ inline bool IsLocalFogComponent(UObject* fog) noexcept {
             if (IsControllerLocal(call.Result<UObject*>())) return true;
         }
     } catch (...) {}
-    if (auto* ctrl = AH::GetObjectRef(owner, TEXT("Controller")); IsControllerLocal(ctrl)) {
-        return true;
-    }
+    try {
+        if (auto* ownerClass = owner->GetClassPrivate();
+            ownerClass && DragonWilds::PropertyHelper::GetPropertyByName(ownerClass, TEXT("Controller"))) {
+            if (auto* ctrl = AH::GetObjectRef(owner, TEXT("Controller")); IsControllerLocal(ctrl)) {
+                return true;
+            }
+        }
+    } catch (...) {}
     return false;
 }
 

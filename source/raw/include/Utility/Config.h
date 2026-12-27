@@ -43,6 +43,7 @@ namespace PS {
         bool niagara = false;
         bool npc = false;
         bool players = false;
+        bool prayers = false;
         bool quests = false;
         bool registry = false;
         bool raw = false;
@@ -72,6 +73,7 @@ namespace PS {
         bool niagara = true;
         bool npc = true;
         bool players = true;
+        bool prayers = true;
         bool quests = true;
         bool registry = true;
         bool raw = true;

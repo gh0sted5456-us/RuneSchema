@@ -154,19 +154,74 @@ inline Preview Plan(const Json& source,const std::set<std::string>& requested,
             auto& progress=game.at("Progress");
             if(!progress.is_object())throw std::runtime_error("Unsupported item/recipe progress layout");
             // NEW badges are historical notifications, not live spell/equipment identities.
-            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked"}) {
+            for(const auto* field:{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","PrayersUnlocked"}) {
                 if(!progress.contains(field))continue;
                 auto& entries=progress.at(field);
                 if(!entries.is_array())throw std::runtime_error("Unsupported item/recipe unlock list");
-                const auto kind=std::string_view(field).starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe:std::string_view(field).starts_with("Spells")?RegistryEnrollment::IdentityKind::UtilitySpell:RegistryEnrollment::IdentityKind::Item;
-                const auto& known=kind==RegistryEnrollment::IdentityKind::Recipe?registry->Recipes:kind==RegistryEnrollment::IdentityKind::UtilitySpell?registry->Spells:registry->Items;
+                const auto kind=std::string_view(field).starts_with("Recipes")?RegistryEnrollment::IdentityKind::Recipe
+                    :std::string_view(field).starts_with("Spells")?RegistryEnrollment::IdentityKind::UtilitySpell
+                    :std::string_view(field).starts_with("Prayers")?RegistryEnrollment::IdentityKind::Prayer
+                    :RegistryEnrollment::IdentityKind::Item;
+                const auto& known=kind==RegistryEnrollment::IdentityKind::Recipe?registry->Recipes
+                    :kind==RegistryEnrollment::IdentityKind::UtilitySpell?registry->Spells
+                    :kind==RegistryEnrollment::IdentityKind::Prayer?registry->Prayers
+                    :registry->Items;
                 if(!registry->CanClean(kind))continue;
                 for(auto it=entries.begin();it!=entries.end();) {
                     if(!it->is_string()){if(unresolvedOnly){retainUnknown(field);++it;continue;}throw std::runtime_error("Malformed item/recipe unlock identity");}
-                    // `kind` resolved above for Items, Recipes, and UtilitySpells.
+                    // `kind` resolved above for Items, Recipes, UtilitySpells, and Prayers.
                     if(!known.contains(it->get<std::string>())&&!RegistryEnrollment::IsPending(kind,it->get<std::string>())) {
                         result.Removed.push_back({{"Kind",field},{"Id",*it},{"Mod","Registry-unknown (owner unavailable)"}});it=entries.erase(it);
                     }else ++it;
+                }
+            }
+        }
+    }
+    if(registry && game.contains("Prayer")) {
+        auto& prayer=game.at("Prayer");
+        if(!prayer.is_object())throw std::runtime_error("Unsupported Prayer save layout");
+        if(registry->CanClean(RegistryEnrollment::IdentityKind::Prayer)) {
+            if(prayer.contains("EquippedPrayer")) {
+                if(!prayer.at("EquippedPrayer").is_string()){if(unresolvedOnly)retainUnknown("EquippedPrayer");else throw std::runtime_error("Malformed EquippedPrayer identity");}
+                else {
+                    const auto id=prayer.at("EquippedPrayer").get<std::string>();
+                    if(!id.empty()&&!registry->Prayers.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Prayer,id)) {
+                        result.Removed.push_back({{"Kind","EquippedPrayer"},{"Id",id},{"Mod","Registry-unknown (owner unavailable)"}});
+                        prayer["EquippedPrayer"]="";
+                    }
+                }
+            }
+            if(prayer.contains("ActivePrayer")) {
+                if(!prayer.at("ActivePrayer").is_string()){if(unresolvedOnly)retainUnknown("ActivePrayer");else throw std::runtime_error("Malformed ActivePrayer identity");}
+                else {
+                    const auto id=prayer.at("ActivePrayer").get<std::string>();
+                    if(!id.empty()&&!registry->Prayers.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Prayer,id)) {
+                        result.Removed.push_back({{"Kind","ActivePrayer"},{"Id",id},{"Mod","Registry-unknown (owner unavailable)"}});
+                        prayer["ActivePrayer"]="";
+                        if(prayer.contains("ActivePrayerRemainingTime"))prayer["ActivePrayerRemainingTime"]=0;
+                    }
+                }
+            }
+            if(prayer.contains("SelectedPrayers")) {
+                auto& selectedPrayers=prayer.at("SelectedPrayers");
+                if(!selectedPrayers.is_array()||selectedPrayers.size()>4096)throw std::runtime_error("Unsupported SelectedPrayers save layout");
+                for(auto it=selectedPrayers.begin();it!=selectedPrayers.end();) {
+                    if(!it->is_string()){if(unresolvedOnly){retainUnknown("SelectedPrayers");++it;continue;}throw std::runtime_error("Malformed SelectedPrayers identity");}
+                    const auto id=it->get<std::string>();
+                    if(!id.empty()&&!registry->Prayers.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::Prayer,id)) {
+                        result.Removed.push_back({{"Kind","SelectedPrayers"},{"Id",id},{"Mod","Registry-unknown (owner unavailable)"}});
+                        it=selectedPrayers.erase(it);
+                    }else ++it;
+                }
+            }
+        }
+        if(registry->CanClean(RegistryEnrollment::IdentityKind::God) && prayer.contains("AlignedGod")) {
+            if(!prayer.at("AlignedGod").is_string()){if(unresolvedOnly)retainUnknown("AlignedGod");else throw std::runtime_error("Malformed AlignedGod identity");}
+            else {
+                const auto id=prayer.at("AlignedGod").get<std::string>();
+                if(!id.empty()&&!registry->Gods.contains(id)&&!RegistryEnrollment::IsPending(RegistryEnrollment::IdentityKind::God,id)) {
+                    result.Removed.push_back({{"Kind","AlignedGod"},{"Id",id},{"Mod","Registry-unknown (owner unavailable)"}});
+                    prayer["AlignedGod"]="";
                 }
             }
         }
@@ -506,6 +561,7 @@ inline Json KeptProgressFrom(const std::vector<Json>& removed){
         const auto id=row.contains("Id")&&row["Id"].is_string()?row["Id"].get<std::string>():std::string{};
         if(kind=="RecipesUnlocked"||kind=="RecipesNew"||kind=="ItemsPickedUp"
             ||kind=="MilestoneMaterialsPickedUp"||kind=="SpellsUnlocked"||kind=="SpellsNew"
+            ||kind=="PrayersUnlocked"||kind=="EquippedPrayer"||kind=="SelectedPrayers"||kind=="AlignedGod"
             ||kind=="MountsUnlockedList"||kind=="MountEquipped"){
             addId(kind.c_str(),id);
         }else if(kind=="UnlockedEntries"){
@@ -548,7 +604,8 @@ inline Json MergeKeptProgress(Json base,const Json& additions){
     if(!base.is_object())base=Json::object();
     if(!additions.is_object())return base;
     for(const auto* key:{"RecipesUnlocked","RecipesNew","BuildingsUnlocked","BuildingPiecesNew","BuildingsFavourited",
-        "ItemsPickedUp","MilestoneMaterialsPickedUp","SpellsUnlocked","SpellsNew","JournalUnlocked","JournalUnread","QuestTracked",
+        "ItemsPickedUp","MilestoneMaterialsPickedUp","SpellsUnlocked","SpellsNew","PrayersUnlocked","EquippedPrayer","SelectedPrayers","AlignedGod",
+        "JournalUnlocked","JournalUnread","QuestTracked",
         "MountsUnlockedList","MountEquipped"}){
         if(!additions.contains(key)||!additions[key].is_array())continue;
         if(!base.contains(key)||!base[key].is_array())base[key]=Json::array();
@@ -649,6 +706,8 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
     const auto liveRecipe=[&](const std::string& id){return CanRestoreId(attempts,"Recipe:",id,registry.Recipes.contains(id),RegistryEnrollment::IdentityKind::Recipe);};
     const auto liveItem=[&](const std::string& id){return CanRestoreId(attempts,"Item:",id,registry.Items.contains(id),RegistryEnrollment::IdentityKind::Item);};
     const auto liveSpell=[&](const std::string& id){return CanRestoreId(attempts,"Spell:",id,registry.Spells.contains(id),RegistryEnrollment::IdentityKind::UtilitySpell);};
+    const auto livePrayer=[&](const std::string& id){return CanRestoreId(attempts,"Prayer:",id,registry.Prayers.contains(id),RegistryEnrollment::IdentityKind::Prayer);};
+    const auto liveGod=[&](const std::string& id){return CanRestoreId(attempts,"God:",id,registry.Gods.contains(id),RegistryEnrollment::IdentityKind::God);};
     const auto liveJournal=[&](const std::string& id){return CanRestoreId(attempts,"Journal:",id,registry.Journals.contains(id),RegistryEnrollment::IdentityKind::Journal);};
     const auto liveBuilding=[&](const std::string& id){return CanRestoreId(attempts,"Building:",id,registry.Buildings.contains(id));};
     const auto liveQuest=[&](const std::string& id){return CanRestoreId(attempts,"Quest:",id,registry.Quests.contains(id),RegistryEnrollment::IdentityKind::Quest);};
@@ -658,6 +717,8 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
     restoreIdArray("ItemsPickedUp","Progress","ItemsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
     restoreIdArray("MilestoneMaterialsPickedUp","Progress","MilestoneMaterialsPickedUp",registry.CanClean(RegistryEnrollment::IdentityKind::Item),liveItem);
     restoreIdArray("SpellsUnlocked","Progress","SpellsUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::UtilitySpell),liveSpell);
+    restoreIdArray("PrayersUnlocked","Progress","PrayersUnlocked",registry.CanClean(RegistryEnrollment::IdentityKind::Prayer),livePrayer);
+    restoreIdArray("SelectedPrayers","Prayer","SelectedPrayers",registry.CanClean(RegistryEnrollment::IdentityKind::Prayer),livePrayer);
     // Recover historical badge IDs without replacing unfamiliar save layouts or granting spells.
     const bool canRestoreBadges=!game.contains("Progress")||(game["Progress"].is_object()
         &&(!game["Progress"].contains("SpellsNew")||game["Progress"]["SpellsNew"].is_array()));
@@ -845,6 +906,52 @@ inline KeptProgressRestore RestoreKeptProgress(const Json& source,const Json& ke
             if(!rem.empty())result.Remaining["MountEquipped"]=std::move(rem);
         }
     }
+    if(keptProgress.contains("EquippedPrayer")&&keptProgress["EquippedPrayer"].is_array()){
+        if(!registry.CanClean(RegistryEnrollment::IdentityKind::Prayer)){
+            if(!keptProgress["EquippedPrayer"].empty())result.Remaining["EquippedPrayer"]=keptProgress["EquippedPrayer"];
+        }else{
+            if(!game.contains("Prayer")||!game["Prayer"].is_object())game["Prayer"]=Json::object();
+            auto& prayer=game["Prayer"];
+            Json rem=Json::array();
+            for(const auto& v:keptProgress["EquippedPrayer"]){
+                if(!v.is_string())continue;
+                const auto id=v.get<std::string>();
+                if(id.empty())continue;
+                if(!livePrayer(id)){rem.push_back(id);continue;}
+                const auto cur=prayer.value("EquippedPrayer",std::string{});
+                if(cur.empty()){
+                    prayer["EquippedPrayer"]=id;
+                    result.Restored.push_back({{"Section","EquippedPrayer"},{"Id",id}});
+                }else{
+                    result.Restored.push_back({{"Section","EquippedPrayer"},{"Id",id},{"Retired","another prayer equipped"}});
+                }
+            }
+            if(!rem.empty())result.Remaining["EquippedPrayer"]=std::move(rem);
+        }
+    }
+    if(keptProgress.contains("AlignedGod")&&keptProgress["AlignedGod"].is_array()){
+        if(!registry.CanClean(RegistryEnrollment::IdentityKind::God)){
+            if(!keptProgress["AlignedGod"].empty())result.Remaining["AlignedGod"]=keptProgress["AlignedGod"];
+        }else{
+            if(!game.contains("Prayer")||!game["Prayer"].is_object())game["Prayer"]=Json::object();
+            auto& prayer=game["Prayer"];
+            Json rem=Json::array();
+            for(const auto& v:keptProgress["AlignedGod"]){
+                if(!v.is_string())continue;
+                const auto id=v.get<std::string>();
+                if(id.empty())continue;
+                if(!liveGod(id)){rem.push_back(id);continue;}
+                const auto cur=prayer.value("AlignedGod",std::string{});
+                if(cur.empty()){
+                    prayer["AlignedGod"]=id;
+                    result.Restored.push_back({{"Section","AlignedGod"},{"Id",id}});
+                }else{
+                    result.Restored.push_back({{"Section","AlignedGod"},{"Id",id},{"Retired","another god aligned"}});
+                }
+            }
+            if(!rem.empty())result.Remaining["AlignedGod"]=std::move(rem);
+        }
+    }
     return result;
 }
 
@@ -904,10 +1011,11 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
     if(!inventory.empty())run("Inventory / loadout",inventory);
     for(const auto* section:{"Progress","Journal"})if(game.contains(section)){
         if(!game[section].is_object()){result.Skipped.push_back({{"Section",section},{"Reason","Unsupported section layout; retained"}});continue;}
-        const auto keys=std::string_view(section)=="Progress"?std::vector<std::string>{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","SpellsNew"}:std::vector<std::string>{"UnlockedEntries","UnreadEntries"};
+        const auto keys=std::string_view(section)=="Progress"?std::vector<std::string>{"ItemsPickedUp","MilestoneMaterialsPickedUp","RecipesUnlocked","RecipesNew","SpellsUnlocked","SpellsNew","PrayersUnlocked"}:std::vector<std::string>{"UnlockedEntries","UnreadEntries"};
         for(const auto& key:keys)if(game[section].contains(key))run(section,{{section,{{key,game[section][key]}}}},key);
     }
     if(game.contains("Spellcasting"))run("Spellcasting",{{"Spellcasting",game["Spellcasting"]}});
+    if(game.contains("Prayer"))run("Prayer",{{"Prayer",game["Prayer"]}});
     if(game.contains("Character")){
         if(!game["Character"].is_object())result.Skipped.push_back({{"Section","Character"},{"Reason","Unsupported section layout; retained"}});
         else if(game["Character"].contains("Mount"))run("Character",{{"Character",{{"Mount",game["Character"]["Mount"]}}}},"Mount");
@@ -929,7 +1037,7 @@ inline Preview PlanAvailable(const Json& source,const RegistrySnapshot& registry
             if(kept.size()!=section["Skills"].size())result.Save["GameProgress"]["Skills"]["Skills"]=std::move(kept);
         }
     }
-    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"},std::pair{RegistryEnrollment::IdentityKind::UtilitySpell,"Spells"},std::pair{RegistryEnrollment::IdentityKind::Mount,"Mounts"}})
+    for(auto [kind,name]:{std::pair{RegistryEnrollment::IdentityKind::Item,"Items"},std::pair{RegistryEnrollment::IdentityKind::Recipe,"Recipes"},std::pair{RegistryEnrollment::IdentityKind::Quest,"Quests"},std::pair{RegistryEnrollment::IdentityKind::Journal,"Journal"},std::pair{RegistryEnrollment::IdentityKind::Skill,"Skills"},std::pair{RegistryEnrollment::IdentityKind::UtilitySpell,"Spells"},std::pair{RegistryEnrollment::IdentityKind::Mount,"Mounts"},std::pair{RegistryEnrollment::IdentityKind::Prayer,"Prayers"},std::pair{RegistryEnrollment::IdentityKind::God,"Gods"}})
         if(!registry.CanClean(kind)){
             const bool unlockers=kind==RegistryEnrollment::IdentityKind::Item&&!registry.MountUnlockersKnown;
             result.Skipped.push_back({{"Section",name},{"Reason",unlockers

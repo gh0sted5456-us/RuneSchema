@@ -389,7 +389,7 @@ inline constexpr std::size_t MaxRecipesPerPerk = 16;
 inline constexpr const char* DefaultPerkIcon = "/Game/Art/UI/Skills/Icons/Unlock/T_Icon_Skills_Abilities_Global.T_Icon_Skills_Abilities_Global";
 
 struct NewPerk {
-    std::string Id, Path, Name, Description, Icon, PersistenceID, InternalName, Spell;
+    std::string Id, Path, Name, Description, Icon, PersistenceID, InternalName, Spell, Prayer;
     int Level = 1;
     std::vector<std::string> Effects, Recipes;
     std::optional<PS::VideoReference::Spec> Video;
@@ -521,7 +521,7 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
                 const auto& entry = perks[i];
                 auto where = label + " Perks[" + std::to_string(i) + "]";
                 if (!entry.is_object()) throw std::runtime_error(where + " must be an object");
-                Detail::Keys(entry, {"Id", "Level", "Name", "Description", "Icon", "Video", "Effects", "Spell", "Recipes", "Triggers", "PersistenceID", "InternalName"}, where);
+                Detail::Keys(entry, {"Id", "Level", "Name", "Description", "Icon", "Video", "Effects", "Spell", "Prayer", "Recipes", "Triggers", "PersistenceID", "InternalName"}, where);
                 NewPerk perk;
                 if (!entry.contains("Id") || !entry["Id"].is_string() || !Detail::Token(perk.Id = entry["Id"].get<std::string>(), 48) || perk.Id.find('-') != std::string::npos)
                     throw std::runtime_error(where + ": Id must be 1-48 letters, digits or '_'");
@@ -563,6 +563,10 @@ inline std::vector<NewSkill> ParseNewSkills(const nlohmann::json& document, cons
                 if (entry.contains("Spell")) {
                     perk.Spell = ptext("Spell", 1024, false);
                     if (!Detail::ObjectPath(perk.Spell)) throw std::runtime_error(where + ": Spell must be a cooked UtilitySpellData object path");
+                }
+                if (entry.contains("Prayer")) {
+                    perk.Prayer = ptext("Prayer", 1024, false);
+                    if (!Detail::ObjectPath(perk.Prayer)) throw std::runtime_error(where + ": Prayer must be a PrayerDataAsset object path");
                 }
                 for (const auto* field : {"PersistenceID", "InternalName"}) {
                     if (!entry.contains(field)) continue;

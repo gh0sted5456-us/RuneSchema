@@ -64,6 +64,16 @@ int main(int argc, char** argv) try {
     const auto revealGuard = Read(root / "include/Runtime/RegionRevealGuard.h");
     Routed(revealGuard, "region-reveal-guard", "RegionRevealGuard", "{TEXT(\"Client_OnRegionRevealed\")}");
     Check(revealGuard.find("PS::ProcessEventDispatch::Remove(route)") != std::string::npos, "region-reveal-guard: route is not removed");
+    const auto localFog = revealGuard.find("IsLocalFogComponent(");
+    const auto controllerLookup = revealGuard.find("AH::GetObjectRef(owner, TEXT(\"Controller\"))", localFog);
+    Check(localFog != std::string::npos && controllerLookup != std::string::npos, "region-reveal-guard: IsLocalFogComponent Controller fallback missing");
+    const auto controllerCheck = revealGuard.rfind("GetPropertyByName(ownerClass, TEXT(\"Controller\"))", controllerLookup);
+    const auto controllerTry = revealGuard.rfind("try {", controllerLookup);
+    const auto controllerCatch = revealGuard.find("catch (...)", controllerLookup);
+    Check(controllerCheck != std::string::npos && controllerCheck > localFog
+        && controllerTry != std::string::npos && controllerTry > localFog && controllerTry < controllerCheck
+        && controllerCatch != std::string::npos && controllerCatch - controllerLookup < 200,
+        "region-reveal-guard: IsLocalFogComponent Controller lookup must check property existence inside try/catch (noexcept std::terminate guard)");
 
     Check(Read(root / "src/dllmain.cpp").find("PS::ProcessEventDispatch::Shutdown()") != std::string::npos, "Shared callbacks are not unregistered at shutdown");
     std::cout << "Name-only ProcessEvent hooks are routed through the shared dispatcher.\n";

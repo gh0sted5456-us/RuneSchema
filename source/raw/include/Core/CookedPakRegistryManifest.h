@@ -146,8 +146,8 @@ namespace PS::CookedPakRegistryManifest {
         const auto& native = nativeField == document.end() ? emptyNative : *nativeField;
         if (!native.is_object())
             throw std::runtime_error("NativeRegistries must be an object");
-        static constexpr std::array<const char*, 19> Allowed{{
-            "Items", "Recipes", "Quests", "CombatSpells", "UtilitySpells",
+        static constexpr std::array<const char*, 21> Allowed{{
+            "Items", "Recipes", "Quests", "CombatSpells", "UtilitySpells", "Prayers", "Gods",
             "Journals", "Lore",
             "EquipmentEffects", "WearableMeshData", "MeleeAttackClasses",
             "RangedAttackClasses", "WorldComponents", "ConsoleCommands", "LocalServices", "CacheAssets", "Skills", "SkillPerks", "Enums", "Buildings"}};
@@ -171,7 +171,7 @@ namespace PS::CookedPakRegistryManifest {
                 result.Dropped.emplace_back(key,"NativeRegistries contains unsupported lane '"+key+"'");
         }
         for (const auto* lane : {"Items", "Recipes", "Quests", "CombatSpells",
-            "UtilitySpells", "EquipmentEffects", "Journals", "Lore"})
+            "UtilitySpells", "Prayers", "Gods", "EquipmentEffects", "Journals", "Lore"})
             isolate(lane,[&]{
                 // One bad item path drops that path only; the mod's other items still register.
                 auto paths = Detail::ReadPaths(native, lane, total,&result.SchemaPaths,&result.Dropped);

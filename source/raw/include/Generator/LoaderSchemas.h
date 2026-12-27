@@ -1486,7 +1486,7 @@ inline nlohmann::json LoaderSchemas() {
         {"items",{{"type","string"},{"maxLength",1024},{"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\x00-\x1f\x7f\\:]*/)?[^\x00-\x1f\x7f\\:/]*\.[^\x00-\x1f\x7f\\:/]+$)"},{"not",{{"pattern",R"(\.\.)"}}}}},
         {"description","Original artwork references; not gameplay registry identities."}};
     const json schemaPath={{"type","object"},{"additionalProperties",false},{"required",{"Path","Source"}},{"properties",{{"Path",nativePath},{"Source",{{"const","Schema"}}}}}};
-    for(const auto* lane:{"Items","Recipes","Quests","CombatSpells","UtilitySpells","EquipmentEffects","Journals","Lore","WearableMeshData","MeleeAttackClasses","RangedAttackClasses","WorldComponents"})
+    for(const auto* lane:{"Items","Recipes","Quests","CombatSpells","UtilitySpells","Prayers","Gods","EquipmentEffects","Journals","Lore","WearableMeshData","MeleeAttackClasses","RangedAttackClasses","WorldComponents"})
         nativeRegistries["properties"][lane]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",{{"anyOf",{nativePath,schemaPath}}}}};
     for(const auto* lane:{"MeleeAttackClasses","RangedAttackClasses","WorldComponents"})nativeRegistries["properties"][lane]["items"]=nativePath;
     nativeRegistries["properties"]["WorldComponents"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",exactClassPath},{"description","Mod-owned, nonreplicated cooked ActorComponent classes enrolled once per local gameplay GameState."}};
@@ -1746,6 +1746,86 @@ inline nlohmann::json LoaderSchemas() {
                     {"description","Special requirement failure messages added to UtilityMagicSettings.SpecialRequirementTextMapDataAsset (DA_UtilityMagic_SpecialRequirementsTagToText)."}}},
                 {"$Comment",text}}},
             {"description","Utility spells document: JSON-created utility spells (NewSpells), overrides on existing spells (UtilitySpells), spell combinations (Combinations), detection FX tags (DetectionFX), and special-requirement failure text (RequirementText). Read at startup; restart to apply."}};
+    }
+    {
+        const json objectPath={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^(?!.*\.\.)/(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+$)"}};
+        const json identity={{"type","string"},{"pattern","^[!-~]{1,128}$"}};
+        const json gameplayTag={{"type","string"},{"minLength",1},{"maxLength",160},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"}};
+        const json formatArgs={{"type","object"},{"maxProperties",16},{"additionalProperties",{{"type","string"},{"maxLength",256}}}};
+        const json associatedGod={{"anyOf",json::array({json{{"type","null"}},json{{"type","string"},{"maxLength",0}},objectPath})}};
+        const json prayerUnlock={{"type","object"},{"additionalProperties",false},{"required",{"Skill","Level"}},{"properties",{
+            {"Skill",objectPath},
+            {"Level",{{"type","integer"},{"minimum",1},{"maximum",255}}},
+            {"PerkName",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"Icon",objectPath},
+            {"PersistenceID",identity},
+            {"InternalName",identity},
+            {"$Comment",text}}}};
+        const json newPrayer={{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"Template",objectPath},
+            {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"EffectsDescription",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"EffectsDescriptionFormatArguments",formatArgs},
+            {"Icon",objectPath},{"LockedIcon",objectPath},
+            {"ActivationSound",objectPath},{"EquipUISound",objectPath},
+            {"Order",{{"type","integer"},{"minimum",0},{"maximum",10000}}},
+            {"PrayerBookOrderNumber",{{"type","integer"},{"minimum",0},{"maximum",10000}}},
+            {"PointsCost",{{"type","integer"},{"minimum",0},{"maximum",100}}},
+            {"PrayerPointsCost",{{"type","integer"},{"minimum",0},{"maximum",100}}},
+            {"ActivatePrayerAbility",objectPath},
+            {"GameplayEffect",objectPath},{"GameplayEffectData",objectPath},
+            {"AssociatedGod",associatedGod},
+            {"OwningPerk",objectPath},
+            {"Unlock",prayerUnlock},
+            {"PersistenceID",identity},{"InternalName",identity},
+            {"$Comment",text}}}};
+        const json prayerPatch={{"type","object"},{"additionalProperties",false},{"minProperties",1},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"Description",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"EffectsDescription",{{"type","string"},{"minLength",1},{"maxLength",1024}}},
+            {"EffectsDescriptionFormatArguments",formatArgs},
+            {"Icon",objectPath},{"LockedIcon",objectPath},
+            {"ActivationSound",objectPath},{"EquipUISound",objectPath},
+            {"Order",{{"type","integer"},{"minimum",0},{"maximum",10000}}},
+            {"PrayerBookOrderNumber",{{"type","integer"},{"minimum",0},{"maximum",10000}}},
+            {"PointsCost",{{"type","integer"},{"minimum",0},{"maximum",100}}},
+            {"PrayerPointsCost",{{"type","integer"},{"minimum",0},{"maximum",100}}},
+            {"ActivatePrayerAbility",objectPath},
+            {"GameplayEffect",objectPath},{"GameplayEffectData",objectPath},
+            {"AssociatedGod",associatedGod},
+            {"OwningPerk",objectPath},
+            {"$Comment",text}}}};
+        const json newGod={{"type","object"},{"additionalProperties",false},{"required",{"Name"}},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"Template",objectPath},
+            {"Icon",objectPath},{"NotificationIcon",objectPath},
+            {"UnlockQuest",objectPath},
+            {"UnlockQuestTag",gameplayTag},{"UnlockQuest_ConversationEntryTag",gameplayTag},
+            {"AlignmentAbility",objectPath},{"AlignmentAbilityData",objectPath},
+            {"PersistenceID",identity},{"InternalName",identity},
+            {"$Comment",text}}}};
+        const json godPatch={{"type","object"},{"additionalProperties",false},{"minProperties",1},{"properties",{
+            {"Name",{{"type","string"},{"minLength",1},{"maxLength",64}}},
+            {"Icon",objectPath},{"NotificationIcon",objectPath},
+            {"UnlockQuest",objectPath},
+            {"UnlockQuestTag",gameplayTag},{"UnlockQuest_ConversationEntryTag",gameplayTag},
+            {"AlignmentAbility",objectPath},{"AlignmentAbilityData",objectPath},
+            {"$Comment",text}}}};
+        result["prayers"]={{"type","object"},{"additionalProperties",false},
+            {"anyOf",json::array({json{{"required",{"NewPrayers"}}},json{{"required",{"Prayers"}}},json{{"required",{"NewGods"}}},json{{"required",{"Gods"}}}})},
+            {"properties",{
+                {"NewPrayers",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",newPrayer},
+                    {"description","Prayers created from JSON, built at /Game/RuneSchema/<Mod>/Prayers/PRAYER_<Id> and enrolled into PrayerDataSubsystem."}}},
+                {"Prayers",{{"type","object"},{"minProperties",1},{"maxProperties",64},{"propertyNames",objectPath},{"additionalProperties",prayerPatch},
+                    {"description","Overrides applied to existing vanilla or cooked PrayerDataAsset objects."}}},
+                {"NewGods",{{"type","object"},{"minProperties",1},{"maxProperties",32},{"propertyNames",{{"pattern","^[A-Za-z0-9_]{1,48}$"}}},{"additionalProperties",newGod},
+                    {"description","Gods created from JSON, built at /Game/RuneSchema/<Mod>/Prayers/GOD_<Id> and enrolled into GodDataSubsystem."}}},
+                {"Gods",{{"type","object"},{"minProperties",1},{"maxProperties",32},{"propertyNames",objectPath},{"additionalProperties",godPatch},
+                    {"description","Overrides applied to existing vanilla or cooked GodDataAsset objects."}}},
+                {"$Comment",text}}},
+            {"description","Prayers document: JSON-created prayers/gods (NewPrayers, NewGods) and overrides on existing prayers/gods (Prayers, Gods). Read at startup; restart to apply."}};
     }
     {
         const json objectPath={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^(?!.*\.\.)/(?:[!-9;-\[\]-~]*/)?[!-,\-0-9;-\[\]-~]*\.[!-,\-0-9;-\[\]-~]+$)"}};
