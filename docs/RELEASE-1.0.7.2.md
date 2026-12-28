@@ -16,6 +16,8 @@
   - Added `Perks[].Prayer` (`SkillPerkModule_Prayer`) to `skills` and automatic `OwningPerk` back-linking for both JSON and cooked skill perks.
 - **Full JSON Prayer Loader (`mods/<Mod>/prayers/*.json(c)`):**
   - Added `DragonWildsPrayerLoader` (`PrayerDefinitions.h`, `PrayerRuntime.h`) supporting `NewPrayers`, `Prayers` (overrides), `NewGods`, `Gods` (overrides), `AssociatedGod` (Basic vs God prayers), `GameplayEffect`, `ActivatePrayerAbility`, `PointsCost`, `Order`, `EffectsDescriptionFormatArguments`, and auto-generated `Unlock` skill perks.
+- **Building actor ancestry support for `BP_BasePiece` (`DragonWildsBuildingModLoader` & `SpawnTools`):**
+  - Updated `ValidateBuildableActor` and Helpy's `VerifyToolBuildingCandidate` to accept concrete children of both the older `BP_BaseBuilding_BaseActor` hierarchy and the newer `BP_BasePiece` (`/Game/Gameplay/BaseBuilding_New/BuildingPieces/BP_BasePiece.BP_BasePiece_C`, used by Farming Plots) / `/Script/Dominion.BaseBuildingActor` hierarchy.
 - **Zero-hitch auto-save pipeline (`RSSaves`):**
   - Added a low-priority background persistence worker (`AsyncSaveWork.h`) with a strict FIFO character queue and per-slot coalesced world-mirror queue, offloading multi-MB Steam `.sav` / Game Pass `.xav` world decompression + SHA-256 + rolling backups, post-commit SQLite journal/receipt fsyncs, `PreviewRecovery`, and portable JSON exports off the game and save threads.
   - Added a `GetFileAttributesExW` slot cache in Steam `Prepare()`, cached the `:memory:` SQLite validator in `NativeSaveJson::Inspect()`, made `Store::SyncSections()` read-only when no incoming sections need writing, cached negative `PendingBypass` checks, and switched `ProgressRetention` to `std::unordered_set`.

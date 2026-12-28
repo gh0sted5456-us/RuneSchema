@@ -19,7 +19,9 @@ int main(int argc,char** argv) {
         "omitted AddTo no longer inherits source catalogue membership");
     require(loader.find("SameSoftObject(*soft, source)")!=std::string::npos,
         "source catalogue matching is not object-path based");
-    require(loader.find("must resolve to a concrete BP_BaseBuilding_BaseActor child")!=std::string::npos,
+    require(loader.find("must resolve to a concrete BP_BaseBuilding_BaseActor or BP_BasePiece child")!=std::string::npos
+        && loader.find("BP_BasePiece.BP_BasePiece_C")!=std::string::npos
+        && loader.find("/Script/Dominion.BaseBuildingActor")!=std::string::npos,
         "cooked actor ancestry guard missing");
     require(loader.find("custom cooked actor could not select ManagedActor representation")!=std::string::npos,
         "lightweight derived-mesh safety missing");

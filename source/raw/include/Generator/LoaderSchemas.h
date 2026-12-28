@@ -326,7 +326,7 @@ inline nlohmann::json LoaderSchemas() {
     }}};
     // Managed BuildingPieceData fields are refused in Properties; BuildableActor must be a string.
     json buildingProperties={{"type","object"},{"additionalProperties",true},
-        {"description","Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child."}};
+        {"description","Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor or BP_BasePiece child."}};
     buildingProperties["properties"]["BuildableActor"]={{"type","string"},{"minLength",1}};
     buildingProperties["not"]["anyOf"]=json::array({json{{"required",{"PersistenceID"}}},json{{"required",{"InternalName"}}},
         json{{"required",{"BuildingPieceDataIndex"}}},json{{"required",{"Requirements"}}}});

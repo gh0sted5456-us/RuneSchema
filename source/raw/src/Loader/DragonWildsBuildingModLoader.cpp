@@ -77,6 +77,14 @@ namespace DragonWilds {
         constexpr const TCHAR* StabilityProfilePath =
             TEXT("/Game/Gameplay/BaseBuilding_New/"
                  "DT_StabilityProfile.DT_StabilityProfile");
+        constexpr const TCHAR* LegacyBaseBuildingActorClassPath =
+            TEXT("/Game/Gameplay/BaseBuilding/Actors/"
+                 "BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C");
+        constexpr const TCHAR* BasePieceActorClassPath =
+            TEXT("/Game/Gameplay/BaseBuilding_New/BuildingPieces/"
+                 "BP_BasePiece.BP_BasePiece_C");
+        constexpr const TCHAR* NativeBaseBuildingActorClassPath =
+            TEXT("/Script/Dominion.BaseBuildingActor");
         std::string BuildingFStringToUtf8(const FString* value) {
             if (!value) return {};
             const auto& chars = value->GetCharArray();
@@ -217,6 +225,9 @@ namespace DragonWilds {
             UObject* StabilityTable = nullptr;
             UObject* TransientPackage = nullptr;
             UClass* BaseActorClass = nullptr;
+            UClass* BasePieceClass = nullptr;
+            UClass* NativeBaseActorClass = nullptr;
+            bool BaseActorClassesResolved = false;
             FSetProperty* SetProperty = nullptr;
             FArrayProperty* PagesProperty = nullptr;
             FStructProperty* PageProperty = nullptr;
@@ -273,12 +284,15 @@ namespace DragonWilds {
                                 if (!line.empty()) State.DiskCachedActors.insert(RC::to_generic_string(line));
                             }
                             if (!State.DiskCachedActors.empty()) {
-                                // Verify the vanilla base actor class is live once before trusting
-                                // the EXE+PAK-fingerprinted verified actor roster.
-                                State.BaseActorClass = ActorHelper::ResolveClass(
-                                    TEXT("/Game/Gameplay/BaseBuilding/Actors/"
-                                         "BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
-                                State.DiskCacheReady = (State.BaseActorClass != nullptr);
+                                // Verify at least one vanilla building base actor class is live before
+                                // trusting the EXE+PAK-fingerprinted verified actor roster.
+                                State.BaseActorClass = ActorHelper::ResolveClass(LegacyBaseBuildingActorClassPath);
+                                State.BasePieceClass = ActorHelper::ResolveClass(BasePieceActorClassPath);
+                                State.NativeBaseActorClass = ActorHelper::ResolveClass(NativeBaseBuildingActorClassPath);
+                                State.BaseActorClassesResolved = true;
+                                State.DiskCacheReady = (State.BaseActorClass != nullptr
+                                    || State.BasePieceClass != nullptr
+                                    || State.NativeBaseActorClass != nullptr);
                             }
                         }
                     } catch (...) {
@@ -1892,18 +1906,34 @@ namespace DragonWilds {
             }
         }
         auto* actorClass = ActorHelper::ResolveClass(path);
-        UClass* baseClass = (ActiveCatalogueBatch && ActiveCatalogueBatch->BaseActorClass)
-            ? ActiveCatalogueBatch->BaseActorClass
-            : ActorHelper::ResolveClass(
-                TEXT("/Game/Gameplay/BaseBuilding/Actors/"
-                     "BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
-        if (baseClass && ActiveCatalogueBatch) ActiveCatalogueBatch->BaseActorClass = baseClass;
-        if (!source || !actorClass || !baseClass
-            || !actorClass->IsChildOf(baseClass)
+        UClass* legacyBaseClass = nullptr;
+        UClass* basePieceClass = nullptr;
+        UClass* nativeBaseClass = nullptr;
+        if (ActiveCatalogueBatch && ActiveCatalogueBatch->BaseActorClassesResolved) {
+            legacyBaseClass = ActiveCatalogueBatch->BaseActorClass;
+            basePieceClass = ActiveCatalogueBatch->BasePieceClass;
+            nativeBaseClass = ActiveCatalogueBatch->NativeBaseActorClass;
+        } else {
+            legacyBaseClass = ActorHelper::ResolveClass(LegacyBaseBuildingActorClassPath);
+            basePieceClass = ActorHelper::ResolveClass(BasePieceActorClassPath);
+            nativeBaseClass = ActorHelper::ResolveClass(NativeBaseBuildingActorClassPath);
+            if (ActiveCatalogueBatch) {
+                ActiveCatalogueBatch->BaseActorClass = legacyBaseClass;
+                ActiveCatalogueBatch->BasePieceClass = basePieceClass;
+                ActiveCatalogueBatch->NativeBaseActorClass = nativeBaseClass;
+                ActiveCatalogueBatch->BaseActorClassesResolved = true;
+            }
+        }
+        const bool anyBaseResolved = (legacyBaseClass != nullptr || basePieceClass != nullptr || nativeBaseClass != nullptr);
+        const bool matchesHierarchy = actorClass && anyBaseResolved
+            && ((legacyBaseClass && actorClass->IsChildOf(legacyBaseClass))
+                || (basePieceClass && actorClass->IsChildOf(basePieceClass))
+                || (nativeBaseClass && actorClass->IsChildOf(nativeBaseClass)));
+        if (!source || !actorClass || !matchesHierarchy
             || ActorHelper::IsAbstract(actorClass))
         {
             PS::Log<LogLevel::Error>(
-                STR("Building '{}': cooked BuildableActor '{}' must resolve to a concrete BP_BaseBuilding_BaseActor child. Ensure the mod pak is mounted on server and every client.\n"),
+                STR("Building '{}': cooked BuildableActor '{}' must resolve to a concrete BP_BaseBuilding_BaseActor or BP_BasePiece child. Ensure the mod pak is mounted on server and every client.\n"),
                 definition.Key, path);
             return false;
         }

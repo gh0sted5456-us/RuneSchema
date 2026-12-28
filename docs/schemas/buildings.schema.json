@@ -582,7 +582,7 @@
                 },
                 "Properties": {
                   "additionalProperties": true,
-                  "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                  "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor or BP_BasePiece child.",
                   "not": {
                     "anyOf": [
                       {
@@ -1179,7 +1179,7 @@
                 },
                 "Properties": {
                   "additionalProperties": true,
-                  "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                  "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor or BP_BasePiece child.",
                   "not": {
                     "anyOf": [
                       {
@@ -1995,7 +1995,7 @@
                   },
                   "Properties": {
                     "additionalProperties": true,
-                    "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                    "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor or BP_BasePiece child.",
                     "not": {
                       "anyOf": [
                         {
@@ -2592,7 +2592,7 @@
                   },
                   "Properties": {
                     "additionalProperties": true,
-                    "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor child.",
+                    "description": "Reflected BuildingPieceData overrides. PersistenceID, InternalName, BuildingPieceDataIndex and Requirements are managed and rejected here. A BuildableActor override must be a cooked BP_BaseBuilding_BaseActor or BP_BasePiece child.",
                     "not": {
                       "anyOf": [
                         {

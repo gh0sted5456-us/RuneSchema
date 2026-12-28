@@ -574,8 +574,13 @@ std::pair<bool,std::string> DragonWildsSpawnLoader::VerifyToolBuildingCandidate(
     if(spawn.BuildingObjectProperty.empty() && !spawn.bHasBuildingDataIndex)
         return {false,"BuildableActor exposes no verified BuildingPieceData binding"};
 
-    auto* nativeBase=ActorHelper::ResolveClass(TEXT("/Game/Gameplay/BaseBuilding/Actors/BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
-    if(!nativeBase||!actorClass->IsChildOf(nativeBase))return {false,"BuildableActor is not a native building actor child"};
+    auto* legacyBase=ActorHelper::ResolveClass(TEXT("/Game/Gameplay/BaseBuilding/Actors/BP_BaseBuilding_BaseActor.BP_BaseBuilding_BaseActor_C"));
+    auto* pieceBase=ActorHelper::ResolveClass(TEXT("/Game/Gameplay/BaseBuilding_New/BuildingPieces/BP_BasePiece.BP_BasePiece_C"));
+    auto* nativeBase=ActorHelper::ResolveClass(TEXT("/Script/Dominion.BaseBuildingActor"));
+    const bool validHierarchy=(legacyBase&&actorClass->IsChildOf(legacyBase))
+        ||(pieceBase&&actorClass->IsChildOf(pieceBase))
+        ||(nativeBase&&actorClass->IsChildOf(nativeBase));
+    if(!validHierarchy)return {false,"BuildableActor is not a native building actor child"};
     auto* defaults=actorClass->GetClassDefaultObject().Get();
     if(!defaults||defaults->HasAnyFlags(static_cast<EObjectFlags>(RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization|RF_BeginDestroyed|RF_FinishDestroyed)))
         return {false,"BuildableActor defaults are not initialized"};
