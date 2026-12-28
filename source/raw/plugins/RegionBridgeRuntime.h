@@ -189,6 +189,9 @@ private:
     bool FetchRegisteredAreas(uint64_t& revisionOut, std::vector<PS::MapAreas::Area>& areasOut, bool* parsedAll=nullptr) const;
 
     void InstallLifecycleHooks();
+    bool NeedsProcessEventHook() const noexcept;
+    void EnsureProcessEventHook();
+    void UnregisterProcessEventHook() noexcept;
     void ResetWorldState() noexcept;
     RC::Unreal::AActor* EnsureCoordinator(RC::Unreal::UWorld* world);
     void DestroyCoordinator(RC::Unreal::UWorld* expectedWorld) noexcept;

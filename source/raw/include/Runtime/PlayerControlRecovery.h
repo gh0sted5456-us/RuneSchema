@@ -1348,6 +1348,42 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
         authority.Invoke();
         if (!authority.Result<bool>()) return;
     }
+    // Skip registering CustomRegionEntry Pre-EngineTick when the pawn is already
+    // loaded, walking, not teleporting, not frozen, and outside every custom region.
+    try {
+        auto* move = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
+        const int mode = Usable(move) ? ReadMovementMode(move) : -1;
+        const bool loaded = ReadBool(pawn, TEXT("bWorldLoadedAroundCharacter"), false);
+        bool teleporting = false;
+        if (auto* tpFn = pawn->GetFunctionByNameInChain(TEXT("IsTeleporting"))) {
+            AH::FunctionCall tp(pawn, tpFn);
+            tp.Invoke();
+            teleporting = tp.Result<bool>();
+        }
+        bool frozen = false;
+        if (Usable(move)) {
+            if (auto* frFn = move->GetFunctionByNameInChain(TEXT("IsCharacterFrozen"))) {
+                AH::FunctionCall fr(move, frFn);
+                fr.Invoke();
+                frozen = fr.Result<bool>();
+            }
+        }
+        if (mode == 1 && loaded && !teleporting && !frozen) {
+            const auto loc = AH::GetActorLocation(static_cast<AActor*>(pawn));
+            const auto path = RC::to_string(pawn->GetWorld()->GetPathName());
+            bool insideCustom = false;
+            {
+                std::lock_guard lock(MapRegistry::Lock);
+                for (const auto& [key, area] : MapRegistry::Areas) {
+                    if (CustomEntry::Covers(area, path, {loc.X(), loc.Y()}, loc.Z(), std::views::values(MapRegistry::Areas))) {
+                        insideCustom = true;
+                        break;
+                    }
+                }
+            }
+            if (!insideCustom) return;
+        }
+    } catch (...) {}
     if (g_arrivalTick == Hook::ERROR_ID) {
         Hook::FCallbackOptions opt{};
         opt.OwnerModName = TEXT("RuneSchema");
@@ -2185,7 +2221,7 @@ inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noex
             if (g_tick != Hook::ERROR_ID) return;
             ctrl = g_watchedController.Get();
             pwn = g_watchedPawn.Get();
-            if (!Usable(ctrl) || !Usable(pwn)) {
+            if (!Usable(ctrl) || !Usable(pwn) || !IsGameplayWorld(ctrl->GetWorld())) {
                 g_watchedController = {};
                 g_watchedPawn = {};
                 g_frozenSinceMs = 0;
@@ -2456,7 +2492,24 @@ inline void Start() noexcept {
                 if (Detail::Usable(ctrl) && Detail::Usable(pawn)) {
                     if (!pcClass || !pawnClass || !ctrl->IsA(pcClass) || !pawn->IsA(pawnClass)) return;
                     Detail::WatchArrival(ctrl, pawn);
-                    if (!Storefront::IsDedicatedServer()) Detail::ArmSettleCheck(ctrl, pawn, isFreeze);
+                    if (!Storefront::IsDedicatedServer()) {
+                        bool guardWatching = false;
+                        if (isFreeze) {
+                            std::lock_guard lock(Detail::g_mutex);
+                            guardWatching = Detail::g_freezeGuardTick != RC::Unreal::Hook::ERROR_ID
+                                && Detail::g_watchedController.Get() == ctrl
+                                && Detail::g_watchedPawn.Get() == pawn;
+                        }
+                        if (isFreeze && guardWatching) {
+                            // PlayerControlFreezeGuard is already monitoring this pawn; only arm an immediate
+                            // settle tick if this freeze is an actual World Partition wait, avoiding hook churn
+                            // on normal brief freezes (menus, dialogues, interactions, mount transitions).
+                            const auto observed = Detail::ObservePlayer(ctrl, pawn, pawn->GetWorld(), true);
+                            if (observed && observed->PartitionWait()) Detail::ArmSettleCheck(ctrl, pawn, true);
+                        } else {
+                            Detail::ArmSettleCheck(ctrl, pawn, isFreeze);
+                        }
+                    }
                 }
             } catch (...) {}
         });

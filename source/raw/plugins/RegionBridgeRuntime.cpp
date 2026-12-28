@@ -1260,6 +1260,9 @@ void RegionBridgeRuntime::OnUnrealInit() {
 
 void RegionBridgeRuntime::RequestResync() {
     m_oneShotResyncPending.store(true, std::memory_order_release);
+    if (m_hooksInstalled && m_loadMapCompleted && IsInGameThread()) {
+        EnsureProcessEventHook();
+    }
 }
 
 PS::MapProjection::Json RegionBridgeRuntime::OriginalAtlasProjection(std::string_view world) const {
@@ -1300,6 +1303,7 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_nextSyncArmAttemptAt = {};
     m_localPlayerReadyAt = {};
     m_oneShotResyncPending.store(false, std::memory_order_release);
+    UnregisterProcessEventHook();
     const std::lock_guard lock(m_atlasMutex);
     m_originalAtlasWorld.clear();
     m_originalAtlas = {};
@@ -1400,7 +1404,76 @@ void RegionBridgeRuntime::ArmSyncTimer(UWorld* world, float delaySeconds) {
         m_syncTimerArmed = true;
         m_syncTimerFireAt = desiredFireAt;
         m_syncTimerExpiresAt = desiredFireAt + std::chrono::milliseconds(2000);
+        EnsureProcessEventHook();
     }
+}
+
+bool RegionBridgeRuntime::NeedsProcessEventHook() const noexcept {
+    return m_hasWatches.load(std::memory_order_acquire)
+        || m_hasPendingStreams.load(std::memory_order_acquire)
+        || m_hasCanvasLayers.load(std::memory_order_relaxed)
+        || m_syncTimerArmed
+        || m_admission.active
+        || (m_loadMapCompleted && m_oneShotResyncPending.load(std::memory_order_relaxed));
+}
+
+void RegionBridgeRuntime::UnregisterProcessEventHook() noexcept {
+    if (m_processEventId != Hook::ERROR_ID && !m_inCoordinatorCallback) {
+        try { Hook::UnregisterCallback(m_processEventId); } catch (...) {}
+        m_processEventId = Hook::ERROR_ID;
+    }
+}
+
+void RegionBridgeRuntime::EnsureProcessEventHook() {
+    if (m_processEventId != Hook::ERROR_ID || !m_hooksInstalled) return;
+    Hook::FCallbackOptions eventOpts{};
+    eventOpts.OwnerModName = TEXT("RuneSchema.RegionBridge");
+    eventOpts.HookName = TEXT("RegionBridgeEvents");
+    m_processEventId = Hook::RegisterProcessEventPostCallback(
+        [this](Hook::TCallbackIterationData<void>& iteration, UObject* object, UFunction* function, void* args) {
+            if (!object || !function) return;
+            if (m_inInternalDispatch || m_spawningInternalActor || m_inCoordinatorCallback) return;
+
+            if (m_hasWatches.load(std::memory_order_acquire) ||
+                m_hasPendingStreams.load(std::memory_order_acquire) ||
+                (m_loadMapCompleted && m_oneShotResyncPending.load(std::memory_order_relaxed))) {
+                try { HandleDemand(object,function,args); }
+                catch (const std::exception& e) { LogWarn(std::format("Region demand event failed: {}",e.what())); }
+            }
+            if (m_hasCanvasLayers.load(std::memory_order_relaxed)) {
+                static const FName tick(TEXT("Tick"),FNAME_Add);
+                static const FName mapClass(TEXT("WBP_DominionMinimap_C"),FNAME_Add);
+                if(function->GetFName()==tick && object->GetClassPrivate()->GetFName()==mapClass && IsInGameThread()){
+                    BoolFlagScope dispatchGuard(m_inInternalDispatch);
+                    UpdateCanvas(object);
+                    return;
+                }
+            }
+            if (auto* coord = ResolveWeak(m_coordinatorActor); coord && object == coord) {
+                HandleCoordinatorCallback(function->GetFName());
+                if (!NeedsProcessEventHook()) {
+                    m_processEventId = Hook::ERROR_ID;
+                    iteration.RemoveSelf();
+                }
+                return;
+            }
+
+            if (m_loadMapCompleted && !m_syncTimerArmed && m_oneShotResyncPending.load(std::memory_order_relaxed)) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= m_nextSyncArmAttemptAt) {
+                    m_nextSyncArmAttemptAt = now + std::chrono::milliseconds(500);
+                    BoolFlagScope dispatchGuard(m_inInternalDispatch);
+                    if (auto* w = FindActiveGameplayWorld(m_host); IsLiveObject(w)) {
+                        ArmSyncTimer(w, 0.25f);
+                    }
+                }
+            }
+            if (!NeedsProcessEventHook()) {
+                m_processEventId = Hook::ERROR_ID;
+                iteration.RemoveSelf();
+            }
+        },
+        eventOpts);
 }
 
 void RegionBridgeRuntime::InstallLifecycleHooks() {
@@ -1424,54 +1497,12 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
                 BoolFlagScope dispatchGuard(m_inInternalDispatch);
                 m_loadMapCompleted = true;
                 m_oneShotResyncPending.store(true, std::memory_order_release);
+                EnsureProcessEventHook();
                 if (auto* w = FindActiveGameplayWorld(m_host); IsLiveObject(w)) {
                     ArmSyncTimer(w, 0.05f);
                 }
             },
             loadMapOpts);
-    }
-
-    Hook::FCallbackOptions eventOpts{};
-    eventOpts.OwnerModName = TEXT("RuneSchema.RegionBridge");
-    eventOpts.HookName = TEXT("RegionBridgeEvents");
-    if (m_processEventId == Hook::ERROR_ID) {
-        m_processEventId = Hook::RegisterProcessEventPostCallback(
-            [this](Hook::TCallbackIterationData<void>&, UObject* object, UFunction* function, void* args) {
-                if (!object || !function) return;
-                if (m_inInternalDispatch || m_spawningInternalActor || m_inCoordinatorCallback) return;
-
-                if (m_hasWatches.load(std::memory_order_acquire) ||
-                    m_hasPendingStreams.load(std::memory_order_acquire) ||
-                    (m_loadMapCompleted && m_oneShotResyncPending.load(std::memory_order_relaxed))) {
-                    try { HandleDemand(object,function,args); }
-                    catch (const std::exception& e) { LogWarn(std::format("Region demand event failed: {}",e.what())); }
-                }
-                if (m_hasCanvasLayers.load(std::memory_order_relaxed)) {
-                    static const FName tick(TEXT("Tick"),FNAME_Add);
-                    static const FName mapClass(TEXT("WBP_DominionMinimap_C"),FNAME_Add);
-                    if(function->GetFName()==tick && object->GetClassPrivate()->GetFName()==mapClass && IsInGameThread()){
-                        BoolFlagScope dispatchGuard(m_inInternalDispatch);
-                        UpdateCanvas(object);
-                        return;
-                    }
-                }
-                if (auto* coord = ResolveWeak(m_coordinatorActor); coord && object == coord) {
-                    HandleCoordinatorCallback(function->GetFName());
-                    return;
-                }
-
-                if (m_loadMapCompleted && !m_syncTimerArmed && m_oneShotResyncPending.load(std::memory_order_relaxed)) {
-                    const auto now = std::chrono::steady_clock::now();
-                    if (now >= m_nextSyncArmAttemptAt) {
-                        m_nextSyncArmAttemptAt = now + std::chrono::milliseconds(500);
-                        BoolFlagScope dispatchGuard(m_inInternalDispatch);
-                        if (auto* w = FindActiveGameplayWorld(m_host); IsLiveObject(w)) {
-                            ArmSyncTimer(w, 0.25f);
-                        }
-                    }
-                }
-            },
-            eventOpts);
     }
 }
 
@@ -3101,6 +3132,7 @@ void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::Map
     }
     m_syncedLayersSignature=std::move(signature);
     m_hasCanvasLayers.store(true,std::memory_order_relaxed);
+    EnsureProcessEventHook();
     LogInfo(std::format("Prepared {} cooked MapLayer(s) for native map canvases.",m_mapLayers.size()));
 
     // Retain the original atlas calibration service for existing consumers.
