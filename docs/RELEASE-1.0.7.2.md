@@ -16,6 +16,12 @@
   - Added `Perks[].Prayer` (`SkillPerkModule_Prayer`) to `skills` and automatic `OwningPerk` back-linking for both JSON and cooked skill perks.
 - **Full JSON Prayer Loader (`mods/<Mod>/prayers/*.json(c)`):**
   - Added `DragonWildsPrayerLoader` (`PrayerDefinitions.h`, `PrayerRuntime.h`) supporting `NewPrayers`, `Prayers` (overrides), `NewGods`, `Gods` (overrides), `AssociatedGod` (Basic vs God prayers), `GameplayEffect`, `ActivatePrayerAbility`, `PointsCost`, `Order`, `EffectsDescriptionFormatArguments`, and auto-generated `Unlock` skill perks.
+- **Zero-hitch auto-save pipeline (`RSSaves`):**
+  - Added a low-priority background persistence worker (`AsyncSaveWork.h`) with a strict FIFO character queue and per-slot coalesced world-mirror queue, offloading multi-MB Steam `.sav` / Game Pass `.xav` world decompression + SHA-256 + rolling backups, post-commit SQLite journal/receipt fsyncs, `PreviewRecovery`, and portable JSON exports off the game and save threads.
+  - Added a `GetFileAttributesExW` slot cache in Steam `Prepare()`, cached the `:memory:` SQLite validator in `NativeSaveJson::Inspect()`, made `Store::SyncSections()` read-only when no incoming sections need writing, cached negative `PendingBypass` checks, and switched `ProgressRetention` to `std::unordered_set`.
+- **Faraway region streaming & Astral Gate / teleport fix (`RuneSchema.RegionBridge`):**
+  - Added a post-settle (~8s) background warm-up on Solo worlds so faraway `.umap` regions and their Astral Gates / Lodestones load gently after initial mainland entry without slowing down world load.
+  - Hooked native teleport, Astral Gate, Portal, and Lodestone events (`TryUsePortal`, `OpenPortal`, `OnInteractTeleportationObject`, `HandleLodestoneIconClicked`, `Server_TryTeleport`, `Server_Teleport`, `TeleportWithParams`, `TeleportToNamedLocation`, `Client_NotifyTeleportWithLoadingScreenBegin`), immediately elevating demanded and in-flight far-region streams to `NewPriority = 100` and allowing urgent `ArmSyncTimer` calls to preempt slower pending timers.
 - **Region-reveal `noexcept` crash fix (`RegionRevealGuard` & `PlayerControlRecovery`):**
   - Fixed the `0x40000015` (`std::terminate`) crash in `RegionRevealGuard::Detail::IsLocalFogComponent` when a fog component owner lacks a `Controller` property (e.g., remote `BP_PlayerController_C` on a Listen Server or `BP_PlayerState_C` during tutorials) by checking `GetPropertyByName` inside `try/catch`, and hardened the matching `noexcept` `GetObjectRef` sites in `PlayerControlRecovery`.
 

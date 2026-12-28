@@ -283,11 +283,17 @@ Status SyncSections(const char* path, std::string_view character, std::string& e
     if (!key || envelope.size() > native::maxDocument) return Status::Invalid;
     const std::string_view base = envelope.empty() ? R"({"format":1,"mods":{}})" : std::string_view(envelope);
     try {
-        if (base.find("\"sections\"") == base.npos && base.find("\\u") == base.npos &&
-            (mode != SectionSync::Embed || !std::filesystem::exists(std::filesystem::u8path(path)))) return Status::Ok;
-        auto database = Open(path, true);
-        Execute(database.get(), "PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
-        if (!CheckFormat(database.get(), true)) return Status::Incompatible;
+        const bool hasIncoming = base.find("\"sections\"") != base.npos || base.find("\\u") != base.npos;
+        const bool exists = std::filesystem::exists(std::filesystem::u8path(path));
+        if (!hasIncoming && (mode != SectionSync::Embed || !exists)) return Status::Ok;
+
+        // Avoid taking a write lock or forcing a synchronous=FULL disk fsync when no
+        // incoming sections need to be written to the database (the common auto-save case).
+        const bool mayWrite = hasIncoming || !exists;
+        auto database = Open(path, !exists);
+        if (mayWrite) Execute(database.get(), "PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+        else Execute(database.get(), "BEGIN");
+        if (!CheckFormat(database.get(), !exists)) return Status::Incompatible;
         auto shape = Prepare(database.get(),
             "SELECT json_type(?1,'$.sections'),"
             " (SELECT count(*) FROM json_each(?1) WHERE key='sections'),"
@@ -302,44 +308,46 @@ Status SyncSections(const char* path, std::string_view character, std::string& e
         std::unordered_map<std::string, Section> embedded;
         // Embedded copies at or below a tombstone were deleted; they are dropped on save.
         std::vector<std::string> buried;
-        auto incoming = Prepare(database.get(),
-            "SELECT key,type,CASE WHEN type='array' THEN json_array_length(value) END,"
-            " CASE WHEN type='array' AND json_type(value,'$[0]')='integer' THEN json_extract(value,'$[0]') END,"
-            " CASE WHEN type='array' AND json_type(value,'$[1]')='integer' THEN json_extract(value,'$[1]') END,"
-            " CASE WHEN type='array' AND json_type(value,'$[2]')='text' THEN json_extract(value,'$[2]') END"
-            " FROM json_each(?1,'$.sections')");
-        Check(sqlite3_bind_text(incoming.get(), 1, base.data(), static_cast<int>(base.size()), SQLITE_STATIC));
-        auto import = Prepare(database.get(),
-            "INSERT INTO sections(character,owner,schema,revision,payload) VALUES(?1,?2,?3,?4,?5)"
-            " ON CONFLICT(character,owner) DO UPDATE SET schema=excluded.schema,"
-            " revision=excluded.revision,payload=excluded.payload"
-            " WHERE excluded.revision>sections.revision AND excluded.schema>=sections.schema");
-        for (int step; (step = sqlite3_step(incoming.get())) != SQLITE_DONE;) {
-            Check(step, SQLITE_ROW);
-            const auto owner = Text(incoming.get(), 0);
-            if (!ValidOwner(owner)) continue;
-            auto& record = embedded[std::string(owner)];
-            if (Text(incoming.get(), 1) != "array" || sqlite3_column_int(incoming.get(), 2) != 3 ||
-                sqlite3_column_type(incoming.get(), 3) != SQLITE_INTEGER ||
-                sqlite3_column_type(incoming.get(), 4) != SQLITE_INTEGER ||
-                sqlite3_column_type(incoming.get(), 5) != SQLITE_TEXT) continue;
-            const auto schema = sqlite3_column_int64(incoming.get(), 3);
-            const auto revision = sqlite3_column_int64(incoming.get(), 4);
-            auto payload = DecodeHex(Text(incoming.get(), 5));
-            if (schema <= 0 || schema > std::numeric_limits<int>::max() || revision <= 0 || payload.empty()) continue;
-            record = {revision, static_cast<int>(schema), std::move(payload)};
-            if (const auto tombstone = TombstoneRevision(database.get(), *key, owner); tombstone >= revision) {
-                buried.emplace_back(owner);
-                continue;
+        if (hasIncoming) {
+            auto incoming = Prepare(database.get(),
+                "SELECT key,type,CASE WHEN type='array' THEN json_array_length(value) END,"
+                " CASE WHEN type='array' AND json_type(value,'$[0]')='integer' THEN json_extract(value,'$[0]') END,"
+                " CASE WHEN type='array' AND json_type(value,'$[1]')='integer' THEN json_extract(value,'$[1]') END,"
+                " CASE WHEN type='array' AND json_type(value,'$[2]')='text' THEN json_extract(value,'$[2]') END"
+                " FROM json_each(?1,'$.sections')");
+            Check(sqlite3_bind_text(incoming.get(), 1, base.data(), static_cast<int>(base.size()), SQLITE_STATIC));
+            auto import = Prepare(database.get(),
+                "INSERT INTO sections(character,owner,schema,revision,payload) VALUES(?1,?2,?3,?4,?5)"
+                " ON CONFLICT(character,owner) DO UPDATE SET schema=excluded.schema,"
+                " revision=excluded.revision,payload=excluded.payload"
+                " WHERE excluded.revision>sections.revision AND excluded.schema>=sections.schema");
+            for (int step; (step = sqlite3_step(incoming.get())) != SQLITE_DONE;) {
+                Check(step, SQLITE_ROW);
+                const auto owner = Text(incoming.get(), 0);
+                if (!ValidOwner(owner)) continue;
+                auto& record = embedded[std::string(owner)];
+                if (Text(incoming.get(), 1) != "array" || sqlite3_column_int(incoming.get(), 2) != 3 ||
+                    sqlite3_column_type(incoming.get(), 3) != SQLITE_INTEGER ||
+                    sqlite3_column_type(incoming.get(), 4) != SQLITE_INTEGER ||
+                    sqlite3_column_type(incoming.get(), 5) != SQLITE_TEXT) continue;
+                const auto schema = sqlite3_column_int64(incoming.get(), 3);
+                const auto revision = sqlite3_column_int64(incoming.get(), 4);
+                auto payload = DecodeHex(Text(incoming.get(), 5));
+                if (schema <= 0 || schema > std::numeric_limits<int>::max() || revision <= 0 || payload.empty()) continue;
+                record = {revision, static_cast<int>(schema), std::move(payload)};
+                if (const auto tombstone = TombstoneRevision(database.get(), *key, owner); tombstone >= revision) {
+                    buried.emplace_back(owner);
+                    continue;
+                }
+                BindKey(import.get(), *key, owner);
+                Check(sqlite3_bind_int(import.get(), 3, record.schema));
+                Check(sqlite3_bind_int64(import.get(), 4, record.revision));
+                Check(sqlite3_bind_blob(import.get(), 5, record.payload.data(),
+                                        static_cast<int>(record.payload.size()), SQLITE_STATIC));
+                Check(sqlite3_step(import.get()), SQLITE_DONE);
+                Check(sqlite3_reset(import.get()));
+                Check(sqlite3_clear_bindings(import.get()));
             }
-            BindKey(import.get(), *key, owner);
-            Check(sqlite3_bind_int(import.get(), 3, record.schema));
-            Check(sqlite3_bind_int64(import.get(), 4, record.revision));
-            Check(sqlite3_bind_blob(import.get(), 5, record.payload.data(),
-                                    static_cast<int>(record.payload.size()), SQLITE_STATIC));
-            Check(sqlite3_step(import.get()), SQLITE_DONE);
-            Check(sqlite3_reset(import.get()));
-            Check(sqlite3_clear_bindings(import.get()));
         }
         std::string result;
         if (mode != SectionSync::Load) {
@@ -390,7 +398,7 @@ Status SyncSections(const char* path, std::string_view character, std::string& e
             }
         }
         Check(sqlite3_reset(shape.get()));
-        Execute(database.get(), "COMMIT");
+        if (mayWrite) Execute(database.get(), "COMMIT");
         if (!result.empty()) envelope = std::move(result);
         return Status::Ok;
     } catch (const SqlError& error) {

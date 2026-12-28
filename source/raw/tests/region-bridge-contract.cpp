@@ -315,6 +315,10 @@ int main(int argc, char** argv) {
            runtimeSrc.contains("m_reportedVisible.clear()"));
     assert(runtimeSrc.contains("m_oneShotResyncPending.exchange(false"));
     assert(runtimeSrc.contains("RS_OnRegionEntered") && runtimeSrc.contains("WorldPartitionStreamingSourceComponent:EnableStreamingSource"));
+    assert(runtimeSrc.contains("TryUsePortal") && runtimeSrc.contains("OnInteractTeleportationObject") &&
+           runtimeSrc.contains("HandleLodestoneIconClicked") && runtimeSrc.contains("PrioritizePendingStreams(world)"));
+    assert(runtimeSrc.contains("MountPakLevels(world, prioritized, true)") &&
+           runtimeSrc.contains("settledForBackgroundWarmup"));
     assert(runtimeSrc.contains("ReceiveActorBeginOverlap") && runtimeSrc.contains("InWorld(ResolveWeak(source.anchor),world)"));
     const auto early=runtimeSrc.find("if (earlyTarget(area,candidates)");
     const auto mounting=runtimeSrc.find("MountPakLevels(world,nearby,true)",early);

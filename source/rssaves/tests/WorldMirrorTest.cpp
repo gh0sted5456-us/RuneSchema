@@ -1,9 +1,14 @@
 #include "RSSavesWorldStore.h"
+#include "AsyncSaveWork.h"
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -129,6 +134,43 @@ int main(int argc, char** argv) {
         W::WriteAtomicVerified(steamDir / L"SteamSlot.sav", existingSteam);
         const auto importedSteamPath = W::ImportWorldToLocalSaveGames(root, sourceSav, steamDir, "SteamSlot", [] { return true; });
         Need(W::ReadBinary(importedSteamPath) == importedPayload, "ImportWorldToLocalSaveGames did not write imported bytes");
+
+        // 6. AsyncSaveWorker: strict FIFO character ordering, world slot coalescing, and clean flush/stop
+        {
+            saves::native::AsyncSaveWorker worker;
+            std::mutex orderMutex;
+            std::vector<int> order;
+            std::atomic<int> worldRuns{0};
+            std::atomic<int> lastWorldVersion{0};
+            std::atomic<bool> gateOpen{false};
+            worker.EnqueueCharacter([&] {
+                while (!gateOpen.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                std::lock_guard lk(orderMutex);
+                order.push_back(1);
+            });
+            for (int i = 2; i <= 5; ++i) {
+                worker.EnqueueCharacter([&, i] {
+                    std::lock_guard lk(orderMutex);
+                    order.push_back(i);
+                });
+            }
+            // Enqueue 4 world updates for the same slot while worker is blocked -> must coalesce to v4 only
+            for (int v = 1; v <= 4; ++v) {
+                worker.EnqueueWorld("CoalescedRealm", [&, v] {
+                    ++worldRuns;
+                    lastWorldVersion.store(v, std::memory_order_release);
+                });
+            }
+            gateOpen.store(true, std::memory_order_release);
+            worker.FlushCharacter();
+            {
+                std::lock_guard lk(orderMutex);
+                Need(order == std::vector<int>({1, 2, 3, 4, 5}), "AsyncSaveWorker character tasks did not preserve FIFO order");
+            }
+            worker.FlushAndStop();
+            Need(worldRuns.load() == 1 && lastWorldVersion.load() == 4,
+                 "AsyncSaveWorker did not coalesce repeated world mirror tasks for the same slot");
+        }
 
         fs::remove_all(base, ec);
         std::cout << checks << " RSSaves world mirror/kept-buildings/import checks passed.\n";

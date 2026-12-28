@@ -1,4 +1,5 @@
 #include "GamePassCarry.h"
+#include "AsyncSaveWork.h"
 #include "BypassRestore.h"
 #include "ProgressRetention.h"
 #include "NativeLoadHook.h"
@@ -68,13 +69,22 @@ std::unordered_map<void*, NativeCommit> pendingNative; // journalMutex
 
 void FinishNative(void* update, bool succeeded) noexcept {
     try {
-        std::lock_guard lock(journalMutex);
-        auto item = pendingNative.extract(update);
-        if (!item) return;
-        if (!succeeded) { Log("Xbox write failed, previous RSSaves copy retained"); return; }
-        const auto& write = item.mapped();
-        write.Confirm(journal.c_str(), *write.bytes);
-        Log(std::format("Xbox native commit verified: previous={} SaveCount={}", write.previous, write.generation));
+        std::optional<NativeCommit> write;
+        {
+            std::lock_guard lock(journalMutex);
+            auto item = pendingNative.extract(update);
+            if (!item) return;
+            if (!succeeded) { Log("Xbox write failed, previous RSSaves copy retained"); return; }
+            write = std::move(item.mapped());
+        }
+        const auto journalPath = journal;
+        AsyncSaveWorker::Shared().EnqueueCharacter([write = std::move(*write), journalPath] {
+            try {
+                std::lock_guard lock(journalMutex);
+                write.Confirm(journalPath.c_str(), *write.bytes);
+                Log(std::format("Xbox native commit verified: previous={} SaveCount={}", write.previous, write.generation));
+            } catch (const std::exception& e) { Log(e.what()); }
+        });
     } catch (const std::exception& e) { Log(e.what()); }
 }
 
@@ -88,7 +98,12 @@ void ResolvePendingBypassClear(void* update, bool succeeded) noexcept {
         guid = std::move(it->second);
         pendingBypassClears.erase(it);
     } catch (...) { return; }
-    if (succeeded && !guid.empty()) try { ClearBypass(modDatabase, guid); } catch (...) {}
+    if (succeeded && !guid.empty()) {
+        const auto db = modDatabase;
+        AsyncSaveWorker::Shared().EnqueueCharacter([db, guid = std::move(guid)] {
+            try { ClearBypass(db, guid); } catch (...) {}
+        });
+    }
 }
 
 
@@ -187,29 +202,38 @@ HRESULT WINAPI Submit(void* api, void* update, const char* name, const uint8_t* 
             characterSave = input.find("\"char_guid\"") != input.npos && input.find("\"GameProgress\"") != input.npos;
         } else if (data && count >= 8 && count <= PS::RSSavesWorldStore::MaximumWorldBytes
             && (std::memcmp(data, "SAVE", 4) == 0 || PS::GamePassXavCodec::IsXavWorldBlob(data, count)) && Enabled()) {
-            // Mirror Game Pass SPUD (.sav or compressed .xav) world saves to %LOCALAPPDATA%\RSDragonwilds\RuneSchema\RSSaves\worlds\.
+            // Offload .xav decompression + SHA-256 + rolling world backups off the game/save thread.
             try {
-                const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
-                if (!worldsRoot.empty()) {
-                    const auto slot = WorldSlotFromBlobName(name);
-                    std::string decompressed;
-                    std::string_view spudView;
-                    if (std::memcmp(data, "SAVE", 4) == 0) {
-                        spudView = std::string_view(reinterpret_cast<const char*>(data), count);
-                    } else {
-                        decompressed = PS::GamePassXavCodec::DecompressXavToSpud(data, count);
-                        spudView = decompressed;
-                    }
-                    const auto result = PS::RSSavesWorldStore::MirrorWorld(worldsRoot, slot, spudView, "Save");
-                    if (result.Mirrored || result.BackupCreated)
-                        Log(std::format("Mirrored Game Pass world '{}' ({} bytes -> {} SPUD bytes, backup={})",
-                            slot, count, spudView.size(), result.BackupCreated ? "created" : "deduplicated"));
-                }
+                const auto slot = WorldSlotFromBlobName(name);
+                const bool isSpud = std::memcmp(data, "SAVE", 4) == 0;
+                std::string rawBlob(reinterpret_cast<const char*>(data), count);
+                AsyncSaveWorker::Shared().EnqueueWorld(slot, [slot, rawBlob = std::move(rawBlob), isSpud] {
+                    try {
+                        const auto worldsRoot = PS::RSSavesWorldStore::DefaultRoot();
+                        if (worldsRoot.empty()) return;
+                        std::string decompressed;
+                        std::string_view spudView;
+                        if (isSpud) {
+                            spudView = rawBlob;
+                        } else {
+                            decompressed = PS::GamePassXavCodec::DecompressXavToSpud(
+                                reinterpret_cast<const std::uint8_t*>(rawBlob.data()), rawBlob.size());
+                            spudView = decompressed;
+                        }
+                        const auto result = PS::RSSavesWorldStore::MirrorWorld(worldsRoot, slot, spudView, "Save");
+                        if (result.Mirrored || result.BackupCreated)
+                            Log(std::format("Mirrored Game Pass world '{}' ({} bytes -> {} SPUD bytes, backup={})",
+                                slot, rawBlob.size(), spudView.size(), result.BackupCreated ? "created" : "deduplicated"));
+                    } catch (const std::exception& e) {
+                        Log(std::string("Game Pass world mirror skipped: ") + e.what());
+                    } catch (...) {}
+                });
             } catch (const std::exception& e) {
-                Log(std::string("Game Pass world mirror skipped: ") + e.what());
+                Log(std::string("Game Pass world mirror enqueue skipped: ") + e.what());
             }
         }
         if (characterSave && update && count <= maxDocument && Enabled()) {
+            AsyncSaveWorker::Shared().FlushCharacter();
             const std::string_view input(reinterpret_cast<const char*>(data), count);
             {
                 // A save can finish after a character switch. The GUID in this
@@ -499,6 +523,7 @@ bool RegisterLoad() {
             if (!LoadEnabled() || !frame) return;
             // The Xbox save object may not exist yet at start-up; try the save hooks again before each load.
             if (!active) ArmSaveHooks(/*retry=*/true);
+            AsyncSaveWorker::Shared().FlushCharacter();
             const auto primary = j4s::ApplyPrimaryLoad(frame, text, success, journal, modDatabase,
                                                        ReadPortableSettings().companionSections, allowedGuid,
                                                        [](const std::string& message) { Log(message); });
@@ -594,6 +619,7 @@ bool ArmSaveHooks(bool retry) {
 void StopGamePassCloudPreview() {
     active = false;
     loadActive = false;
+    AsyncSaveWorker::Shared().FlushAndStop();
 
     if (loadFunction) {
         try { UObjectGlobals::UnregisterHook(loadFunction, loadHook); } catch (...) {}
@@ -813,10 +839,19 @@ std::string GamePassSaveResult(std::string_view controllerPath, bool success) {
             return "no receipt";
         }
         Require(staged->guid == guid, "Game Pass save result names a different character");
-        const auto status = saves::RecordEmbedded(modDatabase.c_str(), guid, static_cast<int>(j4s::SaveRuntime::GamePass),
-                                                  staged->generation, staged->envelope, /*verifiedNative=*/true);
-        Log(std::format("Game Pass save receipt for generation {}: {}", staged->generation, saves::Name(status)));
-        return status == saves::Status::Ok ? "receipt recorded" : std::string("no receipt: ") + saves::Name(status);
+        const auto db = modDatabase;
+        const auto generation = staged->generation;
+        auto envelope = std::move(staged->envelope);
+        AsyncSaveWorker::Shared().EnqueueCharacter([db, guid, generation, envelope = std::move(envelope)] {
+            try {
+                const auto status = saves::RecordEmbedded(db.c_str(), guid, static_cast<int>(j4s::SaveRuntime::GamePass),
+                                                          generation, envelope, /*verifiedNative=*/true);
+                Log(std::format("Game Pass save receipt for generation {}: {}", generation, saves::Name(status)));
+            } catch (const std::exception& e) {
+                Log(std::string("Game Pass async save receipt failed: ") + e.what());
+            }
+        });
+        return "receipt recorded";
     } catch (const std::exception& e) {
         Log(std::string("Game Pass save result left unconfirmed: ") + e.what());
         return std::string("no receipt: ") + e.what();

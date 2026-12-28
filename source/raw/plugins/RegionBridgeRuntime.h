@@ -115,11 +115,14 @@ private:
     };
     std::vector<EarlySource> m_earlySources;
     std::atomic_bool m_hasWatches{false};
+    std::atomic_bool m_hasPendingStreams{false};
     void ClearWatches() noexcept;
     void HandleDemand(RC::Unreal::UObject*, RC::Unreal::UFunction*, void*);
+    void PrioritizePendingStreams(RC::Unreal::UWorld* world);
     bool WatchApproach(RC::Unreal::UWorld*, const std::string&, Streaming::Window);
     void RetrySync(RC::Unreal::UWorld*, bool complete);
     std::chrono::steady_clock::time_point m_syncTimerExpiresAt{};
+    std::chrono::steady_clock::time_point m_syncTimerFireAt{};
     std::chrono::steady_clock::time_point m_nextSyncArmAttemptAt{};
     std::chrono::steady_clock::time_point m_localPlayerReadyAt{};
 

@@ -31,47 +31,69 @@ struct Document {
 };
 
 inline Document Inspect(std::string_view bytes, bool allowNewCharacter = false) {
-    sqlite3* raw = nullptr;
-    const auto open = sqlite3_open(":memory:", &raw);
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(raw, sqlite3_close);
-    Require(open == SQLITE_OK, "JSON validation unavailable");
-    sqlite3_stmt* statement = nullptr;
-    constexpr auto query = R"SQL(
-        SELECT json_extract(?1, '$.meta_data.char_guid'), json_extract(?1, '$.SaveCount'),
-               json_extract(?1, '$.J4SSaves'),
-               json_remove(json_extract(?1, '$.J4SSaves'), '$.sections'),
-               json_type(?1, '$.GameProgress') IS NULL,
-               json_extract(?1, '$.Version')
-        WHERE json_type(?1) = 'object'
-          AND (json_type(?1, '$.GameProgress') = 'object' OR
-               (?3 AND json_type(?1, '$.GameProgress') IS NULL
-                AND json_type(?1, '$.IsNewCharacter') = 'true'
-                AND json_type(?1, '$.Customization') = 'object'
-                AND json_type(?1, '$.J4SSaves') IS NULL))
-          AND json_type(?1, '$.meta_data') = 'object' AND json_type(?1, '$.meta_data.char_guid') = 'text'
-          AND json_type(?1, '$.SaveCount') = 'integer' AND json_extract(?1, '$.SaveCount') >= 0
-          AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') >= ?2
-          AND (json_type(?1, '$.J4SSaves') IS NULL OR
-               (json_type(?1, '$.J4SSaves') = 'object' AND json_type(?1, '$.J4SSaves.format') = 'integer'
-                AND json_extract(?1, '$.J4SSaves.format') = 1 AND json_type(?1, '$.J4SSaves.mods') = 'object'))
-          AND NOT EXISTS (SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*) > 1)
-          AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.meta_data') GROUP BY key HAVING count(*) > 1)
-          AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.J4SSaves') GROUP BY key HAVING count(*) > 1)
-          AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.J4SSaves.mods') GROUP BY key HAVING count(*) > 1)
-    )SQL";
-    Require(sqlite3_prepare_v2(database.get(), query, -1, &statement, nullptr) == SQLITE_OK,
-            "JSON validation unavailable");
-    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> prepared(statement, sqlite3_finalize);
-    Require(sqlite3_bind_text(statement, 1, bytes.data(), static_cast<int>(bytes.size()), SQLITE_STATIC) == SQLITE_OK &&
-            sqlite3_bind_int(statement, 2, minNativeVersion) == SQLITE_OK &&
-            sqlite3_bind_int(statement, 3, allowNewCharacter) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW,
+    // Reuse a per-thread :memory: SQLite connection and pre-prepared statement so repeated
+    // save inspections do not pay sqlite3_open + SQL compilation overhead on every auto-save.
+    struct InspectorCache {
+        sqlite3* db = nullptr;
+        sqlite3_stmt* stmt = nullptr;
+        InspectorCache() {
+            constexpr auto query = R"SQL(
+                SELECT json_extract(?1, '$.meta_data.char_guid'), json_extract(?1, '$.SaveCount'),
+                       json_extract(?1, '$.J4SSaves'),
+                       json_remove(json_extract(?1, '$.J4SSaves'), '$.sections'),
+                       json_type(?1, '$.GameProgress') IS NULL,
+                       json_extract(?1, '$.Version')
+                WHERE json_type(?1) = 'object'
+                  AND (json_type(?1, '$.GameProgress') = 'object' OR
+                       (?3 AND json_type(?1, '$.GameProgress') IS NULL
+                        AND json_type(?1, '$.IsNewCharacter') = 'true'
+                        AND json_type(?1, '$.Customization') = 'object'
+                        AND json_type(?1, '$.J4SSaves') IS NULL))
+                  AND json_type(?1, '$.meta_data') = 'object' AND json_type(?1, '$.meta_data.char_guid') = 'text'
+                  AND json_type(?1, '$.SaveCount') = 'integer' AND json_extract(?1, '$.SaveCount') >= 0
+                  AND json_type(?1, '$.Version') = 'integer' AND json_extract(?1, '$.Version') >= ?2
+                  AND (json_type(?1, '$.J4SSaves') IS NULL OR
+                       (json_type(?1, '$.J4SSaves') = 'object' AND json_type(?1, '$.J4SSaves.format') = 'integer'
+                        AND json_extract(?1, '$.J4SSaves.format') = 1 AND json_type(?1, '$.J4SSaves.mods') = 'object'))
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*) > 1)
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.meta_data') GROUP BY key HAVING count(*) > 1)
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.J4SSaves') GROUP BY key HAVING count(*) > 1)
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.J4SSaves.mods') GROUP BY key HAVING count(*) > 1)
+            )SQL";
+            if (sqlite3_open(":memory:", &db) != SQLITE_OK) {
+                if (db) { sqlite3_close(db); db = nullptr; }
+                return;
+            }
+            if (sqlite3_prepare_v2(db, query, -1, &stmt, nullptr) != SQLITE_OK) {
+                if (stmt) { sqlite3_finalize(stmt); stmt = nullptr; }
+                sqlite3_close(db);
+                db = nullptr;
+            }
+        }
+        ~InspectorCache() {
+            if (stmt) sqlite3_finalize(stmt);
+            if (db) sqlite3_close(db);
+        }
+    };
+    thread_local InspectorCache cache;
+    Require(cache.db != nullptr && cache.stmt != nullptr, "JSON validation unavailable");
+    struct ResetGuard {
+        sqlite3_stmt* stmt;
+        ~ResetGuard() {
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+        }
+    } guard{cache.stmt};
+    Require(sqlite3_bind_text(cache.stmt, 1, bytes.data(), static_cast<int>(bytes.size()), SQLITE_STATIC) == SQLITE_OK &&
+            sqlite3_bind_int(cache.stmt, 2, minNativeVersion) == SQLITE_OK &&
+            sqlite3_bind_int(cache.stmt, 3, allowNewCharacter) == SQLITE_OK && sqlite3_step(cache.stmt) == SQLITE_ROW,
             "unexpected native character document");
     auto value = [&](int column) {
-        auto* data = reinterpret_cast<const char*>(sqlite3_column_text(statement, column));
-        return data ? std::string(data, sqlite3_column_bytes(statement, column)) : std::string{};
+        auto* data = reinterpret_cast<const char*>(sqlite3_column_text(cache.stmt, column));
+        return data ? std::string(data, sqlite3_column_bytes(cache.stmt, column)) : std::string{};
     };
-    return {Identity(value(0)), sqlite3_column_int64(statement, 1), value(2), value(3),
-            sqlite3_column_int(statement, 4) != 0, sqlite3_column_int(statement, 5)};
+    return {Identity(value(0)), sqlite3_column_int64(cache.stmt, 1), value(2), value(3),
+            sqlite3_column_int(cache.stmt, 4) != 0, sqlite3_column_int(cache.stmt, 5)};
 }
 
 inline std::string WithModSection(std::string_view bytes, const Document& current, std::string_view section) {

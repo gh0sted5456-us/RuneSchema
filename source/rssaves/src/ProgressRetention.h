@@ -18,9 +18,11 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace saves::native {
@@ -56,23 +58,25 @@ inline std::string ReadCharGuid(const OrderedJson& doc) {
     const auto* g = ChildObj(*meta, "char_guid");
     return g && g->is_string() ? FoldGuid(g->get<std::string>()) : std::string{};
 }
-inline std::set<std::string> ReadKeptSet(const OrderedJson& kept, const char* key) {
-    std::set<std::string> out;
+inline std::unordered_set<std::string> ReadKeptSet(const OrderedJson& kept, const char* key) {
+    std::unordered_set<std::string> out;
     const auto* arr = ChildObj(kept, key);
     if (!arr || !arr->is_array()) return out;
+    out.reserve(arr->size());
     for (const auto& v : *arr)
         if (v.is_string() && !v.get<std::string>().empty()) out.insert(v.get<std::string>());
     return out;
 }
-inline std::set<std::string> StringSetFromArray(const OrderedJson* arr) {
-    std::set<std::string> out;
+inline std::unordered_set<std::string> StringSetFromArray(const OrderedJson* arr) {
+    std::unordered_set<std::string> out;
     if (!arr || !arr->is_array()) return out;
+    out.reserve(arr->size());
     for (const auto& v : *arr)
         if (v.is_string() && !v.get<std::string>().empty()) out.insert(v.get<std::string>());
     return out;
 }
 inline std::size_t UnionStringArray(OrderedJson& targetParent, const OrderedJson& oldParent,
-                                    const char* key, const std::set<std::string>& skipIds,
+                                    const char* key, const std::unordered_set<std::string>& skipIds,
                                     const char* newKey = nullptr) {
     const auto* oldArr = ChildObj(oldParent, key);
     if (!oldArr || !oldArr->is_array() || oldArr->empty()) return 0;
@@ -83,8 +87,8 @@ inline std::size_t UnionStringArray(OrderedJson& targetParent, const OrderedJson
     }
     if (!targetArr || !targetArr->is_array()) return 0;
     auto present = StringSetFromArray(targetArr);
-    const auto oldNew = newKey ? StringSetFromArray(ChildObj(oldParent, newKey)) : std::set<std::string>{};
-    std::set<std::string> restoredAcked;
+    const auto oldNew = newKey ? StringSetFromArray(ChildObj(oldParent, newKey)) : std::unordered_set<std::string>{};
+    std::unordered_set<std::string> restoredAcked;
     std::size_t added = 0;
     for (const auto& v : *oldArr) {
         if (!v.is_string()) continue;
@@ -139,7 +143,7 @@ inline std::size_t AnnotateHeldItemsIntoProgress(OrderedJson& game) {
     auto* progress = ChildObj(game, "Progress");
     if (!progress || !progress->is_object()) return 0;
     std::vector<std::string> held;
-    std::set<std::string> seen;
+    std::unordered_set<std::string> seen;
     for (const char* sec : {"Inventory", "PersonalInventory", "Loadout"}) {
         const auto* container = ChildObj(game, sec);
         if (!container || !container->is_object()) continue;
@@ -201,7 +205,7 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                 auto parsedKept = detail::OrderedJson::parse(keptProgressJson.begin(), keptProgressJson.end(), nullptr, false);
                 if (!parsedKept.is_discarded() && parsedKept.is_object()) kept = std::move(parsedKept);
             }
-            const std::set<std::string> noSkip;
+            const std::unordered_set<std::string> noSkip;
 
             // Progress unlock arrays
             if (const auto* oldProg = detail::ChildObj(*oldGame, "Progress"); oldProg && oldProg->is_object()) {
@@ -219,7 +223,7 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
                     // Version-agnostic future Progress string-array retention: any new unlock/progress
                     // string array introduced by a future game update is retained automatically
                     // (excluding transient *New / *Unread notification arrays).
-                    static const std::set<std::string> kKnownProgressKeys = {
+                    static const std::unordered_set<std::string> kKnownProgressKeys = {
                         "BuildingsUnlocked", "BuildingPiecesNew", "BuildingsFavourited",
                         "RecipesUnlocked", "RecipesNew",
                         "ItemsPickedUp", "MilestoneMaterialsPickedUp",
@@ -312,7 +316,7 @@ inline ProgressRetentionResult RetainProgressOnSave(std::string_view outgoing,
 
             // Version-agnostic future GameProgress section retention: if a future game update adds
             // a new top-level GameProgress section and a subsequent save drops it completely, retain it.
-            static const std::set<std::string> kManagedSections = {
+            static const std::unordered_set<std::string> kManagedSections = {
                 "Inventory", "PersonalInventory", "Loadout", "Progress", "Journal",
                 "RevealedFog", "RevealedLandmarks", "MapCustomization", "Character",
                 "Skills", "QuestProgress", "Spellcasting", "Prayer", "Version"

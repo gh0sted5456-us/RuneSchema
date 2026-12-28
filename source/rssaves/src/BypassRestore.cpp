@@ -9,6 +9,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <unordered_set>
 
 namespace saves::native {
 namespace {
@@ -409,6 +410,7 @@ std::size_t MergePrayer(Json& current, const Json& before) {
 
 std::mutex gate;
 std::string lastCharacter, lastDocument;
+std::unordered_set<std::string> knownNoBypass;
 
 std::filesystem::path RecordPath(const std::string& sections, std::string_view character) {
     return std::filesystem::u8path(sections).parent_path() / ("bypassed-" + Fold(character) + ".json");
@@ -548,14 +550,20 @@ std::string NoteBypassed(const std::string& sections) {
     }
     std::filesystem::rename(temporary, path, error);
     Require(!error, "bypass record could not be stored");
+    knownNoBypass.clear();
     return lastCharacter;
 }
 
 std::optional<std::string> PendingBypass(const std::string& sections, std::string_view character) {
     if (!ValidCharacter(character)) return std::nullopt;
     std::lock_guard lock(gate);
+    const auto key = sections + '\n' + Fold(character);
+    if (knownNoBypass.contains(key)) return std::nullopt;
     std::ifstream in(RecordPath(sections, character), std::ios::binary);
-    if (!in) return std::nullopt;
+    if (!in) {
+        knownNoBypass.insert(key);
+        return std::nullopt;
+    }
     std::ostringstream text;
     text << in.rdbuf();
     auto document = text.str();
@@ -568,6 +576,7 @@ void ClearBypass(const std::string& sections, std::string_view character) {
     std::lock_guard lock(gate);
     std::error_code error;
     std::filesystem::remove(RecordPath(sections, character), error);
+    knownNoBypass.insert(sections + '\n' + Fold(character));
 }
 
 AppliedBypassRestore ApplyPendingBypassRestore(const std::string& sections, std::string_view character,

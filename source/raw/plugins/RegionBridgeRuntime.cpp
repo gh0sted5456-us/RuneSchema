@@ -1232,6 +1232,8 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_mountedQueued.clear();
     m_reportedVisible.clear();
     m_streamHandles.clear();
+    m_hasPendingStreams.store(false, std::memory_order_release);
+    m_syncTimerFireAt = {};
     m_discoveryWarnings.clear();
     m_adoptedNativeRegions.clear();
     m_mountedTags.clear();
@@ -1335,17 +1337,20 @@ bool RegionBridgeRuntime::ArmCoordinatorTimer(UWorld* world, const wchar_t* fnNa
 void RegionBridgeRuntime::ArmSyncTimer(UWorld* world, float delaySeconds) {
     BoolFlagScope dispatchGuard(m_inInternalDispatch);
     const auto now = std::chrono::steady_clock::now();
-    if (m_syncTimerArmed && now <= m_syncTimerExpiresAt) {
+    const float effectiveDelay = std::max(0.05f, delaySeconds);
+    const auto desiredFireAt = now + std::chrono::milliseconds(static_cast<int>(effectiveDelay * 1000.0f));
+    if (m_syncTimerArmed && now <= m_syncTimerExpiresAt &&
+        desiredFireAt + std::chrono::milliseconds(50) >= m_syncTimerFireAt) {
         if (auto* coord = static_cast<AActor*>(ResolveWeak(m_coordinatorActor));
             IsLiveObject(coord) && (!IsLiveObject(world) || InWorld(coord, world))) {
             return;
         }
     }
     m_syncTimerArmed = false;
-    const float effectiveDelay = std::max(0.05f, delaySeconds);
     if (ArmCoordinatorTimer(world, TEXT("RS_OnSyncTimer"), effectiveDelay)) {
         m_syncTimerArmed = true;
-        m_syncTimerExpiresAt = now + std::chrono::milliseconds(static_cast<int>(effectiveDelay * 1000.0f) + 2000);
+        m_syncTimerFireAt = desiredFireAt;
+        m_syncTimerExpiresAt = desiredFireAt + std::chrono::milliseconds(2000);
     }
 }
 
@@ -1387,6 +1392,7 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
                 if (m_inInternalDispatch || m_spawningInternalActor || m_inCoordinatorCallback) return;
 
                 if (m_hasWatches.load(std::memory_order_acquire) ||
+                    m_hasPendingStreams.load(std::memory_order_acquire) ||
                     (m_loadMapCompleted && m_oneShotResyncPending.load(std::memory_order_relaxed))) {
                     try { HandleDemand(object,function,args); }
                     catch (const std::exception& e) { LogWarn(std::format("Region demand event failed: {}",e.what())); }
@@ -1435,6 +1441,7 @@ bool RegionBridgeRuntime::HandleCoordinatorCallback(const FName& fnName) {
     if (fnName == syncTimerName) {
         m_syncTimerArmed = false;
         m_syncTimerExpiresAt = {};
+        m_syncTimerFireAt = {};
         // Consume only this notification. A registry change during the pass stays queued.
         if (!m_oneShotResyncPending.exchange(false,std::memory_order_acq_rel)) {
             ProbeAdmission(world);
@@ -1513,16 +1520,57 @@ bool RegionBridgeRuntime::WatchApproach(UWorld* world, const std::string& key, S
     }
 }
 
+void RegionBridgeRuntime::PrioritizePendingStreams(UWorld* world) {
+    if (!IsLiveObject(world) || ResolveWeak(m_mountedWorld) != world) return;
+    size_t boosted = 0;
+    for (const auto& [pkg, ref] : m_streamHandles) {
+        if (m_reportedVisible.contains(pkg)) continue;
+        auto* existing = ResolveWeak(ref);
+        if (!IsLiveObject(existing)) continue;
+        try {
+            FnCall(m_host, existing, TEXT("/Script/Engine.LevelStreaming:SetPriority")).Int32(TEXT("NewPriority"), 100).Invoke();
+            ++boosted;
+        } catch (...) {}
+    }
+    if (boosted > 0) {
+        LogVerbose(std::format("Elevated {} pending far-region stream(s) to high priority (100).", boosted));
+    }
+}
+
 void RegionBridgeRuntime::HandleDemand(UObject* object, UFunction* fn, void* args) {
     static const FName entered(TEXT("RS_OnRegionEntered"),FNAME_Add);
     static const FName overlap(TEXT("ReceiveActorBeginOverlap"),FNAME_Add);
     static const FName enabled(TEXT("EnableStreamingSource"),FNAME_Add);
+    // Native Astral Gate / Portal / Lodestone / Teleportation events: wake deferred
+    // distant regions and elevate any in-flight background streams immediately.
+    static const FName tryUsePortal(TEXT("TryUsePortal"),FNAME_Add);
+    static const FName openPortal(TEXT("OpenPortal"),FNAME_Add);
+    static const FName interactTeleport(TEXT("OnInteractTeleportationObject"),FNAME_Add);
+    static const FName lodestoneClicked(TEXT("HandleLodestoneIconClicked"),FNAME_Add);
+    static const FName serverTryTeleport(TEXT("Server_TryTeleport"),FNAME_Add);
+    static const FName serverTeleport(TEXT("Server_Teleport"),FNAME_Add);
+    static const FName teleportWithParams(TEXT("TeleportWithParams"),FNAME_Add);
+    static const FName teleportNamed(TEXT("TeleportToNamedLocation"),FNAME_Add);
+    static const FName loadingTeleport(TEXT("Client_NotifyTeleportWithLoadingScreenBegin"),FNAME_Add);
     const auto name=fn->GetFName();
-    if ((name!=entered && name!=overlap && name!=enabled) || !IsInGameThread()) return;
+    const bool isNativeTeleport = (name==tryUsePortal || name==openPortal || name==interactTeleport
+        || name==lodestoneClicked || name==serverTryTeleport || name==serverTeleport
+        || name==teleportWithParams || name==teleportNamed || name==loadingTeleport);
+    if ((name!=entered && name!=overlap && name!=enabled && !isNativeTeleport) || !IsInGameThread()) return;
     BoolFlagScope guard(m_inInternalDispatch);
     auto* world=static_cast<UWorld*>(ResolveWeak(m_syncedWorld));
     bool changed=false;
-    if (name!=enabled) {
+    if (isNativeTeleport) {
+        if (IsLiveObject(world)) {
+            for (auto& [key, watch] : m_watches) {
+                if (!watch.requested) {
+                    watch.requested=true;
+                    changed=true;
+                }
+            }
+            PrioritizePendingStreams(world);
+        }
+    } else if (name!=enabled) {
         if (m_watches.empty() || !InWorld(object,world)) return;
         for (auto& [key, watch] : m_watches) {
             if (watch.requested || ResolveWeak(watch.volume)!=object) continue;
@@ -1556,10 +1604,14 @@ void RegionBridgeRuntime::HandleDemand(UObject* object, UFunction* fn, void* arg
                 changed=true;
             }
         }
+        if (m_hasPendingStreams.load(std::memory_order_acquire)) {
+            PrioritizePendingStreams(world);
+        }
     }
     if (changed) {
         // Leave the overlap/streaming callback before spawning or destroying actors.
-        LogVerbose(name!=enabled ? "Region load requested by approach." : "Region load requested by travel anchor.");
+        LogVerbose(isNativeTeleport ? "Region load requested by native portal/teleport."
+            : (name!=enabled ? "Region load requested by approach." : "Region load requested by travel anchor."));
         RequestResync();
         ArmSyncTimer(world,0.05f);
     }
@@ -1834,8 +1886,14 @@ void RegionBridgeRuntime::SyncMountedRegions() {
             solo=standalone.RetBool();
         } catch (...) {}
     }
+    // On solo worlds, initial world entry defers distant regions so mainland loading stays fast,
+    // then gently pre-mounts them at background priority (0) once the player has settled (~8s) so
+    // Astral Gates, Lodestones, and teleports to faraway regions connect immediately.
+    const bool settledForBackgroundWarmup = local
+        && m_localPlayerReadyAt != std::chrono::steady_clock::time_point{}
+        && (std::chrono::steady_clock::now() - m_localPlayerReadyAt) >= std::chrono::seconds(8);
     std::set<std::string> waiting;
-    std::vector<PS::MapAreas::Area> immediate;
+    std::vector<PS::MapAreas::Area> immediate, prioritized;
     for (const auto& area:areas) {
         if (!area.Mainland || !PS::MapAreas::SameWorld(area.World,worldPath)) continue;
         const auto window=Streaming::DistantWindow(area,areas);
@@ -1850,19 +1908,30 @@ void RegionBridgeRuntime::SyncMountedRegions() {
         if (!pending(att.Level) && std::none_of(att.Levels.begin(),att.Levels.end(),
                 [&](const auto& entry){ return pending(entry.Level); })) continue;
         if (spawn && window && Streaming::WaitForVisit(*window,solo,requested,spawn->X(),spawn->Y())
-                && WatchApproach(world,key,*window)) {
+                && !settledForBackgroundWarmup && WatchApproach(world,key,*window)) {
             waiting.insert(key);
+        } else if (requested) {
+            prioritized.push_back(area);
         } else {
             immediate.push_back(area);
         }
     }
-    const bool mounted=MountPakLevels(world, immediate);
+    bool mounted=true;
+    if (!prioritized.empty()) mounted = MountPakLevels(world, prioritized, true) && mounted;
+    if (!immediate.empty() || prioritized.empty()) mounted = MountPakLevels(world, immediate) && mounted;
     std::erase_if(m_watches,[&](const auto& item) {
         if (waiting.contains(item.first) || (!mounted && item.second.requested)) return false;
         try { DestroyActorSafe(m_host,static_cast<AActor*>(ResolveWeak(item.second.volume))); } catch (...) {}
         return true;
     });
     m_hasWatches.store(!m_watches.empty(),std::memory_order_release);
+    if (!waiting.empty() && local && m_localPlayerReadyAt != std::chrono::steady_clock::time_point{}) {
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_localPlayerReadyAt).count();
+        const float waitSec = std::max(0.25f, static_cast<float>(8000 - elapsedMs) / 1000.0f);
+        RequestResync();
+        ArmSyncTimer(world, waitSec);
+    }
 
     // 2. Collect tag enrollments for all registered areas in this world
     m_mountedTags.clear();
@@ -1913,6 +1982,7 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
         m_mountedQueued.clear();
         m_reportedVisible.clear();
         m_streamHandles.clear();
+        m_hasPendingStreams.store(false, std::memory_order_release);
         m_discoveryWarnings.clear();
         m_adoptedNativeRegions.clear();
         m_farBuildCells.clear();
@@ -2023,6 +2093,7 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
             // Optional observation cannot fail the mount or schedule retries.
         }
     }
+    m_hasPendingStreams.store(m_reportedVisible.size() < m_mountedQueued.size(), std::memory_order_release);
     return complete;
 }
 

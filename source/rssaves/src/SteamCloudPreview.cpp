@@ -1,4 +1,5 @@
 #include "Store.h"
+#include "AsyncSaveWork.h"
 #include "NativeCommit.h"
 #include "BypassRestore.h"
 #include "ProgressRetention.h"
@@ -53,8 +54,30 @@ struct Pending {
     Document previous;
     fs::path slot;
     std::string precommitted;
+    Document precommittedDoc;
     std::string bypassGuid;
 };
+
+struct CachedSlot {
+    FILETIME writeTime{};
+    ULONGLONG size = 0;
+    Document doc;
+};
+
+bool ReadFileStamp(const fs::path& path, FILETIME& writeTime, ULONGLONG& size) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+    if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    writeTime = data.ftLastWriteTime;
+    size = (static_cast<ULONGLONG>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    return true;
+}
+
+std::wstring LowerPathKey(const fs::path& path) {
+    auto s = path.wstring();
+    for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
+    return s;
+}
 
 std::string databasePath;
 UFunction* primaryLoadFunction = nullptr;
@@ -68,6 +91,7 @@ void LoadLog(const std::string& message) noexcept {
     } catch (...) {}
 }
 Pending pending;
+std::unordered_map<std::wstring, CachedSlot> slotCache;
 std::recursive_mutex pendingMutex;
 
 int Prepare(const Lua& lua) {
@@ -78,10 +102,26 @@ int Prepare(const Lua& lua) {
         const std::string controller(lua.get_string());
         const std::string name(lua.get_string());
         auto slot = SlotPath(fs::u8path(databasePath), name);
+        const auto expectedGuid = ControllerGuid(controller);
+        FILETIME writeTime{};
+        ULONGLONG fileSize = 0;
+        const auto cacheKey = LowerPathKey(slot);
+        if (ReadFileStamp(slot, writeTime, fileSize)) {
+            if (const auto it = slotCache.find(cacheKey); it != slotCache.end() &&
+                it->second.size == fileSize &&
+                it->second.writeTime.dwLowDateTime == writeTime.dwLowDateTime &&
+                it->second.writeTime.dwHighDateTime == writeTime.dwHighDateTime &&
+                it->second.doc.guid == expectedGuid) {
+                pending = {controller, name, it->second.doc, std::move(slot)};
+                lua.set_string("ready");
+                return 1;
+            }
+        }
+        AsyncSaveWorker::Shared().FlushCharacter();
         auto original = ReadSlot(OpenSlot(slot));
         // The character creator writes a roster save before the first GameProgress document.
         auto old = Inspect(original, /*allowNewCharacter=*/true);
-        Require(old.guid == ControllerGuid(controller), "active character differs from the slot");
+        Require(old.guid == expectedGuid, "active character differs from the slot");
         fs::create_directories(fs::u8path(databasePath).parent_path());
         if (!old.section.empty()) {
             saves::Section journal;
@@ -93,6 +133,8 @@ int Prepare(const Lua& lua) {
                                            revision) == saves::Status::Ok, "cannot preserve the previous save");
             }
         }
+        if (ReadFileStamp(slot, writeTime, fileSize))
+            slotCache[cacheKey] = CachedSlot{writeTime, fileSize, old};
         pending = {controller, name, std::move(old), std::move(slot)};
         lua.set_string("ready");
     } catch (const std::exception& e) {
@@ -185,30 +227,17 @@ bool IsCharacterSaveTarget(const fs::path& target) {
     const auto parent = target.parent_path().filename().wstring();
     return _wcsicmp(ext.c_str(), L".json") == 0 && _wcsicmp(parent.c_str(), L"SaveCharacters") == 0;
 }
-bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination, std::optional<NativeCommit>& write, std::string& clearAfterMove) noexcept {
+bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination, std::optional<NativeCommit>& write,
+                     std::optional<Document>& committedDoc, std::string& clearAfterMove, bool& isWorldTarget) noexcept {
     if (!source || !destination) return true;
-    // Mirror Steam SPUD world saves to %LOCALAPPDATA%\J4SSaves\worlds\ (read-only, never blocks native save).
+    // Never stall the game's MoveFileExW on multi-MB world .sav files: FinalMove enqueues
+    // a coalesced background mirror right after the atomic rename completes.
     try {
         const auto target = NativePath(destination);
         if (IsWorldSaveTarget(target)) {
-            const auto staged = NativePath(source);
-            if (staged.is_absolute() && fs::is_regular_file(staged)) {
-                const auto raw = PS::RSSavesWorldStore::ReadBinary(staged);
-                if (raw.size() >= 8 && raw.substr(0, 4) == "SAVE") {
-                    const auto slot = PS::RSSavesWorldStore::WideToUtf8(target.stem().wstring());
-                    const auto root = PS::RSSavesWorldStore::DefaultRoot();
-                    if (!root.empty() && PS::RSSavesWorldStore::ValidSlot(slot)) {
-                        const auto result = PS::RSSavesWorldStore::MirrorWorld(root, slot, raw, "Save");
-                        if (result.Mirrored || result.BackupCreated)
-                            LoadLog("Mirrored Steam world '" + slot + "' (" + std::to_string(raw.size()) + " bytes)");
-                    }
-                }
-            }
+            isWorldTarget = true;
             return true;
         }
-    } catch (const std::exception& e) {
-        LoadLog(std::string("Steam world mirror skipped: ") + e.what());
-        return true;
     } catch (...) {
         return true;
     }
@@ -230,11 +259,15 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination, std::opt
                 return true;
             matchedPrimary = true;
         }
+        // Ensure any prior async journal write finished before reading RSSaves.sqlite3.
+        AsyncSaveWorker::Shared().FlushCharacter();
         // After Save Bypass entered this character, bring back its unaffected progress first (BypassRestore.h),
         // then monotonically retain unlocked progress and annotate held items from RSSaves's authoritative copy.
         std::string source = raw, bypassGuid;
+        std::optional<Document> rawDoc;
         try {
-            const auto who = Inspect(raw).guid;
+            rawDoc = Inspect(raw);
+            const auto& who = rawDoc->guid;
             auto applied = saves::native::ApplyPendingBypassRestore(databasePath, who, raw, LoadLog);
             if (!applied.document.empty()) source = std::move(applied.document);
             bypassGuid = std::move(applied.bypassGuidToClear);
@@ -246,11 +279,14 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination, std::opt
             source = raw;
             LoadLog(std::string("Save Bypass / progress retention skipped; the save is written as the game made it: ") + e.what());
         }
-        const auto current = Inspect(source);
+        const auto current = (rawDoc && source == raw) ? *rawDoc : Inspect(source);
         auto stage = Merge(source, current, hasPending ? pending.previous : current);
         const auto& draft = *stage.bytes;
         if (draft != raw) {
-            PreserveNative(raw, current);
+            // Live slot on disk is still untouched until move() runs; write PreviewRecovery off-thread.
+            AsyncSaveWorker::Shared().EnqueueCharacter([rawCopy = raw, curDoc = current] {
+                try { PreserveNative(rawCopy, curDoc); } catch (...) {}
+            });
             if (ReadSlot(OpenSlot(staged)) != raw) return false;
             try {
                 Publish(staged, draft, PublishMode::Replace);
@@ -269,12 +305,15 @@ bool BeforeFinalMove(const wchar_t* source, const wchar_t* destination, std::opt
                 }
             }
         }
+        const auto finalDoc = (draft == source) ? current : Inspect(draft);
         if (hasPending) {
             pending.precommitted = draft;
+            pending.precommittedDoc = finalDoc;
             // Defer ClearBypass until Complete() verifies the final file on disk so a failed MoveFile/ReplaceFile never drops the backup.
             if (!bypassGuid.empty()) pending.bypassGuid = std::move(bypassGuid);
         }
         if (!hasPending) clearAfterMove = std::move(bypassGuid);
+        committedDoc = finalDoc;
         write = std::move(stage);
     } catch (const std::exception& e) {
         if (!matchedPrimary) return true;
@@ -292,17 +331,58 @@ template<class MoveAction>
 BOOL FinalMove(const wchar_t* source, const wchar_t* target, MoveAction move) {
     const auto incoming = GetLastError();
     std::optional<NativeCommit> write;
+    std::optional<Document> committedDoc;
     std::string clearAfterMove;
-    if (!BeforeFinalMove(source, target, write, clearAfterMove)) { SetLastError(ERROR_WRITE_FAULT); return FALSE; }
+    bool isWorldTarget = false;
+    if (!BeforeFinalMove(source, target, write, committedDoc, clearAfterMove, isWorldTarget)) { SetLastError(ERROR_WRITE_FAULT); return FALSE; }
     SetLastError(incoming);
     const BOOL ok = move();
     const auto result = GetLastError();
-    if (ok && write) {
+    if (ok && isWorldTarget) {
         try {
-            write->Confirm(databasePath.c_str(), ReadSlot(OpenSlot(NativePath(target))));
-            if (!clearAfterMove.empty()) saves::native::ClearBypass(databasePath, clearAfterMove);
-            LoadLog("Steam native commit verified: previous=" + std::to_string(write->previous) +
-                    " SaveCount=" + std::to_string(write->generation));
+            const auto destPath = NativePath(target);
+            const auto slot = PS::RSSavesWorldStore::WideToUtf8(destPath.stem().wstring());
+            if (PS::RSSavesWorldStore::ValidSlot(slot)) {
+                AsyncSaveWorker::Shared().EnqueueWorld(slot, [destPath, slot] {
+                    try {
+                        if (!fs::is_regular_file(destPath)) return;
+                        const auto raw = PS::RSSavesWorldStore::ReadBinary(destPath);
+                        if (raw.size() < 8 || raw.substr(0, 4) != "SAVE") return;
+                        const auto root = PS::RSSavesWorldStore::DefaultRoot();
+                        if (root.empty()) return;
+                        const auto mirrored = PS::RSSavesWorldStore::MirrorWorld(root, slot, raw, "Save");
+                        if (mirrored.Mirrored || mirrored.BackupCreated)
+                            LoadLog("Mirrored Steam world '" + slot + "' (" + std::to_string(raw.size()) + " bytes)");
+                    } catch (const std::exception& e) {
+                        LoadLog(std::string("Steam world mirror skipped: ") + e.what());
+                    } catch (...) {}
+                });
+            }
+        } catch (...) {}
+    } else if (ok && write) {
+        try {
+            const auto destPath = NativePath(target);
+            if (committedDoc) {
+                FILETIME writeTime{};
+                ULONGLONG fileSize = 0;
+                if (ReadFileStamp(destPath, writeTime, fileSize)) {
+                    std::lock_guard lock(pendingMutex);
+                    slotCache[LowerPathKey(destPath)] = CachedSlot{writeTime, fileSize, *committedDoc};
+                }
+            }
+            // Offload SQLite journal commit (PRAGMA synchronous=FULL) + bypass clear off the save thread.
+            auto commit = std::move(*write);
+            auto db = databasePath;
+            auto clearGuid = std::move(clearAfterMove);
+            AsyncSaveWorker::Shared().EnqueueCharacter([commit = std::move(commit), db = std::move(db),
+                                                        clearGuid = std::move(clearGuid)] {
+                try {
+                    if (commit.bytes) commit.Confirm(db.c_str(), *commit.bytes);
+                    if (!clearGuid.empty()) saves::native::ClearBypass(db, clearGuid);
+                    LoadLog("Steam native commit verified: previous=" + std::to_string(commit.previous) +
+                            " SaveCount=" + std::to_string(commit.generation));
+                } catch (const std::exception& e) { LoadLog(e.what()); }
+            });
         } catch (const std::exception& e) { LoadLog(e.what()); }
     }
     SetLastError(result);
@@ -358,18 +438,35 @@ int Complete(const Lua& lua) {
         const auto result = lua.get_integer();
         Require(!saved.controller.empty() && saved.controller == controller && saved.name == name &&
                 result == 1 && ControllerGuid(controller) == saved.previous.guid, "save acknowledgment did not match");
+        if (!saved.precommitted.empty()) {
+            FILETIME wt{};
+            ULONGLONG sz = 0;
+            const bool sizeMatched = ReadFileStamp(saved.slot, wt, sz) && sz == saved.precommitted.size();
+            if (!sizeMatched) {
+                const auto file = OpenSlot(saved.slot);
+                Require(ReadSlot(file) == saved.precommitted, "Steam final save differs from the staged draft");
+            }
+            const auto db = databasePath;
+            const auto portable = ReadPortableSettings();
+            AsyncSaveWorker::Shared().EnqueueCharacter([db, saved = std::move(saved), portable] {
+                try {
+                    if (!saved.bypassGuid.empty()) try { saves::native::ClearBypass(db, saved.bypassGuid); } catch (...) {}
+                    const auto& current = saved.precommittedDoc.guid.empty() ? Inspect(saved.precommitted) : saved.precommittedDoc;
+                    const auto receipt = RecordReceipt(current, saved.previous);
+                    if (!receipt.empty()) LoadLog("Steam save receipt warning" + receipt);
+                    ExportPortable(db, saved.precommitted, current, portable);
+                } catch (const std::exception& e) {
+                    LoadLog(std::string("Steam post-save work skipped: ") + e.what());
+                }
+            });
+            lua.set_string("published before final move");
+            return 1;
+        }
         const auto file = OpenSlot(saved.slot);
         auto bytes = ReadSlot(file);
         const auto current = Inspect(bytes);
-        if (!saved.precommitted.empty()) {
-            Require(bytes == saved.precommitted, "Steam final save differs from the staged draft");
-            if (!saved.bypassGuid.empty()) try { saves::native::ClearBypass(databasePath, saved.bypassGuid); } catch (...) {}
-            const auto receipt = RecordReceipt(current, saved.previous);
-            ExportPortable(databasePath, bytes, current, ReadPortableSettings());
-            lua.set_string("published before final move" + receipt);
-            return 1;
-        }
         // Fallback path when BeforeFinalMove did not intercept the temp-file swap: still restore any pending Save Bypass progress and retain monotonic unlocks before Merge.
+        AsyncSaveWorker::Shared().FlushCharacter();
         auto applied = saves::native::ApplyPendingBypassRestore(databasePath, current.guid, bytes, LoadLog, "fallback");
         std::string source = applied.document.empty() ? bytes : std::move(applied.document);
         if (auto retained = saves::native::ApplyProgressRetentionForSave(databasePath, databasePath, current.guid, source, LoadLog, "Steam fallback");
@@ -459,6 +556,7 @@ j4s::LaneStatus StartSteamNativeLoad(std::string database) {
     auto ids=UObjectGlobals::RegisterHook(function,[text,success](UnrealScriptFunctionCallableContext& context,void*) {
         if (!primaryLoading) return;
         try {
+            AsyncSaveWorker::Shared().FlushCharacter();
             const auto action=j4s::ApplyPrimaryLoad(context.TheStack.Locals(),text,success,databasePath,databasePath,
                                                     ReadPortableSettings().companionSections,{},
                                                     [](const std::string& message) { LoadLog(message); });
@@ -475,6 +573,7 @@ j4s::LaneStatus StartSteamNativeLoad(std::string database) {
 }
 void StopSteamNativeLoad() {
     primaryLoading=false;
+    AsyncSaveWorker::Shared().FlushAndStop();
     if (primaryLoadFunction) {
         try { UObjectGlobals::UnregisterHook(primaryLoadFunction,primaryLoadHook); } catch (...) {}
         primaryLoadFunction=nullptr;
