@@ -95,8 +95,8 @@ void DragonWildsNpcLoader::RefreshNpcEquipment(AActor* actor,const VendorDefinit
 }
 
 void DragonWildsNpcLoader::ReconcileNpcEquipment(float deltaSeconds) {
-    bool enabled=false;for(const auto& definition:m_definitions)enabled|=definition.Enabled && !definition.EquipmentWhen.empty();
-    if(!enabled)return;
+    if (m_definitions.size() != m_definitionsMetaCount) RefreshDefinitionFlags();
+    if (!m_hasEquipmentWhenDefinitions) return;
     m_npcEquipmentElapsed+=deltaSeconds;if(m_npcEquipmentElapsed<1)return;m_npcEquipmentElapsed=0;
     try {
         auto* world=FindLoadedWorld();if(!world)return;

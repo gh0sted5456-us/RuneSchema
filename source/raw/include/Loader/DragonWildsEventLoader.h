@@ -4,10 +4,11 @@
 #include "Utility/Logging.h"
 #include "Utility/StructuredDiagnosticB3C.h"
 #include "Utility/NativeFunctionHook.h"
+#include "Runtime/ProcessEventDispatch.h"
 namespace DragonWilds {
 class DragonWildsEventLoader final:public DragonWildsModLoaderBase {
     DragonWildsNpcLoader* npcs;
-    RC::Unreal::Hook::GlobalCallbackId observer=RC::Unreal::Hook::ERROR_ID;
+    PS::ProcessEventDispatch::Route observer;
     RC::Unreal::UFunction* deathFunction=nullptr;
     RC::Unreal::UFunction* despawnFunction=nullptr;
     RC::Unreal::CallbackId deathHook=0,despawnHook=0;
@@ -15,8 +16,7 @@ class DragonWildsEventLoader final:public DragonWildsModLoaderBase {
         if(deathFunction && deathHook)deathFunction->UnregisterHook(deathHook);
         if(despawnFunction && despawnHook)despawnFunction->UnregisterHook(despawnHook);
         deathHook=despawnHook=0;
-        if(observer!=RC::Unreal::Hook::ERROR_ID)RC::Unreal::Hook::UnregisterCallback(observer);
-        observer=RC::Unreal::Hook::ERROR_ID;
+        PS::ProcessEventDispatch::Remove(observer);
     }
     static RC::Unreal::UFunction* NativeSignal(const TCHAR* path) {
         using namespace RC::Unreal;
@@ -34,15 +34,16 @@ protected:
     bool CanInitialize(const EEngineLifecyclePhase& phase)override{return phase==EEngineLifecyclePhase::PostEngineInit;}
     bool OnInitialize()override {
         if(!npcs || !npcs->HasInitialized())return false;
-        RC::Unreal::Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("EventDespawnGuard");
-        observer=RC::Unreal::Hook::RegisterProcessEventPreCallback([this](auto&,auto* source,auto* function,void*) {
-            if(!function)return;
-            static const RC::Unreal::FName despawn(TEXT("Despawn"),RC::Unreal::FNAME_Add),destroy(TEXT("K2_DestroyActor"),RC::Unreal::FNAME_Add);
-            const auto name=function->GetFName();if(name!=despawn&&name!=destroy)return;
-            try{npcs->ObserveEventDespawn(source,function);}catch(...){}
-        },options);
+        observer=PS::ProcessEventDispatch::Add(
+            PS::ProcessEventDispatch::Phase::Pre,
+            {TEXT("Despawn"),TEXT("K2_DestroyActor")},
+            "EventDespawnGuard",
+            [this](auto&,auto* source,auto* function,void*) {
+                if(!function)return;
+                try{npcs->ObserveEventDespawn(source,function);}catch(...){}
+            });
         try {
-            if(observer==RC::Unreal::Hook::ERROR_ID)throw std::runtime_error("Event despawn observer registration failed");
+            if(!observer)throw std::runtime_error("Event despawn observer registration failed");
             deathFunction=NativeSignal(TEXT("/Script/Dominion.DeathComponent:OnHandleDeath"));
             despawnFunction=NativeSignal(TEXT("/Script/Dominion.AiDeathComponent:Despawn"));
             deathHook=PS::RegisterNativePostHook(deathFunction,[this](RC::Unreal::UnrealScriptFunctionCallableContext& context,void*) {

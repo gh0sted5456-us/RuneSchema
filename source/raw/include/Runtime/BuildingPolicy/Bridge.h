@@ -13,6 +13,7 @@
 #include "AdapterState.h"
 #include "CraftingCosts.h"
 #include "MaterialMenus.h"
+#include "Runtime/ProcessEventDispatch.h"
 #include "Utility/Logging.h"
 #include <Unreal/Hooks.hpp>
 #include <Unreal/AActor.hpp>
@@ -25,8 +26,8 @@ class Bridge {
  struct OverlayState { WeakObject provider;BuildingGlow overlay; };
  std::unordered_map<UWorld*,WorldState> worlds;
  std::unordered_map<UObject*,OverlayState> overlays;
- Hook::GlobalCallbackId begin=Hook::ERROR_ID,tick=Hook::ERROR_ID,event=Hook::ERROR_ID;
- Hook::GlobalCallbackId afterEvent=Hook::ERROR_ID;
+ Hook::GlobalCallbackId begin=Hook::ERROR_ID,tick=Hook::ERROR_ID;
+ ProcessEventDispatch::Route event,afterEvent;
  struct HarvestFrame {UObject* owner;UFunction* function;void* frame;float original;};
  std::vector<HarvestFrame> harvestFrames;
  EnemySpawns enemies;
@@ -89,7 +90,11 @@ public:
   enemies.SetLogger([this](const std::string& message){Note(message);});
   aiPassivity.SetLogger([this](const std::string& message){Note(message);});
   begin=Hook::RegisterBeginPlayPostCallback([this](Hook::TCallbackIterationData<void>&,AActor* owner){try{Add(owner);enemies.Begin(owner);aiPassivity.Begin(owner);if(!enemies.Empty()||aiPassivity.NeedsTick())EnsureTick();}catch(const std::exception& e){Note(std::string("REGISTER_FAILED ")+e.what());}},options);
-  event=Hook::RegisterProcessEventPreCallback([this](Hook::TCallbackIterationData<void>& callback,UObject* object,UFunction* fn,void* params){
+  event=ProcessEventDispatch::Add(ProcessEventDispatch::Phase::Pre,{
+   L"CraftRecipe",L"Server_CraftRecipe",L"CanCraftRecipe",L"GetMaxAmountCraftableOfRecipe",L"HasRequiredConsumedItemsForRecipe",
+   L"CanBeDestroyedByPlayer",L"TrySpawnPieceAtLocation",L"OnPieceHovered",L"OnPieceSelected",
+   L"ReceiveBeginPlay",L"Server_TryHarvestPlot",L"Server_SpawnBuilding"
+  },"BuildingPolicyBridgePre",[this](Hook::TCallbackIterationData<void>& callback,UObject* object,UFunction* fn,void* params){
    if(!object||!fn)return;
    static const FName beginName(L"ReceiveBeginPlay",FNAME_Add),harvestName(L"Server_TryHarvestPlot",FNAME_Add),spawnName(L"Server_SpawnBuilding",FNAME_Add);
    const auto name=fn->GetFName();
@@ -121,8 +126,13 @@ public:
    }
    if(name!=spawnName)return;
    try{if(Placement::BlockPlacement(object,fn,params))callback.PreventOriginalFunctionCall();}catch(const std::exception& e){Note(std::string("PLACEMENT_REQUEST_FAILED ")+e.what());}
-  },options);
-  afterEvent=Hook::RegisterProcessEventPostCallback([this](Hook::TCallbackIterationData<void>&,UObject* owner,UFunction* function,void* frame){
+  });
+  afterEvent=ProcessEventDispatch::Add(ProcessEventDispatch::Phase::Post,{
+   L"CraftRecipe",L"Server_CraftRecipe",L"CanCraftRecipe",L"GetMaxAmountCraftableOfRecipe",L"HasRequiredConsumedItemsForRecipe",
+   L"TrySpawnPieceAtLocation",L"OnPieceHovered",L"OnPieceSelected",
+   L"ReceiveBeginPlay",L"Server_TryHarvestPlot",L"Server_SpawnBuilding",
+   L"IsAiPassive",L"OnGameplayEffectAdded",L"OnGameplayEffectRemoved"
+  },"BuildingPolicyBridgePost",[this](Hook::TCallbackIterationData<void>&,UObject* owner,UFunction* function,void* frame){
    if(!function)return;
    static const FName beginName(L"ReceiveBeginPlay",FNAME_Add),spawnName(L"Server_SpawnBuilding",FNAME_Add),tryName(L"TrySpawnPieceAtLocation",FNAME_Add),hoverName(L"OnPieceHovered",FNAME_Add),selectedName(L"OnPieceSelected",FNAME_Add);
    const auto name=function->GetFName();
@@ -135,7 +145,7 @@ public:
    if(name==beginName)try{enemies.Begin(owner);aiPassivity.Begin(owner);if(!enemies.Empty()||aiPassivity.NeedsTick())EnsureTick();}catch(const std::exception& e){Note(std::string("ENEMY_SPAWN_POLICY_FAILED ")+e.what());}
    if(harvestFrames.empty())return;
    for(size_t i=harvestFrames.size();i;--i){auto saved=harvestFrames[i-1];if(saved.owner==owner&&saved.function==function&&saved.frame==frame){*Field(function,L"YieldMultiplier")->ContainerPtrToValuePtr<float>(frame)=saved.original;harvestFrames.erase(harvestFrames.begin()+i-1);break;}}
-  },options);
+  });
   EnsureTick();
  }
  void RunTick(Hook::TCallbackIterationData<void>& callback,float delta){
@@ -217,7 +227,8 @@ public:
    }catch(const std::exception& e){Note(std::string("TICK_FAILED ")+e.what());}
  }
  void Stop()noexcept{
-  for(auto id:{begin,tick,event,afterEvent})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);begin=tick=event=afterEvent=Hook::ERROR_ID;
+  for(auto id:{begin,tick})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);begin=tick=Hook::ERROR_ID;
+  ProcessEventDispatch::Remove(event);ProcessEventDispatch::Remove(afterEvent);
   for(auto& [world,state]:worlds){RestoreDamage(state,world);try{if(state.effects)state.effects->Stop();}catch(...){}}
   aiPassivity.Stop();
   try{enemies.Stop();ResourceYield::Stop();Farming::Stop();DestructionGuard::Clear();Placement::Clear();SupportTick::Clear();for(auto& [_,state]:overlays)state.overlay.Clear();}catch(...){}

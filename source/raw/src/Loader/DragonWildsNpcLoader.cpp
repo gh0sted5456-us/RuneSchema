@@ -367,7 +367,7 @@ namespace DragonWilds {
         DragonWildsBlueprintModLoader::UnregisterActorInitializedObserver(m_actorObserverId);
         if(m_clientShopFunction && m_clientShopHookId)m_clientShopFunction->UnregisterHook(m_clientShopHookId);
         if(m_clientDialogueFunction && m_clientDialogueHookId)m_clientDialogueFunction->UnregisterHook(m_clientDialogueHookId);
-        if(m_dialogueTransportCallbackId!=Hook::ERROR_ID)Hook::UnregisterCallback(m_dialogueTransportCallbackId);
+        PS::ProcessEventDispatch::Remove(m_dialogueTransportCallbackId);
         for(const auto& [function,id]:m_questDeliveryHooks)if(function && id)function->UnregisterHook(id);
         if (m_cellShownFunction && m_cellShownHookId)
             m_cellShownFunction->UnregisterHook(m_cellShownHookId);
@@ -493,23 +493,26 @@ namespace DragonWilds {
                 UFunction* function, void* parameters) {
                 // The observed acknowledgement is the sole shop dispatcher.
                 try {
-                    if(m_summonNativeCredit && m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId())
+                    const auto gameThreadId = m_gameThreadId.load(std::memory_order_relaxed);
+                    const bool onGameThread = (gameThreadId != 0 && gameThreadId == GetCurrentThreadId());
+                    if (!onGameThread) return;
+                    if(m_summonNativeCredit)
                         m_summonNativeCredit->After(dispatch,source,function,parameters);
                     // Helpy achievements: local player's crafts, unlocks, quests, skills and watched mod events.
-                    if(m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId())
-                        m_gameplayEvents.Observe(dispatch,source,function,parameters);
+                    m_gameplayEvents.Observe(dispatch,source,function,parameters);
+                    if (!function) return;
+                    const auto fnName = function->GetFName();
                     static const FName onRepIdentity(TEXT("OnRep_IdentityPayload"),FNAME_Add);
                     static const FName receiveBeginPlay(TEXT("ReceiveBeginPlay"),FNAME_Add);
                     static const FName receiveEndPlay(TEXT("ReceiveEndPlay"),FNAME_Add);
                     static const FName questsUpdated(TEXT("OnQuestsUpdated"),FNAME_Add);
                     static const FName stateLoaded(TEXT("BP_OnPlayerControllerStateLoaded"),FNAME_Add),playerReady(TEXT("BP_OnPlayerControllerReady"),FNAME_Add);
-                    if(source&&function&&(function->GetFName()==stateLoaded||function->GetFName()==playerReady)
-                        &&m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId()&&IsGameplayQuestController(source)){
-                        if(function->GetFName()==stateLoaded)std::erase_if(m_questPruneAttempts,[&](const auto& player){return !player.Get()||player.Get()==source;});
+                    if(source&&(fnName==stateLoaded||fnName==playerReady)&&IsGameplayQuestController(source)){
+                        if(fnName==stateLoaded)std::erase_if(m_questPruneAttempts,[&](const auto& player){return !player.Get()||player.Get()==source;});
                         try{PrepareQuests(source);PruneLoadedQuestProgress(source);}
                         catch(const std::exception& error){ErrorOnce("quest-hydration-prune",PS::ToWideSafe(error.what()));}
                     }
-                    if(function && m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId()) {
+                    {
                         // FModel/RSDW 1.0.0.2 shows that the actual roadside
                         // torch/campfire path is InGameTimeSensorComponent,
                         // whose Blueprint bindings dispatch these enter/exit
@@ -517,29 +520,31 @@ namespace DragonWilds {
                         // clock transition when a build exposes it.
                         static const FName enterTimeFrame(TEXT("OnEnterTimeFrameDynamic_Event"),FNAME_Add);
                         static const FName exitTimeFrame(TEXT("OnExitTimeFrameDynamic_Event"),FNAME_Add);
-                        if(function==m_timeStateFunction || function->GetFName()==enterTimeFrame
-                            || function->GetFName()==exitTimeFrame)m_npcTimeDirty=true;
+                        if(function==m_timeStateFunction || fnName==enterTimeFrame
+                            || fnName==exitTimeFrame)m_npcTimeDirty=true;
                     }
-                    if(source && function && (function->GetFName()==onRepIdentity || function->GetFName()==receiveBeginPlay)
-                        && m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId()
-                        && source->GetClassPrivate()->GetPathName()==NpcIdentity::ClassPath) {
-                        auto* owner=source->GetOuterPrivate();
-                        if(owner && owner->IsA<AActor>())QueueClientReplica(static_cast<AActor*>(owner));
+                    if(source && (fnName==onRepIdentity || fnName==receiveBeginPlay)) {
+                        static const FName identityClassName(TEXT("BPC_RuneSchemaIdentity_C"),FNAME_Add);
+                        auto* srcClass = source->GetClassPrivate();
+                        if (srcClass && srcClass->GetFName()==identityClassName
+                            && srcClass->GetPathName()==NpcIdentity::ClassPath) {
+                            auto* owner=source->GetOuterPrivate();
+                            if(owner && owner->IsA<AActor>())QueueClientReplica(static_cast<AActor*>(owner));
+                        }
                     }
                     OnNpcNameQuery(source,function,parameters);
-                    if(source && function && function->GetFName()==receiveEndPlay
-                        && function->GetPathName()==TEXT("/Script/Engine.Actor:ReceiveEndPlay")
-                        && m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId()) {
+                    if(source && fnName==receiveEndPlay
+                        && (!m_dialogueSessions.empty() || !m_dialogueGraphs.empty())
+                        && function->GetPathName()==TEXT("/Script/Engine.Actor:ReceiveEndPlay")) {
                         RetireDialoguePlayer(source);
                     }
                     OnDialogueTask(source,function,parameters);
                     ObserveEventDeath(source,function);
                     OnQuestDamageCredit(source,function,parameters);
                     OnQuestInventoryChanged(source,function);
-                    if(source && function && parameters && function->GetFName()==questsUpdated
-                        && function->GetPathName()==TEXT("/Script/Dominion.QuestProgressComponent:OnQuestsUpdated")
+                    if(source && parameters && fnName==questsUpdated
                         && function->GetParmsSize()==17
-                        && m_gameThreadId.load(std::memory_order_relaxed)==GetCurrentThreadId()) {
+                        && function->GetPathName()==TEXT("/Script/Dominion.QuestProgressComponent:OnQuestsUpdated")) {
                         try {
                             auto* owner=source->GetOuterPrivate();
                             if(!IsGameplayQuestController(owner))return;
@@ -657,14 +662,16 @@ namespace DragonWilds {
                 catch(const std::exception& error){ErrorOnce("client-dialogue-graph",PS::ToWideSafe(error.what()));}
             });
         if(!m_clientDialogueHookId)return false;
-        options.HookName=TEXT("RuneSchemaDialogueRpcSanitizer");
-        m_dialogueTransportCallbackId=Hook::RegisterProcessEventPreCallback(
+        m_dialogueTransportCallbackId=PS::ProcessEventDispatch::Add(
+            PS::ProcessEventDispatch::Phase::Pre,
+            {TEXT("UseItem"),TEXT("ClientUpdateConversation"),TEXT("ClientExecuteTaskAndSideEffects")},
+            "RuneSchemaDialogueRpcSanitizer",
             [this](Hook::TCallbackIterationData<void>& dispatch,UObject* source,UFunction* function,void* parameters) {
                 try {if(OnQuestScrollUse(dispatch,source,function,parameters))return;SanitizeDialogueRpc(source,function,parameters);} catch(const std::exception& error) {
                     ErrorOnce("dialogue-rpc-sanitize",PS::ToWideSafe(error.what()));
                 } catch(...) {}
-            },options);
-        if(m_dialogueTransportCallbackId==Hook::ERROR_ID)return false;
+            });
+        if(!m_dialogueTransportCallbackId)return false;
         {
             auto* function=UECustom::UObjectGlobals::StaticFindObject<UFunction*>(nullptr,nullptr,
                 TEXT("/Script/CommonConversationRuntime.ConversationTaskNode:IsRequirementSatisfied"),false);
@@ -805,15 +812,13 @@ namespace DragonWilds {
                 // actually uses time gating.  This is one check per second,
                 // not an actor/world scan or a permanent background timer.
                 if(!m_definitions.empty()){
-                    m_npcTimeElapsed+=deltaSeconds;
-                    if(m_npcTimeElapsed>=1.0){
-                        m_npcTimeElapsed=0;
-                        m_npcTimeDirty=m_npcTimeDirty||std::ranges::any_of(m_definitions,[](const auto& definition){
-                            return !definition.HelpyTemporary && definition.Enabled
-                                && (definition.Time!=TimeOfDay::Requirement::Any
-                                    || std::ranges::any_of(definition.CategoryRules,[](const auto& rule){return rule.Time!=TimeOfDay::Requirement::Any;})
-                                    || std::ranges::any_of(definition.Items,[](const auto& item){return item.contains("TimeOfDay");}));
-                        });
+                    if (m_definitions.size() != m_definitionsMetaCount) RefreshDefinitionFlags();
+                    if (m_hasTimeGatedDefinitions) {
+                        m_npcTimeElapsed+=deltaSeconds;
+                        if(m_npcTimeElapsed>=1.0){
+                            m_npcTimeElapsed=0;
+                            m_npcTimeDirty=true;
+                        }
                     }
                 }
                 if(m_npcTimeDirty){
@@ -1843,6 +1848,20 @@ namespace DragonWilds {
         });
     }
 
+    void DragonWildsNpcLoader::RefreshDefinitionFlags()
+    {
+        m_definitionsMetaCount = m_definitions.size();
+        m_hasTimeGatedDefinitions = std::ranges::any_of(m_definitions, [](const auto& definition) {
+            return !definition.HelpyTemporary && definition.Enabled
+                && (definition.Time != TimeOfDay::Requirement::Any
+                    || std::ranges::any_of(definition.CategoryRules, [](const auto& rule) { return rule.Time != TimeOfDay::Requirement::Any; })
+                    || std::ranges::any_of(definition.Items, [](const auto& item) { return item.contains("TimeOfDay"); }));
+        });
+        m_hasEquipmentWhenDefinitions = std::ranges::any_of(m_definitions, [](const auto& definition) {
+            return definition.Enabled && !definition.EquipmentWhen.empty();
+        });
+    }
+
     void DragonWildsNpcLoader::PumpQuestLocations(float deltaSeconds)
     {
         // A joining client can receive its replicated quest state well after
@@ -1850,7 +1869,9 @@ namespace DragonWilds {
         // reconciliation alive long enough to observe that initial state.
         if(m_questLocationChecks>=300)return;
         m_questLocationElapsed+=deltaSeconds;
-        if(m_questLocationElapsed<1.0)return;
+        const double interval = m_questLocationChecks < 10 ? 1.0
+            : (m_quests.NetworkManifest().empty() ? 10.0 : 5.0);
+        if(m_questLocationElapsed<interval)return;
         m_questLocationElapsed=0;
         auto* pawn=FindLocalGameplayTestPawn();
         if(!pawn)return;
@@ -3300,6 +3321,7 @@ namespace DragonWilds {
 
     void DragonWildsNpcLoader::ReconcileNpcScales(double deltaSeconds)
     {
+        if (m_spawnedVendors.empty()) return;
         m_npcScaleElapsed += deltaSeconds;
         if (m_npcScaleElapsed < 1.0) return;
         m_npcScaleElapsed = 0.0;
@@ -3632,7 +3654,9 @@ namespace DragonWilds {
         if (m_handlingInteraction || m_merchantBindings.empty() || !source || !function) return;
         try { TraceMerchantEvent(source, function, parameters); }
         catch (...) { /* Optional tracing must not suppress the existing handler. */ }
+        static const FName acknowledgeName(TEXT("Multicast_AcknowledgeInteractionRequest"), FNAME_Add);
         if (!parameters
+            || function->GetFName() != acknowledgeName
             || function->GetPathName()
                 != TEXT("/Script/Dominion.PlayerInteractionManager:Multicast_AcknowledgeInteractionRequest"))
         {

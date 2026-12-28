@@ -126,7 +126,11 @@ class Service {
     FStrProperty* m_slotName=nullptr;
     RC::StringType m_saveArgument;
     SaveFrame m_dispatchFrame,m_resultFrame;
-    Hook::GlobalCallbackId m_dispatchHook=Hook::ERROR_ID,m_resultHook=Hook::ERROR_ID;
+    ProcessEventDispatch::Route m_dispatchHook,m_resultHook;
+    UClass* m_controllerType=nullptr;
+    UClass* m_inventoryType=nullptr;
+    UClass* m_persistenceType=nullptr;
+    UClass* m_itemType=nullptr;
     DWORD m_gameThread=0;
     bool m_requested=false,m_broken=false,m_always=false;
 
@@ -166,9 +170,8 @@ class Service {
                 ||m_slotName->GetElementSize()!=sizeof(FString))
                 throw std::runtime_error("Native character slot identity changed");
         }
-        Hook::FCallbackOptions options{};
-        options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("ItemDeliverySaveDispatch");
-        m_dispatchHook=Hook::RegisterProcessEventPreCallback(
+        m_dispatchHook=ProcessEventDispatch::Add(
+            ProcessEventDispatch::Phase::Pre,{m_dispatch->GetFName()},"ItemDeliverySaveDispatch",
             [this](Hook::TCallbackIterationData<void>&,UObject* controller,UFunction* fn,void* parameters){
                 if(fn!=m_dispatch||GetCurrentThreadId()!=m_gameThread||!controller||!parameters)return;
                 const bool ours=m_pending&&m_pending->Controller.Get()==controller;
@@ -183,9 +186,9 @@ class Service {
                         }
                     }else if(ours&&m_requested)m_pending->Receipt.Dispatch(m_dispatchFrame.Ticket(parameters));
                 }catch(...){if(ours)m_pending->Receipt.Ambiguous=true;}
-            },options);
-        options.HookName=TEXT("ItemDeliverySaveResult");
-        m_resultHook=Hook::RegisterProcessEventPostCallback(
+            });
+        m_resultHook=ProcessEventDispatch::Add(
+            ProcessEventDispatch::Phase::Post,{m_result->GetFName()},"ItemDeliverySaveResult",
             [this](Hook::TCallbackIterationData<void>&,UObject* controller,UFunction* fn,void* parameters){
                 if(fn!=m_result||GetCurrentThreadId()!=m_gameThread||!controller||!parameters)return;
                 const bool ours=m_pending&&m_pending->Controller.Get()==controller;
@@ -201,8 +204,8 @@ class Service {
                         m_resultFrame.Result->ContainerPtrToValuePtr<void>(parameters));
                     m_pending->Receipt.Complete(ticket,result);
                 }catch(...){if(ours)m_pending->Receipt.Ambiguous=true;}
-            },options);
-        if(m_dispatchHook==Hook::ERROR_ID||m_resultHook==Hook::ERROR_ID)
+            });
+        if(!m_dispatchHook||!m_resultHook)
             throw std::runtime_error("Native character save observation could not be registered");
     }
 
@@ -228,14 +231,15 @@ public:
         catch(const std::exception& error){m_broken=true;Once(Diagnostics::Id::ItemDeliveryUnavailable,error.what(),m_items.front());}
     }
     ~Service(){
-        if(m_dispatchHook!=Hook::ERROR_ID)Hook::UnregisterCallback(m_dispatchHook);
-        if(m_resultHook!=Hook::ERROR_ID)Hook::UnregisterCallback(m_resultHook);
+        ProcessEventDispatch::Remove(m_dispatchHook);
+        ProcessEventDispatch::Remove(m_resultHook);
     }
     void Add(std::vector<ID::Item> items){
         if(m_items.size()+items.size()>4096)throw std::runtime_error("Installation exceeds the item delivery limit");
         for(auto& item:items)m_items.push_back(std::move(item));
     }
     void ResetWorld(){m_world.Reset();m_joins.clear();m_pending.reset();m_next={};}
+    void Wake() noexcept {m_next={};}
     template<class Guid,class Grant>
     void Tick(UObject* world,const Guid& guid,const Grant& grant){
         if(!world||m_broken||m_items.empty())return;
@@ -250,10 +254,14 @@ public:
         try{
             if(m_pending){Finish(guid,now);if(m_pending)return;}
             if(!Network::OwnsGameplay(Network::Detect(world).Mode))return;
-            auto* controllerType=AH::ResolveClass(TEXT("/Script/Dominion.DominionPlayerController"));
-            auto* inventoryType=AH::ResolveClass(TEXT("/Script/Dominion.InventoryComponent"));
-            auto* persistenceType=AH::ResolveClass(TEXT("/Script/Dominion.PersistenceSubsystem"));
-            auto* itemType=AH::ResolveClass(TEXT("/Script/Dominion.ItemData"));
+            if(!m_controllerType)m_controllerType=AH::ResolveClass(TEXT("/Script/Dominion.DominionPlayerController"));
+            if(!m_inventoryType)m_inventoryType=AH::ResolveClass(TEXT("/Script/Dominion.InventoryComponent"));
+            if(!m_persistenceType)m_persistenceType=AH::ResolveClass(TEXT("/Script/Dominion.PersistenceSubsystem"));
+            if(!m_itemType)m_itemType=AH::ResolveClass(TEXT("/Script/Dominion.ItemData"));
+            auto* controllerType=m_controllerType;
+            auto* inventoryType=m_inventoryType;
+            auto* persistenceType=m_persistenceType;
+            auto* itemType=m_itemType;
             if(!controllerType||!inventoryType||!persistenceType||!itemType)return;
             if(!m_save||GetCurrentThreadId()!=m_gameThread)return;
             std::erase_if(m_dispatches,[](const auto& entry){return !entry.second.Controller.Get();});
@@ -331,7 +339,7 @@ public:
                 }catch(const std::exception& error){Once(Diagnostics::Id::ItemDeliveryHeld,error.what(),item);}
             }
             const bool allSettled=!m_pending&&std::all_of(m_joins.begin(),m_joins.end(),[&](const Join& j){return j.Next>=m_items.size();});
-            if(allSettled)m_next=now+std::chrono::seconds(5);
+            if(allSettled)m_next=now+std::chrono::seconds(30);
         }catch(const std::exception& error){Once(Diagnostics::Id::ItemDeliveryUnavailable,error.what(),m_items.front());}
     }
 };

@@ -23,6 +23,12 @@ class GameplayEventObserver {
     std::vector<RC::Unreal::FName> m_names;
     std::set<std::string, std::less<>> m_watched;
     uint64_t m_watchRevision = ~uint64_t{};
+    uint64_t m_nameBloom = 0;
+
+    static uint64_t NameBit(const RC::Unreal::FName& value) noexcept {
+        const auto raw = static_cast<uint64_t>(value.GetComparisonIndex());
+        return uint64_t{1} << ((raw ^ (raw >> 6)) & 63u);
+    }
 
     void Refresh() {
         using namespace RC::Unreal;
@@ -31,12 +37,16 @@ class GameplayEventObserver {
         m_watchRevision = revision;
         m_watched = PS::GameplayEventFeed::Current.Watched();
         m_names.clear();
+        m_nameBloom = 0;
         const auto add = [&](std::string_view path) {
             const auto colon = path.rfind(':');
             if (colon == path.npos) return;
             const auto name = RC::to_generic_string(std::string(path.substr(colon + 1)));
             const FName value(name.c_str(), FNAME_Add);
-            if (std::find(m_names.begin(), m_names.end(), value) == m_names.end()) m_names.push_back(value);
+            if (std::find(m_names.begin(), m_names.end(), value) == m_names.end()) {
+                m_names.push_back(value);
+                m_nameBloom |= NameBit(value);
+            }
         };
         for (const auto path : PS::GameplayEventFeed::NativeFunctions) add(path);
         for (const auto& path : m_watched) add(path);
@@ -76,6 +86,7 @@ public:
             if (!source || !function || dispatch.OriginalFunctionCallPrevented()) return;
             Refresh();
             const auto name = function->GetFName();
+            if ((m_nameBloom & NameBit(name)) == 0) return;
             if (std::find(m_names.begin(), m_names.end(), name) == m_names.end()) return;
             const auto path = RC::to_string(function->GetPathName());
             const bool native = std::find(PS::GameplayEventFeed::NativeFunctions.begin(), PS::GameplayEventFeed::NativeFunctions.end(), path) != PS::GameplayEventFeed::NativeFunctions.end();

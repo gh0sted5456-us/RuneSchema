@@ -528,10 +528,7 @@ namespace DragonWilds {
         {
             Hook::UnregisterCallback(m_worldTeardownCallbackId);
         }
-        if (m_protectedBuildingDestroyGuard != Hook::ERROR_ID)
-        {
-            Hook::UnregisterCallback(m_protectedBuildingDestroyGuard);
-        }
+        PS::ProcessEventDispatch::Remove(m_protectedBuildingDestroyGuard);
         PlayerGhost::Clear();
         PS::IconCacheBuild::PumpAvailable=false;
         BulkIconJob.Stop("Icon cache builder shut down.");
@@ -873,12 +870,12 @@ namespace DragonWilds {
 
     bool DragonWildsSpawnLoader::SetupProtectedBuildingDestroyGuard()
     {
-        if (m_protectedBuildingDestroyGuard != Hook::ERROR_ID) return true;
-        Hook::FCallbackOptions options{};
-        options.OwnerModName = TEXT("RuneSchema");
-        options.HookName = TEXT("ProtectedBuildingDestroyGuard");
+        if (m_protectedBuildingDestroyGuard) return true;
         const auto ownerThread = std::this_thread::get_id();
-        m_protectedBuildingDestroyGuard = Hook::RegisterProcessEventPreCallback(
+        m_protectedBuildingDestroyGuard = PS::ProcessEventDispatch::Add(
+            PS::ProcessEventDispatch::Phase::Pre,
+            {TEXT("CanBeDestroyedByPlayer"), TEXT("K2_DestroyActor"), TEXT("ShouldSkip")},
+            "ProtectedBuildingDestroyGuard",
             [this, ownerThread](Hook::TCallbackIterationData<void>& iteration,
                 UObject* source, UFunction* function, void* parameters)
             {
@@ -925,8 +922,8 @@ namespace DragonWilds {
                 PS::Log<LogLevel::Warning>(
                     STR("Protected BuildingProp '{}' ignored a player deconstruction request.\n"),
                     actor->GetName());
-            }, options);
-        if (m_protectedBuildingDestroyGuard == Hook::ERROR_ID)
+            });
+        if (!m_protectedBuildingDestroyGuard)
         {
             PS::Log<LogLevel::Error>(
                 TEXT("Protected BuildingProp destruction guard could not be registered.\n"));
@@ -1592,7 +1589,7 @@ namespace DragonWilds {
         if(skip){
             if(skip->GetArrayDim()!=1||skip->GetElementSize()!=1||!ReflectedContract::Fits(skip,actorClass->GetPropertiesSize()))
                 throw std::runtime_error("Managed BuildingProp native save-exclusion flag layout is invalid");
-        }else if(!spawn.bNativeBuilding&&m_protectedBuildingDestroyGuard==Hook::ERROR_ID)
+        }else if(!spawn.bNativeBuilding&&!m_protectedBuildingDestroyGuard)
             throw std::runtime_error("Managed BuildingProp SPUD save-exclusion hook is unavailable; registration refused");
         else if(!spawn.bNativeBuilding&&!ManagedBuildingSkipFunction(actorClass))
             throw std::runtime_error("Managed BuildingProp class '"+RC::to_string(actorClass->GetPathName())
@@ -1873,6 +1870,7 @@ namespace DragonWilds {
             m_playerPostLoginCallbackId = PS::RegisterNativePostHook(m_playerPostLoginFunction,
                 [this](UnrealScriptFunctionCallableContext&, void*) {
                     ApplyPlayerRules();
+                    if (m_itemDelivery) m_itemDelivery->Wake();
                 });
         }
 
@@ -1883,6 +1881,7 @@ namespace DragonWilds {
             m_playerClientRestartCallbackId = PS::RegisterNativePostHook(m_playerClientRestartFunction,
                 [this](UnrealScriptFunctionCallableContext& context, void*) {
                     ApplyPlayerRules();
+                    if (m_itemDelivery) m_itemDelivery->Wake();
                     try
                     {
                         auto getPawn = ActorHelper::FunctionCall(context.Context,
@@ -2900,6 +2899,8 @@ namespace DragonWilds {
                 m_nameplateRefreshElapsed = 0.0;
                 m_visualTimerElapsed = 0.0;
                 m_managedScaleElapsed = 0.0;
+                m_scaleFallbackCooldown = 15.0;
+                ++m_cellShownGeneration;
                 m_playerScaleSummaryElapsed = 0.0;
                 m_playerScaleCorrections = 0;
                 m_sharedSpawnVisuals.clear();
@@ -2987,6 +2988,7 @@ namespace DragonWilds {
             m_pendingWorld = world;
         }
         m_pendingCellBounds.push_back(*bounds);
+        ++m_cellShownGeneration;
     }
 
     void DragonWildsSpawnLoader::ReconcileShownCells(float deltaSeconds)
@@ -4525,7 +4527,9 @@ namespace DragonWilds {
 
         m_managedScaleElapsed += std::max(0.0, deltaSeconds);
         if (m_managedScaleElapsed < 1.0) return;
-        m_playerScaleSummaryElapsed += m_managedScaleElapsed;
+        const double scaleStep = m_managedScaleElapsed;
+        m_playerScaleSummaryElapsed += scaleStep;
+        m_scaleFallbackCooldown += scaleStep;
         m_managedScaleElapsed = 0.0;
 
         constexpr double epsilon = 0.0001;
@@ -4554,6 +4558,38 @@ namespace DragonWilds {
             return true;
         };
 
+        // Build at most ONE SpudGuid->AActor* index per pass, and only when a
+        // custom-scaled spawn actually lost its weak handle AND either a new cell
+        // streamed in or the bounded fallback cooldown expired. Never scan all
+        // world actors per-spawn every second.
+        using ScaleGuidIndex = std::unordered_map<std::string, AActor*>;
+        LoaderPass::Once<ScaleGuidIndex> actorsByGuid;
+        const bool allowFallbackScan = (m_cellShownGeneration != m_lastScaleFallbackCellGen)
+            || (m_scaleFallbackCooldown >= 15.0);
+        const auto buildScaleGuidIndex = [&] {
+            m_lastScaleFallbackCellGen = m_cellShownGeneration;
+            m_scaleFallbackCooldown = 0.0;
+            ScaleGuidIndex index;
+            auto* actorClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                nullptr, nullptr, TEXT("/Script/Engine.Actor"));
+            if (!actorClass) return index;
+            TArray<UObject*> instances;
+            UECustom::UObjectGlobals::GetObjectsOfClass(actorClass, instances, true, static_cast<EObjectFlags>(0));
+            std::unordered_map<UClass*, FProperty*> spudGuidCache;
+            for (auto* object : instances) {
+                if (!object || object->GetWorld() != m_readyWorld) continue;
+                auto* cls = object->GetClassPrivate();
+                auto cached = spudGuidCache.find(cls);
+                if (cached == spudGuidCache.end())
+                    cached = spudGuidCache.emplace(cls, PropertyHelper::GetPropertyByName(cls, TEXT("SpudGuid"))).first;
+                auto* property = cached->second;
+                if (!property || property->GetSize() != sizeof(FGuid)) continue;
+                const auto guid = ReadGuidProperty(object, property);
+                index.emplace(std::string(reinterpret_cast<const char*>(&guid), sizeof(guid)), static_cast<AActor*>(object));
+            }
+            return index;
+        };
+
         for (auto& spawn : m_spawns)
         {
             if (spawn.bNativeBuilding || spawn.Type == ESpawnEntryType::RemoveActor
@@ -4569,7 +4605,17 @@ namespace DragonWilds {
 
             auto* actor = spawn.LiveActor.Get();
             if (!actor && spawn.bHasSpudGuid && spawn.Type != ESpawnEntryType::AISpawnPoint)
-                actor = FindActorByStableId(m_readyWorld, spawn.StableId);
+            {
+                const bool customScale = std::abs(spawn.Scale.X() - 1.0) > epsilon
+                    || std::abs(spawn.Scale.Y() - 1.0) > epsilon
+                    || std::abs(spawn.Scale.Z() - 1.0) > epsilon;
+                if (customScale && allowFallbackScan)
+                {
+                    const auto& index = actorsByGuid.Get(buildScaleGuidIndex);
+                    const auto found = index.find(std::string(reinterpret_cast<const char*>(&spawn.StableId), sizeof(spawn.StableId)));
+                    actor = found == index.end() ? nullptr : found->second;
+                }
+            }
             if (!actor && spawn.Type == ESpawnEntryType::AISpawnPoint)
             {
                 for (auto& binding : m_liveAIBindings)

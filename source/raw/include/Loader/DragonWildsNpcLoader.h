@@ -266,7 +266,11 @@ namespace DragonWilds {
         void PrepareClientDialogueTask(RC::Unreal::UObject* participant,void* parameters);
         RC::Unreal::UFunction* m_clientDialogueFunction=nullptr;
         int32_t m_clientDialogueHookId=0;
-        RC::Unreal::Hook::GlobalCallbackId m_dialogueTransportCallbackId=RC::Unreal::Hook::ERROR_ID;
+        PS::ProcessEventDispatch::Route m_dialogueTransportCallbackId;
+        std::size_t m_definitionsMetaCount=0;
+        bool m_hasTimeGatedDefinitions=false;
+        bool m_hasEquipmentWhenDefinitions=false;
+        void RefreshDefinitionFlags();
         void SanitizeDialogueRpc(RC::Unreal::UObject* source,RC::Unreal::UFunction* function,void* parameters);
         bool m_preparingClientDialogue=false;
         bool m_dialogueRequirementReady=false;

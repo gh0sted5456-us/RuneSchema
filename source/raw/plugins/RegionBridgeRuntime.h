@@ -167,6 +167,9 @@ private:
         bool Reported=false;
     };
     std::vector<PS::MapAreas::ResolvedMapLayer> m_mapLayers;
+    bool m_hasMapLayersBounds = false;
+    double m_mapLayersMinX = 0.0, m_mapLayersMinY = 0.0;
+    double m_mapLayersMaxX = 0.0, m_mapLayersMaxY = 0.0;
     std::vector<CanvasState> m_canvases;
     void UpdateCanvas(RC::Unreal::UObject* widget);
     void ExtendMapPan(RC::Unreal::UObject* widget, CanvasState& state);

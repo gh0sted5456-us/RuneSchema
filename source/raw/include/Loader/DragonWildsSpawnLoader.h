@@ -452,7 +452,10 @@ namespace DragonWilds {
         std::vector<RC::Unreal::FName> m_playerProcessEventActivityNames;
         RC::Unreal::Hook::GlobalCallbackId m_spawnTickCallbackId = RC::Unreal::Hook::ERROR_ID;
         RC::Unreal::Hook::GlobalCallbackId m_worldTeardownCallbackId = RC::Unreal::Hook::ERROR_ID;
-        RC::Unreal::Hook::GlobalCallbackId m_protectedBuildingDestroyGuard = RC::Unreal::Hook::ERROR_ID;
+        PS::ProcessEventDispatch::Route m_protectedBuildingDestroyGuard;
+        std::uint64_t m_cellShownGeneration = 0;
+        std::uint64_t m_lastScaleFallbackCellGen = 0;
+        double m_scaleFallbackCooldown = 15.0;
         struct ManagedBuildingSaveToken {PS::WeakObjectHandle Actor,Function;};
         std::vector<ManagedBuildingSaveToken> m_managedBuildingSaveTokens;
         bool m_allowManagedBuildingDestroy = false;

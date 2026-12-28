@@ -109,6 +109,26 @@ UObject* HostFindObject(const RuneSchemaHostApi* host, const TCHAR* path) noexce
     return static_cast<UObject*>(host->FindObject(nullptr, nullptr, path, 0));
 }
 
+// Game-thread cache for immutable /Script/* native UFunctions so hot paths
+// (such as HUD minimap UpdateCanvas) avoid StaticFindObject hash-table locks.
+UFunction* CachedNativeFunction(const RuneSchemaHostApi* host, const TCHAR* fnPath) noexcept {
+    if (!host || !fnPath) return nullptr;
+    if (fnPath[0] == TEXT('/') && fnPath[1] == TEXT('S') && IsInGameThread()) {
+        static std::unordered_map<std::wstring, UFunction*> cache;
+        const std::wstring key(fnPath);
+        if (const auto it = cache.find(key); it != cache.end() && IsLiveObject(it->second)) {
+            return it->second;
+        }
+        auto* resolved = static_cast<UFunction*>(HostFindObject(host, fnPath));
+        if (IsLiveObject(resolved)) {
+            if (cache.size() >= 256) cache.clear();
+            cache[key] = resolved;
+        }
+        return resolved;
+    }
+    return static_cast<UFunction*>(HostFindObject(host, fnPath));
+}
+
 std::vector<UObject*> HostGetObjectsOfClass(const RuneSchemaHostApi* host, UClass* cls, uint64_t excludeFlags = static_cast<uint64_t>(RF_ClassDefaultObject)) {
     std::vector<UObject*> out;
     if (!host || !host->ForEachObjectOfClass || !cls) return out;
@@ -212,24 +232,44 @@ bool SetTextProp(UObject* obj, const TCHAR* propName, const std::string& text) {
 }
 
 class FnCall {
+    struct SmallBuf {
+        alignas(16) uint8_t Inline[256]{};
+        std::vector<uint8_t> Heap;
+        uint8_t* Ptr = Inline;
+        void Init(size_t size) {
+            if (size <= sizeof(Inline)) {
+                std::memset(Inline, 0, size);
+                Ptr = Inline;
+            } else {
+                Heap.assign(size, 0);
+                Ptr = Heap.data();
+            }
+        }
+        uint8_t* data() noexcept { return Ptr; }
+        const uint8_t* data() const noexcept { return Ptr; }
+    };
 public:
     FnCall(UObject* target, UFunction* fn) : m_target(target), m_fn(fn) {
         if (!target || !fn) throw std::runtime_error("Function target or UFunction is null");
         const int32_t size = std::max<int32_t>(1, fn->GetPropertiesSize());
-        m_buf.assign(static_cast<size_t>(size), 0);
+        m_buf.Init(static_cast<size_t>(size));
         for (FProperty* prop : fn->ForEachProperty()) {
             if (!prop || !prop->HasAnyPropertyFlags(CPF_Parm)) continue;
             prop->InitializeValue_InContainer(m_buf.data());
-            m_initialized.push_back(prop);
+            if (m_initCount < m_inlineInit.size()) m_inlineInit[m_initCount++] = prop;
+            else m_overflowInit.push_back(prop);
         }
     }
 
     FnCall(const RuneSchemaHostApi* host, UObject* target, const TCHAR* fnPath)
-        : FnCall(target, static_cast<UFunction*>(HostFindObject(host, fnPath))) {}
+        : FnCall(target, CachedNativeFunction(host, fnPath)) {}
 
     ~FnCall() {
-        for (auto it = m_initialized.rbegin(); it != m_initialized.rend(); ++it) {
+        for (auto it = m_overflowInit.rbegin(); it != m_overflowInit.rend(); ++it) {
             try { (*it)->DestroyValue_InContainer(m_buf.data()); } catch (...) {}
+        }
+        for (size_t i = m_initCount; i > 0; --i) {
+            try { m_inlineInit[i - 1]->DestroyValue_InContainer(m_buf.data()); } catch (...) {}
         }
     }
 
@@ -347,23 +387,26 @@ public:
     // UMapViewComponent exposes a vector, a shape flag and two real out parameters.
     // Use reflected types because the real parameters can be floats or doubles.
     MapCanvas::Point Coordinates(const FVector& point,bool circular) {
-        FStructProperty* location=nullptr;
-        FBoolProperty* shape=nullptr;
-        std::array<FNumericProperty*,2> out{};
-        size_t count=0;
-        for(auto* p:m_initialized){
-            if(p->HasAnyPropertyFlags(CPF_ReturnParm))continue;
-            if(auto* v=CastField<FStructProperty>(p);v && v->GetElementSize()==sizeof(FVector) && !location)location=v;
-            else if(auto* flag=CastField<FBoolProperty>(p);flag && !shape)shape=flag;
-            else if(auto* n=CastField<FNumericProperty>(p);n && n->IsFloatingPoint() && p->HasAnyPropertyFlags(CPF_OutParm) && count<2)out[count++]=n;
-            else throw std::runtime_error("Unexpected map coordinate parameter");
+        if(!m_coordResolved){
+            size_t count=0;
+            const auto inspect=[&](FProperty* p){
+                if(p->HasAnyPropertyFlags(CPF_ReturnParm))return;
+                if(auto* v=CastField<FStructProperty>(p);v && v->GetElementSize()==sizeof(FVector) && !m_coordLocation)m_coordLocation=v;
+                else if(auto* flag=CastField<FBoolProperty>(p);flag && !m_coordShape)m_coordShape=flag;
+                else if(auto* n=CastField<FNumericProperty>(p);n && n->IsFloatingPoint() && p->HasAnyPropertyFlags(CPF_OutParm) && count<2)m_coordOut[count++]=n;
+                else throw std::runtime_error("Unexpected map coordinate parameter");
+            };
+            for(size_t i=0;i<m_initCount;++i)inspect(m_inlineInit[i]);
+            for(auto* p:m_overflowInit)inspect(p);
+            if(!m_coordLocation||!m_coordShape||count!=2)throw std::runtime_error("Map coordinate function is incomplete");
+            m_coordResolved=true;
         }
-        if(!location||!shape||count!=2)throw std::runtime_error("Map coordinate function is incomplete");
-        std::memcpy(location->ContainerPtrToValuePtr<void>(m_buf.data()),&point,sizeof(point));
+        auto* shape=m_coordShape;
+        std::memcpy(m_coordLocation->ContainerPtrToValuePtr<void>(m_buf.data()),&point,sizeof(point));
         shape->SetPropertyValueInContainer(m_buf.data(),circular);
         Invoke();
         const auto read=[&](FNumericProperty* p){return p->GetFloatingPointPropertyValue(p->ContainerPtrToValuePtr<void>(m_buf.data()));};
-        return {read(out[0]),read(out[1])};
+        return {read(m_coordOut[0]),read(m_coordOut[1])};
     }
 
     void SetAnchors(const MapCanvas::Tile& tile){
@@ -446,8 +489,14 @@ public:
 private:
     UObject* m_target;
     UFunction* m_fn;
-    std::vector<uint8_t> m_buf;
-    std::vector<FProperty*> m_initialized;
+    SmallBuf m_buf;
+    std::array<FProperty*, 16> m_inlineInit{};
+    size_t m_initCount = 0;
+    std::vector<FProperty*> m_overflowInit;
+    bool m_coordResolved = false;
+    FStructProperty* m_coordLocation = nullptr;
+    FBoolProperty* m_coordShape = nullptr;
+    std::array<FNumericProperty*, 2> m_coordOut{};
 };
 
 UClass* LoadClassBlockingSafe(const RuneSchemaHostApi* host, const TCHAR* classPath) {
@@ -2850,6 +2899,7 @@ void RegionBridgeRuntime::RemoveCanvas(CanvasState& state) {
 
 void RegionBridgeRuntime::DestroyMapLayers(UWorld*) {
     m_hasCanvasLayers.store(false,std::memory_order_relaxed);
+    m_hasMapLayersBounds=false;
     for(auto& state:m_canvases)RemoveCanvas(state);
     m_canvases.clear();
     m_mapLayers.clear();
@@ -2918,6 +2968,17 @@ void RegionBridgeRuntime::UpdateCanvas(UObject* widget) {
         FnCall location(m_host,view,TEXT("/Script/Engine.SceneComponent:K2_GetComponentLocation"));
         location.Invoke();
         const auto origin=location.RetVector();
+        // Fast path for the HUD minimap when far outside every custom map layer:
+        // avoid 3x GetViewCoordinates ProcessEvents and per-layer projections every frame.
+        if(!attaching && !state.FullMap && m_hasMapLayersBounds){
+            constexpr double kMinimapApron = 500000.0; // 5 km (HUD minimap radius is ~100-300 m)
+            if(origin.X() < m_mapLayersMinX - kMinimapApron || origin.X() > m_mapLayersMaxX + kMinimapApron ||
+               origin.Y() < m_mapLayersMinY - kMinimapApron || origin.Y() > m_mapLayersMaxY + kMinimapApron){
+                if(std::none_of(state.Tiles.begin(), state.Tiles.end(), [](const CanvasTile& t){ return t.Layout.has_value(); })){
+                    return;
+                }
+            }
+        }
         FnCall project(m_host,view,TEXT("/Script/MinimapPlugin.MapViewComponent:GetViewCoordinates"));
         // WBP_DominionMinimap.AddMapIcon forwards this per-widget flag to
         // InternalTickIcon. A constant here puts rectangular maps on the
@@ -3025,6 +3086,19 @@ void RegionBridgeRuntime::SyncMapLayers(UWorld* world, const std::vector<PS::Map
     DestroyMapLayers(world);
     m_mapLayersWorld=MakeWeak(world);
     m_mapLayers=std::move(desired);
+    m_hasMapLayersBounds=false;
+    for(const auto& item : m_mapLayers){
+        if(!m_hasMapLayersBounds){
+            m_mapLayersMinX=item.Layer.Min.X; m_mapLayersMinY=item.Layer.Min.Y;
+            m_mapLayersMaxX=item.Layer.Max.X; m_mapLayersMaxY=item.Layer.Max.Y;
+            m_hasMapLayersBounds=true;
+        }else{
+            m_mapLayersMinX=std::min(m_mapLayersMinX, item.Layer.Min.X);
+            m_mapLayersMinY=std::min(m_mapLayersMinY, item.Layer.Min.Y);
+            m_mapLayersMaxX=std::max(m_mapLayersMaxX, item.Layer.Max.X);
+            m_mapLayersMaxY=std::max(m_mapLayersMaxY, item.Layer.Max.Y);
+        }
+    }
     m_syncedLayersSignature=std::move(signature);
     m_hasCanvasLayers.store(true,std::memory_order_relaxed);
     LogInfo(std::format("Prepared {} cooked MapLayer(s) for native map canvases.",m_mapLayers.size()));
