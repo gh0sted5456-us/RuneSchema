@@ -1967,11 +1967,14 @@ void RegionBridgeRuntime::SyncMountedRegions() {
         } catch (...) {}
     }
     // On solo worlds, initial world entry defers distant regions so mainland loading stays fast,
-    // then gently pre-mounts them at background priority (0) once the player has settled (~8s) so
-    // Astral Gates, Lodestones, and teleports to faraway regions connect immediately.
+    // then gently pre-mounts them ONE AT A TIME at background priority (0) once the player has
+    // settled (~8s) so Astral Gates/teleports connect immediately without saturating Unreal's
+    // level-streaming queue or causing mainland World Partition border freezes.
     const bool settledForBackgroundWarmup = local
         && m_localPlayerReadyAt != std::chrono::steady_clock::time_point{}
         && (std::chrono::steady_clock::now() - m_localPlayerReadyAt) >= std::chrono::seconds(8);
+    bool backgroundStreamInFlight = sameMountWorld && (m_reportedVisible.size() < m_mountedQueued.size());
+    bool moreBackgroundAreasDeferred = false;
     std::set<std::string> waiting;
     std::vector<PS::MapAreas::Area> immediate, prioritized;
     for (const auto& area:areas) {
@@ -1987,13 +1990,15 @@ void RegionBridgeRuntime::SyncMountedRegions() {
         const auto& att=*area.Mainland;
         if (!pending(att.Level) && std::none_of(att.Levels.begin(),att.Levels.end(),
                 [&](const auto& entry){ return pending(entry.Level); })) continue;
-        if (spawn && window && Streaming::WaitForVisit(*window,solo,requested,spawn->X(),spawn->Y())
-                && !settledForBackgroundWarmup && WatchApproach(world,key,*window)) {
+        const bool wouldWait = spawn && window && Streaming::WaitForVisit(*window,solo,requested,spawn->X(),spawn->Y());
+        if (wouldWait && (!settledForBackgroundWarmup || backgroundStreamInFlight) && WatchApproach(world,key,*window)) {
             waiting.insert(key);
+            if (settledForBackgroundWarmup && backgroundStreamInFlight) moreBackgroundAreasDeferred = true;
         } else if (requested) {
             prioritized.push_back(area);
         } else {
             immediate.push_back(area);
+            if (wouldWait && settledForBackgroundWarmup) backgroundStreamInFlight = true;
         }
     }
     bool mounted=true;
@@ -2008,7 +2013,9 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     if (!waiting.empty() && local && m_localPlayerReadyAt != std::chrono::steady_clock::time_point{}) {
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - m_localPlayerReadyAt).count();
-        const float waitSec = std::max(0.25f, static_cast<float>(8000 - elapsedMs) / 1000.0f);
+        const float waitSec = moreBackgroundAreasDeferred
+            ? 8.0f
+            : std::max(0.25f, static_cast<float>(8000 - elapsedMs) / 1000.0f);
         RequestResync();
         ArmSyncTimer(world, waitSec);
     }

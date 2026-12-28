@@ -1,4 +1,5 @@
 #include "Utility/NativeFunctionHook.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -3358,13 +3359,14 @@ namespace DragonWilds {
             retryOptions.OwnerModName = TEXT("RuneSchema");
             retryOptions.HookName = TEXT("BuildingLoaderBoundedRecovery");
             m_recoveryTickCallbackId = Hook::RegisterEngineTickPostCallback(
-                [this](Hook::TCallbackIterationData<void>& iteration, UEngine*,
+                [this](Hook::TCallbackIterationData<void>&, UEngine*,
                     float deltaSeconds, bool) {
+                    PS::DeferredHookCleanup::Scope cleanupScope;
+                    if (m_recoveryTickCallbackId == Hook::ERROR_ID) return;
                     if (m_pendingWorldContext.Get()) PS::SlowWork::Measure("buildings.recovery",[&]{RetryWorldRecovery(deltaSeconds);});
                     if (!m_pendingWorldContext.Get())
                     {
-                        m_recoveryTickCallbackId = Hook::ERROR_ID;
-                        iteration.RemoveSelf();
+                        PS::DeferredHookCleanup::Retire(std::exchange(m_recoveryTickCallbackId, Hook::ERROR_ID));
                     }
                 },
                 retryOptions);

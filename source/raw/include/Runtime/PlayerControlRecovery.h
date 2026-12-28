@@ -1352,7 +1352,7 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
     // loaded, walking, not teleporting, not frozen, and outside every custom region.
     try {
         auto* move = AH::GetObjectRef(pawn, TEXT("CharacterMovement"));
-        const int mode = Usable(move) ? ReadMovementMode(move) : -1;
+        const auto mode = Usable(move) ? ReadMovementMode(move) : -1;
         const bool loaded = ReadBool(pawn, TEXT("bWorldLoadedAroundCharacter"), false);
         bool teleporting = false;
         if (auto* tpFn = pawn->GetFunctionByNameInChain(TEXT("IsTeleporting"))) {
@@ -1388,8 +1388,9 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
         Hook::FCallbackOptions opt{};
         opt.OwnerModName = TEXT("RuneSchema");
         opt.HookName = TEXT("CustomRegionEntry");
-        g_arrivalTick = Hook::RegisterEngineTickPreCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
-            if (!IsInGameThreadRaw() || g_processingArrival) return;
+        g_arrivalTick = Hook::RegisterEngineTickPreCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+            PS::DeferredHookCleanup::Scope cleanupScope;
+            if (g_arrivalTick == Hook::ERROR_ID || !IsInGameThreadRaw() || g_processingArrival) return;
             g_processingArrival = true;
             const auto now = GetTickCount64();
             std::erase_if(g_arrivals,[now](CustomArrival& entry) {
@@ -1412,8 +1413,7 @@ inline void WatchArrival(UObject* controller, UObject* pawn) {
             });
             g_processingArrival = false;
             if (g_arrivals.empty()) {
-                g_arrivalTick = Hook::ERROR_ID;
-                iteration.RemoveSelf();
+                PS::DeferredHookCleanup::Retire(std::exchange(g_arrivalTick, Hook::ERROR_ID));
             }
         }, opt);
     }
@@ -2208,13 +2208,15 @@ inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noex
     Hook::FCallbackOptions options{};
     options.OwnerModName = TEXT("RuneSchema");
     options.HookName = TEXT("PlayerControlFreezeGuard");
-    g_freezeGuardTick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+    g_freezeGuardTick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+        PS::DeferredHookCleanup::Scope cleanupScope;
         const uint64_t now = GetTickCount64();
         if (now - g_lastFreezeCheckMs.load(std::memory_order_relaxed) < 1000) return;
         UObject* ctrl = nullptr;
         UObject* pwn = nullptr;
         {
             std::lock_guard lk(g_mutex);
+            if (g_freezeGuardTick == Hook::ERROR_ID) return;
             if (now - g_lastFreezeCheckMs.load(std::memory_order_relaxed) < 1000) return;
             g_lastFreezeCheckMs.store(now,std::memory_order_relaxed);
             // Skip while the initial entry settle check is actively managing this pawn.
@@ -2225,8 +2227,7 @@ inline void EnsureMidSessionFreezeGuard(UObject* controller, UObject* pawn) noex
                 g_watchedController = {};
                 g_watchedPawn = {};
                 g_frozenSinceMs = 0;
-                g_freezeGuardTick = Hook::ERROR_ID;
-                iteration.RemoveSelf();
+                PS::DeferredHookCleanup::Retire(std::exchange(g_freezeGuardTick, Hook::ERROR_ID));
                 return;
             }
         }
@@ -2276,7 +2277,8 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchd
     Hook::FCallbackOptions options{};
     options.OwnerModName = TEXT("RuneSchema");
     options.HookName = TEXT("PlayerControlSettleCheck");
-    g_tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+    g_tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+        PS::DeferredHookCleanup::Scope cleanupScope;
         const auto now = GetTickCount64();
         UObject *ctrl, *pwn;
         UWorld* world;
@@ -2287,11 +2289,11 @@ inline void ArmSettleCheck(UObject* controller, UObject* pawn, bool freezeWatchd
             g_pendingController = {};
             g_pendingPawn = {};
             g_pendingWorld = {};
-            g_tick = Hook::ERROR_ID;
-            iteration.RemoveSelf();
+            PS::DeferredHookCleanup::Retire(std::exchange(g_tick, Hook::ERROR_ID));
         };
         {
             std::unique_lock lk(g_mutex);
+            if (g_tick == Hook::ERROR_ID) return;
             if (now - g_armedAtMs >= EntryGround::TimeoutMs) {
                 const bool report = !g_watchdogOnly;
                 cells = g_cells;
@@ -2419,10 +2421,12 @@ inline void QueueAuthorityCheck(UObject* controller, UObject* pawn, UWorld* worl
         Hook::FCallbackOptions options{};
         options.OwnerModName = TEXT("RuneSchema");
         options.HookName = TEXT("PlayerControlAuthorityCheck");
-        g_authorityTick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+        g_authorityTick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+            PS::DeferredHookCleanup::Scope cleanupScope;
             std::vector<AuthorityCheck> checks;
             {
                 std::lock_guard lk(g_mutex);
+                if (g_authorityTick == Hook::ERROR_ID) return;
                 checks.swap(g_authorityChecks);
             }
             const auto now = GetTickCount64();
@@ -2436,8 +2440,7 @@ inline void QueueAuthorityCheck(UObject* controller, UObject* pawn, UWorld* worl
             if (g_authorityChecks.empty()) checks.swap(g_authorityChecks);
             else g_authorityChecks.insert(g_authorityChecks.end(), checks.begin(), checks.end());
             if (g_authorityChecks.empty()) {
-                g_authorityTick = Hook::ERROR_ID;
-                iteration.RemoveSelf();
+                PS::DeferredHookCleanup::Retire(std::exchange(g_authorityTick, Hook::ERROR_ID));
             }
         }, options);
         if (g_authorityTick == Hook::ERROR_ID) throw std::runtime_error("Server movement check unavailable.");

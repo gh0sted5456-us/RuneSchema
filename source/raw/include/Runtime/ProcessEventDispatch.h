@@ -20,6 +20,7 @@
 // belong here, unless both are read-only post observers: moving a hook into
 // the dispatcher changes its order relative to callbacks that stay outside.
 #include "Core/ProcessEventRoutes.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Utility/Logging.h"
 #include "Unreal/Hooks.hpp"
 #include "Unreal/NameTypes.hpp"
@@ -71,6 +72,7 @@ inline void Report(const std::string& label, const char* what) noexcept {
 template<Phase When>
 void Dispatch(RC::Unreal::Hook::TCallbackIterationData<void>& iteration, RC::Unreal::UObject* source,
     RC::Unreal::UFunction* function, void* parameters) {
+    if constexpr (When == Phase::Post) DeferredHookCleanup::Drain();
     if (!function) return;
     Table(When).Dispatch(function->GetFName(), [&](const Handler& handler, const std::string& label) {
         try { handler(iteration, source, function, parameters); }
@@ -127,6 +129,7 @@ inline void Remove(Route& route) {
 // being called; owners still remove their own routes.
 inline void Shutdown() {
     using namespace RC::Unreal;
+    DeferredHookCleanup::Shutdown();
     std::lock_guard lock(Detail::InstallGate);
     for (auto& id : Detail::Installed)
         if (id != Hook::ERROR_ID) { Hook::UnregisterCallback(id); id = Hook::ERROR_ID; }
