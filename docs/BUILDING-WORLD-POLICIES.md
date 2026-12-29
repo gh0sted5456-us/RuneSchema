@@ -293,7 +293,7 @@ that the optional override has been made compatible with that executable.
 not to a building policy. That call stays off until the game restarts, and native
 farming continues.
 
-Provider discovery uses BeginPlay events and a one-time catch-up scan. Unrelated ProcessEvent calls pass a cached function-name filter before path checks. Player effects are sampled at most every half second, and farm maintenance at most once per second when its native adapter is installed. Resource enumeration is skipped when no matching policy or outstanding restoration exists. These are work limits, not measured FPS or latency guarantees.
+Provider discovery watches object construction, with BeginPlay events and a one-time catch-up scan beside it, so a provider spawned or streamed in at any time is found without repeated scans. Unrelated ProcessEvent calls pass a cached function-name filter before path checks. Player effects are sampled at most every half second, and farm maintenance at most once per second when its native adapter is installed. Resource enumeration is skipped when no matching policy or outstanding restoration exists. These are work limits, not measured FPS or latency guarantees.
 
 ## Multiplayer building identity
 
