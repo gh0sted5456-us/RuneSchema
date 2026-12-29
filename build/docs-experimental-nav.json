@@ -76,6 +76,9 @@
     "Character sheet preview": "experimental/CHARACTER-SHEET.md"
   },
   {
+    "Farm plot calls": "experimental/FARM-ACTIONS.md"
+  },
+  {
     "Development history": "experimental/CHANGELOG-0.8.1.0.md"
   }
 ]
