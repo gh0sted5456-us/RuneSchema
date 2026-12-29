@@ -65,6 +65,7 @@ inline int Exchange(const RC::LuaMadeSimple::Lua& lua){
             PS::Log<LogLevel::Warning>(STR("[RS-WLD-001] [BUILDING-POLICY] FARM_ACTION_UNAVAILABLE {}; this Lua farm call is off until the game restarts. Native farming continues.\n"),PS::ToWideSafe(error));
         });
     }catch(const std::exception& error){reply=std::string("no ")+error.what();}
+    catch(...){reply="no farm call failed";}
     lua.set_string(reply);return 1;
 }
 inline void Install(RC::LuaMadeSimple::Lua& lua){

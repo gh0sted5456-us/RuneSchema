@@ -33,6 +33,7 @@ class Bridge {
  ProviderArrivals<Arrival> arrivals;
  // Set by the first engine tick, which Start always asks for; until then providers only queue.
  std::atomic<DWORD> gameThread{0};
+ FName providerVersionName{NAME_None};
  bool OnGameThread()const{return GetCurrentThreadId()==gameThread.load(std::memory_order_acquire);}
  ProcessEventDispatch::Route event,afterEvent;
  struct HarvestFrame {UObject* owner;UFunction* function;void* frame;float original;};
@@ -89,8 +90,7 @@ class Bridge {
  // our tests, and ReceiveBeginPlay does not arrive for an actor without that graph.
  // Runs for every constructed object on any thread; only provider actors pass the filter.
  void Created(UObject* object){
-  static const FName version(L"RuneSchemaBuildingPolicyVersion",FNAME_Add);
-  if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))&&object->IsA<AActor>()&&object->GetFunctionByNameInChain(version))Expect(object);
+  if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))&&object->IsA<AActor>()&&object->GetFunctionByNameInChain(providerVersionName))Expect(object);
   // A provider loaded off the game thread wakes the update from the next game-thread construction.
   if(arrivals.Pending()&&OnGameThread())EnsureTick();
  }
@@ -124,6 +124,7 @@ public:
   enemies.SetLogger([this](const std::string& message){Note(message);});
   aiPassivity.SetLogger([this](const std::string& message){Note(message);});
   begin=Hook::RegisterBeginPlayPostCallback([this](Hook::TCallbackIterationData<void>&,AActor* owner){try{Add(owner);enemies.Begin(owner);aiPassivity.Begin(owner);if(!enemies.Empty()||aiPassivity.NeedsTick())EnsureTick();}catch(const std::exception& e){Note(std::string("REGISTER_FAILED ")+e.what());}},options);
+  providerVersionName=FName(L"RuneSchemaBuildingPolicyVersion",FNAME_Add);
   Hook::FCallbackOptions observe{};observe.bReadonly=true;observe.OwnerModName=STR("RuneSchema");observe.HookName=STR("BuildingPolicyBridgeCreated");
   created=Hook::RegisterStaticConstructObjectPostCallback([this](Hook::TCallbackIterationData<UObject*>& callback,const FStaticConstructObjectParameters&){try{Created(callback.GetCurrentResolvedReturnValue());}catch(const std::exception& e){if(OnGameThread())Note(std::string("REGISTER_FAILED ")+e.what());}},observe);
   event=ProcessEventDispatch::Add(ProcessEventDispatch::Phase::Pre,{
