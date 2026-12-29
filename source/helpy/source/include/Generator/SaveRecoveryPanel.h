@@ -1267,7 +1267,7 @@ inline void StartCleanup(std::string target,std::set<std::string> ids,RecoveryVa
                 const auto outcome=RecoveryVault::PurgeOrphanedRecords(root,target,ids);
                 result.Status=outcome.Summary;
                 if(!SaveCleanupAttribution::RemoveCharacterHistoryItems(target,ids,history))
-                    result.Status+="Could not update the Cleanup Log. Refresh and retry.";
+                    result.Status+=" Could not update the Cleanup Log. Refresh and retry.";
             }catch(const std::exception& error){
                 result.Status=std::string("Purge incomplete. The log was kept for retry. ")+error.what();
             }

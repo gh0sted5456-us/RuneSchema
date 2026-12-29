@@ -505,10 +505,19 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
             const std::string val = el.is_string() ? el.get<std::string>() : el.dump();
             bool match = ids.contains(val);
             if (!match && el.is_object()) {
-                for (const char* k : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData", "SkillData", "SkillID", "Skill", "RecipeData", "MountData"}) {
+                for (const char* k : {"Id", "QuestId", "QuestLocationId", "SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData", "SkillData", "SkillID", "Skill", "RecipeData", "MountData"}) {
                     if (el.contains(k) && el[k].is_string() && ids.contains(el[k].get<std::string>())) {
                         match = true;
                         break;
+                    }
+                }
+                if (!match && el.contains("Record") && el["Record"].is_object()) {
+                    const auto& rec = el["Record"];
+                    for (const char* k : {"ItemData", "PersistenceID", "Id"}) {
+                        if (rec.contains(k) && rec[k].is_string() && ids.contains(rec[k].get<std::string>())) {
+                            match = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -517,14 +526,15 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
         }
         if (filtered.size() != arr.size()) arr = std::move(filtered);
     };
-    auto scrubObjValues = [&](nlohmann::ordered_json& obj, const std::set<std::string>& ids) {
+    auto scrubObjValues = [&](nlohmann::ordered_json& obj, const std::set<std::string>& ids, std::set<std::string>* droppedKeysOut = nullptr) {
         if (!obj.is_object() || ids.empty()) return;
         std::vector<std::string> dropKeys;
         for (const auto& [k, v] : obj.items()) {
+            if (k == "MaxSlotIndex") continue;
             if (ids.contains(k)) { dropKeys.push_back(k); continue; }
             if (v.is_string() && ids.contains(v.get<std::string>())) { dropKeys.push_back(k); continue; }
             if (v.is_object()) {
-                for (const char* fk : {"ItemData", "SpellData", "SpellID", "PersistenceID", "SkillData", "SkillID"}) {
+                for (const char* fk : {"ItemData", "SpellData", "SpellID", "PersistenceID", "SkillData", "SkillID", "Id"}) {
                     if (v.contains(fk) && v[fk].is_string() && ids.contains(v[fk].get<std::string>())) {
                         dropKeys.push_back(k);
                         break;
@@ -532,7 +542,68 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
                 }
             }
         }
-        for (const auto& k : dropKeys) { obj.erase(k); mod = true; }
+        for (const auto& k : dropKeys) {
+            obj.erase(k);
+            if (droppedKeysOut) droppedKeysOut->insert(k);
+            mod = true;
+        }
+    };
+    auto scrubPositionalSpells = [&](nlohmann::ordered_json& slots, const std::set<std::string>& ids) {
+        if (!slots.is_array() || ids.empty()) return;
+        for (auto& slot : slots) {
+            if (slot.is_string() && !slot.get_ref<const std::string&>().empty() && ids.contains(slot.get<std::string>())) {
+                slot = "";
+                mod = true;
+            }
+        }
+    };
+    auto scrubSkillContainers = [&](const std::set<std::string>& ids) {
+        if (ids.empty()) return;
+        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
+            if (!gp.contains(skillContainer)) continue;
+            auto& sc = gp[skillContainer];
+            if (sc.is_object()) {
+                if (sc.contains("Skills") && sc["Skills"].is_array()) scrubArray(sc["Skills"], ids);
+                scrubObjValues(sc, ids);
+            } else if (sc.is_array()) {
+                scrubArray(sc, ids);
+            }
+        }
+    };
+    auto scrubPrayerAndQuests = [&](const std::set<std::string>& ids) {
+        if (ids.empty()) return;
+        if (gp.contains("Prayer") && gp["Prayer"].is_object()) {
+            auto& prayer = gp["Prayer"];
+            if (prayer.contains("EquippedPrayer") && prayer["EquippedPrayer"].is_string()
+                && ids.contains(prayer["EquippedPrayer"].get<std::string>())) {
+                prayer["EquippedPrayer"] = "";
+                mod = true;
+            }
+            if (prayer.contains("ActivePrayer") && prayer["ActivePrayer"].is_string()
+                && ids.contains(prayer["ActivePrayer"].get<std::string>())) {
+                prayer["ActivePrayer"] = "";
+                if (prayer.contains("ActivePrayerRemainingTime")) prayer["ActivePrayerRemainingTime"] = 0;
+                mod = true;
+            }
+            if (prayer.contains("SelectedPrayers") && prayer["SelectedPrayers"].is_array()) {
+                scrubArray(prayer["SelectedPrayers"], ids);
+            }
+            if (prayer.contains("AlignedGod") && prayer["AlignedGod"].is_string()
+                && ids.contains(prayer["AlignedGod"].get<std::string>())) {
+                prayer["AlignedGod"] = "";
+                mod = true;
+            }
+        }
+        if (gp.contains("QuestProgress") && gp["QuestProgress"].is_object()) {
+            auto& qp = gp["QuestProgress"];
+            if (qp.contains("Quests") && qp["Quests"].is_array()) scrubArray(qp["Quests"], ids);
+            if (qp.contains("QuestLocations") && qp["QuestLocations"].is_array()) scrubArray(qp["QuestLocations"], ids);
+            if (qp.contains("QuestTracked") && qp["QuestTracked"].is_string()
+                && ids.contains(qp["QuestTracked"].get<std::string>())) {
+                qp["QuestTracked"] = "";
+                mod = true;
+            }
+        }
     };
 
     for (const auto& [sec, ids] : progMap) {
@@ -544,13 +615,28 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
             }
             if ((sec == "SpellsUnlocked" || sec == "SelectedSpells") && gp["Progress"].contains("SelectedSpells")) {
                 auto& sel = gp["Progress"]["SelectedSpells"];
-                if (sel.is_array()) scrubArray(sel, ids);
+                if (sel.is_array()) scrubPositionalSpells(sel, ids);
                 else if (sel.is_object()) scrubObjValues(sel, ids);
             }
         }
-        if ((sec == "Journals" || sec == "UnlockedEntries") && gp.contains("Journal") && gp["Journal"].is_object()
+        if ((sec == "SpellsUnlocked" || sec == "SelectedSpells")
+            && gp.contains("Spellcasting") && gp["Spellcasting"].is_object()
+            && gp["Spellcasting"].contains("SelectedSpells")) {
+            scrubPositionalSpells(gp["Spellcasting"]["SelectedSpells"], ids);
+        }
+        if ((sec == "Journals" || sec == "JournalUnlocked" || sec == "UnlockedEntries")
+            && gp.contains("Journal") && gp["Journal"].is_object()
             && gp["Journal"].contains("UnlockedEntries")) {
             scrubArray(gp["Journal"]["UnlockedEntries"], ids);
+        }
+        if ((sec == "Journals" || sec == "JournalUnread" || sec == "UnreadEntries")
+            && gp.contains("Journal") && gp["Journal"].is_object()
+            && gp["Journal"].contains("UnreadEntries")) {
+            scrubArray(gp["Journal"]["UnreadEntries"], ids);
+        }
+        if (sec == "SelectedPrayers" || sec == "EquippedPrayer" || sec == "ActivePrayer" || sec == "AlignedGod"
+            || sec == "PrayersUnlocked" || sec == "Quests" || sec == "QuestLocations" || sec == "QuestTracked") {
+            scrubPrayerAndQuests(ids);
         }
         if ((sec == "MountsUnlockedList" || sec == "MountEquipped")
             && gp.contains("Character") && gp["Character"].is_object()
@@ -566,12 +652,7 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
     }
 
     if (!skillSet.empty()) {
-        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
-            if (!gp.contains(skillContainer)) continue;
-            auto& sc = gp[skillContainer];
-            if (sc.is_object()) scrubObjValues(sc, skillSet);
-            else if (sc.is_array()) scrubArray(sc, skillSet);
-        }
+        scrubSkillContainers(skillSet);
     }
 
     if (!anyIds.empty()) {
@@ -581,9 +662,15 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
                 else if (v.is_object()) scrubObjValues(v, anyIds);
             }
         }
-        if (gp.contains("Journal") && gp["Journal"].is_object() && gp["Journal"].contains("UnlockedEntries")) {
-            scrubArray(gp["Journal"]["UnlockedEntries"], anyIds);
+        if (gp.contains("Spellcasting") && gp["Spellcasting"].is_object()
+            && gp["Spellcasting"].contains("SelectedSpells")) {
+            scrubPositionalSpells(gp["Spellcasting"]["SelectedSpells"], anyIds);
         }
+        if (gp.contains("Journal") && gp["Journal"].is_object()) {
+            if (gp["Journal"].contains("UnlockedEntries")) scrubArray(gp["Journal"]["UnlockedEntries"], anyIds);
+            if (gp["Journal"].contains("UnreadEntries")) scrubArray(gp["Journal"]["UnreadEntries"], anyIds);
+        }
+        scrubPrayerAndQuests(anyIds);
         if (gp.contains("Character") && gp["Character"].is_object()
             && gp["Character"].contains("Mount") && gp["Character"]["Mount"].is_object()) {
             auto& mount = gp["Character"]["Mount"];
@@ -594,14 +681,30 @@ inline bool ScrubCharacterDocument(nlohmann::ordered_json& targetDoc,
                 mod = true;
             }
         }
-        for (const char* skillContainer : {"Skills", "SkillProgress", "CharacterSkills"}) {
-            if (!gp.contains(skillContainer)) continue;
-            auto& sc = gp[skillContainer];
-            if (sc.is_object()) scrubObjValues(sc, anyIds);
-            else if (sc.is_array()) scrubArray(sc, anyIds);
+        scrubSkillContainers(anyIds);
+        std::set<std::string> droppedInventorySlots;
+        if (gp.contains("Inventory") && gp["Inventory"].is_object()) {
+            scrubObjValues(gp["Inventory"], anyIds, &droppedInventorySlots);
         }
-        for (const char* invSec : {"Inventory", "PersonalInventory", "Loadout"}) {
-            if (gp.contains(invSec) && gp[invSec].is_object()) scrubObjValues(gp[invSec], anyIds);
+        if (gp.contains("PersonalInventory") && gp["PersonalInventory"].is_object()) {
+            scrubObjValues(gp["PersonalInventory"], anyIds);
+        }
+        if (gp.contains("Loadout") && gp["Loadout"].is_object()) {
+            scrubObjValues(gp["Loadout"], anyIds);
+            if (!droppedInventorySlots.empty()) {
+                std::vector<std::string> staleLoadout;
+                for (const auto& [lk, lv] : gp["Loadout"].items()) {
+                    if (lk == "MaxSlotIndex" || !lv.is_object()) continue;
+                    if (!lv.contains("ItemData") && lv.contains("PlayerInventoryItemIndex") && lv["PlayerInventoryItemIndex"].is_number_integer()) {
+                        const auto idxStr = std::to_string(lv["PlayerInventoryItemIndex"].get<std::int64_t>());
+                        if (droppedInventorySlots.contains(idxStr)) staleLoadout.push_back(lk);
+                    }
+                }
+                for (const auto& lk : staleLoadout) {
+                    gp["Loadout"].erase(lk);
+                    mod = true;
+                }
+            }
         }
     }
 
@@ -1090,15 +1193,16 @@ inline DiskScrubOutcome PurgeOrphanedRecords(const fs::path& root, const std::st
     if (fs::exists(PS::RSSavesRoot::DatabaseFile(root))) {
         Detail::WithSections(root,guid,[&](sqlite3* db,const std::string& key) {
             Detail::MutateSection(db, key, KeptProgressOwner, [&](Json& doc, bool& empty) {
-                auto& progress = doc.at("progress").get_ref<Json::object_t&>();
+                if (!doc.contains("progress") || !doc["progress"].is_object()) return false;
+                auto& progress = doc["progress"].get_ref<Json::object_t&>();
                 const auto before = removed;
                 for (auto& [_, values] : progress) {
                     if (!values.is_array()) continue;
                     removed += std::erase_if(values.get_ref<Json::array_t&>(), [&](const Json& el) {
                         if (el.is_string()) return ids.contains(el.get_ref<const std::string&>());
                         if (ids.contains(el.dump())) return true;
-                        for (const char* key : {"SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"})
-                            if (el.contains(key) && el[key].is_string() && ids.contains(el[key].get_ref<const std::string&>())) return true;
+                        for (const char* fieldKey : {"Id", "QuestId", "QuestLocationId", "SpellData", "SpellID", "PersistenceID", "QuestData", "JournalData", "ItemData"})
+                            if (el.contains(fieldKey) && el[fieldKey].is_string() && ids.contains(el[fieldKey].get_ref<const std::string&>())) return true;
                         return false;
                     });
                 }
@@ -1108,17 +1212,19 @@ inline DiskScrubOutcome PurgeOrphanedRecords(const fs::path& root, const std::st
                 return true;
             });
             Detail::MutateSection(db, key, KeptSkillsOwner, [&](Json& doc, bool& empty) {
-                auto& skills = doc.at("skills").get_ref<Json::object_t&>();
+                if (!doc.contains("skills") || !doc["skills"].is_object()) return false;
+                auto& skills = doc["skills"].get_ref<Json::object_t&>();
                 const auto count = std::erase_if(skills, [&](const auto& pair) { return ids.contains(pair.first); });
                 removed += count;
                 empty = skills.empty();
                 return count != 0;
             });
             Detail::MutateSection(db, key, KeptItemsOwner, [&](Json& doc, bool& empty) {
-                auto& items = doc.at("items").get_ref<Json::array_t&>();
+                if (!doc.contains("items") || !doc["items"].is_array()) return false;
+                auto& items = doc["items"].get_ref<Json::array_t&>();
                 const auto count = std::erase_if(items, [&](const Json& el) {
-                    const auto& record = el.contains("Record") ? el["Record"] : el;
-                    return record.contains("ItemData") && record["ItemData"].is_string()
+                    const auto& record = (el.is_object() && el.contains("Record") && el["Record"].is_object()) ? el["Record"] : el;
+                    return record.is_object() && record.contains("ItemData") && record["ItemData"].is_string()
                         && ids.contains(record["ItemData"].get_ref<const std::string&>());
                 });
                 removed += count;

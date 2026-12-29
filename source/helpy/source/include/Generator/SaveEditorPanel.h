@@ -138,7 +138,7 @@ inline void InventoryPlacards(const std::vector<const Json*>& visible,bool compa
     }PS::HelpyImGuiTheme::EndPanel();
     if(!FocusedSavedItem.empty())for(const auto* entry:visible)if(entry->at("Pointer")==FocusedSavedItem){const auto& row=*entry;ImGui::SeparatorText("Selected saved instance");ImGui::TextWrapped("%s",ItemPresentation::Name(SavedPlacard(row)).c_str());
         if(row.value("ReadOnly",false))ImGui::TextWrapped("Equipped save record · inspection only");
-        else if(row.value("StackEditable",false)){auto [draft,added]=StackDrafts.try_emplace(FocusedSavedItem,row.at("Count").get<int>());ImGui::SetNextItemWidth(100);ImGui::InputInt("Count",&draft->second,0,0);if(HelpyImGuiTheme::SoftButton("Stage count"))if(AuthoringClient::Submit("SaveEditorStack",{{"Pointer",FocusedSavedItem},{"Count",draft->second},{"Revision",Items.at("Revision")},{"Offset",offset}}))Invalidate();}else ImGui::TextWrapped("Single item · no editable native stack count");break;}
+        else if(row.value("StackEditable",false)){auto [draft,added]=StackDrafts.try_emplace(FocusedSavedItem,row.at("Count").get<int>());ImGui::SetNextItemWidth(100);ImGui::InputInt("Count",&draft->second,0,0);if(HelpyImGuiTheme::SoftButton("Stage count"))if(const auto rev=Items.value("Revision",Browser.value("Revision",uint64_t{}));rev&&AuthoringClient::Submit("SaveEditorStack",{{"Pointer",FocusedSavedItem},{"Count",draft->second},{"Revision",rev},{"Offset",offset}}))Invalidate();}else ImGui::TextWrapped("Single item · no editable native stack count");break;}
 }
 inline void Inventory(bool compact=false){
 #if defined(HELPY_PREVIEW)
@@ -186,7 +186,7 @@ inline void Inventory(bool compact=false){
             if(ImGui::IsItemHovered()){HelpyImGuiTheme::BeginDetailsTooltip();PS::HelpyImGuiTheme::DetailsText("%s",ItemText(row,"AssetPath").c_str());PS::HelpyImGuiTheme::DetailsText("Persistence ID: %s",ItemText(row,"PersistenceID").c_str());PS::HelpyImGuiTheme::DetailsText("Saved slot: %s / %s",ItemText(row,"Container").c_str(),ItemText(row,"Slot").c_str());PS::HelpyImGuiTheme::DetailsText("Instance: %s",row.value("InstanceID",Json{}).dump().c_str());HelpyImGuiTheme::EndDetailsTooltip();}
             ImGui::TableNextColumn();if(row.value("StackEditable",false)){
                 auto [draft,added]=StackDrafts.try_emplace(pointer,row.at("Count").get<int>());ImGui::SetNextItemWidth(-1);ImGui::InputInt("##stack",&draft->second,0,0);
-                ImGui::BeginDisabled(HelpyPersonalization::Locked(row));if(HelpyImGuiTheme::SoftButton("Stage count"))if(AuthoringClient::Submit("SaveEditorStack",{{"Pointer",pointer},{"Count",draft->second},{"Revision",Items.at("Revision")},{"Offset",offset}}))Invalidate();ImGui::EndDisabled();
+                ImGui::BeginDisabled(HelpyPersonalization::Locked(row));if(HelpyImGuiTheme::SoftButton("Stage count"))if(const auto rev=Items.value("Revision",Browser.value("Revision",uint64_t{}));rev&&AuthoringClient::Submit("SaveEditorStack",{{"Pointer",pointer},{"Count",draft->second},{"Revision",rev},{"Offset",offset}}))Invalidate();ImGui::EndDisabled();
                 ImGui::TextWrapped("Max: %s",row.contains("MaxStackSize")?row.at("MaxStackSize").dump().c_str():"unknown; decrease only");
             }else ImGui::TextWrapped("%s · single/read-only",row.value("Count",Json(1)).dump().c_str());
             if(!compact){ImGui::TableNextColumn();ImGui::TextWrapped("%s",ItemText(row,"PersistenceID").c_str());ImGui::TextDisabled("%s / %s",ItemText(row,"Container").c_str(),ItemText(row,"Slot").c_str());}
@@ -197,7 +197,7 @@ inline void Inventory(bool compact=false){
     ImGui::BeginDisabled(InventoryGroup=="Equipped"||offset+100>=total);if(Button("Next items","SaveEditorInventory",{{"Offset",offset+100}}))ConfirmRemoval=false;ImGui::EndDisabled();
     if(!ItemSelection.empty()){
         ImGui::Checkbox("I reviewed the selected item instances for removal",&ConfirmRemoval);ImGui::BeginDisabled(!ConfirmRemoval);
-        if(Button("Stage selected removals","SaveEditorRemoveItems",{{"Pointers",Json(ItemSelection)},{"Revision",Items.at("Revision")},{"Confirm",ConfirmRemoval}}))Invalidate();ImGui::EndDisabled();
+        if(const auto rev=Items.value("Revision",Browser.value("Revision",uint64_t{}));rev&&Button("Stage selected removals","SaveEditorRemoveItems",{{"Pointers",Json(ItemSelection)},{"Revision",rev},{"Confirm",ConfirmRemoval}}))Invalidate();ImGui::EndDisabled();
     }
     HelpyImGuiTheme::SoftButton("Drop saved item here to select it for deletion");
     if(ImGui::BeginDragDropTarget()){if(const auto* drop=ImGui::AcceptDragDropPayload("RS_SAVE_ITEM"))if(drop->DataSize>1&&drop->DataSize<4097&&static_cast<const char*>(drop->Data)[drop->DataSize-1]=='\0'){ItemSelection.insert(static_cast<const char*>(drop->Data));ConfirmRemoval=false;}ImGui::EndDragDropTarget();}

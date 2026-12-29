@@ -100,12 +100,17 @@ int main(int argc, char** argv) {
     try {
         Need(argc >= 2, "Expected path to RuneSchema.RecoveryVault.dll");
 
-        // Isolate Vault Sync store inside tempRoot before loading RuneSchema.RecoveryVault.dll
+        // Isolate LOCALAPPDATA and Vault Sync store inside tempRoot before loading RuneSchema.RecoveryVault.dll
         const fs::path tempRoot = fs::temp_directory_path() / L"rs-recoveryvault-test";
         std::error_code ec;
         fs::remove_all(tempRoot, ec);
+        const fs::path isolatedLocalApp = tempRoot / L"localappdata";
+        fs::create_directories(isolatedLocalApp);
         fs::create_directories(tempRoot / L"RuneSchema" / L"RSSaves");
+        SetEnvironmentVariableW(L"LOCALAPPDATA", isolatedLocalApp.c_str());
         SetEnvironmentVariableW(L"RUNESCHEMA_SAVE_SYNC_ROOT", tempRoot.c_str());
+        _wputenv_s(L"LOCALAPPDATA", isolatedLocalApp.c_str());
+        _wputenv_s(L"RUNESCHEMA_SAVE_SYNC_ROOT", tempRoot.c_str());
 
         // 1. Test DLL query/initialize/register-nav-tab/shutdown lifecycle
         HMODULE mod = LoadLibraryA(argv[1]);
@@ -615,6 +620,130 @@ int main(int argc, char** argv) {
             "RSSavesRoot::EnsureLayout was not idempotent");
         // Clean up junction before remove_all
         RemoveDirectoryW(fakeLegacy.c_str());
+
+        // 9. Test deep Save Cleanup scrubbing (Skills.Skills, positional Spellcasting.SelectedSpells, Prayer,
+        //    QuestProgress, Inventory+Loadout unlink, embedded J4SSaves kept-items hex, and kept-progress Id/QuestId).
+        {
+            const auto deepRoot = tempRoot / L"deep-scrub" / L"RuneSchema" / L"RSSaves";
+            const auto deepSteam = tempRoot / L"deep-scrub" / L"Saved" / L"SaveCharacters" / L"DeepHero.json";
+            const auto deepDb = deepRoot / L"RSSaves.sqlite3";
+            const std::string deepGuid = "fedcba9876543210fedcba9876543210";
+            fs::create_directories(deepRoot);
+            SeedDatabase(deepDb, deepGuid);
+
+            // Extend rssaves.kept-progress with SelectedSpells (object w/ "Id") and Quests (object w/ "QuestId")
+            {
+                const auto utf8 = PS::RSSavesWorldStore::WideToUtf8(deepDb.wstring());
+                sqlite3* db = nullptr;
+                Need(sqlite3_open_v2(utf8.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK, "deep db open");
+                std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+                const std::string progPayload = Json{
+                    {"format", 1},
+                    {"progress", {
+                        {"SelectedSpells", Json::array({{{"Slot", 1}, {"Id", "Mod_Spell_X"}}, {{"Slot", 2}, {"Id", "Keep_Spell"}}})},
+                        {"Quests", Json::array({{{"QuestId", "Mod_Quest_X"}, {"QuestState", 1}}})}
+                    }}
+                }.dump();
+                sqlite3_stmt* s = nullptr;
+                Need(sqlite3_prepare_v2(db, "UPDATE sections SET payload=?1 WHERE character=?2 AND owner='rssaves.kept-progress'", -1, &s, nullptr) == SQLITE_OK, "deep update prep");
+                std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> sg(s, sqlite3_finalize);
+                sqlite3_bind_blob(s, 1, progPayload.data(), static_cast<int>(progPayload.size()), SQLITE_TRANSIENT);
+                sqlite3_bind_text(s, 2, deepGuid.c_str(), -1, SQLITE_TRANSIENT);
+                Need(sqlite3_step(s) == SQLITE_DONE, "deep update step");
+            }
+
+            // Encode an embedded rssaves.kept-items section containing Mod_DragonSword + Keep_Sword
+            auto toHex = [](std::string_view bytes) {
+                static constexpr char kHex[] = "0123456789ABCDEF";
+                std::string out;
+                out.reserve(bytes.size() * 2);
+                for (unsigned char b : bytes) {
+                    out.push_back(kHex[(b >> 4) & 0xF]);
+                    out.push_back(kHex[b & 0xF]);
+                }
+                return out;
+            };
+            const std::string embeddedKeptItems = Json{
+                {"format", 1},
+                {"items", Json::array({
+                    {{"Section", "Inventory"}, {"Slot", "0"}, {"Record", {{"ItemData", "Mod_DragonSword"}, {"Count", 1}}}},
+                    {{"Section", "Inventory"}, {"Slot", "1"}, {"Record", {{"ItemData", "Keep_Sword"}, {"Count", 1}}}}
+                })}
+            }.dump();
+
+            const Json deepChar = {
+                {"Version", 1},
+                {"meta_data", {{"char_guid", deepGuid}, {"char_name", "DeepHero"}}},
+                {"J4SSaves", {{"format", 1}, {"sections", {{"rssaves.kept-items", Json::array({1, 2, toHex(embeddedKeptItems)})}}}}},
+                {"GameProgress", {
+                    {"Skills", {{"Skills", Json::array({
+                        {{"Id", "Mod_Smithing"}, {"Xp", 7500}},
+                        {{"Id", "Vanilla_Mining"}, {"Xp", 500}}
+                    })}}},
+                    {"Spellcasting", {{"SelectedSpells", Json::array({"Vanilla_Spell0", "Mod_Spell_X", "Vanilla_Spell2"})}}},
+                    {"Prayer", {
+                        {"EquippedPrayer", "Mod_Prayer_X"},
+                        {"ActivePrayer", "Mod_Prayer_X"},
+                        {"ActivePrayerRemainingTime", 45},
+                        {"SelectedPrayers", Json::array({"Vanilla_Prayer", "Mod_Prayer_X"})},
+                        {"AlignedGod", "Mod_God_X"}
+                    }},
+                    {"QuestProgress", {
+                        {"Quests", Json::array({{{"QuestId", "Mod_Quest_X"}}, {{"QuestId", "Vanilla_Quest"}}})},
+                        {"QuestLocations", Json::array({{{"QuestLocationId", "Mod_Loc_X"}}})},
+                        {"QuestTracked", "Mod_Quest_X"}
+                    }},
+                    {"Inventory", {
+                        {"MaxSlotIndex", 15},
+                        {"0", {{"ItemData", "Mod_DragonSword"}, {"GUID", "sw1"}, {"Count", 1}}},
+                        {"1", {{"ItemData", "Keep_Sword"}, {"GUID", "sw2"}, {"Count", 1}}}
+                    }},
+                    {"Loadout", {
+                        {"MaxSlotIndex", 7},
+                        {"0", {{"PlayerInventoryItemIndex", 0}}},
+                        {"1", {{"PlayerInventoryItemIndex", 1}}}
+                    }}
+                }}
+            };
+            PS::RSSavesWorldStore::WriteAtomicVerified(deepSteam, deepChar.dump(1, '\t'));
+
+            const std::set<std::string> purgeIds{"Mod_Smithing", "Mod_DragonSword", "Mod_Spell_X", "Mod_Prayer_X", "Mod_God_X", "Mod_Quest_X", "Mod_Loc_X"};
+            const auto res = PurgeOrphanedRecords(deepRoot, deepGuid, purgeIds);
+            Need(res.KeptDbRemoved == 4 && res.SteamFilesUpdated == 1, "Deep purge counts mismatch");
+
+            const auto scrubbed = Json::parse(PS::RSSavesWorldStore::ReadBinary(deepSteam, 1024 * 1024));
+            const auto& gp = scrubbed.at("GameProgress");
+            Need(gp.at("Skills").at("Skills").size() == 1 && gp.at("Skills").at("Skills")[0].at("Id") == "Vanilla_Mining",
+                "GameProgress.Skills.Skills did not scrub Mod_Smithing cleanly");
+            Need(gp.at("Spellcasting").at("SelectedSpells") == Json::array({"Vanilla_Spell0", "", "Vanilla_Spell2"}),
+                "GameProgress.Spellcasting.SelectedSpells must blank slot 1 without shifting slot 2");
+            Need(gp.at("Prayer").at("EquippedPrayer") == ""
+                && gp.at("Prayer").at("ActivePrayer") == ""
+                && gp.at("Prayer").at("ActivePrayerRemainingTime") == 0
+                && gp.at("Prayer").at("SelectedPrayers") == Json::array({"Vanilla_Prayer"})
+                && gp.at("Prayer").at("AlignedGod") == "",
+                "GameProgress.Prayer was not scrubbed cleanly");
+            Need(gp.at("QuestProgress").at("Quests").size() == 1
+                && gp.at("QuestProgress").at("Quests")[0].at("QuestId") == "Vanilla_Quest"
+                && gp.at("QuestProgress").at("QuestLocations").empty()
+                && gp.at("QuestProgress").at("QuestTracked") == "",
+                "GameProgress.QuestProgress was not scrubbed cleanly");
+            Need(!gp.at("Inventory").contains("0") && gp.at("Inventory").contains("1"),
+                "GameProgress.Inventory did not scrub Mod_DragonSword");
+            Need(!gp.at("Loadout").contains("0") && gp.at("Loadout").contains("1"),
+                "Stale Loadout reference to purged Inventory slot 0 was not unlinked");
+            // Verify embedded J4SSaves rssaves.kept-items hex section bumped revision and dropped Mod_DragonSword while keeping Keep_Sword
+            const auto& embTuple = scrubbed.at("J4SSaves").at("sections").at("rssaves.kept-items");
+            Need(embTuple[1] == 3, "Embedded rssaves.kept-items revision was not bumped");
+            const std::string embHex = embTuple[2].get<std::string>();
+            std::string embDecoded;
+            for (std::size_t i = 0; i + 1 < embHex.size(); i += 2) {
+                embDecoded.push_back(static_cast<char>(std::stoi(embHex.substr(i, 2), nullptr, 16)));
+            }
+            const auto embJson = Json::parse(embDecoded);
+            Need(embJson.at("items").size() == 1 && embJson.at("items")[0].at("Record").at("ItemData") == "Keep_Sword",
+                "Embedded J4SSaves rssaves.kept-items did not scrub Mod_DragonSword");
+        }
 
         fs::remove_all(tempRoot, ec);
         std::cout << checks << " Vault plugin & store checks passed.\n";
