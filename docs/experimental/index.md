@@ -12,7 +12,8 @@ See the [1.0.7 notes](../RELEASE-1.0.7.md) for startup/registry speedups (async 
 
 ## In testing
 
-[Startup HUD version](helpy-hud-version.md) explains automatic version updates and the optional display override.
+- [Native loaders & schemas (17 new loaders)](reference/loaders/extended-loaders.md) documents `prayers` and all 16 newly exposed native Dragonwilds loaders (`farming`, `trees`, `loot`, `containers`, `perks`, `weaponeffects`, `abilities`, `followers`, `ai`, `weather`, `notifications`, `hooks`, `difficulty`, `emotes`, `statuseffects`, `runecrafting`), plus the 7 new `NativeRegistries` cooked PAK lanes and downloadable JSON schemas.
+- [Startup HUD version](helpy-hud-version.md) explains automatic version updates and the optional display override.
 
 ## Promoted in 1.0.6
 

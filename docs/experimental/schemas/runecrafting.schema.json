@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "Runecrafting"
+      ]
+    },
+    {
+      "required": [
+        "Difficulty"
+      ]
+    },
+    {
+      "required": [
+        "Colors"
+      ]
+    }
+  ],
+  "description": "RunecraftingData, RunecraftingDifficultyData, and RunecraftingColorData altar tuning and bonus maps.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "Colors": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "Difficulty": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "Runecrafting": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    }
+  },
+  "title": "RuneSchema /runecrafting",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": true,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

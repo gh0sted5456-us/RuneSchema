@@ -3,6 +3,64 @@
     "Overview": "experimental/index.md"
   },
   {
+    "Native loaders & schemas": [
+      {
+        "Overview & schemas": "experimental/reference/loaders/extended-loaders.md"
+      },
+      {
+        "Prayers": "experimental/reference/loaders/prayers.md"
+      },
+      {
+        "Farming": "experimental/reference/loaders/farming.md"
+      },
+      {
+        "Trees": "experimental/reference/loaders/trees.md"
+      },
+      {
+        "Loot": "experimental/reference/loaders/loot.md"
+      },
+      {
+        "Containers": "experimental/reference/loaders/containers.md"
+      },
+      {
+        "Perks": "experimental/reference/loaders/perks.md"
+      },
+      {
+        "Weapon effects": "experimental/reference/loaders/weaponeffects.md"
+      },
+      {
+        "Abilities": "experimental/reference/loaders/abilities.md"
+      },
+      {
+        "Followers": "experimental/reference/loaders/followers.md"
+      },
+      {
+        "AI": "experimental/reference/loaders/ai.md"
+      },
+      {
+        "Weather": "experimental/reference/loaders/weather.md"
+      },
+      {
+        "Notifications": "experimental/reference/loaders/notifications.md"
+      },
+      {
+        "Hooks": "experimental/reference/loaders/hooks.md"
+      },
+      {
+        "Difficulty": "experimental/reference/loaders/difficulty.md"
+      },
+      {
+        "Emotes": "experimental/reference/loaders/emotes.md"
+      },
+      {
+        "Status effects": "experimental/reference/loaders/statuseffects.md"
+      },
+      {
+        "Runecrafting": "experimental/reference/loaders/runecrafting.md"
+      }
+    ]
+  },
+  {
     "Startup HUD version": "experimental/helpy-hud-version.md"
   },
   {

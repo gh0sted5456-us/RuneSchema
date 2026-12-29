@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "NewProfiles"
+      ]
+    },
+    {
+      "required": [
+        "Profiles"
+      ]
+    },
+    {
+      "required": [
+        "RegionalWeather"
+      ]
+    }
+  ],
+  "description": "DynamicWeatherProfile simulation entries and regional DynamicRegionalWeather/StaticRegionalWeather assets.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "NewProfiles": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "properties": {
+          "InternalName": {
+            "type": "string"
+          },
+          "PersistenceID": {
+            "type": "string"
+          },
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          },
+          "Template": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "Profiles": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "RegionalWeather": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    }
+  },
+  "title": "RuneSchema /weather",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": true,
+    "clone": true,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

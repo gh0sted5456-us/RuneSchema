@@ -1,0 +1,140 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "LootTables"
+      ]
+    },
+    {
+      "required": [
+        "EnemyLoot"
+      ]
+    },
+    {
+      "required": [
+        "ItemSets"
+      ]
+    },
+    {
+      "required": [
+        "ItemSetRolls"
+      ]
+    }
+  ],
+  "description": "Conflict-free additive merges for native LootDropTableRow, LootDropEnemyTableRow, LootItemSet, and LootItemSetRoll DataTables.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "EnemyLoot": {
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "Row": {
+            "type": "string"
+          },
+          "Table": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Table",
+          "Row"
+        ],
+        "type": "object"
+      },
+      "maxItems": 128,
+      "minItems": 1,
+      "type": "array"
+    },
+    "ItemSetRolls": {
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "Row": {
+            "type": "string"
+          },
+          "Table": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Table",
+          "Row"
+        ],
+        "type": "object"
+      },
+      "maxItems": 128,
+      "minItems": 1,
+      "type": "array"
+    },
+    "ItemSets": {
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "Row": {
+            "type": "string"
+          },
+          "Table": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Table",
+          "Row"
+        ],
+        "type": "object"
+      },
+      "maxItems": 128,
+      "minItems": 1,
+      "type": "array"
+    },
+    "LootTables": {
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "Row": {
+            "type": "string"
+          },
+          "Table": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Table",
+          "Row"
+        ],
+        "type": "object"
+      },
+      "maxItems": 128,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "title": "RuneSchema /loot",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": true,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}
