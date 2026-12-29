@@ -1,6 +1,8 @@
 #pragma once
 #include "WorldEffects.h"
 #include "BindingTargets.h"
+#include "FarmActions.h"
+#include "FarmCalls.h"
 #include "SDK/Helper/ActorHelper.h"
 #include <polyhook2/Detour/x64Detour.hpp>
 #include <Zydis/Zydis.h>
@@ -12,11 +14,18 @@ class Farming {
  using UpdatePlot=void(*)(UObject*,uint64_t,void*,UObject*,const int64_t*);
  using WaterBroadcast=void(*)(uint32_t,const void*,UObject*);
  using WaterLocal=void(*)(UObject*,uint64_t,bool);
+ // The last argument is the player who earns the XP. Null is a path the game checks itself: no XP, nothing else changes.
+ using TillPlot=void(*)(UObject*,uint64_t,unsigned char,UObject*);
+ using PlantSeed=void(*)(UObject*,uint64_t,uint16_t,bool,UObject*);
+ using FertilizePlot=void(*)(UObject*,uint64_t,unsigned char,unsigned char,UObject*);
  static inline std::unique_ptr<PLH::x64Detour> updateHook;
  static inline uint64_t updateOriginal=0;
+ static inline uintptr_t updateTarget=0;
  static inline WaterBroadcast broadcast=nullptr;
  static inline WaterLocal localWater=nullptr;
  static inline ptrdiff_t mapOffset=0;
+ struct NativeCalls {bool searched=false;FarmCalls::Image image;std::array<FarmCalls::Anchor,3> anchors{};uintptr_t targets[3]{};};
+ static inline NativeCalls native;
  static inline std::function<void(const std::string&)> report;
  struct Clone {WeakObject source;UObject* plant=nullptr;std::vector<UObject*> stages;};
  static inline std::unordered_map<UObject*,Clone> clones;
@@ -71,14 +80,24 @@ class Farming {
   auto scale=quantization.find(subsystem->GetWorld());if(scale==quantization.end())return {};
   return Vec3{packed.x*scale->second,packed.y*scale->second,packed.z*scale->second};
  }
- static void Wet(UObject* subsystem,uint64_t id,void* state,bool notify){
-  auto [type,visible]=Part(state,L"VisibleState");
+ static FScriptArray* Waters(UObject* subsystem){
+  auto* property=CastField<FArrayProperty>(Field(subsystem->GetClassPrivate(),L"CachedWaterData"));
+  auto* inner=property?CastField<FObjectProperty>(property->GetInner()):nullptr;
+  if(!inner||inner->GetSize()!=sizeof(UObject*))throw std::runtime_error("Farm water list contract differs");
+  return property->ContainerPtrToValuePtr<FScriptArray>(subsystem);
+ }
+ static FarmActions::WaterRules WaterRules(UObject* subsystem){
   auto* settings=Find<UClass>(L"/Script/Dominion.FarmingSettings")->GetClassDefaultObject().Get();
-  auto* waters=CastField<FArrayProperty>(Field(subsystem->GetClassPrivate(),L"CachedWaterData"));
-  auto* array=waters->ContainerPtrToValuePtr<FScriptArray>(subsystem);
+  auto* array=Waters(subsystem);
   auto index=Byte(settings->GetClassPrivate(),settings,L"RainWaterIndex");
   auto progress=Byte(settings->GetClassPrivate(),settings,L"WaterNeededForWatering");
   if(index==0||index>=array->Num()||!progress)throw std::runtime_error("Full watering settings differ");
+  return {index,progress,array->Num()};
+ }
+ static void Wet(UObject* subsystem,uint64_t id,void* state,bool notify){const auto rules=WaterRules(subsystem);SetWater(subsystem,id,state,rules.rain,rules.needed,notify);}
+ // The message holds the id's top byte, the water type and the water progress. It cannot carry a stage, plant or compost: the game's own functions send those.
+ static void SetWater(UObject* subsystem,uint64_t id,void* state,unsigned char index,unsigned char progress,bool notify){
+  auto [type,visible]=Part(state,L"VisibleState");
   auto& currentIndex=Byte(type,visible,L"WateredIndex");auto& currentProgress=Byte(type,visible,L"WateringProgress");
   bool changed=currentIndex!=index||currentProgress!=progress;currentIndex=index;currentProgress=progress;
   if(changed&&notify){unsigned char message[]={static_cast<unsigned char>(id>>32),index,progress};broadcast(static_cast<uint32_t>(id),message,subsystem);localWater(subsystem,id,false);}
@@ -97,20 +116,26 @@ class Farming {
   reinterpret_cast<UpdatePlot>(updateOriginal)(subsystem,id,state,healthy,time);
   if(protectedPlot)try{Wet(subsystem,id,state,true);}catch(const std::exception& error){if(report)report(std::string("FARM_WATER_FAILED ")+error.what());}
  }
-public:
- static bool Installed(){return updateHook!=nullptr;}
- static void Install(std::function<void(const std::string&)> logger){
-  if(updateHook)return;report=std::move(logger);
-  auto* type=Find<UClass>(L"/Script/Dominion.FarmingSubsystem");auto* object=type->GetClassDefaultObject().Get();
+ // Reads the reflected layout only.
+ static void Layout(){
+  if(mapOffset)return;
+  auto* type=Find<UClass>(L"/Script/Dominion.FarmingSubsystem");
   if(type->GetPropertiesSize()!=208||State()->GetPropertiesSize()!=48)throw std::runtime_error("Farming native ABI is unsupported");
   auto layout=FScriptMap::GetScriptLayout(8,8,State()->GetPropertiesSize(),8);
   if(layout.ValueOffset!=8||sizeof(FScriptMap)!=80)throw std::runtime_error("Farm state map ABI differs");
-  mapOffset=Field(type,L"CachedCompostData")->GetOffset_Internal()-sizeof(FScriptMap);
-  if(mapOffset!=64)throw std::runtime_error("Farm state map offset is unsupported");
+  const ptrdiff_t offset=Field(type,L"CachedCompostData")->GetOffset_Internal()-ptrdiff_t(sizeof(FScriptMap));
+  if(offset!=64)throw std::runtime_error("Farm state map offset is unsupported");
+  mapOffset=offset;
+ }
+ // Finds the native plot update and its water notifications without changing them. Must run before the update is hooked.
+ static void Locate(){
+  if(updateTarget)return;
+  auto* object=Find<UClass>(L"/Script/Dominion.FarmingSubsystem")->GetClassDefaultObject().Get();if(!object)throw std::runtime_error("Farming defaults are absent");
   uintptr_t update=0;
   auto tick=reinterpret_cast<uintptr_t>((*reinterpret_cast<void***>(reinterpret_cast<char*>(object)+0x30))[0]);
-  auto* serverType=CastField<FStructProperty>(Field(State(),L"ServerState"))->GetStruct().Get();
-  auto growth=CastField<FBoolProperty>(Field(serverType,L"bApplyGrowthLock"));
+  auto* serverProperty=CastField<FStructProperty>(Field(State(),L"ServerState"));if(!serverProperty)throw std::runtime_error("Farm state part differs");
+  auto* serverType=serverProperty->GetStruct().Get();
+  auto growth=CastField<FBoolProperty>(Field(serverType,L"bApplyGrowthLock"));if(!growth)throw std::runtime_error("Farm growth lock field differs");
   int lock=CastField<FStructProperty>(Field(State(),L"ServerState"))->GetOffset_Internal()+growth->GetOffset_Internal();
   for(auto target:Calls(tick,1024)){
    bool matches=false;
@@ -124,12 +149,183 @@ public:
   const auto waterOffset=WaterMessageCall({bytes,1024});
   if(!waterOffset)throw std::runtime_error("Native water notification layout is unsupported");
   const auto waterCall=update+waterOffset;
-  broadcast=reinterpret_cast<WaterBroadcast>(waterCall+5+*reinterpret_cast<int*>(waterCall+1));
+  const uintptr_t message=waterCall+5+*reinterpret_cast<int*>(waterCall+1);
   uintptr_t local=0;
   Instructions(waterCall+5,24,[&](auto& ins,auto address){if(ins.info.mnemonic==ZYDIS_MNEMONIC_CALL&&ins.operands[0].type==ZYDIS_OPERAND_TYPE_IMMEDIATE){ZyanU64 target;ZydisCalcAbsoluteAddress(&ins.info,&ins.operands[0],address,&target);if(local&&local!=target)throw std::runtime_error("Native water visual callback is ambiguous");local=target;}});
-  if(!local)throw std::runtime_error("Native water visual callback is absent");localWater=reinterpret_cast<WaterLocal>(local);
-  if(!Code(reinterpret_cast<void*>(broadcast))||!Code(reinterpret_cast<void*>(localWater)))throw std::runtime_error("Native farm notification target is not executable");
-  updateHook=std::make_unique<PLH::x64Detour>(update,reinterpret_cast<uint64_t>(&Filter),&updateOriginal);
+  if(!local)throw std::runtime_error("Native water visual callback is absent");
+  if(!Code(reinterpret_cast<void*>(message))||!Code(reinterpret_cast<void*>(local)))throw std::runtime_error("Native farm notification target is not executable");
+  broadcast=reinterpret_cast<WaterBroadcast>(message);localWater=reinterpret_cast<WaterLocal>(local);updateTarget=update;
+ }
+ struct Plot {UObject* subsystem=nullptr;void* state=nullptr;};
+ // The live plot with this id in a world this process hosts.
+ static Plot FindPlot(uint64_t id){
+  std::vector<UObject*> list;UObjectGlobals::FindAllOf(L"FarmingSubsystem",list);
+  bool host=false;Plot found;
+  for(auto* subsystem:list)if(Live(subsystem)&&subsystem->GetWorld()){
+   Call server(Find<UObject>(L"/Script/Engine.Default__KismetSystemLibrary"),L"IsServer");server.Object(L"WorldContextObject",subsystem);server.Invoke();
+   if(!server.Bool())continue;
+   host=true;Layout();
+   auto* map=reinterpret_cast<FScriptMap*>(reinterpret_cast<char*>(subsystem)+mapOffset);
+   auto layout=FScriptMap::GetScriptLayout(8,8,State()->GetPropertiesSize(),8);
+   if(map->GetMaxIndex()<0||map->GetMaxIndex()>1000000)throw std::runtime_error("Farm plot map count differs");
+   for(int i=0;i<map->GetMaxIndex();++i)if(map->IsValidIndex(i)){
+    auto* pair=static_cast<unsigned char*>(map->GetData(i,layout));if(*reinterpret_cast<uint64_t*>(pair)!=id)continue;
+    if(found.state)throw FarmActions::Refused("more than one loaded world has this plot");
+    found={subsystem,pair+layout.ValueOffset};break;
+   }
+  }
+  if(!host)throw FarmActions::Refused("only the host can use farm plots, and only in a loaded world");
+  if(!found.state)throw FarmActions::Refused("there is no plot with this id");
+  return found;
+ }
+ static FarmActions::WaterState WaterNow(void* state){
+  auto [type,visible]=Part(state,L"VisibleState");
+  return {Byte(type,visible,L"PlotStage"),Byte(type,visible,L"WateredIndex"),Byte(type,visible,L"WateringProgress")};
+ }
+ static std::string Read(uint64_t id){
+  auto* state=FindPlot(id).state;auto [visibleType,visible]=Part(state,L"VisibleState");auto [serverType,server]=Part(state,L"ServerState");
+  std::string text=std::string("Stage=")+FarmActions::StageName(Byte(visibleType,visible,L"PlotStage"));
+  using Name=std::pair<const char*,const wchar_t*>;
+  for(auto [key,name]:{Name{"Growth",L"GrowthStage"},Name{"Water",L"WateredIndex"},Name{"WaterProgress",L"WateringProgress"},Name{"Compost",L"CompostLevel"},Name{"CompostProgress",L"FertilizingProgress"},Name{"TillingProgress",L"TillingProgress"}})
+   text+=std::string(";")+key+"="+std::to_string(Byte(visibleType,visible,name));
+  for(auto [key,name]:{Name{"DiseasedThisStage",L"bWasDiseasedThisStage"},Name{"HarvestedBefore",L"bWasHarvestedAtLeastOnce"},Name{"PreferredTier",L"bIsPreferredPlotTier"},Name{"GrowthLock",L"bApplyGrowthLock"}})
+   text+=std::string(";")+key+"="+(Boolean(serverType,server,name)?"true":"false");
+  auto* plant=Field(visibleType,L"PlantDataNetID");auto* next=Field(serverType,L"NextUpdateTime");auto* yield=CastField<FFloatProperty>(Field(serverType,L"AccumulatedYieldMultiplier"));
+  if(next->GetSize()!=8||!yield)throw std::runtime_error("Farm plot fields differ");
+  if(plant->GetSize()==2)text+=";PlantNetId="+std::to_string(*plant->ContainerPtrToValuePtr<uint16_t>(visible));
+  text+=";NextUpdateTicks="+std::to_string(*next->ContainerPtrToValuePtr<int64_t>(server));
+  return text+";YieldMultiplier="+std::to_string(*yield->ContainerPtrToValuePtr<float>(server));
+ }
+ // Fills the plot the way rain and farm protection do: both water bytes, then the game's own notifications.
+ static void Water(uint64_t id,std::optional<unsigned char> wanted){
+  const auto plot=FindPlot(id);Locate();
+  const auto rules=WaterRules(plot.subsystem);const auto index=FarmActions::ChooseWater(WaterNow(plot.state),rules,wanted);
+  if(!Live(static_cast<UObject**>(Waters(plot.subsystem)->GetData())[index]))throw FarmActions::Refused("that water type is not loaded");
+  SetWater(plot.subsystem,id,plot.state,index,rules.needed,true);
+  const auto after=WaterNow(FindPlot(id).state);
+  if(after.index!=index||after.progress!=rules.needed)throw std::runtime_error("The game did not keep the water");
+ }
+ static int Offset(UStruct* type,const wchar_t* name,int size){auto* p=Field(type,name);if(p->GetSize()!=size)throw std::runtime_error("Farm field size differs: "+RC::to_string(name));return p->GetOffset_Internal();}
+ static UObject* Settings(){auto* settings=Find<UClass>(L"/Script/Dominion.FarmingSettings")->GetClassDefaultObject().Get();if(!settings)throw std::runtime_error("Farming settings are absent");return settings;}
+ // Where the game's functions must touch a plot, taken from reflection. Plot bytes count from the map pair, which starts with the id.
+ static FarmCalls::Layout CallLayout(){
+  FarmCalls::Layout at;const auto part=[](const wchar_t* name){auto* p=CastField<FStructProperty>(Field(State(),name));if(!p)throw std::runtime_error("Farm state part differs");return std::pair<UStruct*,int>{p->GetStruct(),8+p->GetOffset_Internal()};};
+  const auto [visible,first]=part(L"VisibleState");const auto [server,second]=part(L"ServerState");
+  at.plant=first+Offset(visible,L"PlantDataNetID",2);at.stage=first+Offset(visible,L"PlotStage",1);at.growth=first+Offset(visible,L"GrowthStage",1);
+  at.compost=first+Offset(visible,L"CompostLevel",1);at.composting=first+Offset(visible,L"FertilizingProgress",1);at.tilling=first+Offset(visible,L"TillingProgress",1);
+  at.yield=second+Offset(server,L"AccumulatedYieldMultiplier",4);at.preferred=second+Offset(server,L"bIsPreferredPlotTier",1);
+  UStruct* settings=Settings()->GetClassPrivate();
+  at.digs=Offset(settings,L"DiggingChargesNeededForTilling",1);at.composts=Offset(settings,L"CompostNeededForFertilizing",1);
+  at.plants=Offset(Find<UClass>(L"/Script/Dominion.FarmPlantDataSubsystem"),L"NetIdToData",16);
+  return at;
+ }
+ static FarmCalls::Step Decode(uintptr_t address){
+  using FarmCalls::Place;
+  ZydisDisassembledInstruction ins;if(!ZYAN_SUCCESS(ZydisDisassembleIntel(ZYDIS_MACHINE_MODE_LONG_64,address,reinterpret_cast<void*>(address),16,&ins)))throw std::runtime_error("Farming native path cannot be decoded");
+  FarmCalls::Step step;step.length=ins.info.length;step.address=address;
+  const auto count=ins.info.operand_count_visible;const auto op=ins.info.mnemonic;const auto& to=ins.operands[0];const auto& from=ins.operands[1];
+  const auto reg=[](const ZydisDecodedOperand& o){return o.type==ZYDIS_OPERAND_TYPE_REGISTER?ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64,o.reg.value):ZYDIS_REGISTER_NONE;};
+  if(op==ZYDIS_MNEMONIC_CALL&&to.type==ZYDIS_OPERAND_TYPE_IMMEDIATE){ZyanU64 target=0;ZydisCalcAbsoluteAddress(&ins.info,&to,address,&target);step.call=target;}
+  else if(op==ZYDIS_MNEMONIC_CALL)step.call=1;
+  if(op==ZYDIS_MNEMONIC_PUSH)step.stack=8;
+  if(op==ZYDIS_MNEMONIC_SUB&&reg(to)==ZYDIS_REGISTER_RSP&&from.type==ZYDIS_OPERAND_TYPE_IMMEDIATE)step.stack=static_cast<unsigned>(from.imm.value.u);
+  if(op==ZYDIS_MNEMONIC_LEA&&from.mem.base==ZYDIS_REGISTER_RIP){ZyanU64 target=0;ZydisCalcAbsoluteAddress(&ins.info,&from,address,&target);step.text=target;}
+  if(op==ZYDIS_MNEMONIC_MOVZX&&reg(from)==ZYDIS_REGISTER_R8)step.narrow8=from.size/8;
+  if(op==ZYDIS_MNEMONIC_MOVZX&&reg(from)==ZYDIS_REGISTER_R9)step.narrow9=from.size/8;
+  if(op==ZYDIS_MNEMONIC_TEST&&reg(to)==ZYDIS_REGISTER_RCX&&reg(from)==ZYDIS_REGISTER_RCX&&to.size==64)step.nullCheckRcx=true;
+  step.fromR9=op==ZYDIS_MNEMONIC_MOV&&reg(from)==ZYDIS_REGISTER_R9;
+  for(unsigned i=0;i<count;++i){
+   const auto& operand=ins.operands[i];
+   if(reg(operand)==ZYDIS_REGISTER_RCX&&(operand.actions&ZYDIS_OPERAND_ACTION_MASK_WRITE))step.toRcx=true;
+   if(operand.type!=ZYDIS_OPERAND_TYPE_MEMORY||op==ZYDIS_MNEMONIC_LEA)continue;
+   const auto base=operand.mem.base;
+   const FarmCalls::Memory memory{base==ZYDIS_REGISTER_RSP?Place::Stack:base==ZYDIS_REGISTER_RCX?Place::Rcx:Place::Other,operand.mem.disp.value,static_cast<unsigned>(operand.size/8)};
+   if(operand.actions&ZYDIS_OPERAND_ACTION_MASK_WRITE)step.store=memory;
+   if(operand.actions&ZYDIS_OPERAND_ACTION_MASK_READ)step.load=memory;
+  }
+  return step;
+ }
+ static std::vector<FarmCalls::Step> Decode(uintptr_t begin,uintptr_t end){
+  if(!Code(reinterpret_cast<void*>(begin),end-begin+15))throw std::runtime_error("Farming native entry is not executable");
+  std::vector<FarmCalls::Step> steps;for(auto at=begin;at<end;at+=steps.back().length)steps.push_back(Decode(at));return steps;
+ }
+ // One search serves all three calls. A problem with one function turns off only that call.
+ static uintptr_t Native(FarmCalls::Kind kind){
+  auto& target=native.targets[size_t(kind)];if(target)return target;
+  if(!native.searched){native.image=FarmCalls::Read(GetModuleHandleW(nullptr));native.anchors=FarmCalls::FindAnchors(native.image);native.searched=true;}
+  const auto& anchor=native.anchors[size_t(kind)];
+  const auto body=FarmCalls::FunctionAt(kind,native.image,FarmCalls::Use(kind,anchor));
+  const auto helper=FarmCalls::Verify(kind,Decode(body.begin,body.end),reinterpret_cast<uintptr_t>(native.image.base)+anchor.text,CallLayout());
+  if(!FarmCalls::SkipsNull(Decode(helper,helper+64)))FarmCalls::Differs(kind,"needs an instigator");
+  return target=body.begin;
+ }
+ struct Visible {unsigned char stage,growth,compost,composting,tilling;uint16_t plant;};
+ static Visible Now(void* state){
+  auto [type,visible]=Part(state,L"VisibleState");auto* plant=Field(type,L"PlantDataNetID");if(plant->GetSize()!=2)throw std::runtime_error("Farm plant number differs");
+  return {Byte(type,visible,L"PlotStage"),Byte(type,visible,L"GrowthStage"),Byte(type,visible,L"CompostLevel"),Byte(type,visible,L"FertilizingProgress"),Byte(type,visible,L"TillingProgress"),*plant->ContainerPtrToValuePtr<uint16_t>(visible)};
+ }
+ static UObject* Slot(UObject* subsystem,uint64_t id){
+  Call slot(subsystem,L"BP_GetFarmSlotActor");slot.Copy(L"PlotID",&id);slot.Invoke();auto* component=slot.Result();
+  if(!Live(component))throw FarmActions::Refused("this plot is not loaded near a player");
+  return component;
+ }
+ static FScriptArray* Objects(UObject* owner,const wchar_t* name){
+  auto* property=CastField<FArrayProperty>(Field(owner->GetClassPrivate(),name));auto* inner=property?CastField<FObjectProperty>(property->GetInner()):nullptr;
+  if(!inner||inner->GetSize()!=sizeof(UObject*))throw std::runtime_error("Farm object list differs: "+RC::to_string(name));
+  auto* array=property->ContainerPtrToValuePtr<FScriptArray>(owner);if(array->Num()<0||array->Num()>65536)throw std::runtime_error("Farm object list differs: "+RC::to_string(name));
+  return array;
+ }
+ static UObject* Entry(FScriptArray* list,int index){return index>=0&&index<list->Num()?static_cast<UObject**>(list->GetData())[index]:nullptr;}
+ // One finished dig: a dead plant goes at once, weeds lose one growth step and drop their item.
+ static void Till(uint64_t id){
+  const auto plot=FindPlot(id);const auto before=Now(plot.state);auto* settings=Settings();
+  const auto charges=FarmActions::ChooseTill(before.stage,before.tilling,Byte(settings->GetClassPrivate(),settings,L"DiggingChargesNeededForTilling"));
+  // For weeds the game uses the slot's plant mesh and the weeds data without checking them.
+  auto* slot=Slot(plot.subsystem,id);
+  if(!Live(Object(slot,L"PlantMeshComponent"))||!Live(Object(plot.subsystem,L"WeedsPlantData")))throw FarmActions::Refused("this plot is not fully loaded");
+  reinterpret_cast<TillPlot>(Native(FarmCalls::Kind::Till))(plot.subsystem,id,charges,nullptr);
+  const auto after=Now(FindPlot(id).state);
+  if(after.stage!=0&&!(after.stage==before.stage&&after.growth<before.growth))throw std::runtime_error("The game did not till the plot");
+ }
+ static void Plant(uint64_t id,uint16_t number){
+  const auto plot=FindPlot(id);FarmActions::CheckPlant(Now(plot.state).stage);
+  std::vector<UObject*> found,lists;UObjectGlobals::FindAllOf(L"FarmPlantDataSubsystem",found);for(auto* list:found)if(Live(list))lists.push_back(list);
+  if(lists.size()!=1)throw FarmActions::Refused("the plant list is not loaded");
+  // The game writes the plot before it checks the number, so a bad number must never reach it.
+  auto* plant=Entry(Objects(lists.front(),L"NetIdToData"),number);
+  if(number==0xffff||!Live(plant)||plant==Object(plot.subsystem,L"WeedsPlantData")||!plant->GetClassPrivate()->IsChildOf(Find<UClass>(L"/Script/Dominion.FarmPlantDataAsset"))||!Live(Entry(Objects(plant,L"Stages"),0)))throw FarmActions::Refused("that plant does not exist");
+  // The seed bag passes this answer too: does the plot's tier stand in the plant's PlantableIn list?
+  auto* slot=Slot(plot.subsystem,id);
+  Call suits(Find<UObject>(L"/Script/GameplayTags.Default__BlueprintGameplayTagLibrary"),L"HasTag");
+  suits.Copy(L"TagContainer",Value(plant->GetClassPrivate(),plant,L"PlantableIn"));suits.Copy(L"Tag",Value(slot->GetClassPrivate(),slot,L"PlotTier"));suits.Invoke();
+  reinterpret_cast<PlantSeed>(Native(FarmCalls::Kind::Plant))(plot.subsystem,id,number,suits.Bool(),nullptr);
+  const auto after=Now(FindPlot(id).state);if(after.stage!=1||after.plant!=number)throw std::runtime_error("The game did not keep the plant");
+ }
+ static void Compost(uint64_t id,std::optional<unsigned char> wanted){
+  const auto plot=FindPlot(id);const auto before=Now(plot.state);auto* settings=Settings();auto* levels=Objects(plot.subsystem,L"CachedCompostData");
+  const auto needed=Byte(settings->GetClassPrivate(),settings,L"CompostNeededForFertilizing");
+  const auto work=FarmActions::ChooseCompost({before.stage,before.compost,before.composting},{needed,levels->Num()},wanted);
+  if(!Live(Entry(levels,work.level)))throw FarmActions::Refused("that compost level is not loaded");
+  reinterpret_cast<FertilizePlot>(Native(FarmCalls::Kind::Compost))(plot.subsystem,id,work.level,work.charges,nullptr);
+  const auto after=Now(FindPlot(id).state);if(after.compost!=work.level||after.composting!=needed)throw std::runtime_error("The game did not keep the compost");
+ }
+public:
+ static bool Installed(){return updateHook!=nullptr;}
+ // One request from Lua. Game thread only. Never installs a hook.
+ static std::string Act(const FarmActions::Request& request){
+  switch(request.op){
+  case FarmActions::Op::Read:return Read(request.plot);
+  case FarmActions::Op::Water:Water(request.plot,request.water);break;
+  case FarmActions::Op::Till:Till(request.plot);break;
+  case FarmActions::Op::Plant:if(!request.plant)throw FarmActions::Refused("that plant does not exist");Plant(request.plot,*request.plant);break;
+  case FarmActions::Op::Compost:Compost(request.plot,request.compost);break;
+  }
+  return {};
+ }
+ static void Install(std::function<void(const std::string&)> logger){
+  if(updateHook)return;report=std::move(logger);
+  Layout();Locate();
+  updateHook=std::make_unique<PLH::x64Detour>(updateTarget,reinterpret_cast<uint64_t>(&Filter),&updateOriginal);
   if(!updateHook->hook()){updateHook.reset();throw std::runtime_error("Native farm callback could not bind");}
   if(report)report("FARM_CALLBACKS_BOUND version=1");
  }
@@ -153,6 +349,6 @@ public:
    }
   }return 1;
  }
- static void Stop(){if(updateHook)updateHook->unHook();updateHook.reset();for(auto& [_,clone]:clones){for(auto* stage:clone.stages)stage->ClearRootSet();if(clone.plant)clone.plant->ClearRootSet();}clones.clear();quantization.clear();broadcast=nullptr;localWater=nullptr;}
+ static void Stop(){if(updateHook)updateHook->unHook();updateHook.reset();for(auto& [_,clone]:clones){for(auto* stage:clone.stages)stage->ClearRootSet();if(clone.plant)clone.plant->ClearRootSet();}clones.clear();quantization.clear();broadcast=nullptr;localWater=nullptr;updateTarget=0;}
 };
 }

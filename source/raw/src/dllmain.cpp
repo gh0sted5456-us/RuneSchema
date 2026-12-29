@@ -1,5 +1,6 @@
 #include "Runtime/HelpyHudInterfaces.h"
 #include "Runtime/BuildingPolicy/Bridge.h"
+#include "Runtime/FarmLua.h"
 #include "Runtime/HelpyModMenu.h"
 #include "Runtime/HelpyPlayerAccess.h"
 #include "Core/ProcessExitFuture.h"
@@ -978,6 +979,8 @@ public:
             PS::AutoMapping::InstallLua(lua);
         // Every Lua mod gets RuneSchemaMap.* for registering map areas and markers under its own name.
         try{PS::MapRegistryLua::Install(RC::to_string(modName),lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[MAP][LUA] {}: {}\n"),modName,PS::ToWideSafe(error.what()));}
+        // ... and RuneSchemaFarm.* for reading and working real farm plots on the host.
+        try{PS::FarmLua::Install(lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[FARM][LUA] {}: {}\n"),modName,PS::ToWideSafe(error.what()));}
         if (m_packageDiscoveryBootstrap.empty()) return;
         if(PS::ModFolderLayout::EqualsInsensitive(RC::to_string(modName),"RuneSchema"))try{PS::HelpyHudInterfaces::Install(PS::HostServices::ModDirectory(),lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RuneSchema][HUD][INACTIVE] {}\n"),PS::ToWideSafe(error.what()));}
         if(PS::ModFolderLayout::EqualsInsensitive(RC::to_string(modName),"RuneSchema"))try{PS::HelpyModMenu::Install(PS::HostServices::ModDirectory(),lua);}catch(const std::exception& error){PS::Log<LogLevel::Warning>(STR("[RuneSchema][MOD-MENU][INACTIVE] {}\n"),PS::ToWideSafe(error.what()));}
