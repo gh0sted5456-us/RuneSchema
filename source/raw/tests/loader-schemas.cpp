@@ -8,7 +8,7 @@
 #define assert(expression) do { if(!(expression)) throw std::runtime_error("Assertion failed: " #expression); } while(false)
 int RunLoaderSchemas(int argc,char** argv) {
     const auto schemas=PS::JsonSchemaGenerator::LoaderSchemas();
-    assert(schemas.size()==27);
+    assert(schemas.size()==43);
     const auto& ownerEntry=schemas.at("registry").at("properties").at("Entries").at("items");
     assert(ownerEntry.at("properties").at("Authority").at("properties").contains("OwnerPresentation"));
     assert(ownerEntry.at("properties").at("Consumer").at("properties").at("Audience").at("enum")==nlohmann::json::array({"World","Owner"}));
@@ -26,7 +26,7 @@ int RunLoaderSchemas(int argc,char** argv) {
     assert(ownerEntry.at("properties").at("Authority").at("allOf").size()==4);
     assert(!ownerEntry.at("properties").at("Presentation").contains("minItems"));
     assert(ownerEntry.at("properties").at("Spell").at("pattern").get<std::string>().starts_with("^/(?!(?:Script|Engine)/)"));
-    assert(schemas["registry"]["properties"]["NativeRegistries"]["properties"].size()==29);
+    assert(schemas["registry"]["properties"]["NativeRegistries"]["properties"].size()==36);
     const auto& worldComponents=schemas["registry"]["properties"]["NativeRegistries"]["properties"]["WorldComponents"];
     assert(worldComponents["items"]["type"]=="string" && worldComponents["uniqueItems"]==true);
     assert(worldComponents["items"]["pattern"].get<std::string>().ends_with("_C$"));
@@ -150,7 +150,7 @@ int RunLoaderSchemas(int argc,char** argv) {
         assert(pprops.at("NewGods").at("maxProperties")==32);
         assert(pprops.at("Gods").at("additionalProperties").at("minProperties")==1);
     }
-    for(const auto* name:{"assets","blueprints","buildings","courses","effects","enums","equipment","journal","mounts","nameplates","niagara","players","prayers","raw","recipes","regions","skills","spawns","spells","strings","vendors"}) {
+    for(const auto* name:{"abilities","ai","assets","blueprints","buildings","containers","courses","difficulty","effects","emotes","enums","equipment","farming","followers","hooks","journal","loot","mounts","nameplates","niagara","notifications","perks","players","prayers","raw","recipes","regions","runecrafting","skills","spawns","spells","statuseffects","strings","trees","vendors","weaponeffects","weather"}) {
         assert(schemas.contains(name));
         assert(schemas[name]["x-runeschema-coverage"]=="structural");
         assert(schemas[name]["$schema"]=="http://json-schema.org/draft-07/schema#");

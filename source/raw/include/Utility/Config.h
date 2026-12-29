@@ -27,21 +27,32 @@ namespace PS {
     // Detailed logging for one loader: its routine per-file, per-entry and per-hook lines. Off unless turned on, so
     // ordinary logs keep only summaries, warnings and errors. Separate from [additionalLogging].
     struct LoaderLoggingSettings {
+        bool abilities = false;
+        bool ai = false;
         bool assets = false;
         bool blueprints = false;
         bool buildings = false;
+        bool containers = false;
         bool courses = false;
         bool dialogue = false;
+        bool difficulty = false;
         bool effects = false;
+        bool emotes = false;
         bool enums = false;
         bool equipment = false;
         bool events = false;
+        bool farming = false;
+        bool followers = false;
+        bool hooks = false;
         bool journal = false;
+        bool loot = false;
         bool lore = false;
         bool mounts = false;
         bool nameplates = false;
         bool niagara = false;
+        bool notifications = false;
         bool npc = false;
+        bool perks = false;
         bool players = false;
         bool prayers = false;
         bool quests = false;
@@ -49,29 +60,45 @@ namespace PS {
         bool raw = false;
         bool recipes = false;
         bool regions = false;
+        bool runecrafting = false;
         bool skills = false;
         bool spawns = false;
         bool spells = false;
+        bool statuseffects = false;
         bool strings = false;
+        bool trees = false;
         bool vendors = false;
+        bool weaponeffects = false;
+        bool weather = false;
     };
 
     struct LoaderActivationSettings {
+        bool abilities = true;
+        bool ai = true;
         bool assets = true;
         bool blueprints = true;
         bool buildings = true;
+        bool containers = true;
         bool courses = true;
         bool dialogue = true;
+        bool difficulty = true;
         bool effects = true;
+        bool emotes = true;
         bool enums = true;
         bool equipment = true;
         bool events = true;
+        bool farming = true;
+        bool followers = true;
+        bool hooks = true;
         bool journal = true;
+        bool loot = true;
         bool lore = true;
         bool mounts = true;
         bool nameplates = true;
         bool niagara = true;
+        bool notifications = true;
         bool npc = true;
+        bool perks = true;
         bool players = true;
         bool prayers = true;
         bool quests = true;
@@ -79,11 +106,16 @@ namespace PS {
         bool raw = true;
         bool recipes = true;
         bool regions = true;
+        bool runecrafting = true;
         bool skills = true;
         bool spawns = true;
         bool spells = true;
+        bool statuseffects = true;
         bool strings = true;
+        bool trees = true;
         bool vendors = true;
+        bool weaponeffects = true;
+        bool weather = true;
     };
 
     struct CombatFallbackSettings {

@@ -1482,6 +1482,9 @@ inline nlohmann::json LoaderSchemas() {
     for(const auto& family:PS::NativeDataFamilies::Families)
         nativeRegistries["properties"][family.Lane]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",exactObjectPath},
             {"description","Exact existing cooked objects only. Startup identity enrollment does not synthesize assets, activate hooks or certify gameplay/save lifecycle."}};
+    for(const auto* lane:{"AIDataAssets","DifficultySettings","Emotes","Followers","Runecrafting","StatusEffects","WeatherProfiles"})
+        nativeRegistries["properties"][lane]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},{"items",exactObjectPath},
+            {"description","Exact existing cooked objects enrolled at startup for this extended native domain."}};
     nativeRegistries["properties"]["CacheAssets"]={{"type","array"},{"maxItems",4096},{"uniqueItems",true},
         {"items",{{"type","string"},{"maxLength",1024},{"pattern",R"(^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[^\x00-\x1f\x7f\\:]*/)?[^\x00-\x1f\x7f\\:/]*\.[^\x00-\x1f\x7f\\:/]+$)"},{"not",{{"pattern",R"(\.\.)"}}}}},
         {"description","Original artwork references; not gameplay registry identities."}};
@@ -2067,6 +2070,109 @@ inline nlohmann::json LoaderSchemas() {
         result["regions"]={{"type","object"},{"additionalProperties",false},
             {"patternProperties",{{"^\\$",{}},{"^[A-Za-z0-9_.-]{1,64}$",regionEntry}}},
             {"description","Declarative custom world regions, map bounds, optional map images/textures, default teleport landing points, markers and cross-loader region references. Supports live reload."}};
+    }
+    {
+        // Extended native DataAsset and additive loot loaders (16 domains).
+        const json idKeyPattern={{"pattern","^[A-Za-z0-9_]{1,48}$"}};
+        const json objPathPattern={{"type","string"},{"minLength",4},{"maxLength",1024},{"pattern",R"(^/(?!.*\.\.)[^\x00-\x20\x7f\\:]+/[^\x00-\x20\x7f\\:/]+\.[^\x00-\x20\x7f\\:/]+$)"}};
+        const json tagPattern={{"type","string"},{"minLength",1},{"maxLength",160},{"pattern","^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$"}};
+        const json propsMap={{"type","object"},{"maxProperties",64},{"additionalProperties",true}};
+        const auto idMap=[&](const json& item){return json{{"type","object"},{"minProperties",1},{"maxProperties",128},{"propertyNames",idKeyPattern},{"additionalProperties",item}};};
+        const auto pathMap=[&](const json& item){return json{{"type","object"},{"minProperties",1},{"maxProperties",128},{"propertyNames",objPathPattern},{"additionalProperties",item}};};
+        const auto domainDoc=[&](const std::vector<std::string>& sections,const json& props,const char* desc){
+            json any=json::array();
+            for(const auto& s:sections) any.push_back(json{{"required",{s}}});
+            json fullProps=props;
+            fullProps["$schema"]=text;
+            fullProps["$Comment"]=text;
+            return json{{"type","object"},{"additionalProperties",false},{"anyOf",std::move(any)},{"properties",std::move(fullProps)},{"description",desc}};
+        };
+        const json genericNew={{"type","object"},{"additionalProperties",true},{"properties",{{"Template",objPathPattern},{"PersistenceID",text},{"InternalName",text},{"Properties",propsMap}}}};
+        const json genericPatch={{"type","object"},{"minProperties",1},{"additionalProperties",true},{"properties",{{"Properties",propsMap}}}};
+
+        result["farming"]=domainDoc({"NewPlants","Plants","NewStages","Stages","NewCompost","Compost","NewWater","Water","Seeds","CompostCharges"},{
+            {"NewPlants",idMap(genericNew)},{"Plants",pathMap(genericPatch)},
+            {"NewStages",idMap(genericNew)},{"Stages",pathMap(genericPatch)},
+            {"NewCompost",idMap(genericNew)},{"Compost",pathMap(genericPatch)},
+            {"NewWater",idMap(genericNew)},{"Water",pathMap(genericPatch)},
+            {"Seeds",pathMap({{"anyOf",{objPathPattern,json{{"type","object"},{"required",{"FarmPlantData"}},{"properties",{{"FarmPlantData",objPathPattern}}}}}}})},
+            {"CompostCharges",pathMap({{"anyOf",{json{{"type","integer"},{"minimum",0},{"maximum",100}},json{{"type","object"},{"required",{"CompostLevel"}},{"properties",{{"CompostLevel",{{"type","integer"},{"minimum",0},{"maximum",100}}}}}}}}})}
+        },"Farming crops (FarmPlantDataAsset), growth stages, compost, water, seeds, and compost charges.");
+
+        result["trees"]=domainDoc({"NewTrees","Trees","NewTreeGrowth","TreeGrowth","TreeSeeds"},{
+            {"NewTrees",idMap(genericNew)},{"Trees",pathMap(genericPatch)},
+            {"NewTreeGrowth",idMap(genericNew)},{"TreeGrowth",pathMap(genericPatch)},
+            {"TreeSeeds",pathMap({{"type","object"},{"minProperties",1},{"properties",{{"TreeGrowStagesData",objPathPattern},{"ValidPlantingRegions",{{"type","array"},{"items",tagPattern}}}}}})}
+        },"Trees (TreeData), sapling growth stages (TreeGrowStagesDataAsset), and HeldTreeSeedData bindings.");
+
+        const json lootEntry={{"type","object"},{"required",{"Table","Row"}},{"properties",{{"Table",objPathPattern},{"Row",text}}},{"additionalProperties",true}};
+        result["loot"]=domainDoc({"LootTables","EnemyLoot","ItemSets","ItemSetRolls"},{
+            {"LootTables",{{"type","array"},{"minItems",1},{"maxItems",128},{"items",lootEntry}}},
+            {"EnemyLoot",{{"type","array"},{"minItems",1},{"maxItems",128},{"items",lootEntry}}},
+            {"ItemSets",{{"type","array"},{"minItems",1},{"maxItems",128},{"items",lootEntry}}},
+            {"ItemSetRolls",{{"type","array"},{"minItems",1},{"maxItems",128},{"items",lootEntry}}}
+        },"Conflict-free additive merges for native LootDropTableRow, LootDropEnemyTableRow, LootItemSet, and LootItemSetRoll DataTables.");
+
+        result["containers"]=domainDoc({"NewContainers","Containers"},{
+            {"NewContainers",idMap(genericNew)},{"Containers",pathMap(genericPatch)}
+        },"Bulk liquid/fill container definitions (ContainerContentDataAsset).");
+
+        result["perks"]=domainDoc({"NewPerks","Perks"},{
+            {"NewPerks",idMap({{"type","object"},{"required",{"Name","Skill","Level"}},{"additionalProperties",true},{"properties",{{"Name",text},{"Skill",objPathPattern},{"Level",{{"type","integer"},{"minimum",1},{"maximum",200}}},{"Properties",propsMap}}}})},
+            {"Perks",pathMap(genericPatch)}
+        },"Standalone SkillPerkData entries for any vanilla or mod skill across all 9 SkillPerkModule types.");
+
+        result["weaponeffects"]=domainDoc({"NewEffects","Effects"},{
+            {"NewEffects",idMap({{"type","object"},{"required",{"Name"}},{"additionalProperties",true},{"properties",{{"Name",text},{"EffectCategory",{{"enum",{"Magical","Physical","EHeldEquipmentEffectCategory::Magical","EHeldEquipmentEffectCategory::Physical"}}}},{"Properties",propsMap}}}})},
+            {"Effects",pathMap(genericPatch)}
+        },"HeldEquipmentEffectData weapon oils, imbues, enchants, and on-hit/crit/equip gameplay effects.");
+
+        result["abilities"]=domainDoc({"NewAbilities","Abilities"},{
+            {"NewAbilities",idMap({{"type","object"},{"required",{"Template"}},{"additionalProperties",true},{"properties",{{"Template",objPathPattern},{"AbilityTag",tagPattern},{"Properties",propsMap}}}})},
+            {"Abilities",pathMap(genericPatch)}
+        },"ModularAbilityData combat spells, weapon specials, and AbilityModule_Static subobject patches.");
+
+        result["followers"]=domainDoc({"NewFollowers","Followers"},{
+            {"NewFollowers",idMap(genericNew)},{"Followers",pathMap(genericPatch)}
+        },"FollowerDataAsset pets, summons, and familiars.");
+
+        result["ai"]=domainDoc({"NewAI","AI"},{
+            {"NewAI",idMap({{"type","object"},{"required",{"Template"}},{"additionalProperties",true},{"properties",{{"Template",objPathPattern},{"AIName",text},{"Archetype",{{"enum",{"Aggressive","Defensive","Passive","Bird","NeutralUntilAttacked"}}}},{"CombatStyle",{{"enum",{"Melee","Ranged"}}}},{"Properties",propsMap}}}})},
+            {"AI",pathMap(genericPatch)}
+        },"AIDataAsset enemy and boss archetypes, combat styles, tags, and scaling.");
+
+        result["weather"]=domainDoc({"NewProfiles","Profiles","RegionalWeather"},{
+            {"NewProfiles",idMap(genericNew)},{"Profiles",pathMap(genericPatch)},{"RegionalWeather",pathMap(genericPatch)}
+        },"DynamicWeatherProfile simulation entries and regional DynamicRegionalWeather/StaticRegionalWeather assets.");
+
+        result["notifications"]=domainDoc({"NewFTUE","FTUE","NewFixedText","FixedText"},{
+            {"NewFTUE",idMap(genericNew)},{"FTUE",pathMap(genericPatch)},
+            {"NewFixedText",idMap({{"type","object"},{"required",{"TagToText"}},{"additionalProperties",true},{"properties",{{"TagToText",{{"type","object"},{"minProperties",1},{"additionalProperties",text}}}}}})},
+            {"FixedText",pathMap(genericPatch)}
+        },"FTUENotificationData tutorial popups/videos and FixedTextNotificationData tag-keyed HUD text.");
+
+        result["hooks"]=domainDoc({"NewPlayerHooks","PlayerHooks","NewWorldHooks","WorldHooks"},{
+            {"NewPlayerHooks",idMap(genericNew)},{"PlayerHooks",pathMap(genericPatch)},
+            {"NewWorldHooks",idMap(genericNew)},{"WorldHooks",pathMap(genericPatch)}
+        },"PlayerHook (and subclasses) and WorldHook progression triggers.");
+
+        result["difficulty"]=domainDoc({"NewSettings","Settings"},{
+            {"NewSettings",idMap({{"type","object"},{"required",{"SettingName","SettingTag"}},{"additionalProperties",true},{"properties",{{"SettingName",text},{"SettingTag",tagPattern},{"Properties",propsMap}}}})},
+            {"Settings",pathMap(genericPatch)}
+        },"DifficultySettingData world settings sliders, toggles, and Normal/Hard/Creative/Custom defaults.");
+
+        result["emotes"]=domainDoc({"NewEmotes","Emotes"},{
+            {"NewEmotes",idMap({{"type","object"},{"required",{"DisplayName"}},{"additionalProperties",true},{"properties",{{"DisplayName",text},{"Icon",objPathPattern},{"Montage",objPathPattern},{"Properties",propsMap}}}})},
+            {"Emotes",pathMap(genericPatch)}
+        },"EmoteData player animations, icons, and montages.");
+
+        result["statuseffects"]=domainDoc({"NewStatusEffects","StatusEffects"},{
+            {"NewStatusEffects",idMap(genericNew)},{"StatusEffects",pathMap(genericPatch)}
+        },"StatusEffectData HUD icons, progress bars, colors, and idle pose animations.");
+
+        result["runecrafting"]=domainDoc({"Runecrafting","Difficulty","Colors"},{
+            {"Runecrafting",pathMap(genericPatch)},{"Difficulty",pathMap(genericPatch)},{"Colors",pathMap(genericPatch)}
+        },"RunecraftingData, RunecraftingDifficultyData, and RunecraftingColorData altar tuning and bonus maps.");
     }
     for(auto& [name,schema]:result.items()) {
         if(name=="registry") {

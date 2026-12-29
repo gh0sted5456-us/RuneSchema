@@ -30,10 +30,10 @@ inline bool EqualsInsensitive(std::string_view left, std::string_view right) {
     return AsciiLower(std::string(left)) == AsciiLower(std::string(right));
 }
 
-inline constexpr std::array<std::string_view,32> ContentDirectories{{
-    "assets","blueprints","buildings","courses","dialogue","effects","enums",
-    "equipment","events","journal","lore","mounts","movies","nameplates","niagara","npc","players","prayers",
-    "quests","raw","raws","recipes","regions","registry","skills","spawns","spells","strings","ue4ss","vendors","paks","logicmods"
+inline constexpr std::array<std::string_view,48> ContentDirectories{{
+    "abilities","ai","assets","blueprints","buildings","containers","courses","dialogue","difficulty","effects","emotes","enums",
+    "equipment","events","farming","followers","hooks","journal","loot","lore","mounts","movies","nameplates","niagara","notifications","npc","perks","players","prayers",
+    "quests","raw","raws","recipes","regions","registry","runecrafting","skills","spawns","spells","statuseffects","strings","trees","ue4ss","vendors","weaponeffects","weather","paks","logicmods"
 }};
 
 inline bool IsContentDirectoryName(std::string_view value) {

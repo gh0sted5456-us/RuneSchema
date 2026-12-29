@@ -26,6 +26,22 @@ inline std::string Help(const std::string& loader) {
     if(loader=="mounts")return "Declares JSON MountDataAsset variants (NewMounts), cooked custom mounts (Mounts), Spellbook mount categories, unlocker items and player runtime components. Restart to apply.";
     if(loader=="regions")return "Declares custom world regions, map bounds, landing points, markers and cross-loader references for Helpy, Lua RuneSchemaMap, quests, and journal entries. Supports live reload.";
     if(loader=="strings")return "Table-scoped replacement of source text, not a string-table key. Edit the replacement value. Equal text is a no-op. Patch and Clone are not supported.";
+    if(loader=="farming")return "Declares FarmPlantDataAsset crops, growth stages, compost, water, seeds, and compost charges. Restart to apply.";
+    if(loader=="trees")return "Declares TreeData, TreeGrowStagesDataAsset saplings, and HeldTreeSeedData planting bindings. Restart to apply.";
+    if(loader=="loot")return "Conflict-free additive merges for native LootDropTableRow, LootDropEnemyTableRow, LootItemSet, and LootItemSetRoll DataTables. Restart to apply.";
+    if(loader=="containers")return "Declares ContainerContentDataAsset bulk liquid/fill definitions. Restart to apply.";
+    if(loader=="perks")return "Declares standalone SkillPerkData entries for any vanilla or mod skill across all 9 SkillPerkModule types. Restart to apply.";
+    if(loader=="weaponeffects")return "Declares HeldEquipmentEffectData weapon oils, imbues, enchants, and on-hit/crit/equip gameplay effects. Restart to apply.";
+    if(loader=="abilities")return "Declares ModularAbilityData combat spells, weapon specials, and AbilityModule_Static subobject patches. Restart to apply.";
+    if(loader=="followers")return "Declares FollowerDataAsset pets, summons, and familiars. Restart to apply.";
+    if(loader=="ai")return "Declares AIDataAsset enemy/boss archetypes, combat styles, tags, and scaling. Restart to apply.";
+    if(loader=="weather")return "Declares DynamicWeatherProfile simulation entries and regional DynamicRegionalWeather/StaticRegionalWeather patches. Restart to apply.";
+    if(loader=="notifications")return "Declares FTUENotificationData tutorial hints/videos and FixedTextNotificationData tag text maps. Restart to apply.";
+    if(loader=="hooks")return "Declares PlayerHook (and subclasses) and WorldHook progression triggers. Restart to apply.";
+    if(loader=="difficulty")return "Declares DifficultySettingData world settings sliders, toggles, and Normal/Hard/Creative/Custom defaults. Restart to apply.";
+    if(loader=="emotes")return "Declares EmoteData player animations, icons, and montages. Restart to apply.";
+    if(loader=="statuseffects")return "Declares StatusEffectData HUD icons, progress bars, colors, and idle pose animations. Restart to apply.";
+    if(loader=="runecrafting")return "Declares RunecraftingData, RunecraftingDifficultyData, and RunecraftingColorData altar tuning patches. Restart to apply.";
     throw std::runtime_error("Unsupported starter loader.");
 }
 inline nlohmann::json Build(const std::string& loader,const nlohmann::json& entry,nlohmann::json fields,int mode,
@@ -55,6 +71,22 @@ inline nlohmann::json Build(const std::string& loader,const nlohmann::json& entr
     if(loader=="spells")return {{"UtilitySpells",{{entry.at("Path").get<std::string>(),fields}}}};
     if(loader=="prayers")return {{"Prayers",{{entry.at("Path").get<std::string>(),fields}}}};
     if(loader=="mounts")return {{"Mounts",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="farming")return {{"Plants",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="trees")return {{"Trees",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="loot")return {{"LootTables",json::array({{{"Table",entry.at("Path").get<std::string>()},{"Row",entry.at("Row").get<std::string>()},{"DropChance",1.0}}})}};
+    if(loader=="containers")return {{"Containers",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="perks")return {{"Perks",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="weaponeffects")return {{"Effects",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="abilities")return {{"Abilities",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="followers")return {{"Followers",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="ai")return {{"AI",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="weather")return {{"Profiles",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="notifications")return {{"FTUE",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="hooks")return {{"PlayerHooks",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="difficulty")return {{"Settings",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="emotes")return {{"Emotes",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="statuseffects")return {{"StatusEffects",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
+    if(loader=="runecrafting")return {{"Runecrafting",{{entry.at("Path").get<std::string>(),{{"Properties",fields}}}}}};
     if(loader=="regions")return {{name.empty()?entry.value("Target",std::string("CustomRegion")):name,fields}};
     if(loader=="strings")return {{entry.at("Table").get<std::string>(),{{entry.at("Text").get<std::string>(),fields.at("Replacement")}}}};
     if(loader=="players") {

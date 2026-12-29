@@ -10,7 +10,7 @@ hide:
   <div class="rs-actions">
     <a class="md-button md-button--primary" href="../AUTHORING-GUIDE/">Build your first mod <span aria-hidden="true">→</span></a>
     <a class="md-button" href="../LOADER-WALKTHROUGHS/">Choose a loader</a>
-    <a class="md-button" href="../SCHEMAS/">30 JSON schemas</a>
+    <a class="md-button" href="../SCHEMAS/">48 JSON schemas</a>
   </div>
 </section>
 
@@ -19,7 +19,7 @@ hide:
 <div class="rs-hub-links">
   <a href="../AUTHORING-GUIDE/">Your first RuneSchema mod<small>Create a clean folder layout, add one JSONC edit, and verify in-game.</small></a>
   <a href="first-cooked-item/">First cooked item walkthrough<small>Mount a PAK, resolve the asset path, register it, and verify persistence.</small></a>
-  <a href="../LOADER-WALKTHROUGHS/">Interactive loader folder guide<small>Compare all 25 loaders plus <code>paks</code>, <code>logicmods</code>, and <code>ue4ss</code> companions.</small></a>
+  <a href="../LOADER-WALKTHROUGHS/">Interactive loader folder guide<small>Compare all 43 loaders plus <code>paks</code>, <code>logicmods</code>, and <code>ue4ss</code> companions.</small></a>
   <a href="../EXAMPLES/">Worked examples &amp; downloads<small>Inspect real mod folders, JSONC layouts, and cooked manifest samples.</small></a>
 </div>
 
@@ -71,5 +71,5 @@ verify the object path, register the asset, and confirm it in a live world.
 Before publishing, test both a **fresh character** and a **backed-up existing
 character** across first world entry, menu return, world re-entry, full game
 restart, and every host/client combination your mod supports. Validate JSON
-against the [30 published JSON schemas](../SCHEMAS.md) and check `UE4SS.log`
+against the [48 published JSON schemas](../SCHEMAS.md) and check `UE4SS.log`
 against the [Diagnostic Code Explorer](../ERROR-CODES.md).

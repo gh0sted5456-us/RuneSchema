@@ -104,6 +104,7 @@
 #include "Loader/DragonWildsSpellLoader.h"
 #include "Loader/DragonWildsPrayerLoader.h"
 #include "Loader/DragonWildsMountLoader.h"
+#include "Loader/DragonWildsExtendedLoaders.h"
 #include "Loader/DragonWildsRegistryLoader.h"
 #include "Loader/DragonWildsMainLoader.h"
 #include "Loader/ModLoadOrder.h"
@@ -2112,6 +2113,22 @@ namespace DragonWilds {
         RegisterLoader(std::make_unique<DragonWildsPrayerLoader>());
         RegisterLoader(std::make_unique<DragonWildsSkillLoader>());
         RegisterLoader(std::make_unique<DragonWildsMountLoader>());
+        RegisterLoader(std::make_unique<DragonWildsFarmingLoader>());
+        RegisterLoader(std::make_unique<DragonWildsTreeLoader>());
+        RegisterLoader(std::make_unique<DragonWildsLootLoader>());
+        RegisterLoader(std::make_unique<DragonWildsContainerLoader>());
+        RegisterLoader(std::make_unique<DragonWildsPerkLoader>());
+        RegisterLoader(std::make_unique<DragonWildsWeaponEffectLoader>());
+        RegisterLoader(std::make_unique<DragonWildsAbilityLoader>());
+        RegisterLoader(std::make_unique<DragonWildsFollowerLoader>());
+        RegisterLoader(std::make_unique<DragonWildsAILoader>());
+        RegisterLoader(std::make_unique<DragonWildsWeatherLoader>());
+        RegisterLoader(std::make_unique<DragonWildsNotificationLoader>());
+        RegisterLoader(std::make_unique<DragonWildsHookLoader>());
+        RegisterLoader(std::make_unique<DragonWildsDifficultyLoader>());
+        RegisterLoader(std::make_unique<DragonWildsEmoteLoader>());
+        RegisterLoader(std::make_unique<DragonWildsStatusEffectLoader>());
+        RegisterLoader(std::make_unique<DragonWildsRunecraftingLoader>());
         RegisterLoader(std::make_unique<DragonWildsEnumLoader>());
         auto regionLoader = std::make_unique<DragonWildsRegionLoader>();
         m_regionLoader = regionLoader.get();

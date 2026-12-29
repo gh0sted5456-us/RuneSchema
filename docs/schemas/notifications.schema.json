@@ -1,0 +1,145 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "NewFTUE"
+      ]
+    },
+    {
+      "required": [
+        "FTUE"
+      ]
+    },
+    {
+      "required": [
+        "NewFixedText"
+      ]
+    },
+    {
+      "required": [
+        "FixedText"
+      ]
+    }
+  ],
+  "description": "FTUENotificationData tutorial popups/videos and FixedTextNotificationData tag-keyed HUD text.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "FTUE": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "FixedText": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "NewFTUE": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "properties": {
+          "InternalName": {
+            "type": "string"
+          },
+          "PersistenceID": {
+            "type": "string"
+          },
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          },
+          "Template": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "NewFixedText": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "properties": {
+          "TagToText": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "minProperties": 1,
+            "type": "object"
+          }
+        },
+        "required": [
+          "TagToText"
+        ],
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    }
+  },
+  "title": "RuneSchema /notifications",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": true,
+    "clone": true,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

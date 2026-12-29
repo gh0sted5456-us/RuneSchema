@@ -904,7 +904,7 @@ GITHUB_TOKEN for the RuneSchema repository does not grant that private access.
                 'static-building-assembly-contract','quest-building-lifecycle-contract','owned-save-cleanup-contract',
                 'world-building-registry-validation','temporary-resource-lifecycle-contract',
                 'resource-additional-drops','resource-scale-idempotence','niagara-preset',
-                'time-of-day-contract','registry-patch-plan','cooked-pak-registry-manifest','registry-manifest-summary','skills-loader','prayers-loader','mounts-loader','starter-preflight','network-identity-plan','network-identity-sync','building-network-guard','registry-bridge-lifecycle-contract',
+                'time-of-day-contract','registry-patch-plan','cooked-pak-registry-manifest','registry-manifest-summary','skills-loader','prayers-loader','mounts-loader','extended-loaders','starter-preflight','network-identity-plan','network-identity-sync','building-network-guard','registry-bridge-lifecycle-contract',
                 'presentation-transport-contract','summoning-authority-contract','cooked-registry-discovery-contract',
                 'json-document','asset-patch-v2-contract','helpy-instant-open',
                 'auto-reload-scope','row-name-glob','json-value-checks','loader-pass','effect-replacement-check',

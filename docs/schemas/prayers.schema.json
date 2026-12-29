@@ -1,0 +1,513 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "NewPrayers"
+      ]
+    },
+    {
+      "required": [
+        "Prayers"
+      ]
+    },
+    {
+      "required": [
+        "NewGods"
+      ]
+    },
+    {
+      "required": [
+        "Gods"
+      ]
+    }
+  ],
+  "description": "Prayers document: JSON-created prayers/gods (NewPrayers, NewGods) and overrides on existing prayers/gods (Prayers, Gods). Read at startup; restart to apply.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "Gods": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AlignmentAbility": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "AlignmentAbilityData": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "NotificationIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UnlockQuest": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UnlockQuestTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "UnlockQuest_ConversationEntryTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Overrides applied to existing vanilla or cooked GodDataAsset objects.",
+      "maxProperties": 32,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "NewGods": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "AlignmentAbility": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "AlignmentAbilityData": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "InternalName": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "NotificationIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "PersistenceID": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "Template": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UnlockQuest": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "UnlockQuestTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "UnlockQuest_ConversationEntryTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Name"
+        ],
+        "type": "object"
+      },
+      "description": "Gods created from JSON, built at /Game/RuneSchema/<Mod>/Prayers/GOD_<Id> and enrolled into GodDataSubsystem.",
+      "maxProperties": 32,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "NewPrayers": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "ActivatePrayerAbility": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "ActivationSound": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "AssociatedGod": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              },
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            ]
+          },
+          "Description": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "EffectsDescription": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "EffectsDescriptionFormatArguments": {
+            "additionalProperties": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxProperties": 16,
+            "type": "object"
+          },
+          "EquipUISound": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "GameplayEffect": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "GameplayEffectData": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "InternalName": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "LockedIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Order": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "OwningPerk": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "PersistenceID": {
+            "pattern": "^[!-~]{1,128}$",
+            "type": "string"
+          },
+          "PointsCost": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "PrayerBookOrderNumber": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "PrayerPointsCost": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "Template": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Unlock": {
+            "additionalProperties": false,
+            "properties": {
+              "$Comment": {
+                "type": "string"
+              },
+              "Description": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "Icon": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              },
+              "InternalName": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              },
+              "Level": {
+                "maximum": 255,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "PerkName": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "PersistenceID": {
+                "pattern": "^[!-~]{1,128}$",
+                "type": "string"
+              },
+              "Skill": {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "Skill",
+              "Level"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "Name"
+        ],
+        "type": "object"
+      },
+      "description": "Prayers created from JSON, built at /Game/RuneSchema/<Mod>/Prayers/PRAYER_<Id> and enrolled into PrayerDataSubsystem.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "Prayers": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "$Comment": {
+            "type": "string"
+          },
+          "ActivatePrayerAbility": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "ActivationSound": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "AssociatedGod": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              },
+              {
+                "maxLength": 1024,
+                "minLength": 4,
+                "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+                "type": "string"
+              }
+            ]
+          },
+          "Description": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "EffectsDescription": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "EffectsDescriptionFormatArguments": {
+            "additionalProperties": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxProperties": 16,
+            "type": "object"
+          },
+          "EquipUISound": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "GameplayEffect": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "GameplayEffectData": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Icon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "LockedIcon": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "Name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "Order": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "OwningPerk": {
+            "maxLength": 1024,
+            "minLength": 4,
+            "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "PointsCost": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "PrayerBookOrderNumber": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "PrayerPointsCost": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Overrides applied to existing vanilla or cooked PrayerDataAsset objects.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^(?!.*\\.\\.)/(?:[!-9;-\\[\\]-~]*/)?[!-,\\-0-9;-\\[\\]-~]*\\.[!-,\\-0-9;-\\[\\]-~]+$",
+        "type": "string"
+      },
+      "type": "object"
+    }
+  },
+  "title": "RuneSchema /prayers",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": false,
+    "clone": false,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

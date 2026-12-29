@@ -86,33 +86,49 @@ constexpr auto KnownLoaders=[] {
     return names;
 }();
 constexpr ImVec4 loaderColors[]{
-    {0.22f,0.43f,0.64f,1},
-    {0.22f,0.37f,0.58f,1},
-    {0.50f,0.38f,0.22f,1},
-    {0.32f,0.43f,0.24f,1},
-    {0.40f,0.36f,0.52f,1},
-    {0.54f,0.29f,0.38f,1},
-    {0.38f,0.36f,0.55f,1},
-    {0.46f,0.29f,0.35f,1},
-    {0.55f,0.31f,0.22f,1},
-    {0.46f,0.39f,0.25f,1},
-    {0.42f,0.34f,0.25f,1},
-    {0.51f,0.37f,0.21f,1},
-    {0.48f,0.34f,0.58f,1},
-    {0.57f,0.32f,0.18f,1},
-    {0.35f,0.45f,0.55f,1},
-    {0.43f,0.32f,0.59f,1},
-    {0.58f,0.47f,0.22f,1},
-    {0.47f,0.40f,0.24f,1},
-    {0.28f,0.43f,0.49f,1},
-    {0.24f,0.44f,0.32f,1},
-    {0.24f,0.46f,0.44f,1},
-    {0.36f,0.39f,0.57f,1},
-    {0.52f,0.30f,0.23f,1},
-    {0.29f,0.47f,0.37f,1},
-    {0.44f,0.34f,0.62f,1},
-    {0.48f,0.32f,0.43f,1},
-    {0.30f,0.43f,0.43f,1}};
+    {0.44f,0.34f,0.62f,1}, // abilities
+    {0.55f,0.28f,0.28f,1}, // ai
+    {0.22f,0.43f,0.64f,1}, // assets
+    {0.22f,0.37f,0.58f,1}, // blueprints
+    {0.50f,0.38f,0.22f,1}, // buildings
+    {0.26f,0.46f,0.54f,1}, // containers
+    {0.32f,0.43f,0.24f,1}, // courses
+    {0.40f,0.36f,0.52f,1}, // dialogue
+    {0.52f,0.35f,0.24f,1}, // difficulty
+    {0.54f,0.29f,0.38f,1}, // effects
+    {0.48f,0.36f,0.54f,1}, // emotes
+    {0.38f,0.36f,0.55f,1}, // enums
+    {0.46f,0.29f,0.35f,1}, // equipment
+    {0.55f,0.31f,0.22f,1}, // events
+    {0.28f,0.50f,0.26f,1}, // farming
+    {0.34f,0.48f,0.46f,1}, // followers
+    {0.40f,0.42f,0.56f,1}, // hooks
+    {0.46f,0.39f,0.25f,1}, // journal
+    {0.56f,0.44f,0.20f,1}, // loot
+    {0.42f,0.34f,0.25f,1}, // lore
+    {0.51f,0.37f,0.21f,1}, // mounts
+    {0.48f,0.34f,0.58f,1}, // nameplates
+    {0.57f,0.32f,0.18f,1}, // niagara
+    {0.36f,0.46f,0.58f,1}, // notifications
+    {0.35f,0.45f,0.55f,1}, // npc
+    {0.48f,0.42f,0.24f,1}, // perks
+    {0.43f,0.32f,0.59f,1}, // players
+    {0.58f,0.47f,0.22f,1}, // prayers
+    {0.47f,0.40f,0.24f,1}, // quests
+    {0.28f,0.43f,0.49f,1}, // raw
+    {0.24f,0.44f,0.32f,1}, // recipes
+    {0.24f,0.46f,0.44f,1}, // regions
+    {0.36f,0.39f,0.57f,1}, // registry
+    {0.34f,0.36f,0.62f,1}, // runecrafting
+    {0.52f,0.30f,0.23f,1}, // skills
+    {0.29f,0.47f,0.37f,1}, // spawns
+    {0.44f,0.34f,0.62f,1}, // spells
+    {0.52f,0.30f,0.44f,1}, // statuseffects
+    {0.48f,0.32f,0.43f,1}, // strings
+    {0.24f,0.46f,0.28f,1}, // trees
+    {0.30f,0.43f,0.43f,1}, // vendors
+    {0.56f,0.34f,0.28f,1}, // weaponeffects
+    {0.30f,0.44f,0.56f,1}};// weather
 constexpr ImVec4 niagaraColor{0.57f,0.32f,0.18f,1};
 
 
@@ -669,21 +685,32 @@ public:
             ImGui::SeparatorText("Loader controls and authoring map");
             ImGui::TextWrapped("Choose a loader on the left. Enable/disable controls affect startup; authoring guidance explains ownership and points to Helpy > Authoring Tools. Restart remains the acceptance boundary for server changes unless the loader explicitly supports reload.");
             bool* enabled[]{
+                &settings.loaders.abilities,
+                &settings.loaders.ai,
                 &settings.loaders.assets,
                 &settings.loaders.blueprints,
                 &settings.loaders.buildings,
+                &settings.loaders.containers,
                 &settings.loaders.courses,
                 &settings.loaders.dialogue,
+                &settings.loaders.difficulty,
                 &settings.loaders.effects,
+                &settings.loaders.emotes,
                 &settings.loaders.enums,
                 &settings.loaders.equipment,
                 &settings.loaders.events,
+                &settings.loaders.farming,
+                &settings.loaders.followers,
+                &settings.loaders.hooks,
                 &settings.loaders.journal,
+                &settings.loaders.loot,
                 &settings.loaders.lore,
                 &settings.loaders.mounts,
                 &settings.loaders.nameplates,
                 &settings.loaders.niagara,
+                &settings.loaders.notifications,
                 &settings.loaders.npc,
+                &settings.loaders.perks,
                 &settings.loaders.players,
                 &settings.loaders.prayers,
                 &settings.loaders.quests,
@@ -691,27 +718,43 @@ public:
                 &settings.loaders.recipes,
                 &settings.loaders.regions,
                 &settings.loaders.registry,
+                &settings.loaders.runecrafting,
                 &settings.loaders.skills,
                 &settings.loaders.spawns,
                 &settings.loaders.spells,
+                &settings.loaders.statuseffects,
                 &settings.loaders.strings,
-                &settings.loaders.vendors};
+                &settings.loaders.trees,
+                &settings.loaders.vendors,
+                &settings.loaders.weaponeffects,
+                &settings.loaders.weather};
             bool* detailed[]{
+                &settings.loaderLogging.abilities,
+                &settings.loaderLogging.ai,
                 &settings.loaderLogging.assets,
                 &settings.loaderLogging.blueprints,
                 &settings.loaderLogging.buildings,
+                &settings.loaderLogging.containers,
                 &settings.loaderLogging.courses,
                 &settings.loaderLogging.dialogue,
+                &settings.loaderLogging.difficulty,
                 &settings.loaderLogging.effects,
+                &settings.loaderLogging.emotes,
                 &settings.loaderLogging.enums,
                 &settings.loaderLogging.equipment,
                 &settings.loaderLogging.events,
+                &settings.loaderLogging.farming,
+                &settings.loaderLogging.followers,
+                &settings.loaderLogging.hooks,
                 &settings.loaderLogging.journal,
+                &settings.loaderLogging.loot,
                 &settings.loaderLogging.lore,
                 &settings.loaderLogging.mounts,
                 &settings.loaderLogging.nameplates,
                 &settings.loaderLogging.niagara,
+                &settings.loaderLogging.notifications,
                 &settings.loaderLogging.npc,
+                &settings.loaderLogging.perks,
                 &settings.loaderLogging.players,
                 &settings.loaderLogging.prayers,
                 &settings.loaderLogging.quests,
@@ -719,11 +762,16 @@ public:
                 &settings.loaderLogging.recipes,
                 &settings.loaderLogging.regions,
                 &settings.loaderLogging.registry,
+                &settings.loaderLogging.runecrafting,
                 &settings.loaderLogging.skills,
                 &settings.loaderLogging.spawns,
                 &settings.loaderLogging.spells,
+                &settings.loaderLogging.statuseffects,
                 &settings.loaderLogging.strings,
-                &settings.loaderLogging.vendors};
+                &settings.loaderLogging.trees,
+                &settings.loaderLogging.vendors,
+                &settings.loaderLogging.weaponeffects,
+                &settings.loaderLogging.weather};
             static_assert(std::size(enabled)==PS::LoaderCapabilities.size());
             static_assert(std::size(detailed)==PS::LoaderCapabilities.size());
             static_assert(std::size(loaderColors)==PS::LoaderCapabilities.size());

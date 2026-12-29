@@ -146,11 +146,12 @@ namespace PS::CookedPakRegistryManifest {
         const auto& native = nativeField == document.end() ? emptyNative : *nativeField;
         if (!native.is_object())
             throw std::runtime_error("NativeRegistries must be an object");
-        static constexpr std::array<const char*, 21> Allowed{{
+        static constexpr std::array<const char*, 28> Allowed{{
             "Items", "Recipes", "Quests", "CombatSpells", "UtilitySpells", "Prayers", "Gods",
             "Journals", "Lore",
             "EquipmentEffects", "WearableMeshData", "MeleeAttackClasses",
-            "RangedAttackClasses", "WorldComponents", "ConsoleCommands", "LocalServices", "CacheAssets", "Skills", "SkillPerks", "Enums", "Buildings"}};
+            "RangedAttackClasses", "WorldComponents", "ConsoleCommands", "LocalServices", "CacheAssets", "Skills", "SkillPerks", "Enums", "Buildings",
+            "AIDataAssets", "DifficultySettings", "Emotes", "Followers", "Runecrafting", "StatusEffects", "WeatherProfiles"}};
         Manifest result;
         result.Owner = owner;
         result.Source = source;
@@ -207,6 +208,16 @@ namespace PS::CookedPakRegistryManifest {
                 if(!unique.insert(Detail::Fold(path)).second)throw std::runtime_error("Duplicate cooked object path (case-insensitive)");
             }
             std::ranges::sort(paths);if(!paths.empty())result.AssetLanes.push_back({family.Lane,std::move(paths)});
+        });
+        for(const auto* lane:{"AIDataAssets","DifficultySettings","Emotes","Followers","Runecrafting","StatusEffects","WeatherProfiles"})isolate(lane,[&]{
+            auto paths=Detail::ReadPaths(native,lane,total);std::set<std::string> unique;
+            for(const auto& path:paths){
+                const auto dot=path.find('.',path.find_last_of('/')+1);
+                if(dot==path.npos||dot==path.size()-1||path.find('.',dot+1)!=path.npos||path.find_first_of("\\: ")!=path.npos
+                    ||std::any_of(path.begin(),path.end(),[](unsigned char c){return c<33||c>126;}))throw std::runtime_error(std::string("NativeRegistries.")+lane+" requires exact cooked object paths");
+                if(!unique.insert(Detail::Fold(path)).second)throw std::runtime_error("Duplicate cooked object path (case-insensitive)");
+            }
+            std::ranges::sort(paths);if(!paths.empty())result.AssetLanes.push_back({lane,std::move(paths)});
         });
         isolate("WearableMeshData",[&]{result.WearableMeshData = Detail::ReadPaths(
             native, "WearableMeshData", total,&result.SchemaPaths);});

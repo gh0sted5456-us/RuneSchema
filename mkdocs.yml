@@ -193,29 +193,51 @@ nav:
     - Loaders · Content:
       - Assets: reference/loaders/assets.md
       - Blueprints: reference/loaders/blueprints.md
+      - Containers: reference/loaders/containers.md
       - Equipment: reference/loaders/equipment.md
+      - Loot (additive): reference/loaders/loot.md
       - Raw tables: reference/loaders/raw.md
       - Recipes: reference/loaders/recipes.md
       - Registry: reference/loaders/registry.md
       - Strings: reference/loaders/strings.md
-    - Loaders · World:
+    - Loaders · Combat & Progression:
+      - Abilities: reference/loaders/abilities.md
+      - Perks (standalone): reference/loaders/perks.md
+      - Prayers & Gods: reference/loaders/prayers.md
+      - Runecrafting: reference/loaders/runecrafting.md
+      - Skills: reference/loaders/skills.md
+      - Spells (utility): reference/loaders/spells.md
+      - Weapon Effects: reference/loaders/weaponeffects.md
+    - Loaders · World & Nature:
+      - AI Archetypes: reference/loaders/ai.md
       - Buildings: reference/loaders/buildings.md
       - Courses: reference/loaders/courses.md
+      - Difficulty: reference/loaders/difficulty.md
       - Effects: reference/loaders/effects.md
       - Events: reference/loaders/events.md
+      - Farming: reference/loaders/farming.md
+      - Followers & Pets: reference/loaders/followers.md
+      - Hooks (Player & World): reference/loaders/hooks.md
       - NPCs: reference/loaders/npc.md
+      - Regions: reference/loaders/regions.md
       - Spawns: reference/loaders/spawns.md
+      - Trees & Saplings: reference/loaders/trees.md
       - Vendors: reference/loaders/vendors.md
+      - Weather: reference/loaders/weather.md
     - Loaders · Stories:
       - Dialogue: reference/loaders/dialogue.md
       - Journal: reference/loaders/journal.md
       - Lore: reference/loaders/lore.md
       - Quests: reference/loaders/quests.md
     - Loaders · Presentation:
+      - Emotes: reference/loaders/emotes.md
       - Enums: reference/loaders/enums.md
+      - Mounts: reference/loaders/mounts.md
       - Nameplates: reference/loaders/nameplates.md
       - Niagara: reference/loaders/niagara.md
+      - Notifications: reference/loaders/notifications.md
       - Players: reference/loaders/players.md
+      - Status Effects: reference/loaders/statuseffects.md
     - Deep-dive reference:
       - Cache ownership & paths: HELPY-CACHE-OWNERSHIP.md
       - Recipe discovery: RECIPE-DISCOVERY.md

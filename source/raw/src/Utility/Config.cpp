@@ -79,6 +79,22 @@ namespace PS {
         if (name == "quests") return v.quests;
         if (name == "registry") return v.registry;
         if (name == "events") return v.events;
+        if (name == "abilities") return v.abilities;
+        if (name == "ai") return v.ai;
+        if (name == "containers") return v.containers;
+        if (name == "difficulty") return v.difficulty;
+        if (name == "emotes") return v.emotes;
+        if (name == "farming") return v.farming;
+        if (name == "followers") return v.followers;
+        if (name == "hooks") return v.hooks;
+        if (name == "loot") return v.loot;
+        if (name == "notifications") return v.notifications;
+        if (name == "perks") return v.perks;
+        if (name == "runecrafting") return v.runecrafting;
+        if (name == "statuseffects") return v.statuseffects;
+        if (name == "trees") return v.trees;
+        if (name == "weaponeffects") return v.weaponeffects;
+        if (name == "weather") return v.weather;
         return true;
     }
 
@@ -94,6 +110,22 @@ namespace PS {
         if (name == "enums") return v.enums;
         if (name == "equipment") return v.equipment;
         if (name == "events") return v.events;
+        if (name == "abilities") return v.abilities;
+        if (name == "ai") return v.ai;
+        if (name == "containers") return v.containers;
+        if (name == "difficulty") return v.difficulty;
+        if (name == "emotes") return v.emotes;
+        if (name == "farming") return v.farming;
+        if (name == "followers") return v.followers;
+        if (name == "hooks") return v.hooks;
+        if (name == "loot") return v.loot;
+        if (name == "notifications") return v.notifications;
+        if (name == "perks") return v.perks;
+        if (name == "runecrafting") return v.runecrafting;
+        if (name == "statuseffects") return v.statuseffects;
+        if (name == "trees") return v.trees;
+        if (name == "weaponeffects") return v.weaponeffects;
+        if (name == "weather") return v.weather;
         if (name == "journal") return v.journal;
         if (name == "lore") return v.lore;
         if (name == "mounts") return v.mounts;

@@ -9,6 +9,7 @@
 #include <set>
 #include <unordered_map>
 #include <utility>
+#include <tuple>
 #include <vector>
 #include "Unreal/NameTypes.hpp"
 #include "Unreal/Hooks.hpp"
@@ -163,6 +164,16 @@ namespace DragonWilds {
         bool m_prayerPatchesApplied = false;
         bool m_prayerUnlockPerksCreated = false;
         std::set<RC::Unreal::UObject*> m_createdPrayers;
+        bool m_extendedAssetsBuilt = false;
+        bool m_extendedPatchesApplied = false;
+        std::set<RC::Unreal::UObject*> m_createdExtendedAssets;
+        std::vector<std::tuple<std::string, std::string, std::string, std::vector<std::string>>> m_extendedFamilyBatches;
+        std::vector<RC::Unreal::UObject*> m_extendedCompostAssets;
+        std::vector<RC::Unreal::UObject*> m_extendedWaterAssets;
+        std::vector<RC::Unreal::UObject*> m_extendedDifficultyAssets;
+        std::vector<RC::Unreal::UObject*> m_extendedAIAssets;
+        void CreateDeclaredExtendedAssets();
+        void ApplyDeclaredExtendedPatches();
         // Once, before AssignSkillTypes: builds each NewSkills skill as a copy of its template SkillData at
         // /Game/RuneSchema/<Mod>/Skills/SKILL_<Id> (rooted), so it enrolls like a cooked mod skill.
         void CreateDeclaredNewSkills();

@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "NewSettings"
+      ]
+    },
+    {
+      "required": [
+        "Settings"
+      ]
+    }
+  ],
+  "description": "DifficultySettingData world settings sliders, toggles, and Normal/Hard/Creative/Custom defaults.",
+  "properties": {
+    "$Comment": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "NewSettings": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          },
+          "SettingName": {
+            "type": "string"
+          },
+          "SettingTag": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "SettingName",
+          "SettingTag"
+        ],
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_]{1,48}$"
+      },
+      "type": "object"
+    },
+    "Settings": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "minProperties": 1,
+        "properties": {
+          "Properties": {
+            "additionalProperties": true,
+            "maxProperties": 64,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxProperties": 128,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 1024,
+        "minLength": 4,
+        "pattern": "^/(?!.*\\.\\.)[^\\x00-\\x20\\x7f\\\\:]+/[^\\x00-\\x20\\x7f\\\\:/]+\\.[^\\x00-\\x20\\x7f\\\\:/]+$",
+        "type": "string"
+      },
+      "type": "object"
+    }
+  },
+  "title": "RuneSchema /difficulty",
+  "type": "object",
+  "x-runeschema-coverage": "structural",
+  "x-runeschema-starter-capabilities": {
+    "append": false,
+    "clone": true,
+    "patch": false,
+    "search": "loaded records"
+  }
+}

@@ -93,6 +93,7 @@
 #include "Core/SkillDefinitions.h"
 #include "Core/PrayerDefinitions.h"
 #include "Loader/PrayerRuntime.h"
+#include "Loader/ExtendedLoadersRuntime.h"
 #include "Loader/EquipmentWearableBridge.h"
 #include "Unreal/UAssetRegistryHelpers.hpp"
 #include "Unreal/UAssetRegistry.hpp"
@@ -1307,6 +1308,22 @@ namespace DragonWilds {
                     }
                     continue;
                 }
+                if(lane.Name=="AIDataAssets"||lane.Name=="DifficultySettings"||lane.Name=="Emotes"
+                    ||lane.Name=="Followers"||lane.Name=="Runecrafting"||lane.Name=="StatusEffects"||lane.Name=="WeatherProfiles"){
+                    std::size_t loaded=0;
+                    for(const auto& path:lane.Paths){
+                        pumpGlobalPrefetch(1);
+                        if(auto* obj=ActorHelper::ResolveObject(PS::ToWideSafe(path.c_str()))){
+                            ++loaded;
+                            if(lane.Name=="AIDataAssets")m_extendedAIAssets.push_back(obj);
+                            else if(lane.Name=="DifficultySettings")m_extendedDifficultyAssets.push_back(obj);
+                        }
+                    }
+                    if(m_registryStatusReported.insert("cooked-extended:"+manifest.Source+":"+lane.Name).second)
+                        PS::Log<LogLevel::Normal>(STR("[NATIVE-REGISTRY][EXTENDED] owner='{}' lane='{}' resolved={}/{}.\n"),
+                            PS::ToWideSafe(manifest.Owner),PS::ToWideSafe(lane.Name),loaded,lane.Paths.size());
+                    continue;
+                }
                 const auto binding = std::ranges::find_if(m_bindings,
                     [&](const RegistryBinding& value) {
                         const auto tag = RC::to_string(value.StatusTag);
@@ -1974,7 +1991,7 @@ namespace DragonWilds {
                 for(const auto& path:paths){
                     auto* object=ActorHelper::ResolveObject(PS::ToWideSafe(path));
                     // Cooked assets, or a NewSkills skill this registrar built (CreateDeclaredNewSkills).
-                    if(!object||!object->IsA(dataType)||!(object->HasAnyFlags(RF_WasLoaded)||m_createdSkills.contains(object))||PS::AssetMetadata::IsIncomplete(object)
+                    if(!object||!object->IsA(dataType)||!(object->HasAnyFlags(RF_WasLoaded)||m_createdSkills.contains(object)||m_createdExtendedAssets.contains(object))||PS::AssetMetadata::IsIncomplete(object)
                         ||PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(object->GetPathName()))!=PS::CookedPakRegistryManifest::Detail::Fold(path))throw std::runtime_error("Unresolved, incomplete or wrong-class cooked asset: "+path);
                     auto* deleted=CastField<FBoolProperty>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("bSoftDeleted")));
                     auto* migration=CastField<FObjectPropertyBase>(PropertyHelper::GetPropertyByName(object->GetClassPrivate(),TEXT("MigrationDataAsset")));
@@ -2041,6 +2058,18 @@ namespace DragonWilds {
             const auto enrolled=EnrollNativeFamily(manifest.Owner,manifest.Source,lane.Name,*family,paths);
             if(enrolled) mutated = true;
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
+        }
+        if(!m_extendedFamilyBatches.empty()){
+            bool enrolledPerks=false;
+            for(const auto& [owner,source,lane,paths]:m_extendedFamilyBatches){
+                const auto* family=PS::NativeDataFamilies::Gated(lane,true);
+                if(!family||paths.empty())continue;
+                if(EnrollNativeFamily(owner,source,lane,*family,paths)){
+                    mutated=true;
+                    if(family==&PS::NativeDataFamilies::SkillPerks)enrolledPerks=true;
+                }
+            }
+            if(enrolledPerks&&PS::SkillPerkIndex::Refresh().Added)mutated=true;
         }
         if(!skills){
             if((spells||prayers)&&!m_newPerkPaths.empty()){
@@ -2820,6 +2849,31 @@ namespace DragonWilds {
             PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [PRAYERS][UNLOCK] {} auto-generated prayer unlock perk(s) built.\n"),built);
     }
 
+    void DragonWildsDataRegistrar::CreateDeclaredExtendedAssets()
+    {
+        if (m_extendedAssetsBuilt) return;
+        m_extendedAssetsBuilt = true;
+        auto built = ExtendedLoadersRuntime::BuildDeclaredDataAssets(m_createdExtendedAssets);
+        for (auto& batch : built.NativeFamilyBatches)
+            m_extendedFamilyBatches.emplace_back(std::move(batch.Owner), std::move(batch.Source), std::move(batch.Lane), std::move(batch.Paths));
+        for (auto* o : built.NewCompostAssets) m_extendedCompostAssets.push_back(o);
+        for (auto* o : built.NewWaterAssets) m_extendedWaterAssets.push_back(o);
+        for (auto* o : built.NewDifficultyAssets) m_extendedDifficultyAssets.push_back(o);
+        for (auto* o : built.NewAIAssets) m_extendedAIAssets.push_back(o);
+    }
+
+    void DragonWildsDataRegistrar::ApplyDeclaredExtendedPatches()
+    {
+        if (m_extendedPatchesApplied) return;
+        m_extendedPatchesApplied = true;
+        ExtendedLoadersRuntime::StartupArtifacts artifacts;
+        artifacts.NewCompostAssets = m_extendedCompostAssets;
+        artifacts.NewWaterAssets = m_extendedWaterAssets;
+        artifacts.NewDifficultyAssets = m_extendedDifficultyAssets;
+        artifacts.NewAIAssets = m_extendedAIAssets;
+        ExtendedLoadersRuntime::ApplyDeclaredPatchesAndMerges(artifacts);
+    }
+
     void DragonWildsDataRegistrar::RegisterAll()
     {
         const auto& combat = PS::PSConfig::Get()->GetSettings().combatFallback;
@@ -2829,6 +2883,7 @@ namespace DragonWilds {
         // discovers and enrolls them alongside vanilla and cooked mod utility spells.
         if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) CreateDeclaredNewSpells();
         if (PS::PSConfig::Get()->IsLoaderEnabled("prayers")) CreateDeclaredNewPrayersAndGods();
+        CreateDeclaredExtendedAssets();
         // Registration below neither loads nor creates subsystems or data
         // assets, so each class is scanned once per pass. The scope ends with
         // this pass: the confirmation pass observes the live objects again.
@@ -3088,6 +3143,7 @@ namespace DragonWilds {
 
         if (PS::PSConfig::Get()->IsLoaderEnabled("spells")) ApplyDeclaredUtilitySpellPatchesAndSettings();
         if (PS::PSConfig::Get()->IsLoaderEnabled("prayers")) ApplyDeclaredPrayerAndGodPatches();
+        ApplyDeclaredExtendedPatches();
         // Enroll dependent cooked families only after the established item/recipe/spell/prayer passes.
         if (RegisterDeclaredNativeFamilies())
             BootClassSnapshot::Invalidate();

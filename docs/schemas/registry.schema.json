@@ -936,6 +936,20 @@
     "NativeRegistries": {
       "additionalProperties": false,
       "properties": {
+        "AIDataAssets": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
         "Buildings": {
           "description": "Existing cooked BuildingPieceData only. Preserves native identity and gameplay; no schema clones or automatic unlock.",
           "items": {
@@ -1057,6 +1071,34 @@
           "type": "array",
           "uniqueItems": true
         },
+        "DifficultySettings": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "Emotes": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
         "Enums": {
           "$ref": "#/definitions/modOwnedCookedPaths",
           "description": "Read-only verification of exact mod-owned cooked UserDefinedEnum symbol tables; never extends a native enum."
@@ -1138,6 +1180,60 @@
             },
             "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
             "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "Followers": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "Gods": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Path": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
+                    "type": "string"
+                  },
+                  "Source": {
+                    "const": "Schema"
+                  }
+                },
+                "required": [
+                  "Path",
+                  "Source"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "maxItems": 4096,
           "type": "array",
@@ -1368,6 +1464,46 @@
           "type": "array",
           "uniqueItems": true
         },
+        "Prayers": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "not": {
+                  "pattern": "\\.\\."
+                },
+                "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Path": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "not": {
+                      "pattern": "\\.\\."
+                    },
+                    "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/[^\\r\\n\\t]*$",
+                    "type": "string"
+                  },
+                  "Source": {
+                    "const": "Schema"
+                  }
+                },
+                "required": [
+                  "Path",
+                  "Source"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
         "Quests": {
           "items": {
             "anyOf": [
@@ -1462,6 +1598,20 @@
           "type": "array",
           "uniqueItems": true
         },
+        "Runecrafting": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
         "SkillPerks": {
           "$ref": "#/definitions/modOwnedCookedPaths",
           "description": "Staged declaration only. Native enrollment remains blocked pending verified perk startup/cache and unlock lifecycle."
@@ -1469,6 +1619,20 @@
         "Skills": {
           "$ref": "#/definitions/modOwnedCookedPaths",
           "description": "Staged declaration only. Native enrollment remains blocked pending verified ESkill consumers and lifecycle."
+        },
+        "StatusEffects": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
         },
         "TreeGrowth": {
           "description": "Exact existing cooked objects only. Startup identity enrollment does not synthesize assets, activate hooks or certify gameplay/save lifecycle.",
@@ -1573,6 +1737,20 @@
                 "type": "object"
               }
             ]
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "WeatherProfiles": {
+          "description": "Exact existing cooked objects enrolled at startup for this extended native domain.",
+          "items": {
+            "maxLength": 1024,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^/(?!(?:Script|Engine)/)[A-Za-z0-9_.-]+/(?:[!-.0-9;-\\[\\]-~]*/)*[!-\\-0-9;-\\[\\]-~]*\\.[!-\\-0-9;-\\[\\]-~]+$",
+            "type": "string"
           },
           "maxItems": 4096,
           "type": "array",

@@ -13,16 +13,23 @@ does not invent properties, grow crops/trees, invoke hooks, dispatch FTUE, grant
 entitlements or change difficulty. No new global ProcessEvent callback, polling
 loop, native enum extension or per-world registry rebuild is introduced.
 
-| NativeRegistries lane | Native object class | Native subsystem |
-|---|---|---|
-| ContainerContents | ContainerContentDataAsset | ContainerContentDataSubsystem |
-| FarmPlants | FarmPlantDataAsset | FarmPlantDataSubsystem |
-| Trees | TreeData | TreeDataSubsystem |
-| TreeGrowth | TreeGrowStagesDataAsset | TreeGrowingDataSubsystem |
-| FixedTextNotifications | FixedTextNotificationData | FixedTextNotificationDataSubsystem |
-| FTUENotifications | FTUENotificationData | FTUENotificationDataSubsystem |
-| PlayerHooks | PlayerHook (cooked concrete subclass) | PlayerHooksSubsystem |
-| WorldHooks | WorldHook (cooked concrete subclass) | WorldHooksSubsystem |
+| NativeRegistries lane | Native object class | Native subsystem | Loose JSON loader |
+|---|---|---|---|
+| ContainerContents | ContainerContentDataAsset | ContainerContentDataSubsystem | [`containers`](reference/loaders/containers.md) |
+| FarmPlants | FarmPlantDataAsset | FarmPlantDataSubsystem | [`farming`](reference/loaders/farming.md) |
+| Trees | TreeData | TreeDataSubsystem | [`trees`](reference/loaders/trees.md) |
+| TreeGrowth | TreeGrowStagesDataAsset | TreeGrowingDataSubsystem | [`trees`](reference/loaders/trees.md) |
+| FixedTextNotifications | FixedTextNotificationData | FixedTextNotificationDataSubsystem | [`notifications`](reference/loaders/notifications.md) |
+| FTUENotifications | FTUENotificationData | FTUENotificationDataSubsystem | [`notifications`](reference/loaders/notifications.md) |
+| PlayerHooks | PlayerHook (cooked concrete subclass) | PlayerHooksSubsystem | [`hooks`](reference/loaders/hooks.md) |
+| WorldHooks | WorldHook (cooked concrete subclass) | WorldHooksSubsystem | [`hooks`](reference/loaders/hooks.md) |
+| AIDataAssets | AIDataAsset | AIDataAssetSubsystem | [`ai`](reference/loaders/ai.md) |
+| DifficultySettings | DifficultySettingData | DifficultyDataSubsystem | [`difficulty`](reference/loaders/difficulty.md) |
+| Emotes | EmoteData | Rooted DataAsset registry | [`emotes`](reference/loaders/emotes.md) |
+| Followers | FollowerDataAsset | Rooted DataAsset registry | [`followers`](reference/loaders/followers.md) |
+| Runecrafting | RunecraftingData / Difficulty / ColorData | Rooted DataAsset registry | [`runecrafting`](reference/loaders/runecrafting.md) |
+| StatusEffects | StatusEffectData | Rooted DataAsset registry | [`statuseffects`](reference/loaders/statuseffects.md) |
+| WeatherProfiles | DynamicWeatherProfile | WeatherSubsystem | [`weather`](reference/loaders/weather.md) |
 
 Classes are in /Script/Dominion. Both current platform captures show these
 subsystems inheriting the same five registry containers without additional
