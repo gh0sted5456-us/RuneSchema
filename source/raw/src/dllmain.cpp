@@ -1099,7 +1099,7 @@ extern "C"
     RuneSchema_API int32_t RuneSchema_AuthorizeSettingsMenuPlayerV1(void* playerController) noexcept
     {
         try {
-            if(!RC::Unreal::IsInGameThread())return -1;
+            if(!RC::Unreal::IsInGameThreadRaw())return -1;
             auto* config=PS::PSConfig::Get();config->RefreshHelpyAuthority();
             if(!config->LiveHelpyAuthority().linkSettingsMenuPin)return 0;
             PS::HelpyPlayerAccess::Authorize(static_cast<RC::Unreal::UObject*>(playerController));

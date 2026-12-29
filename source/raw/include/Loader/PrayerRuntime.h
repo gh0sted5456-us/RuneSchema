@@ -71,19 +71,25 @@ inline void WriteObjectOrClassRef(RC::Unreal::UObject* ownerObj, const RC::Strin
     using namespace RC::Unreal;
     auto* type = ownerObj->GetClassPrivate();
     auto* prop = CheckedField(type, name);
+    if (assetPath.empty()) {
+        if (auto* objProp = CastField<FObjectProperty>(prop)) {
+            UObject* nullObj = nullptr;
+            std::memcpy(objProp->ContainerPtrToValuePtr<void>(ownerObj), &nullObj, sizeof(nullObj));
+            return;
+        }
+        PropertyHelper::CopyJsonValueToContainer(ownerObj, prop, nlohmann::json(nullptr));
+        return;
+    }
+    if (CastField<FClassProperty>(prop)) {
+        PropertyHelper::CopyJsonValueToContainer(ownerObj, prop, assetPath);
+        return;
+    }
     auto* resolved = ActorHelper::ResolveObject(PS::ToWideSafe(assetPath));
     if (!resolved) {
         UECustom::TSoftObjectPtr<UObject> soft{UECustom::FSoftObjectPath(PS::ToWideSafe(assetPath))};
         resolved = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
     }
     if (!resolved) throw std::runtime_error(RC::to_string(name) + " asset '" + assetPath + "' could not be loaded");
-    if (auto* classProp = CastField<FClassProperty>(prop)) {
-        UClass* cls = resolved->IsA<UClass>() ? static_cast<UClass*>(resolved) : resolved->GetClassPrivate();
-        if (!cls) throw std::runtime_error(RC::to_string(name) + " requires a valid UClass");
-        void* ptr = classProp->ContainerPtrToValuePtr<void>(ownerObj);
-        std::memcpy(ptr, &cls, sizeof(cls));
-        return;
-    }
     if (auto* objProp = CastField<FObjectProperty>(prop)) {
         UObject* target = resolved;
         if (resolved->IsA<UClass>()) {
@@ -148,11 +154,23 @@ inline RC::StringType LeafName(const std::string& assetPath) {
 
 inline void WriteFormatArgumentsMap(RC::Unreal::UObject* prayerObj, const std::map<std::string, std::string>& args) {
     using namespace RC::Unreal;
-    auto* prop = CastField<FMapProperty>(CheckedField(prayerObj->GetClassPrivate(), STR("PrayerEffectsDetailedDescriptionFormatArguments")));
-    if (!prop) throw std::runtime_error("PrayerDataAsset.PrayerEffectsDetailedDescriptionFormatArguments is not a TMap");
-    nlohmann::json mapJson = nlohmann::json::object();
-    for (const auto& [k, v] : args) mapJson[k] = v;
-    PropertyHelper::CopyJsonValueToContainer(prayerObj, prop, mapJson);
+    auto* mapProp = CastField<FMapProperty>(CheckedField(prayerObj->GetClassPrivate(), STR("PrayerEffectsDetailedDescriptionFormatArguments")));
+    if (!mapProp) throw std::runtime_error("PrayerDataAsset.PrayerEffectsDetailedDescriptionFormatArguments is not a TMap");
+    auto* keyProp = mapProp->GetKeyProp();
+    auto* valProp = mapProp->GetValueProp();
+    if (!keyProp || !valProp) throw std::runtime_error("PrayerEffectsDetailedDescriptionFormatArguments map layout unavailable");
+    UECustom::FScriptMapHelper mapHelper(mapProp, mapProp->ContainerPtrToValuePtr<void>(prayerObj));
+    mapHelper.Empty();
+    for (const auto& [k, v] : args) {
+        UECustom::FManagedValue pair;
+        mapHelper.InitializePair(pair);
+        void* keyContainer = static_cast<std::uint8_t*>(mapHelper.GetKeyPtr(pair.GetData())) - keyProp->GetOffset_Internal();
+        void* valContainer = static_cast<std::uint8_t*>(mapHelper.GetValuePtr(pair.GetData())) - valProp->GetOffset_Internal();
+        PropertyHelper::CopyJsonValueToContainer(keyContainer, keyProp, k);
+        PropertyHelper::CopyJsonValueToContainer(valContainer, valProp, v);
+        if (!mapHelper.Update(pair.GetData())) mapHelper.Add(pair);
+    }
+    mapHelper.Rehash();
 }
 
 } // namespace Detail
@@ -289,6 +307,7 @@ inline void ApplyGodPatch(const PS::PrayerDefinitions::GodPatch& patch) {
     if (patch.UnlockQuest) Detail::WriteObjectOrClassRef(obj, STR("UnlockQuest"), *patch.UnlockQuest);
     if (patch.UnlockQuestTag) set(STR("UnlockQuest_ConversationEntryTag"), nlohmann::json{{"TagName", *patch.UnlockQuestTag}});
     if (patch.AlignmentAbility) Detail::WriteObjectOrClassRef(obj, STR("AlignmentAbilityData"), *patch.AlignmentAbility);
+    obj->SetRootSet();
 }
 
 inline RC::Unreal::UObject* BuildNewPrayer(const PS::PrayerDefinitions::NewPrayer& prayer, std::set<RC::Unreal::UObject*>& createdObjects) {
@@ -413,6 +432,7 @@ inline void ApplyPrayerPatch(const PS::PrayerDefinitions::PrayerPatch& patch) {
             throw std::runtime_error("OwningPerk '" + *patch.OwningPerk + "' could not be loaded");
         (void)LinkPrayerOwningPerk(obj, perkObj, true);
     }
+    obj->SetRootSet();
 }
 
 inline RC::Unreal::UObject* BuildPrayerUnlockPerk(const PS::PrayerDefinitions::NewPrayer& prayer,

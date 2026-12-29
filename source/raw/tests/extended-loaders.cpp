@@ -238,6 +238,22 @@ int main() {
         const auto reg = readSource("src/Misc/DragonWildsDataRegistrar.cpp");
         Require(reg.find("InstallFarmingTreatmentWorldHooks()") != std::string::npos, "DataRegistrar installs FarmingSubsystem world-load hooks");
         Require(reg.find("FarmingTreatmentsLoadMapPost") != std::string::npos, "DataRegistrar syncs NewCompost/NewWater on LoadMapPost");
+        Require(reg.find("BuildDeferredNewPerks(") != std::string::npos, "DataRegistrar builds deferred standalone perks after NewSkills");
+        Require(reg.find("EnrollCookedExtendedLanes(") != std::string::npos, "DataRegistrar enrolls all 7 cooked extended NativeRegistries lanes");
+
+        const auto prayerRt = readSource("include/Loader/PrayerRuntime.h");
+        Require(prayerRt.find("FScriptMapHelper mapHelper(mapProp") != std::string::npos, "PrayerRuntime WriteFormatArgumentsMap uses FScriptMapHelper");
+
+        const auto propHelper = readSource("src/SDK/Helper/PropertyHelper.cpp");
+        Require(propHelper.find("ScriptMapHelper.GetValuePtr(ScopedPair.GetData())) - ValueProperty->GetOffset_Internal()") != std::string::npos,
+            "PropertyHelper map writer compensates ValueProperty offset");
+        Require(propHelper.find("Value.is_string() && Struct->GetName() == STR(\"GameplayTag\")") != std::string::npos,
+            "PropertyHelper accepts string shorthand for GameplayTag structs");
+
+        const auto modLocal = readSource("src/Runtime/ModLocalServices.cpp");
+        Require(modLocal.find("bool Drop(const std::string& plugin) noexcept") != std::string::npos
+            && modLocal.find("if(!IsInGameThreadRaw()){try{state.Compute.Pause(plugin);}") != std::string::npos,
+            "ModLocalServices::Drop noexcept uses IsInGameThreadRaw()");
     }
 
     std::cout << "PASS: all 16 extended loaders, schemas, layout, cooked lanes, and regression contracts verified.\n";

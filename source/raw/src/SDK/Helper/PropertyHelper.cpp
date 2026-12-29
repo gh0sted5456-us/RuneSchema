@@ -1044,7 +1044,11 @@ namespace DragonWilds {
 
         auto ParsedObject = Struct->GetPathName()==TEXT("/Script/Engine.CurveTableRowHandle")
             ? PS::EquipmentCurveCompatibility::CurveRowHandle(Value) : Value;
-        if (Value.is_array())
+        if (Value.is_string() && Struct->GetName() == STR("GameplayTag"))
+        {
+            ParsedObject = nlohmann::json{ { "TagName", Value.get<std::string>() } };
+        }
+        else if (Value.is_array())
         {
             auto* gameplayTagsProperty = GetPropertyByName(Struct.Get(), TEXT("GameplayTags"));
             if (!gameplayTagsProperty)
@@ -1186,7 +1190,27 @@ namespace DragonWilds {
     {
         ValidateJsonValueType(Property, Value);
 
-        auto ArrayItems = Value.get<std::vector<nlohmann::json>>();
+        std::vector<std::pair<nlohmann::json, nlohmann::json>> Pairs;
+        if (Value.is_object())
+        {
+            Pairs.reserve(Value.size());
+            for (const auto& [Key, Val] : Value.items())
+            {
+                Pairs.emplace_back(nlohmann::json(Key), Val);
+            }
+        }
+        else
+        {
+            Pairs.reserve(Value.size());
+            for (const auto& Entry : Value)
+            {
+                if (!Entry.is_object() || !Entry.contains("Key") || !Entry.contains("Value"))
+                {
+                    throw std::runtime_error("Each TMap entry must have a 'Key' and 'Value' property.");
+                }
+                Pairs.emplace_back(Entry.at("Key"), Entry.at("Value"));
+            }
+        }
 
         auto KeyProperty = Property->GetKeyProp();
         auto ValueProperty = Property->GetValueProp();
@@ -1200,21 +1224,21 @@ namespace DragonWilds {
         auto ScriptMap = static_cast<Unreal::FScriptMap*>(Data);
         auto ScriptMapHelper = UECustom::FScriptMapHelper(ScriptMap, MapLayout, KeyProperty, ValueProperty);
 
-        for (const auto& Entry : ArrayItems)
+        for (const auto& [EntryKey, EntryValue] : Pairs)
         {
-            if (!Entry.contains("Key") || !Entry.contains("Value"))
-            {
-                throw std::runtime_error("Each TMap entry must have a 'Key' and 'Value' property.");
-            }
-
             UECustom::FManagedValue ScopedPair;
 
             ScriptMapHelper.InitializePair(ScopedPair);
 
-            CopyJsonValueToContainer(ScopedPair.GetData(), KeyProperty, Entry.at("Key"));
-            CopyJsonValueToContainer(ScopedPair.GetData(), ValueProperty, Entry.at("Value"));
+            auto* KeyContainer = static_cast<uint8*>(ScriptMapHelper.GetKeyPtr(ScopedPair.GetData())) - KeyProperty->GetOffset_Internal();
+            auto* ValContainer = static_cast<uint8*>(ScriptMapHelper.GetValuePtr(ScopedPair.GetData())) - ValueProperty->GetOffset_Internal();
+            CopyJsonValueToContainer(KeyContainer, KeyProperty, EntryKey);
+            CopyJsonValueToContainer(ValContainer, ValueProperty, EntryValue);
 
-            ScriptMapHelper.Add(ScopedPair);
+            if (!ScriptMapHelper.Update(ScopedPair.GetData()))
+            {
+                ScriptMapHelper.Add(ScopedPair);
+            }
         }
 
         ScriptMap->Rehash(MapLayout,
@@ -1279,7 +1303,7 @@ namespace DragonWilds {
         }
         else if (auto MapProperty = CastProperty<FMapProperty>(Property))
         {
-            if (!Value.is_array()) throw std::runtime_error(std::format("Property {} must be an array of objects", PropertyName));
+            if (!Value.is_array() && !Value.is_object()) throw std::runtime_error(std::format("Property {} must be an object or an array of {{Key, Value}} objects", PropertyName));
         }
     }
 

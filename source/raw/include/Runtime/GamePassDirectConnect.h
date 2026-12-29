@@ -24,7 +24,7 @@ inline UObject* Object(UObject* source,const TCHAR* name){
     return AH::GetObjectRef(source,name);
 }
 inline void Restore(UObject* screen){
-    if(!Alive(screen)||!IsInGameThread())return;
+    if(!Alive(screen)||!IsInGameThreadRaw())return;
     auto* solo=CastField<FBoolProperty>(screen->GetClassPrivate()->GetPropertyByNameInChain(TEXT("bSingleplayerMode")));
     if(!solo||!C::Fits(solo,screen->GetClassPrivate()->GetPropertiesSize()))throw std::runtime_error("Direct Connect menu mode changed");
     if(solo->GetPropertyValueInContainer(screen))return;
@@ -63,7 +63,7 @@ inline void Initialize(){
             if(!Alive(source))return;
             auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.MainMenuWorldsScreen"),false);
             if(!type||!source->IsA(type))return;
-            if(!IsInGameThread())return;
+            if(!IsInGameThreadRaw())return;
             Pending.Assign(source);
             if(Tick!=Hook::ERROR_ID)return;
             Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("GamePassDirectConnectMenu");

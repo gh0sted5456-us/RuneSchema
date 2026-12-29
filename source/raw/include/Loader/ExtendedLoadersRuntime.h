@@ -96,8 +96,8 @@ inline void ApplyPlantFields(RC::Unreal::UObject* obj, const auto& src) {
     if (src.DiseaseChanceNotPreferred) RT::WriteJsonField(obj, STR("DiseaseChanceNotPreferred"), static_cast<float>(*src.DiseaseChanceNotPreferred));
     if (src.HarvestableItem) RT::WriteObjectOrClassRef(obj, STR("HarvestableItem"), *src.HarvestableItem);
     if (src.SeedDropPerHarvestableItem) RT::WriteJsonField(obj, STR("SeedDropPerHarvestableItem"), *src.SeedDropPerHarvestableItem);
-    if (src.HarvestVFX) RT::WriteJsonField(obj, STR("HarvestVFX"), *src.HarvestVFX);
-    if (src.HarvestSFX) RT::WriteJsonField(obj, STR("HarvestSFX"), *src.HarvestSFX);
+    if (src.HarvestVFX) RT::WriteSoftRef(obj, STR("HarvestVFX"), *src.HarvestVFX);
+    if (src.HarvestSFX) RT::WriteSoftRef(obj, STR("HarvestSFX"), *src.HarvestSFX);
     if (src.PlantableIn) RT::WriteGameplayTagContainer(obj, STR("PlantableIn"), *src.PlantableIn);
     if (src.IsBerryBush) RT::WriteJsonField(obj, STR("bIsBerryBush"), *src.IsBerryBush);
     if (src.HarvestXpFactor) RT::WriteJsonField(obj, STR("HarvestXpFactor"), static_cast<float>(*src.HarvestXpFactor));
@@ -109,27 +109,27 @@ inline void ApplyStageFields(RC::Unreal::UObject* obj, const auto& src) {
     if (src.CyclesToGrowNotPreferred) RT::WriteJsonField(obj, STR("CyclesToGrowNotPreferred"), static_cast<float>(*src.CyclesToGrowNotPreferred));
     if (src.DiseaseChance) RT::WriteJsonField(obj, STR("DiseaseChance"), static_cast<float>(*src.DiseaseChance));
     if (src.DiseaseChanceNotPreferred) RT::WriteJsonField(obj, STR("DiseaseChanceNotPreferred"), static_cast<float>(*src.DiseaseChanceNotPreferred));
-    if (src.MeshBase) RT::WriteJsonField(obj, STR("MeshBase"), *src.MeshBase);
+    if (src.MeshBase) RT::WriteSoftRef(obj, STR("MeshBase"), *src.MeshBase);
     RT::ApplyReflectedProperties(obj, src.Properties);
 }
 
 inline void ApplyTreatmentFields(RC::Unreal::UObject* obj, const auto& src) {
     if (src.DiseaseChance) RT::WriteJsonField(obj, STR("DiseaseChance"), static_cast<float>(*src.DiseaseChance));
     if (src.YieldMultiplier) RT::WriteJsonField(obj, STR("YieldMultiplier"), static_cast<float>(*src.YieldMultiplier));
-    if (src.VFX) RT::WriteJsonField(obj, src.IsWater ? STR("WaterVFX") : STR("CompostVFX"), *src.VFX);
-    if (src.SFX) RT::WriteJsonField(obj, src.IsWater ? STR("WaterSFX") : STR("CompostSFX"), *src.SFX);
+    if (src.VFX) RT::WriteSoftRef(obj, src.IsWater ? STR("WaterVFX") : STR("CompostVFX"), *src.VFX);
+    if (src.SFX) RT::WriteSoftRef(obj, src.IsWater ? STR("WaterSFX") : STR("CompostSFX"), *src.SFX);
     if (src.StatusText) RT::WriteText(obj, STR("StatusText"), *src.StatusText);
-    if (src.Material) RT::WriteJsonField(obj, STR("Material"), *src.Material);
-    if (src.Icon) RT::WriteJsonField(obj, STR("Icon"), *src.Icon);
+    if (src.Material) RT::WriteSoftRef(obj, STR("Material"), *src.Material);
+    if (src.Icon) RT::WriteSoftRef(obj, STR("Icon"), *src.Icon);
     RT::ApplyReflectedProperties(obj, src.Properties);
 }
 
 inline void ApplyTreeFields(RC::Unreal::UObject* obj, const auto& src) {
     if (src.MaxInitialToppleForce) RT::WriteJsonField(obj, STR("MaxInitialToppleForce"), static_cast<float>(*src.MaxInitialToppleForce));
-    if (src.FelledTreeActorClass) RT::WriteJsonField(obj, STR("FelledTreeActorClass"), *src.FelledTreeActorClass);
-    if (src.SplittableLogActorClass) RT::WriteJsonField(obj, STR("SplittableLogActorClass"), *src.SplittableLogActorClass);
-    if (src.NonSplittableLogActorClass) RT::WriteJsonField(obj, STR("NonSplittableLogActorClass"), *src.NonSplittableLogActorClass);
-    if (src.WholeTreeMesh) RT::WriteJsonField(obj, STR("WholeTreeMesh"), *src.WholeTreeMesh);
+    if (src.FelledTreeActorClass) RT::WriteSoftRef(obj, STR("FelledTreeActorClass"), *src.FelledTreeActorClass);
+    if (src.SplittableLogActorClass) RT::WriteSoftRef(obj, STR("SplittableLogActorClass"), *src.SplittableLogActorClass);
+    if (src.NonSplittableLogActorClass) RT::WriteSoftRef(obj, STR("NonSplittableLogActorClass"), *src.NonSplittableLogActorClass);
+    if (src.WholeTreeMesh) RT::WriteSoftRef(obj, STR("WholeTreeMesh"), *src.WholeTreeMesh);
     RT::ApplyReflectedProperties(obj, src.Properties);
 }
 
@@ -150,12 +150,12 @@ inline void ApplyContainerFields(RC::Unreal::UObject* obj, const auto& src) {
     if (src.Description) RT::WriteText(obj, STR("Description"), *src.Description);
     if (src.FillColor) RT::WriteLinearColor(obj, STR("FillColor"), *src.FillColor);
     if (src.BorderColor) RT::WriteLinearColor(obj, STR("BorderColor"), *src.BorderColor);
-    if (src.Icon) RT::WriteJsonField(obj, STR("Icon"), *src.Icon);
-    if (src.LargeIcon) RT::WriteJsonField(obj, STR("LargeIcon"), *src.LargeIcon);
+    if (src.Icon) RT::WriteSoftRef(obj, STR("Icon"), *src.Icon);
+    if (src.LargeIcon) RT::WriteSoftRef(obj, STR("LargeIcon"), *src.LargeIcon);
     if (src.IconTint) RT::WriteLinearColor(obj, STR("IconTint"), *src.IconTint);
-    if (src.InventorySlotIcon) RT::WriteJsonField(obj, STR("InventorySlotIcon"), *src.InventorySlotIcon);
+    if (src.InventorySlotIcon) RT::WriteSoftRef(obj, STR("InventorySlotIcon"), *src.InventorySlotIcon);
     if (src.InventorySlotIconTint) RT::WriteLinearColor(obj, STR("InventorySlotIconTint"), *src.InventorySlotIconTint);
-    if (src.LevelGaugeMaterial) RT::WriteJsonField(obj, STR("LevelGaugeMaterial"), *src.LevelGaugeMaterial);
+    if (src.LevelGaugeMaterial) RT::WriteSoftRef(obj, STR("LevelGaugeMaterial"), *src.LevelGaugeMaterial);
     if (src.NoContainerNotificationTag) RT::WriteGameplayTag(obj, STR("NoContainerItemToHoldContentNotificationTag"), *src.NoContainerNotificationTag);
     RT::ApplyReflectedProperties(obj, src.Properties);
 }
@@ -253,7 +253,7 @@ inline void ApplyWeaponEffectFields(RC::Unreal::UObject* obj, const PS::WeaponEf
     if (f.OnHitEffect) RT::WriteEffectSpec(obj, STR("GameplayEffectToApplyOnHit"), *f.OnHitEffect);
     if (f.OnCriticalHitEffect) RT::WriteEffectSpec(obj, STR("GameplayEffectToApplyOnCriticalHit"), *f.OnCriticalHitEffect);
     if (f.OnEquipEffect) RT::WriteEffectSpec(obj, STR("GameplayEffectToApplyToEquippingPlayer"), *f.OnEquipEffect);
-    if (f.Icon) RT::WriteJsonField(obj, STR("Icon"), *f.Icon);
+    if (f.Icon) RT::WriteSoftRef(obj, STR("Icon"), *f.Icon);
     if (f.AudioOverrideTag) RT::WriteGameplayTag(obj, STR("AudioOverrideTag"), *f.AudioOverrideTag);
     RT::ApplyReflectedProperties(obj, f.Properties);
 }
@@ -308,7 +308,7 @@ inline void ApplyAbilityFields(RC::Unreal::UObject* obj, const PS::AbilityDefini
 }
 
 inline void ApplyFollowerFields(RC::Unreal::UObject* obj, const PS::FollowerDefinitions::FollowerFields& f) {
-    if (f.FollowerClass) RT::WriteJsonField(obj, STR("FollowerClass"), *f.FollowerClass);
+    if (f.FollowerClass) RT::WriteSoftRef(obj, STR("FollowerClass"), *f.FollowerClass);
     if (f.Lifetime) RT::WriteJsonField(obj, STR("FollowerLifetime"), static_cast<float>(*f.Lifetime));
     if (f.Cooldown) RT::WriteJsonField(obj, STR("FollowerCooldown"), static_cast<float>(*f.Cooldown));
     if (f.PowerLevel) RT::WriteJsonField(obj, STR("FollowerPowerLevel"), *f.PowerLevel);
@@ -580,8 +580,11 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     }
 
     // 6. perks -> standalone SkillPerkData for any vanilla or mod skill
+    // Note: perks targeting JSON-created NewSkills skills are deferred until CreateDeclaredNewSkills() runs.
     if (!cfg || cfg->IsLoaderEnabled("perks")) {
         for (const auto& pk : PS::PerkDefinitions::NewPerkRegistry().Snapshot()) {
+            const auto foldedSkill = PS::CookedPakRegistryManifest::Detail::Fold(pk.Skill);
+            if (foldedSkill.starts_with("/game/runeschema/")) continue; // Built after CreateDeclaredNewSkills()
             UObject* obj = nullptr;
             try {
                 auto* skillObj = RT::ResolveAsset(pk.Skill);
@@ -597,7 +600,7 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
                     {"RequiredSkillLevel", pk.Level}
                 });
                 const auto icon = pk.Icon.empty() ? std::string(PS::SkillDefinitions::DefaultPerkIcon) : pk.Icon;
-                RT::WriteJsonField(obj, STR("SkillPerkImage"), icon);
+                RT::WriteSoftRef(obj, STR("SkillPerkImage"), icon);
                 if (pk.Video) (void)BinkVideoResolver::ApplyToSkillPerk(obj, *pk.Video, pk.Owner);
                 if (pk.FeatureTag) RT::WriteGameplayTag(obj, STR("FeatureTag"), *pk.FeatureTag);
                 if (pk.ActivateIfFeatureDisabled) RT::WriteJsonField(obj, STR("bShouldBeActivatedIfOwningFeatureDisabled"), *pk.ActivateIfFeatureDisabled);
@@ -751,7 +754,7 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
                     for (const auto& n : ph.Notifications) arr.push_back({{"Tag", {{"TagName", n.Tag}}}, {"Text", n.Text}});
                     RT::WriteJsonField(obj, STR("Notifications"), arr);
                 }
-                if (ph.JournalEntry) RT::WriteJsonField(obj, STR("JournalEntry"), *ph.JournalEntry);
+                if (ph.JournalEntry) RT::WriteSoftRef(obj, STR("JournalEntry"), *ph.JournalEntry);
                 if (ph.DelayBeforeJournalSecs) RT::WriteJsonField(obj, STR("DelayBeforeJournalEntrySecs"), static_cast<float>(*ph.DelayBeforeJournalSecs));
                 if (!ph.FTUENotifications.empty()) RT::WriteJsonField(obj, STR("FTUENotifications"), ph.FTUENotifications);
                 RT::ApplyReflectedProperties(obj, ph.Properties);
@@ -1488,6 +1491,183 @@ inline void ApplyDeclaredPatchesAndMerges(StartupArtifacts& artifacts) {
         const auto total = c.Created + c.Patched + c.Errors;
         if (total > 0) PS::LoaderSummary(loader, total, c.Created, c.Patched, 0, c.Errors);
     }
+}
+
+// Builds deferred standalone NewPerks that reference JSON-created NewSkills skills
+// (must run after CreateDeclaredNewSkills()).
+inline std::vector<FamilyBatch> BuildDeferredNewPerks(std::set<RC::Unreal::UObject*>& createdObjects) {
+    using namespace RC::Unreal;
+    std::vector<FamilyBatch> batches;
+    const auto* cfg = PS::PSConfig::Get();
+    if (cfg && !cfg->IsLoaderEnabled("perks")) return batches;
+    std::size_t created = 0, errors = 0;
+    for (const auto& pk : PS::PerkDefinitions::NewPerkRegistry().Snapshot()) {
+        const auto foldedSkill = PS::CookedPakRegistryManifest::Detail::Fold(pk.Skill);
+        if (!foldedSkill.starts_with("/game/runeschema/")) continue;
+        UObject* obj = nullptr;
+        try {
+            auto* skillObj = RT::ResolveAsset(pk.Skill);
+            auto* skillClass = RT::FindClass(TEXT("/Script/Dominion.SkillData"));
+            if (!skillObj || (skillClass && !skillObj->IsA(skillClass)))
+                throw std::runtime_error("Skill '" + pk.Skill + "' could not be loaded");
+            obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.SkillPerkData"), pk.Path, pk.Template, createdObjects, true);
+            RT::WriteIdentity(obj, pk.PersistenceID, pk.InternalName);
+            RT::WriteText(obj, STR("PerkName"), pk.Name);
+            if (!pk.Description.empty()) RT::WriteText(obj, STR("PerkDescription"), pk.Description);
+            RT::WriteJsonField(obj, STR("PerkUnlockInfo"), nlohmann::json{
+                {"AssociatedSkill", RC::to_string(skillObj->GetPathName())},
+                {"RequiredSkillLevel", pk.Level}
+            });
+            const auto icon = pk.Icon.empty() ? std::string(PS::SkillDefinitions::DefaultPerkIcon) : pk.Icon;
+            RT::WriteSoftRef(obj, STR("SkillPerkImage"), icon);
+            if (pk.Video) (void)BinkVideoResolver::ApplyToSkillPerk(obj, *pk.Video, pk.Owner);
+            if (pk.FeatureTag) RT::WriteGameplayTag(obj, STR("FeatureTag"), *pk.FeatureTag);
+            if (pk.ActivateIfFeatureDisabled) RT::WriteJsonField(obj, STR("bShouldBeActivatedIfOwningFeatureDisabled"), *pk.ActivateIfFeatureDisabled);
+            Detail::AttachPerkModules(obj, pk.Modules, false);
+            RT::ApplyReflectedProperties(obj, pk.Properties);
+            Detail::RecordFamilyPath(batches, pk.Owner, pk.Source, "SkillPerks", pk.Path);
+            ++created;
+        } catch (const std::exception& e) {
+            Detail::RollbackFailedAsset(obj, createdObjects);
+            ++errors;
+            PS::Log<RC::LogLevel::Warning>(STR("[PERKS][NEW] owner='{}' id='{}': {}.\n"),
+                PS::ToWideSafe(pk.Owner), PS::ToWideSafe(pk.Id), PS::ToWideSafe(e.what()));
+        }
+    }
+    if (created + errors > 0) PS::LoaderSummary("perks", created + errors, created, 0, 0, errors);
+    return batches;
+}
+
+// Loads, roots, and enrolls cooked PAK assets declared under the 7 extended NativeRegistries lanes:
+// AIDataAssets, DifficultySettings, Emotes, Followers, Runecrafting, StatusEffects, WeatherProfiles.
+inline bool EnrollCookedExtendedLanes(std::set<std::string>& reported) {
+    using namespace RC::Unreal;
+    bool mutated = false;
+
+    const auto enrollAI = [](const std::vector<UObject*>& assets) {
+        if (assets.empty()) return;
+        if (auto* subClass = RT::FindClass(TEXT("/Script/Dominion.AIDataAssetSubsystem"))) {
+            TArray<UObject*> subs;
+            UECustom::UObjectGlobals::GetObjectsOfClass(subClass, subs, true);
+            for (auto* sub : subs) {
+                if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+                auto* mapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("AssetNameToDataMap")));
+                if (!mapProp) continue;
+                UECustom::FScriptMapHelper map(mapProp, mapProp->ContainerPtrToValuePtr<void>(sub));
+                for (auto* obj : assets) {
+                    const FString key(obj->GetName().c_str());
+                    if (!map.FindValue(&key)) {
+                        UECustom::FManagedValue pair;
+                        map.InitializePair(pair);
+                        *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
+                        *static_cast<UObject**>(map.GetValuePtr(pair.GetData())) = obj;
+                        map.Add(pair);
+                    }
+                }
+                map.Rehash();
+            }
+        }
+    };
+
+    const auto enrollDifficulty = [](const std::vector<UObject*>& assets) {
+        if (assets.empty()) return;
+        if (auto* subClass = RT::FindClass(TEXT("/Script/Dominion.DifficultyDataSubsystem"))) {
+            TArray<UObject*> subs;
+            UECustom::UObjectGlobals::GetObjectsOfClass(subClass, subs, true);
+            for (auto* sub : subs) {
+                if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+                auto* pidProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
+                auto* inProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("InternalNameToDataMap")));
+                auto* anProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("AssetNameToDataMap")));
+                auto* tagMapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("CachedSettingTagToSettingData")));
+                const auto insertStrMap = [](FMapProperty* prop, UObject* owner, const FString& key, UObject* val) {
+                    if (!prop) return;
+                    UECustom::FScriptMapHelper map(prop, prop->ContainerPtrToValuePtr<void>(owner));
+                    if (!map.FindValue(&key)) {
+                        UECustom::FManagedValue pair;
+                        map.InitializePair(pair);
+                        *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
+                        *static_cast<UObject**>(map.GetValuePtr(pair.GetData())) = val;
+                        map.Add(pair);
+                        map.Rehash();
+                    }
+                };
+                for (auto* obj : assets) {
+                    if (auto* pField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("PersistenceID"))))
+                        insertStrMap(pidProp, sub, *pField->ContainerPtrToValuePtr<FString>(obj), obj);
+                    if (auto* iField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("InternalName"))))
+                        insertStrMap(inProp, sub, *iField->ContainerPtrToValuePtr<FString>(obj), obj);
+                    insertStrMap(anProp, sub, FString(obj->GetName().c_str()), obj);
+                    if (tagMapProp) {
+                        auto* settingTagField = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("SettingTag")));
+                        auto* mapKeyProp = CastField<FStructProperty>(tagMapProp->GetKeyProp());
+                        auto* mapValProp = CastField<FObjectProperty>(tagMapProp->GetValueProp());
+                        if (settingTagField && mapKeyProp && mapValProp && settingTagField->GetSize() == mapKeyProp->GetSize()) {
+                            UECustom::FScriptMapHelper tagMap(tagMapProp, tagMapProp->ContainerPtrToValuePtr<void>(sub));
+                            void* srcTag = settingTagField->ContainerPtrToValuePtr<void>(obj);
+                            UECustom::FManagedValue pair;
+                            tagMap.InitializePair(pair);
+                            mapKeyProp->CopySingleValue(tagMap.GetKeyPtr(pair.GetData()), srcTag);
+                            std::memcpy(tagMap.GetValuePtr(pair.GetData()), &obj, sizeof(obj));
+                            if (!tagMap.Update(pair.GetData())) tagMap.Add(pair);
+                            tagMap.Rehash();
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    for (const auto& manifest : PS::CookedPakRegistryManifest::ReadPublished()) {
+        for (const auto& lane : manifest.AssetLanes) {
+            const auto& name = lane.Name;
+            const bool isExtended = (name == "AIDataAssets" || name == "DifficultySettings"
+                || name == "Emotes" || name == "Followers" || name == "Runecrafting"
+                || name == "StatusEffects" || name == "WeatherProfiles");
+            if (!isExtended || lane.Paths.empty()) continue;
+
+            const auto reportKey = "cooked-extended:" + manifest.Source + ":" + name;
+            std::vector<UObject*> resolved;
+            std::size_t failed = 0;
+            for (const auto& path : lane.Paths) {
+                UObject* obj = (name == "AIDataAssets") ? RT::ResolveAIDataAsset(path) : RT::ResolveAsset(path);
+                if (!obj) { ++failed; continue; }
+                bool classOk = true;
+                if (name == "DifficultySettings") { auto* c = RT::FindClass(TEXT("/Script/Dominion.DifficultySettingData")); classOk = !c || obj->IsA(c); }
+                else if (name == "Emotes") { auto* c = RT::FindClass(TEXT("/Script/Dominion.EmoteData")); classOk = !c || obj->IsA(c); }
+                else if (name == "Followers") { auto* c = RT::FindClass(TEXT("/Script/Dominion.FollowerDataAsset")); classOk = !c || obj->IsA(c); }
+                else if (name == "StatusEffects") { auto* c = RT::FindClass(TEXT("/Script/Dominion.StatusEffectData")); classOk = !c || obj->IsA(c); }
+                else if (name == "WeatherProfiles") {
+                    auto* c1 = RT::FindClass(TEXT("/Script/Dominion.DynamicWeatherProfile"));
+                    auto* c2 = RT::FindClass(TEXT("/Script/Dominion.RegionalWeather"));
+                    classOk = (!c1 && !c2) || (c1 && obj->IsA(c1)) || (c2 && obj->IsA(c2));
+                } else if (name == "Runecrafting") {
+                    auto* c1 = RT::FindClass(TEXT("/Script/Dominion.RunecraftingData"));
+                    auto* c2 = RT::FindClass(TEXT("/Script/Dominion.RunecraftingDifficultyData"));
+                    auto* c3 = RT::FindClass(TEXT("/Script/Dominion.RunecraftingColorData"));
+                    classOk = (!c1 && !c2 && !c3) || (c1 && obj->IsA(c1)) || (c2 && obj->IsA(c2)) || (c3 && obj->IsA(c3));
+                }
+                if (!classOk) { ++failed; continue; }
+                RT::RootPatchedAsset(obj);
+                resolved.push_back(obj);
+            }
+            if (!resolved.empty()) {
+                if (name == "AIDataAssets") enrollAI(resolved);
+                else if (name == "DifficultySettings") enrollDifficulty(resolved);
+                mutated = true;
+                if (reported.insert(reportKey + ":ready").second) {
+                    PS::Log<RC::LogLevel::Normal>(
+                        STR("[NATIVE-REGISTRY][ENROLLED] owner='{}' lane='{}' assets={} rejected={}.\n"),
+                        PS::ToWideSafe(manifest.Owner), PS::ToWideSafe(name), resolved.size(), failed);
+                }
+            } else if (failed > 0 && reported.insert(reportKey + ":rejected").second) {
+                PS::Log<RC::LogLevel::Warning>(
+                    STR("[NATIVE-REGISTRY][REJECTED] owner='{}' lane='{}': {} asset(s) could not be resolved or had wrong class.\n"),
+                    PS::ToWideSafe(manifest.Owner), PS::ToWideSafe(name), failed);
+            }
+        }
+    }
+    return mutated;
 }
 
 } // namespace DragonWilds::ExtendedLoadersRuntime

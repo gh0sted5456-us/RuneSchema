@@ -300,17 +300,15 @@ inline void WriteObjectOrClassRef(RC::Unreal::UObject* obj, const RC::StringType
             std::memcpy(objProp->ContainerPtrToValuePtr<void>(obj), &nullObj, sizeof(nullObj));
             return;
         }
-        PropertyHelper::CopyJsonValueToContainer(obj, prop, std::string{});
+        PropertyHelper::CopyJsonValueToContainer(obj, prop, nlohmann::json(nullptr));
+        return;
+    }
+    if (CastField<FClassProperty>(prop)) {
+        PropertyHelper::CopyJsonValueToContainer(obj, prop, assetPath);
         return;
     }
     auto* resolved = ResolveAsset(assetPath);
     if (!resolved) throw std::runtime_error(RC::to_string(name) + " asset '" + assetPath + "' could not be loaded");
-    if (auto* classProp = CastField<FClassProperty>(prop)) {
-        UClass* cls = resolved->IsA<UClass>() ? static_cast<UClass*>(resolved) : resolved->GetClassPrivate();
-        if (!cls) throw std::runtime_error(RC::to_string(name) + " requires a valid UClass");
-        std::memcpy(classProp->ContainerPtrToValuePtr<void>(obj), &cls, sizeof(cls));
-        return;
-    }
     if (auto* objProp = CastField<FObjectProperty>(prop)) {
         UObject* target = resolved;
         if (resolved->IsA<UClass>()) {
@@ -323,6 +321,11 @@ inline void WriteObjectOrClassRef(RC::Unreal::UObject* obj, const RC::StringType
         return;
     }
     PropertyHelper::CopyJsonValueToContainer(obj, prop, assetPath);
+}
+
+// Writes a SoftObject or SoftClass property; empty string clears the reference cleanly via null.
+inline void WriteSoftRef(RC::Unreal::UObject* obj, const RC::StringType& name, const std::string& assetPath) {
+    WriteJsonField(obj, name, assetPath.empty() ? nlohmann::json(nullptr) : nlohmann::json(assetPath));
 }
 
 inline void WriteGameplayTag(RC::Unreal::UObject* obj, const RC::StringType& name, const std::string& tag) {
@@ -349,7 +352,7 @@ inline void WriteColor(RC::Unreal::UObject* obj, const RC::StringType& name, con
 }
 
 inline void WriteEffectSpec(RC::Unreal::UObject* obj, const RC::StringType& name, const std::string& effectClassPath) {
-    WriteJsonField(obj, name, nlohmann::json{{"Effect", effectClassPath}});
+    WriteJsonField(obj, name, nlohmann::json{{"Effect", effectClassPath.empty() ? nlohmann::json(nullptr) : nlohmann::json(effectClassPath)}});
 }
 
 inline void WriteIdentity(RC::Unreal::UObject* obj, const std::string& persistenceId, const std::string& internalName) {

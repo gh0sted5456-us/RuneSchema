@@ -167,6 +167,8 @@ namespace DragonWilds {
         std::set<RC::Unreal::UObject*> m_createdPrayers;
         bool m_extendedAssetsBuilt = false;
         bool m_extendedPatchesApplied = false;
+        bool m_extendedDeferredPerksBuilt = false;
+        bool m_extendedCookedLanesEnrolled = false;
         std::set<RC::Unreal::UObject*> m_createdExtendedAssets;
         std::vector<std::tuple<std::string, std::string, std::string, std::vector<std::string>>> m_extendedFamilyBatches;
         std::vector<RC::Unreal::UObject*> m_extendedCompostAssets;

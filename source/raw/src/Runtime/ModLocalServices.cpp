@@ -161,16 +161,16 @@ struct State {
 // Kept alive if late teardown cannot run provider release callbacks on the game thread.
 State& Current(){static auto* state=new State;return *state;}
 int32_t RS_MOD_CALL RegisterProvider(void* owner,const RuneSchemaModProviderV1* provider,uint64_t* handle){
-    if(handle)*handle=0;if(!IsInGameThread()||!provider||!handle)return RS_MOD_INVALID_ARGUMENT;
+    if(handle)*handle=0;if(!IsInGameThreadRaw()||!provider||!handle)return RS_MOD_INVALID_ARGUMENT;
     try{*handle=Current().Compute.RegisterProvider(owner,*provider);return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}
 }
 int32_t RS_MOD_CALL RegisterResource(void* owner,uint64_t provider,const RuneSchemaModResourceV1* resource,uint64_t* handle){
-    if(handle)*handle=0;if(!IsInGameThread()||!resource||!handle)return RS_MOD_INVALID_ARGUMENT;
+    if(handle)*handle=0;if(!IsInGameThreadRaw()||!resource||!handle)return RS_MOD_INVALID_ARGUMENT;
     try{*handle=Current().Compute.RegisterResource(owner,provider,*resource);return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}
 }
-int32_t RS_MOD_CALL ReleaseResource(void* owner,uint64_t resource){if(!IsInGameThread())return RS_MOD_UNAVAILABLE;try{auto& state=Current();state.Compute.Release(owner,resource);if(state.Compute.HasActiveWork())state.EnsureTick();return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}}
+int32_t RS_MOD_CALL ReleaseResource(void* owner,uint64_t resource){if(!IsInGameThreadRaw())return RS_MOD_UNAVAILABLE;try{auto& state=Current();state.Compute.Release(owner,resource);if(state.Compute.HasActiveWork())state.EnsureTick();return RS_MOD_OK;}catch(...){return RS_MOD_FAILED;}}
 int32_t RS_MOD_CALL PublishNetworkSnapshot(void* context,const char* channel,const char* payload,uint32_t bytes){
-    if(!IsInGameThread())return RS_MOD_UNAVAILABLE;
+    if(!IsInGameThreadRaw())return RS_MOD_UNAVAILABLE;
     if(!channel||!payload||!bytes||bytes>ModDataRelay::MaxBytes)return RS_MOD_INVALID_ARGUMENT;
     const auto size=strnlen_s(channel,129);
     if(!size||size>128||std::string_view(channel,size).find(':')!=std::string_view::npos)return RS_MOD_INVALID_ARGUMENT;
@@ -188,10 +188,10 @@ void Bind(const std::string& plugin,const std::string& owner){
     state.Apis.insert_or_assign(plugin,RuneSchemaModApiV1{sizeof(RuneSchemaModApiV1),1,context,
         RegisterProvider,RegisterResource,ReleaseResource,PublishNetworkSnapshot});
 }
-const RuneSchemaModApiV1* Api(const char* plugin){if(!plugin||!IsInGameThread())return nullptr;const auto found=Current().Apis.find(plugin);return found==Current().Apis.end()||!found->second.OwnerContext?nullptr:&found->second;}
+const RuneSchemaModApiV1* Api(const char* plugin){if(!plugin||!IsInGameThreadRaw())return nullptr;const auto found=Current().Apis.find(plugin);return found==Current().Apis.end()||!found->second.OwnerContext?nullptr:&found->second;}
 bool Drop(const std::string& plugin) noexcept {
     auto& state=Current();if(!state.Apis.contains(plugin)||!state.Apis.at(plugin).OwnerContext)return true;
-    if(!IsInGameThread()){try{state.Compute.Pause(plugin);}catch(...){}Warning("Late teardown retained a mod-owned DLL after draining workers: game-thread resource release is unavailable");return false;}
+    if(!IsInGameThreadRaw()){try{state.Compute.Pause(plugin);}catch(...){}Warning("Late teardown retained a mod-owned DLL after draining workers: game-thread resource release is unavailable");return false;}
     try{state.Compute.Drop(plugin);auto& api=state.Apis.at(plugin);state.NetworkOwners.erase(api.OwnerContext);api.OwnerContext=nullptr;return true;}catch(...){Warning("Native provider teardown could not be completed; its DLL was retained");return false;}
 }
 void Stop() noexcept {

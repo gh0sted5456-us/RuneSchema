@@ -2050,6 +2050,15 @@ namespace DragonWilds {
         bool mutated = false;
         // JSON skills are built first; then every mod skill gets its own ESkill value before the first one enrolls.
         if(skills){CreateDeclaredNewSkills();AssignSkillTypes();PlaceNewSkillsInMenu();}
+        if(!m_extendedDeferredPerksBuilt){
+            m_extendedDeferredPerksBuilt=true;
+            for(auto& batch:ExtendedLoadersRuntime::BuildDeferredNewPerks(m_createdExtendedAssets))
+                m_extendedFamilyBatches.emplace_back(std::move(batch.Owner),std::move(batch.Source),std::move(batch.Lane),std::move(batch.Paths));
+        }
+        if(!m_extendedCookedLanesEnrolled){
+            m_extendedCookedLanesEnrolled=true;
+            if(ExtendedLoadersRuntime::EnrollCookedExtendedLanes(m_registryStatusReported))mutated=true;
+        }
         if(spells)CreateNewSpellUnlockPerks();
         if(prayers)CreateNewPrayerUnlockPerks();
         if (m_createdSkills.size() != createdBefore) mutated = true;

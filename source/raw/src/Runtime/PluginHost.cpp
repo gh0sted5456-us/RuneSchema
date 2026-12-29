@@ -404,7 +404,7 @@ static int32_t ServerRequest(const char* caller,const char* request,char* respon
     // A size probe sends nothing.
     constexpr uint32_t Needed=4096;
     if(!response||capacity<Needed){*size=Needed;return RS_PLUGIN_BUFFER_TOO_SMALL;}
-    {using namespace RC::Unreal;if(!IsInGameThread())return RS_PLUGIN_FAILED;}
+    {using namespace RC::Unreal;if(!IsInGameThreadRaw())return RS_PLUGIN_FAILED;}
     P::Request parsed;
     try{parsed=P::Parse(nlohmann::json::parse(request));}catch(...){return RS_PLUGIN_INVALID_ARGUMENT;}
     auto* controller=LocalController();
@@ -472,7 +472,7 @@ int32_t RS_PLUGIN_CALL CallService(const char* caller,const char* name,const cha
             try{const auto input=nlohmann::json::parse(request);if(input.is_object()&&input.contains("Player")&&input["Player"].is_string())target=ItemSnapshot::NormalizeGuid(input["Player"].get<std::string>());}catch(...){}
             if(!target.empty())try{
                 std::string local;
-                {using namespace RC::Unreal;if(IsInGameThread())if(auto* own=LocalController())local=ItemSnapshot::NormalizeGuid(PlayerStatusRuntime::CharacterGuid(DragonWilds::ActorHelper::GetObjectRef(own,TEXT("PlayerState"))));}
+                {using namespace RC::Unreal;if(IsInGameThreadRaw())if(auto* own=LocalController())local=ItemSnapshot::NormalizeGuid(PlayerStatusRuntime::CharacterGuid(DragonWilds::ActorHelper::GetObjectRef(own,TEXT("PlayerState"))));}
                 PluginServerRequest::RequireSender(caller,CurrentServing,target,!local.empty()&&local==target);
             }catch(const std::exception& error){return JsonResponse(ItemDestroy::Refusal("Target",error.what()),response,capacity,size);}
         }
