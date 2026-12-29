@@ -113,7 +113,7 @@ UObject* HostFindObject(const RuneSchemaHostApi* host, const TCHAR* path) noexce
 // (such as HUD minimap UpdateCanvas) avoid StaticFindObject hash-table locks.
 UFunction* CachedNativeFunction(const RuneSchemaHostApi* host, const TCHAR* fnPath) noexcept {
     if (!host || !fnPath) return nullptr;
-    if (fnPath[0] == TEXT('/') && fnPath[1] == TEXT('S') && IsInGameThread()) {
+    if (fnPath[0] == TEXT('/') && fnPath[1] == TEXT('S') && IsInGameThreadRaw()) {
         static std::unordered_map<std::wstring, UFunction*> cache;
         const std::wstring key(fnPath);
         if (const auto it = cache.find(key); it != cache.end() && IsLiveObject(it->second)) {
@@ -1260,7 +1260,7 @@ void RegionBridgeRuntime::OnUnrealInit() {
 
 void RegionBridgeRuntime::RequestResync() {
     m_oneShotResyncPending.store(true, std::memory_order_release);
-    if (m_hooksInstalled && m_loadMapCompleted && IsInGameThread()) {
+    if (m_hooksInstalled && m_loadMapCompleted && IsInGameThreadRaw()) {
         EnsureProcessEventHook();
     }
 }
@@ -1443,7 +1443,7 @@ void RegionBridgeRuntime::EnsureProcessEventHook() {
             if (m_hasCanvasLayers.load(std::memory_order_relaxed)) {
                 static const FName tick(TEXT("Tick"),FNAME_Add);
                 static const FName mapClass(TEXT("WBP_DominionMinimap_C"),FNAME_Add);
-                if(function->GetFName()==tick && object->GetClassPrivate()->GetFName()==mapClass && IsInGameThread()){
+                if(function->GetFName()==tick && object->GetClassPrivate()->GetFName()==mapClass && IsInGameThreadRaw()){
                     BoolFlagScope dispatchGuard(m_inInternalDispatch);
                     UpdateCanvas(object);
                     return;
@@ -1636,7 +1636,7 @@ void RegionBridgeRuntime::HandleDemand(UObject* object, UFunction* fn, void* arg
     const bool isNativeTeleport = (name==tryUsePortal || name==openPortal || name==interactTeleport
         || name==lodestoneClicked || name==serverTryTeleport || name==serverTeleport
         || name==teleportWithParams || name==teleportNamed || name==loadingTeleport);
-    if ((name!=entered && name!=overlap && name!=enabled && !isNativeTeleport) || !IsInGameThread()) return;
+    if ((name!=entered && name!=overlap && name!=enabled && !isNativeTeleport) || !IsInGameThreadRaw()) return;
     BoolFlagScope guard(m_inInternalDispatch);
     auto* world=static_cast<UWorld*>(ResolveWeak(m_syncedWorld));
     bool changed=false;

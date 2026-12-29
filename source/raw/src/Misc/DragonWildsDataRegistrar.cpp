@@ -1745,6 +1745,10 @@ namespace DragonWilds {
         if (m_characterJsonHook != Hook::ERROR_ID)
             Hook::UnregisterCallback(m_characterJsonHook);
         m_characterJsonHook = Hook::ERROR_ID;
+        if (m_farmingLoadMapPostId != Hook::ERROR_ID)
+            Hook::UnregisterCallback(m_farmingLoadMapPostId);
+        m_farmingLoadMapPostId = Hook::ERROR_ID;
+        PS::ProcessEventDispatch::Remove(m_farmingWorldReadyHook);
         PS::ProcessEventDispatch::Remove(m_combatLifecycleHook);
         m_registryCandidateFingerprint.clear();
         m_registryCandidatePasses = 0;
@@ -2860,6 +2864,38 @@ namespace DragonWilds {
         for (auto* o : built.NewWaterAssets) m_extendedWaterAssets.push_back(o);
         for (auto* o : built.NewDifficultyAssets) m_extendedDifficultyAssets.push_back(o);
         for (auto* o : built.NewAIAssets) m_extendedAIAssets.push_back(o);
+        for (const auto& [loader, c] : built.Counts)
+            m_extendedBuildCounts[loader] = {c.Created, c.Patched, c.Errors};
+    }
+
+    void DragonWildsDataRegistrar::SyncExtendedFarmingTreatments()
+    {
+        if (m_extendedCompostAssets.empty() && m_extendedWaterAssets.empty()) return;
+        (void)ExtendedLoadersRuntime::SyncFarmingTreatments(m_extendedCompostAssets, m_extendedWaterAssets);
+    }
+
+    void DragonWildsDataRegistrar::InstallFarmingTreatmentWorldHooks()
+    {
+        if (m_extendedCompostAssets.empty() && m_extendedWaterAssets.empty()) return;
+        if (m_farmingLoadMapPostId == Hook::ERROR_ID) {
+            Hook::FCallbackOptions loadMapOpts{};
+            loadMapOpts.OwnerModName = TEXT("RuneSchema");
+            loadMapOpts.HookName = TEXT("FarmingTreatmentsLoadMapPost");
+            m_farmingLoadMapPostId = Hook::RegisterLoadMapPostCallback(
+                [this](Hook::TCallbackIterationData<bool>&, UEngine*, FWorldContext&, FURL, UPendingNetGame*, FString&) {
+                    SyncExtendedFarmingTreatments();
+                },
+                loadMapOpts);
+        }
+        if (!m_farmingWorldReadyHook) {
+            m_farmingWorldReadyHook = PS::ProcessEventDispatch::Add(
+                PS::ProcessEventDispatch::Phase::Post,
+                {TEXT("ClientRestart")},
+                "FarmingTreatmentsWorldReady",
+                [this](Hook::TCallbackIterationData<void>&, UObject*, UFunction*, void*) {
+                    SyncExtendedFarmingTreatments();
+                });
+        }
     }
 
     void DragonWildsDataRegistrar::ApplyDeclaredExtendedPatches()
@@ -2871,7 +2907,10 @@ namespace DragonWilds {
         artifacts.NewWaterAssets = m_extendedWaterAssets;
         artifacts.NewDifficultyAssets = m_extendedDifficultyAssets;
         artifacts.NewAIAssets = m_extendedAIAssets;
+        for (const auto& [loader, c] : m_extendedBuildCounts)
+            artifacts.Counts[loader] = {c[0], c[1], c[2]};
         ExtendedLoadersRuntime::ApplyDeclaredPatchesAndMerges(artifacts);
+        InstallFarmingTreatmentWorldHooks();
     }
 
     void DragonWildsDataRegistrar::RegisterAll()

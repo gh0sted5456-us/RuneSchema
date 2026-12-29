@@ -19,7 +19,7 @@ RuneSchema/mods/<ModName>/runecrafting/10-altars.jsonc
 {
   "$schema": "https://gh0sted5456-us.github.io/RuneSchema/schemas/runecrafting.schema.json",
   "Runecrafting": {
-    "/Game/Gameplay/Runecrafting/DA_RunecraftingData.DA_RunecraftingData": {
+    "/Game/UI/Crafting/Config/DA_RunecraftingData.DA_RunecraftingData": {
       "AttunementAngleTolerance": 22.0,
       "XPMultiplierAttune": 1.5,
       "AddBonusXPMultipliers": {
@@ -28,7 +28,7 @@ RuneSchema/mods/<ModName>/runecrafting/10-altars.jsonc
     }
   },
   "Difficulty": {
-    "/Game/Gameplay/Runecrafting/DA_RunecraftingDifficulty_Tier3.DA_RunecraftingDifficulty_Tier3": {
+    "/Game/UI/Crafting/Config/DA_RunecraftingDifficulty_Tier3.DA_RunecraftingDifficulty_Tier3": {
       "BonusReward": 2.0,
       "InfusionNumMaxCracks": 4
     }

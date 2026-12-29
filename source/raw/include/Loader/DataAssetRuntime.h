@@ -50,6 +50,47 @@ inline RC::Unreal::UObject* ResolveAsset(const std::string& path) {
     return UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
 }
 
+// Resolves an AIDataAsset whether addressed as a Blueprint CDO (/Path/X.Default__X_C),
+// Blueprint class (/Path/X.X_C), or package/asset path (/Path/X or /Path/X.X).
+inline RC::Unreal::UObject* ResolveAIDataAsset(const std::string& path) {
+    using namespace RC::Unreal;
+    auto* aiClass = FindClass(TEXT("/Script/Dominion.AIDataAsset"));
+    const auto unwrap = [&](UObject* candidate) -> UObject* {
+        if (!candidate) return nullptr;
+        if (candidate->IsA<UClass>()) {
+            auto* cdo = static_cast<UClass*>(candidate)->GetClassDefaultObject().Get();
+            if (cdo && (!aiClass || cdo->IsA(aiClass))) return cdo;
+            return nullptr;
+        }
+        return (!aiClass || candidate->IsA(aiClass)) ? candidate : nullptr;
+    };
+    if (auto* direct = unwrap(ResolveAsset(path))) return direct;
+
+    // Fallback for Blueprint AIDataAsset subclasses addressed without Default__ or _C.
+    const auto slash = path.find_last_of('/');
+    const auto dot = path.find_last_of('.');
+    const bool hasSub = (dot != std::string::npos && (slash == std::string::npos || dot > slash));
+    const std::string pkg = hasSub ? path.substr(0, dot) : path;
+    const std::string leaf = hasSub ? path.substr(dot + 1)
+        : (slash == std::string::npos ? path : path.substr(slash + 1));
+    if (!leaf.empty() && !leaf.starts_with("Default__")) {
+        const std::string clsLeaf = leaf.ends_with("_C") ? leaf : (leaf + "_C");
+        if (auto* cdo = unwrap(ResolveAsset(pkg + ".Default__" + clsLeaf))) return cdo;
+        if (auto* cls = unwrap(ResolveAsset(pkg + "." + clsLeaf))) return cls;
+    }
+    return nullptr;
+}
+
+// Roots a patched vanilla/cooked asset (and its owning Blueprint UClass when patching a CDO)
+// so Unreal garbage collection cannot unload the package and wipe in-memory patches on reload.
+inline void RootPatchedAsset(RC::Unreal::UObject* obj) {
+    if (!obj) return;
+    obj->SetRootSet();
+    if (obj->HasAnyFlags(RC::Unreal::RF_ClassDefaultObject)) {
+        if (auto* cls = obj->GetClassPrivate()) cls->SetRootSet();
+    }
+}
+
 inline RC::Unreal::UClass* ResolveClass(const std::string& path) {
     using namespace RC::Unreal;
     if (path.empty()) return nullptr;
@@ -122,17 +163,22 @@ inline RC::Unreal::UObject* ConstructDataAsset(const RC::Unreal::TCHAR* classPat
                                                const std::string& assetPath,
                                                const std::string& templatePath,
                                                std::set<RC::Unreal::UObject*>& createdObjects,
-                                               bool allowFresh = true) {
+                                               bool allowFresh = true,
+                                               RC::Unreal::UObject* preResolvedTemplate = nullptr) {
     using namespace RC::Unreal;
     auto* cls = FindClass(classPath);
     if (!cls) throw std::runtime_error(std::string("Class not found: ") + RC::to_string(classPath));
 
-    UObject* templateObj = nullptr;
-    if (!templatePath.empty()) {
+    UObject* templateObj = preResolvedTemplate;
+    if (!templateObj && !templatePath.empty()) {
         templateObj = ResolveAsset(templatePath);
+        if (templateObj && templateObj->IsA<UClass>()) {
+            auto* cdo = static_cast<UClass*>(templateObj)->GetClassDefaultObject().Get();
+            if (cdo && cdo->IsA(cls)) templateObj = cdo;
+        }
         if (!templateObj || !templateObj->IsA(cls))
             throw std::runtime_error("Template '" + templatePath + "' could not be loaded or has wrong class");
-    } else {
+    } else if (!templateObj) {
         templateObj = FindFirstLiveInstance(classPath, createdObjects);
         if (!templateObj && !allowFresh)
             throw std::runtime_error(std::string("No live vanilla ") + RC::to_string(classPath) + " template available");
@@ -162,6 +208,67 @@ inline RC::Unreal::UObject* ConstructDataAsset(const RC::Unreal::TCHAR* classPat
 inline void WriteJsonField(RC::Unreal::UObject* obj, const RC::StringType& name, const nlohmann::json& value) {
     auto* prop = CheckedField(obj->GetClassPrivate(), name);
     PropertyHelper::CopyJsonValueToContainer(obj, prop, value);
+}
+
+// Writes a TMap property using FScriptMapHelper directly with offset-compensated key/value
+// containers. Accepts either a JSON object ({ "k": v }) or an array of { "Key": k, "Value": v }.
+// Automatically wraps string keys as {"TagName": k} for FGameplayTag keys and uses
+// VendorCategoryText::Write for FText values. When `merge` is true, existing entries are
+// preserved and matching keys are updated in-place.
+inline void WriteMapField(RC::Unreal::UObject* obj, const RC::StringType& name,
+                          const nlohmann::json& entries, bool merge = true) {
+    using namespace RC::Unreal;
+    auto* mapProp = CastField<FMapProperty>(CheckedField(obj->GetClassPrivate(), name));
+    if (!mapProp)
+        throw std::runtime_error(RC::to_string(obj->GetClassPrivate()->GetName()) + "." + RC::to_string(name) + " is not a TMap");
+    auto* keyProp = mapProp->GetKeyProp();
+    auto* valProp = mapProp->GetValueProp();
+    if (!keyProp || !valProp)
+        throw std::runtime_error(RC::to_string(name) + " map key/value property is unavailable");
+
+    std::vector<std::pair<nlohmann::json, nlohmann::json>> pairs;
+    if (entries.is_object()) {
+        pairs.reserve(entries.size());
+        for (const auto& [k, v] : entries.items()) pairs.emplace_back(nlohmann::json(k), v);
+    } else if (entries.is_array()) {
+        pairs.reserve(entries.size());
+        for (const auto& row : entries) {
+            if (!row.is_object() || !row.contains("Key") || !row.contains("Value"))
+                throw std::runtime_error(RC::to_string(name) + " array entries must each have 'Key' and 'Value'");
+            pairs.emplace_back(row.at("Key"), row.at("Value"));
+        }
+    } else {
+        throw std::runtime_error(RC::to_string(name) + " must be a JSON object or an array of {Key, Value} objects");
+    }
+
+    auto* keyStructProp = CastField<FStructProperty>(keyProp);
+    const bool keyIsGameplayTag = keyStructProp && keyStructProp->GetStruct().Get()
+        && keyStructProp->GetStruct()->GetName() == STR("GameplayTag");
+    auto* valTextProp = CastField<FTextProperty>(valProp);
+
+    UECustom::FScriptMapHelper mapHelper(mapProp, mapProp->ContainerPtrToValuePtr<void>(obj));
+    if (!merge) mapHelper.Empty();
+
+    for (const auto& [rawKey, rawVal] : pairs) {
+        UECustom::FManagedValue pair;
+        mapHelper.InitializePair(pair);
+
+        const nlohmann::json keyJson = (keyIsGameplayTag && rawKey.is_string())
+            ? nlohmann::json{{"TagName", rawKey.get<std::string>()}}
+            : rawKey;
+        void* keyContainer = static_cast<std::uint8_t*>(mapHelper.GetKeyPtr(pair.GetData())) - keyProp->GetOffset_Internal();
+        PropertyHelper::CopyJsonValueToContainer(keyContainer, keyProp, keyJson);
+
+        void* valContainer = static_cast<std::uint8_t*>(mapHelper.GetValuePtr(pair.GetData())) - valProp->GetOffset_Internal();
+        if (valTextProp && rawVal.is_string()) {
+            VendorCategoryText::Write(valContainer, valTextProp, rawVal.get<std::string>());
+        } else {
+            PropertyHelper::CopyJsonValueToContainer(valContainer, valProp, rawVal);
+        }
+
+        if (!mapHelper.Update(pair.GetData())) mapHelper.Add(pair);
+    }
+    mapHelper.Rehash();
 }
 
 inline void WriteText(RC::Unreal::UObject* obj, const RC::StringType& name, const std::string& text) {
@@ -262,7 +369,9 @@ inline void ApplyReflectedProperties(RC::Unreal::UObject* obj, const nlohmann::j
         fields.emplace_back(prop, &value);
     }
     for (const auto& [prop, value] : fields) {
-        if (auto* textProp = CastField<FTextProperty>(prop); textProp && value->is_string()) {
+        if (auto* mapProp = CastField<FMapProperty>(prop)) {
+            WriteMapField(obj, mapProp->GetName(), *value, true);
+        } else if (auto* textProp = CastField<FTextProperty>(prop); textProp && value->is_string()) {
             VendorCategoryText::Write(obj, textProp, value->get<std::string>());
         } else {
             PropertyHelper::CopyJsonValueToContainer(obj, prop, *value);

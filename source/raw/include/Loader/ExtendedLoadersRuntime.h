@@ -43,15 +43,28 @@ struct FamilyBatch {
     std::vector<std::string> Paths;
 };
 
+struct LoaderCounts {
+    std::size_t Created = 0;
+    std::size_t Patched = 0;
+    std::size_t Errors = 0;
+};
+
 struct StartupArtifacts {
     std::vector<FamilyBatch> NativeFamilyBatches; // Enrolled via DragonWildsDataRegistrar::EnrollNativeFamily
     std::vector<RC::Unreal::UObject*> NewCompostAssets;
     std::vector<RC::Unreal::UObject*> NewWaterAssets;
     std::vector<RC::Unreal::UObject*> NewDifficultyAssets;
     std::vector<RC::Unreal::UObject*> NewAIAssets;
+    std::map<std::string, LoaderCounts> Counts;
 };
 
 namespace Detail {
+
+inline void RollbackFailedAsset(RC::Unreal::UObject* obj, std::set<RC::Unreal::UObject*>& createdObjects) {
+    if (!obj) return;
+    createdObjects.erase(obj);
+    if (obj->IsRootSet()) obj->ClearRootSet();
+}
 
 inline bool DetailLog(const char* loader) {
     const auto* cfg = PS::PSConfig::Get();
@@ -308,7 +321,7 @@ inline void ApplyAIFields(RC::Unreal::UObject* obj, const PS::AIDefinitions::AIF
     if (f.VariantAINames) {
         nlohmann::json mapJson = nlohmann::json::object();
         for (const auto& [k, v] : *f.VariantAINames) mapJson[k] = v;
-        RT::WriteJsonField(obj, STR("VariantAINames"), mapJson);
+        RT::WriteMapField(obj, STR("VariantAINames"), mapJson, true);
     }
     if (f.Archetype) RT::WriteJsonField(obj, STR("Archetype"), *f.Archetype);
     if (f.CombatStyle) RT::WriteJsonField(obj, STR("AiCombatStyle"), *f.CombatStyle);
@@ -356,7 +369,7 @@ inline void ApplyDifficultyFields(RC::Unreal::UObject* obj, const PS::Difficulty
     if (f.PresetDefaults) {
         nlohmann::json m = nlohmann::json::object();
         for (const auto& [k, v] : *f.PresetDefaults) m[k] = static_cast<float>(v);
-        RT::WriteJsonField(obj, STR("PresetDefaults"), m);
+        RT::WriteMapField(obj, STR("PresetDefaults"), m, true);
     }
     RT::ApplyReflectedProperties(obj, f.Properties);
 }
@@ -429,12 +442,16 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 1. weaponeffects -> HeldEquipmentEffectData (auto-enrolled by RegistryBindings)
     if (!cfg || cfg->IsLoaderEnabled("weaponeffects")) {
         for (const auto& def : PS::WeaponEffectDefinitions::NewEffectRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.HeldEquipmentEffectData"), def.Path, def.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.HeldEquipmentEffectData"), def.Path, def.Template, createdObjects, true);
                 RT::WriteIdentity(obj, def.PersistenceID, def.InternalName);
                 RT::WriteText(obj, STR("Name"), def.Name);
                 Detail::ApplyWeaponEffectFields(obj, def.Fields);
+                ++out.Counts["weaponeffects"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["weaponeffects"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[WEAPONEFFECTS][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(def.Owner), PS::ToWideSafe(def.Id), PS::ToWideSafe(e.what()));
             }
@@ -444,11 +461,15 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 2. abilities -> ModularAbilityData (auto-enrolled by RegistryBindings)
     if (!cfg || cfg->IsLoaderEnabled("abilities")) {
         for (const auto& def : PS::AbilityDefinitions::NewAbilityRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.ModularAbilityData"), def.Path, def.Template, createdObjects, false);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.ModularAbilityData"), def.Path, def.Template, createdObjects, false);
                 RT::WriteIdentity(obj, def.PersistenceID, def.InternalName);
                 Detail::ApplyAbilityFields(obj, def.Fields, true);
+                ++out.Counts["abilities"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["abilities"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[ABILITIES][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(def.Owner), PS::ToWideSafe(def.Id), PS::ToWideSafe(e.what()));
             }
@@ -458,35 +479,47 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 3. farming -> Stages, Compost, Water, then Plants (Plants reference Stages)
     if (!cfg || cfg->IsLoaderEnabled("farming")) {
         for (const auto& st : PS::FarmingDefinitions::NewStageRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FarmPlantStageData"), st.Path, st.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FarmPlantStageData"), st.Path, st.Template, createdObjects, true);
                 RT::WriteIdentity(obj, st.PersistenceID, st.InternalName);
                 Detail::ApplyStageFields(obj, st);
+                ++out.Counts["farming"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][NEW-STAGE] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(st.Owner), PS::ToWideSafe(st.Id), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& tr : PS::FarmingDefinitions::NewTreatmentRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
                 const auto* clsPath = tr.IsWater ? TEXT("/Script/Dominion.FarmWaterData") : TEXT("/Script/Dominion.FarmCompostData");
-                auto* obj = RT::ConstructDataAsset(clsPath, tr.Path, tr.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(clsPath, tr.Path, tr.Template, createdObjects, true);
                 RT::WriteIdentity(obj, tr.PersistenceID, tr.InternalName);
                 Detail::ApplyTreatmentFields(obj, tr);
                 if (tr.IsWater) out.NewWaterAssets.push_back(obj);
                 else out.NewCompostAssets.push_back(obj);
+                ++out.Counts["farming"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][NEW-TREATMENT] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(tr.Owner), PS::ToWideSafe(tr.Id), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& pl : PS::FarmingDefinitions::NewPlantRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FarmPlantDataAsset"), pl.Path, pl.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FarmPlantDataAsset"), pl.Path, pl.Template, createdObjects, true);
                 RT::WriteIdentity(obj, pl.PersistenceID, pl.InternalName);
                 Detail::ApplyPlantFields(obj, pl);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, pl.Owner, pl.Source, "FarmPlants", pl.Path);
+                ++out.Counts["farming"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][NEW-PLANT] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(pl.Owner), PS::ToWideSafe(pl.Id), PS::ToWideSafe(e.what()));
             }
@@ -496,23 +529,31 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 4. trees -> TreeData, TreeGrowStagesDataAsset
     if (!cfg || cfg->IsLoaderEnabled("trees")) {
         for (const auto& tr : PS::TreeDefinitions::NewTreeRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.TreeData"), tr.Path, tr.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.TreeData"), tr.Path, tr.Template, createdObjects, true);
                 RT::WriteIdentity(obj, tr.PersistenceID, tr.InternalName);
                 Detail::ApplyTreeFields(obj, tr);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, tr.Owner, tr.Source, "Trees", tr.Path);
+                ++out.Counts["trees"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["trees"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[TREES][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(tr.Owner), PS::ToWideSafe(tr.Id), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& tg : PS::TreeDefinitions::NewTreeGrowthRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.TreeGrowStagesDataAsset"), tg.Path, tg.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.TreeGrowStagesDataAsset"), tg.Path, tg.Template, createdObjects, true);
                 RT::WriteIdentity(obj, tg.PersistenceID, tg.InternalName);
                 Detail::ApplyTreeGrowthFields(obj, tg);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, tg.Owner, tg.Source, "TreeGrowth", tg.Path);
+                ++out.Counts["trees"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["trees"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[TREES][NEW-GROWTH] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(tg.Owner), PS::ToWideSafe(tg.Id), PS::ToWideSafe(e.what()));
             }
@@ -522,12 +563,16 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 5. containers -> ContainerContentDataAsset
     if (!cfg || cfg->IsLoaderEnabled("containers")) {
         for (const auto& c : PS::ContainerDefinitions::NewContainerRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.ContainerContentDataAsset"), c.Path, c.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.ContainerContentDataAsset"), c.Path, c.Template, createdObjects, true);
                 RT::WriteIdentity(obj, c.PersistenceID, c.InternalName);
                 Detail::ApplyContainerFields(obj, c);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, c.Owner, c.Source, "ContainerContents", c.Path);
+                ++out.Counts["containers"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["containers"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[CONTAINERS][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(c.Owner), PS::ToWideSafe(c.Id), PS::ToWideSafe(e.what()));
             }
@@ -537,12 +582,13 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 6. perks -> standalone SkillPerkData for any vanilla or mod skill
     if (!cfg || cfg->IsLoaderEnabled("perks")) {
         for (const auto& pk : PS::PerkDefinitions::NewPerkRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
                 auto* skillObj = RT::ResolveAsset(pk.Skill);
                 auto* skillClass = RT::FindClass(TEXT("/Script/Dominion.SkillData"));
                 if (!skillObj || (skillClass && !skillObj->IsA(skillClass)))
                     throw std::runtime_error("Skill '" + pk.Skill + "' could not be loaded");
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.SkillPerkData"), pk.Path, pk.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.SkillPerkData"), pk.Path, pk.Template, createdObjects, true);
                 RT::WriteIdentity(obj, pk.PersistenceID, pk.InternalName);
                 RT::WriteText(obj, STR("PerkName"), pk.Name);
                 if (!pk.Description.empty()) RT::WriteText(obj, STR("PerkDescription"), pk.Description);
@@ -558,7 +604,10 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
                 Detail::AttachPerkModules(obj, pk.Modules, false);
                 RT::ApplyReflectedProperties(obj, pk.Properties);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, pk.Owner, pk.Source, "SkillPerks", pk.Path);
+                ++out.Counts["perks"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["perks"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[PERKS][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(pk.Owner), PS::ToWideSafe(pk.Id), PS::ToWideSafe(e.what()));
             }
@@ -568,11 +617,15 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 7. followers -> FollowerDataAsset
     if (!cfg || cfg->IsLoaderEnabled("followers")) {
         for (const auto& fl : PS::FollowerDefinitions::NewFollowerRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FollowerDataAsset"), fl.Path, fl.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FollowerDataAsset"), fl.Path, fl.Template, createdObjects, true);
                 RT::WriteIdentity(obj, fl.PersistenceID, fl.InternalName);
                 Detail::ApplyFollowerFields(obj, fl.Fields);
+                ++out.Counts["followers"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["followers"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FOLLOWERS][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(fl.Owner), PS::ToWideSafe(fl.Id), PS::ToWideSafe(e.what()));
             }
@@ -582,12 +635,19 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 8. ai -> AIDataAsset
     if (!cfg || cfg->IsLoaderEnabled("ai")) {
         for (const auto& ai : PS::AIDefinitions::NewAIRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.AIDataAsset"), ai.Path, ai.Template, createdObjects, false);
+                UObject* tplObj = ai.Template.empty() ? nullptr : RT::ResolveAIDataAsset(ai.Template);
+                if (!ai.Template.empty() && !tplObj)
+                    throw std::runtime_error("AI Template '" + ai.Template + "' could not be loaded (try /Path/Asset.Default__Asset_C)");
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.AIDataAsset"), ai.Path, ai.Template, createdObjects, false, tplObj);
                 RT::WriteIdentity(obj, ai.PersistenceID, ai.InternalName);
                 Detail::ApplyAIFields(obj, ai.Fields);
                 out.NewAIAssets.push_back(obj);
+                ++out.Counts["ai"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["ai"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[AI][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(ai.Owner), PS::ToWideSafe(ai.Id), PS::ToWideSafe(e.what()));
             }
@@ -597,15 +657,19 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 9. weather -> DynamicWeatherProfile
     if (!cfg || cfg->IsLoaderEnabled("weather")) {
         for (const auto& wp : PS::WeatherDefinitions::NewProfileRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.DynamicWeatherProfile"), wp.Path, wp.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.DynamicWeatherProfile"), wp.Path, wp.Template, createdObjects, true);
                 if (!wp.Entries.empty()) {
                     nlohmann::json arr = nlohmann::json::array();
                     for (const auto& e : wp.Entries) arr.push_back(Detail::WeatherEntryToJson(e));
                     RT::WriteJsonField(obj, STR("WeatherEntries"), arr);
                 }
                 RT::ApplyReflectedProperties(obj, wp.Properties);
+                ++out.Counts["weather"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["weather"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[WEATHER][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(wp.Owner), PS::ToWideSafe(wp.Id), PS::ToWideSafe(e.what()));
             }
@@ -615,12 +679,16 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 10. difficulty -> DifficultySettingData
     if (!cfg || cfg->IsLoaderEnabled("difficulty")) {
         for (const auto& ds : PS::DifficultyDefinitions::NewSettingRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.DifficultySettingData"), ds.Path, ds.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.DifficultySettingData"), ds.Path, ds.Template, createdObjects, true);
                 RT::WriteIdentity(obj, ds.PersistenceID, ds.InternalName);
                 Detail::ApplyDifficultyFields(obj, ds.Fields);
                 out.NewDifficultyAssets.push_back(obj);
+                ++out.Counts["difficulty"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["difficulty"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[DIFFICULTY][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(ds.Owner), PS::ToWideSafe(ds.Id), PS::ToWideSafe(e.what()));
             }
@@ -630,26 +698,34 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 11. notifications -> FTUENotificationData, FixedTextNotificationData
     if (!cfg || cfg->IsLoaderEnabled("notifications")) {
         for (const auto& ft : PS::NotificationDefinitions::NewFTUERegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FTUENotificationData"), ft.Path, ft.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FTUENotificationData"), ft.Path, ft.Template, createdObjects, true);
                 RT::WriteIdentity(obj, ft.PersistenceID, ft.InternalName);
                 Detail::ApplyFTUEFields(obj, ft.Fields);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, ft.Owner, ft.Source, "FTUENotifications", ft.Path);
+                ++out.Counts["notifications"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["notifications"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[NOTIFICATIONS][NEW-FTUE] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(ft.Owner), PS::ToWideSafe(ft.Id), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& fx : PS::NotificationDefinitions::NewFixedTextRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FixedTextNotificationData"), fx.Path, fx.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.FixedTextNotificationData"), fx.Path, fx.Template, createdObjects, true);
                 RT::WriteIdentity(obj, fx.PersistenceID, fx.InternalName);
                 nlohmann::json mapJson = nlohmann::json::object();
                 for (const auto& [tag, txt] : fx.TagToText) mapJson[tag] = txt;
-                RT::WriteJsonField(obj, STR("TagToTextMap"), mapJson);
+                RT::WriteMapField(obj, STR("TagToTextMap"), mapJson, false);
                 RT::ApplyReflectedProperties(obj, fx.Properties);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, fx.Owner, fx.Source, "FixedTextNotifications", fx.Path);
+                ++out.Counts["notifications"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["notifications"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[NOTIFICATIONS][NEW-FIXEDTEXT] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(fx.Owner), PS::ToWideSafe(fx.Id), PS::ToWideSafe(e.what()));
             }
@@ -659,6 +735,7 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 12. hooks -> PlayerHook (+ subclasses) & WorldHook
     if (!cfg || cfg->IsLoaderEnabled("hooks")) {
         for (const auto& ph : PS::HookDefinitions::NewPlayerHookRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
                 const TCHAR* clsPath = TEXT("/Script/Dominion.PlayerHook");
                 if (ph.HookType == "AddItemsAndSkills") clsPath = TEXT("/Script/Dominion.AddItemsAndSkillsPlayerHook");
@@ -666,7 +743,7 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
                 else if (ph.HookType == "TextNotificationsAndJournal") clsPath = TEXT("/Script/Dominion.TextNotificationsAndJournalPlayerHook");
                 else if (ph.HookType == "FTUENotification") clsPath = TEXT("/Script/Dominion.FTUENotificationPlayerHook");
                 else if (ph.HookType == "NarrativeIntro") clsPath = TEXT("/Script/Dominion.NarrativeIntroPlayerHook");
-                auto* obj = RT::ConstructDataAsset(clsPath, ph.Path, ph.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(clsPath, ph.Path, ph.Template, createdObjects, true);
                 RT::WriteIdentity(obj, ph.PersistenceID, ph.InternalName);
                 if (ph.CanBeTriggeredMultipleTimes) RT::WriteJsonField(obj, STR("bCanBeTriggeredMultipleTimes"), *ph.CanBeTriggeredMultipleTimes);
                 if (!ph.Notifications.empty()) {
@@ -679,19 +756,26 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
                 if (!ph.FTUENotifications.empty()) RT::WriteJsonField(obj, STR("FTUENotifications"), ph.FTUENotifications);
                 RT::ApplyReflectedProperties(obj, ph.Properties);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, ph.Owner, ph.Source, "PlayerHooks", ph.Path);
+                ++out.Counts["hooks"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["hooks"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[HOOKS][NEW-PLAYER] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(ph.Owner), PS::ToWideSafe(ph.Id), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& wh : PS::HookDefinitions::NewWorldHookRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.WorldHook"), wh.Path, wh.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.WorldHook"), wh.Path, wh.Template, createdObjects, true);
                 RT::WriteIdentity(obj, wh.PersistenceID, wh.InternalName);
                 if (wh.CanBeTriggeredMultipleTimes) RT::WriteJsonField(obj, STR("bCanBeTriggeredMultipleTimes"), *wh.CanBeTriggeredMultipleTimes);
                 RT::ApplyReflectedProperties(obj, wh.Properties);
                 Detail::RecordFamilyPath(out.NativeFamilyBatches, wh.Owner, wh.Source, "WorldHooks", wh.Path);
+                ++out.Counts["hooks"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["hooks"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[HOOKS][NEW-WORLD] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(wh.Owner), PS::ToWideSafe(wh.Id), PS::ToWideSafe(e.what()));
             }
@@ -701,14 +785,18 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 13. emotes -> EmoteData
     if (!cfg || cfg->IsLoaderEnabled("emotes")) {
         for (const auto& em : PS::EmoteDefinitions::NewEmoteRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.EmoteData"), em.Path, em.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.EmoteData"), em.Path, em.Template, createdObjects, true);
                 RT::WriteIdentity(obj, em.PersistenceID, em.InternalName);
                 RT::WriteText(obj, STR("EmoteDisplayName"), em.DisplayName);
                 if (em.Icon) RT::WriteObjectOrClassRef(obj, STR("EmoteIcon"), *em.Icon);
                 if (em.Montage) RT::WriteObjectOrClassRef(obj, STR("EmoteMontage"), *em.Montage);
                 RT::ApplyReflectedProperties(obj, em.Properties);
+                ++out.Counts["emotes"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["emotes"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[EMOTES][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(em.Owner), PS::ToWideSafe(em.Id), PS::ToWideSafe(e.what()));
             }
@@ -718,11 +806,15 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     // 14. statuseffects -> StatusEffectData
     if (!cfg || cfg->IsLoaderEnabled("statuseffects")) {
         for (const auto& se : PS::StatusEffectDefinitions::NewStatusEffectRegistry().Snapshot()) {
+            UObject* obj = nullptr;
             try {
-                auto* obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.StatusEffectData"), se.Path, se.Template, createdObjects, true);
+                obj = RT::ConstructDataAsset(TEXT("/Script/Dominion.StatusEffectData"), se.Path, se.Template, createdObjects, true);
                 RT::WriteIdentity(obj, se.PersistenceID, se.InternalName);
                 Detail::ApplyStatusEffectFields(obj, se.Fields);
+                ++out.Counts["statuseffects"].Created;
             } catch (const std::exception& e) {
+                Detail::RollbackFailedAsset(obj, createdObjects);
+                ++out.Counts["statuseffects"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[STATUSEFFECTS][NEW] owner='{}' id='{}': {}.\n"),
                     PS::ToWideSafe(se.Owner), PS::ToWideSafe(se.Id), PS::ToWideSafe(e.what()));
             }
@@ -732,35 +824,115 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     return out;
 }
 
+// Appends custom compost & water DataAssets into every live UFarmingSubsystem's
+// CachedCompostData / CachedWaterData arrays (deduplicated by UObject*).
+// FarmingSubsystem is a UTickableWorldSubsystem created on gameplay world load,
+// so this runs once on world entry (LoadMapPost / ClientRestart) — zero ticking.
+inline std::size_t SyncFarmingTreatments(const std::vector<RC::Unreal::UObject*>& compostAssets,
+                                         const std::vector<RC::Unreal::UObject*>& waterAssets) {
+    using namespace RC::Unreal;
+    if (compostAssets.empty() && waterAssets.empty()) return 0;
+    auto* fsClass = RT::FindClass(TEXT("/Script/Dominion.FarmingSubsystem"));
+    if (!fsClass) return 0;
+
+    TArray<UObject*> subs;
+    UECustom::UObjectGlobals::GetObjectsOfClass(fsClass, subs, true);
+    std::size_t addedTotal = 0;
+
+    const auto appendUnique = [&](UObject* sub, const TCHAR* propName, const std::vector<UObject*>& assets) -> std::size_t {
+        if (assets.empty()) return 0;
+        auto* prop = CastField<FArrayProperty>(RT::CheckedField(sub->GetClassPrivate(), propName));
+        auto* inner = prop ? CastField<FObjectProperty>(prop->GetInner()) : nullptr;
+        if (!prop || !inner || inner->GetElementSize() != sizeof(UObject*))
+            throw std::runtime_error(std::string("FarmingSubsystem.") + RC::to_string(propName) + " layout changed");
+        auto* arr = prop->ContainerPtrToValuePtr<FScriptArray>(sub);
+        if (!arr) return 0;
+        std::set<UObject*> existing;
+        {
+            FScriptArrayHelper reader(prop, arr);
+            for (int32 i = 0; i < reader.Num(); ++i) {
+                UObject* cur = nullptr;
+                std::memcpy(&cur, reader.GetRawPtr(i), sizeof(cur));
+                if (cur) existing.insert(cur);
+            }
+        }
+        UECustom::FScriptArrayHelper writer(arr, prop);
+        std::size_t added = 0;
+        for (auto* obj : assets) {
+            if (!obj || existing.contains(obj)) continue;
+            UECustom::FManagedValue slot;
+            writer.InitializeValue(slot);
+            std::memcpy(slot.GetData(), &obj, sizeof(obj));
+            writer.Add(slot);
+            existing.insert(obj);
+            ++added;
+        }
+        return added;
+    };
+
+    for (auto* sub : subs) {
+        if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(
+                RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+            continue;
+        try {
+            const auto addedCompost = appendUnique(sub, TEXT("CachedCompostData"), compostAssets);
+            const auto addedWater = appendUnique(sub, TEXT("CachedWaterData"), waterAssets);
+            addedTotal += addedCompost + addedWater;
+            if ((addedCompost + addedWater) > 0 && Detail::DetailLog("farming")) {
+                PS::ConsolidatedLog<RC::LogLevel::Normal>(
+                    STR("[RuneSchema] [FARMING][SUBSYSTEM] synced compost={} water={} into FarmingSubsystem.\n"),
+                    addedCompost, addedWater);
+            }
+        } catch (const std::exception& e) {
+            PS::Log<RC::LogLevel::Warning>(STR("[FARMING][SUBSYSTEM] failed to register compost/water assets: {}.\n"),
+                PS::ToWideSafe(e.what()));
+        }
+    }
+    return addedTotal;
+}
+
 // Phase 2 (Post-Enrollment): applies all patches, bindings, additive loot merges,
-// and specialized non-standard subsystem cache syncs (AI AssetNameToDataMap, Difficulty cache).
-inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
+// specialized non-standard subsystem cache syncs, and emits accurate per-loader summaries.
+inline void ApplyDeclaredPatchesAndMerges(StartupArtifacts& artifacts) {
     using namespace RC::Unreal;
     const auto* cfg = PS::PSConfig::Get();
+    auto& counts = artifacts.Counts;
 
     // Farming patches & bindings
     if (!cfg || cfg->IsLoaderEnabled("farming")) {
         for (const auto& p : PS::FarmingDefinitions::PlantPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyPlantFields(obj, p);
-                else throw std::runtime_error("FarmPlantDataAsset could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("FarmPlantDataAsset could not be loaded");
+                Detail::ApplyPlantFields(obj, p);
+                RT::RootPatchedAsset(obj);
+                ++counts["farming"].Patched;
             } catch (const std::exception& e) {
+                ++counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][PATCH-PLANT] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& p : PS::FarmingDefinitions::StagePatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyStageFields(obj, p);
-                else throw std::runtime_error("FarmPlantStageData could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("FarmPlantStageData could not be loaded");
+                Detail::ApplyStageFields(obj, p);
+                RT::RootPatchedAsset(obj);
+                ++counts["farming"].Patched;
             } catch (const std::exception& e) {
+                ++counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][PATCH-STAGE] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& p : PS::FarmingDefinitions::TreatmentPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyTreatmentFields(obj, p);
-                else throw std::runtime_error("Farm treatment DataAsset could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("Farm treatment DataAsset could not be loaded");
+                Detail::ApplyTreatmentFields(obj, p);
+                RT::RootPatchedAsset(obj);
+                ++counts["farming"].Patched;
             } catch (const std::exception& e) {
+                ++counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][PATCH-TREATMENT] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -769,7 +941,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 auto* seed = RT::ResolveAsset(sb.Path);
                 if (!seed) throw std::runtime_error("SeedHeldEquipmentData could not be loaded");
                 RT::WriteObjectOrClassRef(seed, STR("FarmPlantData"), sb.FarmPlantData);
+                RT::RootPatchedAsset(seed);
+                ++counts["farming"].Patched;
             } catch (const std::exception& e) {
+                ++counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][SEED] '{}': {}.\n"), PS::ToWideSafe(sb.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -778,51 +953,40 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 auto* charge = RT::ResolveAsset(cb.Path);
                 if (!charge) throw std::runtime_error("CompostChargeData could not be loaded");
                 RT::WriteJsonField(charge, STR("CompostLevel"), cb.CompostLevel);
+                RT::RootPatchedAsset(charge);
+                ++counts["farming"].Patched;
             } catch (const std::exception& e) {
+                ++counts["farming"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][COMPOST-CHARGE] '{}': {}.\n"), PS::ToWideSafe(cb.Path), PS::ToWideSafe(e.what()));
             }
         }
-        // Append newly created compost/water assets into any already-live FarmingSubsystem caches
-        if (!artifacts.NewCompostAssets.empty() || !artifacts.NewWaterAssets.empty()) {
-            if (auto* fsClass = RT::FindClass(TEXT("/Script/Dominion.FarmingSubsystem"))) {
-                TArray<UObject*> subs;
-                UECustom::UObjectGlobals::GetObjectsOfClass(fsClass, subs, true);
-                for (auto* sub : subs) {
-                    if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
-                    try {
-                        if (!artifacts.NewCompostAssets.empty()) {
-                            nlohmann::json paths = nlohmann::json::array();
-                            for (auto* o : artifacts.NewCompostAssets) paths.push_back(RC::to_string(o->GetPathName()));
-                            auto* prop = CastField<FArrayProperty>(RT::CheckedField(sub->GetClassPrivate(), STR("CachedCompostData")));
-                            if (prop) PropertyHelper::CopyJsonValueToContainer(sub, prop, PropertyHelper::BuildAppendValue(prop, paths));
-                        }
-                        if (!artifacts.NewWaterAssets.empty()) {
-                            nlohmann::json paths = nlohmann::json::array();
-                            for (auto* o : artifacts.NewWaterAssets) paths.push_back(RC::to_string(o->GetPathName()));
-                            auto* prop = CastField<FArrayProperty>(RT::CheckedField(sub->GetClassPrivate(), STR("CachedWaterData")));
-                            if (prop) PropertyHelper::CopyJsonValueToContainer(sub, prop, PropertyHelper::BuildAppendValue(prop, paths));
-                        }
-                    } catch (...) {}
-                }
-            }
-        }
+        // Sync into any already-live FarmingSubsystem; world-load hooks handle gameplay worlds.
+        (void)SyncFarmingTreatments(artifacts.NewCompostAssets, artifacts.NewWaterAssets);
     }
 
     // Trees patches & seed bindings
     if (!cfg || cfg->IsLoaderEnabled("trees")) {
         for (const auto& p : PS::TreeDefinitions::TreePatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyTreeFields(obj, p);
-                else throw std::runtime_error("TreeData could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("TreeData could not be loaded");
+                Detail::ApplyTreeFields(obj, p);
+                RT::RootPatchedAsset(obj);
+                ++counts["trees"].Patched;
             } catch (const std::exception& e) {
+                ++counts["trees"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[TREES][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& p : PS::TreeDefinitions::TreeGrowthPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyTreeGrowthFields(obj, p);
-                else throw std::runtime_error("TreeGrowStagesDataAsset could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("TreeGrowStagesDataAsset could not be loaded");
+                Detail::ApplyTreeGrowthFields(obj, p);
+                RT::RootPatchedAsset(obj);
+                ++counts["trees"].Patched;
             } catch (const std::exception& e) {
+                ++counts["trees"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[TREES][PATCH-GROWTH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -832,7 +996,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (!obj) throw std::runtime_error("HeldTreeSeedData could not be loaded");
                 if (sb.TreeGrowStagesData) RT::WriteObjectOrClassRef(obj, STR("TreeGrowStagesData"), *sb.TreeGrowStagesData);
                 if (sb.ValidPlantingRegions) RT::WriteGameplayTagContainer(obj, STR("ValidPlantingRegions"), *sb.ValidPlantingRegions);
+                RT::RootPatchedAsset(obj);
+                ++counts["trees"].Patched;
             } catch (const std::exception& e) {
+                ++counts["trees"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[TREES][SEED] '{}': {}.\n"), PS::ToWideSafe(sb.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -861,7 +1028,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                     for (const auto& r : m.AddRecipes) arr.push_back(r.ToUnrealJson());
                     Detail::AppendDataTableArray(table, m.Row, TEXT("Recipes"), arr);
                 }
+                RT::RootPatchedAsset(table);
+                ++counts["loot"].Patched;
             } catch (const std::exception& e) {
+                ++counts["loot"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[LOOT][TABLE] '{}':{} -> {}.\n"),
                     PS::ToWideSafe(m.Table), PS::ToWideSafe(m.Row), PS::ToWideSafe(e.what()));
             }
@@ -876,7 +1046,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                     arr.push_back({{"MinimumPowerLevel", pl.MinimumPowerLevel}, {"TableHandles", std::move(handles)}});
                 }
                 Detail::AppendDataTableArray(table, m.Row, TEXT("TablesByPowerLevel"), arr);
+                RT::RootPatchedAsset(table);
+                ++counts["loot"].Patched;
             } catch (const std::exception& e) {
+                ++counts["loot"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[LOOT][ENEMY] '{}':{} -> {}.\n"),
                     PS::ToWideSafe(m.Table), PS::ToWideSafe(m.Row), PS::ToWideSafe(e.what()));
             }
@@ -887,7 +1060,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 nlohmann::json arr = nlohmann::json::array();
                 for (const auto& r : m.AddItems) arr.push_back(r.ToUnrealJson());
                 Detail::AppendDataTableArray(table, m.Row, TEXT("SpawnableItems"), arr);
+                RT::RootPatchedAsset(table);
+                ++counts["loot"].Patched;
             } catch (const std::exception& e) {
+                ++counts["loot"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[LOOT][ITEMSET] '{}':{} -> {}.\n"),
                     PS::ToWideSafe(m.Table), PS::ToWideSafe(m.Row), PS::ToWideSafe(e.what()));
             }
@@ -912,7 +1088,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 }
                 if (m.MinAdditionalSetRolls) Detail::WriteDataTableRowField(table, m.Row, TEXT("MinAdditionalSetRolls"), *m.MinAdditionalSetRolls);
                 if (m.MaxAdditionalSetRolls) Detail::WriteDataTableRowField(table, m.Row, TEXT("MaxAdditionalSetRolls"), *m.MaxAdditionalSetRolls);
+                RT::RootPatchedAsset(table);
+                ++counts["loot"].Patched;
             } catch (const std::exception& e) {
+                ++counts["loot"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[LOOT][ROLL] '{}':{} -> {}.\n"),
                     PS::ToWideSafe(m.Table), PS::ToWideSafe(m.Row), PS::ToWideSafe(e.what()));
             }
@@ -923,9 +1102,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
     if (!cfg || cfg->IsLoaderEnabled("containers")) {
         for (const auto& p : PS::ContainerDefinitions::ContainerPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyContainerFields(obj, p);
-                else throw std::runtime_error("ContainerContentDataAsset could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("ContainerContentDataAsset could not be loaded");
+                Detail::ApplyContainerFields(obj, p);
+                RT::RootPatchedAsset(obj);
+                ++counts["containers"].Patched;
             } catch (const std::exception& e) {
+                ++counts["containers"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[CONTAINERS][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -952,8 +1135,11 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (p.ActivateIfFeatureDisabled) RT::WriteJsonField(obj, STR("bShouldBeActivatedIfOwningFeatureDisabled"), *p.ActivateIfFeatureDisabled);
                 Detail::AttachPerkModules(obj, p.AddModules, true);
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
                 touchedPerks = true;
+                ++counts["perks"].Patched;
             } catch (const std::exception& e) {
+                ++counts["perks"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[PERKS][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -968,7 +1154,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (!obj) throw std::runtime_error("HeldEquipmentEffectData could not be loaded");
                 if (p.Name) RT::WriteText(obj, STR("Name"), *p.Name);
                 Detail::ApplyWeaponEffectFields(obj, p.Fields);
+                RT::RootPatchedAsset(obj);
+                ++counts["weaponeffects"].Patched;
             } catch (const std::exception& e) {
+                ++counts["weaponeffects"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[WEAPONEFFECTS][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -981,7 +1170,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 auto* obj = RT::ResolveAsset(p.Path);
                 if (!obj) throw std::runtime_error("ModularAbilityData could not be loaded");
                 Detail::ApplyAbilityFields(obj, p.Fields, false);
+                RT::RootPatchedAsset(obj);
+                ++counts["abilities"].Patched;
             } catch (const std::exception& e) {
+                ++counts["abilities"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[ABILITIES][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -991,9 +1183,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
     if (!cfg || cfg->IsLoaderEnabled("followers")) {
         for (const auto& p : PS::FollowerDefinitions::FollowerPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyFollowerFields(obj, p.Fields);
-                else throw std::runtime_error("FollowerDataAsset could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("FollowerDataAsset could not be loaded");
+                Detail::ApplyFollowerFields(obj, p.Fields);
+                RT::RootPatchedAsset(obj);
+                ++counts["followers"].Patched;
             } catch (const std::exception& e) {
+                ++counts["followers"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[FOLLOWERS][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1003,9 +1199,14 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
     if (!cfg || cfg->IsLoaderEnabled("ai")) {
         for (const auto& p : PS::AIDefinitions::AIPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyAIFields(obj, p.Fields);
-                else throw std::runtime_error("AIDataAsset could not be loaded");
+                auto* obj = RT::ResolveAIDataAsset(p.Path);
+                if (!obj) throw std::runtime_error("AIDataAsset could not be loaded (try /Path/Asset.Default__Asset_C)");
+                Detail::ApplyAIFields(obj, p.Fields);
+                // Pin both the CDO and its Blueprint UClass so GC cannot unload and reset patches.
+                RT::RootPatchedAsset(obj);
+                ++counts["ai"].Patched;
             } catch (const std::exception& e) {
+                ++counts["ai"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[AI][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1028,6 +1229,7 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                             map.Add(pair);
                         }
                     }
+                    map.Rehash();
                 }
             }
         }
@@ -1051,7 +1253,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                     if (prop) PropertyHelper::CopyJsonValueToContainer(obj, prop, PropertyHelper::BuildAppendValue(prop, arr));
                 }
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["weather"].Patched;
             } catch (const std::exception& e) {
+                ++counts["weather"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[WEATHER][PATCH-PROFILE] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1065,7 +1270,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (p.MinDayForAlternative) RT::WriteJsonField(obj, STR("MinWeatherDayNumToUseAlternativeProfile"), *p.MinDayForAlternative);
                 if (p.WeatherType) RT::WriteJsonField(obj, STR("WeatherType"), *p.WeatherType);
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["weather"].Patched;
             } catch (const std::exception& e) {
+                ++counts["weather"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[WEATHER][PATCH-REGIONAL] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1075,9 +1283,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
     if (!cfg || cfg->IsLoaderEnabled("difficulty")) {
         for (const auto& p : PS::DifficultyDefinitions::SettingPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyDifficultyFields(obj, p.Fields);
-                else throw std::runtime_error("DifficultySettingData could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("DifficultySettingData could not be loaded");
+                Detail::ApplyDifficultyFields(obj, p.Fields);
+                RT::RootPatchedAsset(obj);
+                ++counts["difficulty"].Patched;
             } catch (const std::exception& e) {
+                ++counts["difficulty"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[DIFFICULTY][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1092,6 +1304,7 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                     auto* pidProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
                     auto* inProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("InternalNameToDataMap")));
                     auto* anProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("AssetNameToDataMap")));
+                    auto* tagMapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("CachedSettingTagToSettingData")));
                     const auto insertStrMap = [](FMapProperty* prop, UObject* owner, const FString& key, UObject* val) {
                         if (!prop) return;
                         UECustom::FScriptMapHelper map(prop, prop->ContainerPtrToValuePtr<void>(owner));
@@ -1101,6 +1314,7 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                             *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
                             *static_cast<UObject**>(map.GetValuePtr(pair.GetData())) = val;
                             map.Add(pair);
+                            map.Rehash();
                         }
                     };
                     for (auto* obj : artifacts.NewDifficultyAssets) {
@@ -1109,6 +1323,21 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                         if (auto* iField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("InternalName"))))
                             insertStrMap(inProp, sub, *iField->ContainerPtrToValuePtr<FString>(obj), obj);
                         insertStrMap(anProp, sub, FString(obj->GetName().c_str()), obj);
+                        if (tagMapProp) {
+                            auto* settingTagField = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("SettingTag")));
+                            auto* mapKeyProp = CastField<FStructProperty>(tagMapProp->GetKeyProp());
+                            auto* mapValProp = CastField<FObjectProperty>(tagMapProp->GetValueProp());
+                            if (settingTagField && mapKeyProp && mapValProp && settingTagField->GetSize() == mapKeyProp->GetSize()) {
+                                UECustom::FScriptMapHelper tagMap(tagMapProp, tagMapProp->ContainerPtrToValuePtr<void>(sub));
+                                void* srcTag = settingTagField->ContainerPtrToValuePtr<void>(obj);
+                                UECustom::FManagedValue pair;
+                                tagMap.InitializePair(pair);
+                                mapKeyProp->CopySingleValue(tagMap.GetKeyPtr(pair.GetData()), srcTag);
+                                std::memcpy(tagMap.GetValuePtr(pair.GetData()), &obj, sizeof(obj));
+                                if (!tagMap.Update(pair.GetData())) tagMap.Add(pair);
+                                tagMap.Rehash();
+                            }
+                        }
                     }
                 }
             }
@@ -1119,9 +1348,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
     if (!cfg || cfg->IsLoaderEnabled("notifications")) {
         for (const auto& p : PS::NotificationDefinitions::FTUEPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyFTUEFields(obj, p.Fields);
-                else throw std::runtime_error("FTUENotificationData could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("FTUENotificationData could not be loaded");
+                Detail::ApplyFTUEFields(obj, p.Fields);
+                RT::RootPatchedAsset(obj);
+                ++counts["notifications"].Patched;
             } catch (const std::exception& e) {
+                ++counts["notifications"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[NOTIFICATIONS][PATCH-FTUE] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1132,10 +1365,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (!p.AddTagToText.empty()) {
                     nlohmann::json mapJson = nlohmann::json::object();
                     for (const auto& [tag, txt] : p.AddTagToText) mapJson[tag] = txt;
-                    RT::WriteJsonField(obj, STR("TagToTextMap"), mapJson);
+                    RT::WriteMapField(obj, STR("TagToTextMap"), mapJson, true);
                 }
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["notifications"].Patched;
             } catch (const std::exception& e) {
+                ++counts["notifications"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[NOTIFICATIONS][PATCH-FIXEDTEXT] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1149,7 +1385,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (!obj) throw std::runtime_error("Hook DataAsset could not be loaded");
                 if (p.CanBeTriggeredMultipleTimes) RT::WriteJsonField(obj, STR("bCanBeTriggeredMultipleTimes"), *p.CanBeTriggeredMultipleTimes);
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["hooks"].Patched;
             } catch (const std::exception& e) {
+                ++counts["hooks"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[HOOKS][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1165,7 +1404,10 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (p.Icon) RT::WriteObjectOrClassRef(obj, STR("EmoteIcon"), *p.Icon);
                 if (p.Montage) RT::WriteObjectOrClassRef(obj, STR("EmoteMontage"), *p.Montage);
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["emotes"].Patched;
             } catch (const std::exception& e) {
+                ++counts["emotes"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[EMOTES][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1175,9 +1417,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
     if (!cfg || cfg->IsLoaderEnabled("statuseffects")) {
         for (const auto& p : PS::StatusEffectDefinitions::StatusEffectPatchRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) Detail::ApplyStatusEffectFields(obj, p.Fields);
-                else throw std::runtime_error("StatusEffectData could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("StatusEffectData could not be loaded");
+                Detail::ApplyStatusEffectFields(obj, p.Fields);
+                RT::RootPatchedAsset(obj);
+                ++counts["statuseffects"].Patched;
             } catch (const std::exception& e) {
+                ++counts["statuseffects"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[STATUSEFFECTS][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1197,10 +1443,13 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (!p.AddBonusXPMultipliers.empty()) {
                     nlohmann::json mapJson = nlohmann::json::object();
                     for (const auto& [rpath, mult] : p.AddBonusXPMultipliers) mapJson[rpath] = static_cast<float>(mult);
-                    RT::WriteJsonField(obj, STR("RecipeDataToBonusXPMultiplier"), mapJson);
+                    RT::WriteMapField(obj, STR("RecipeDataToBonusXPMultiplier"), mapJson, true);
                 }
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["runecrafting"].Patched;
             } catch (const std::exception& e) {
+                ++counts["runecrafting"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[RUNECRAFTING][PATCH] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
@@ -1213,18 +1462,31 @@ inline void ApplyDeclaredPatchesAndMerges(const StartupArtifacts& artifacts) {
                 if (p.InfusionPhaseDuration) RT::WriteJsonField(obj, STR("InfusionPhaseDuration"), static_cast<float>(*p.InfusionPhaseDuration));
                 if (p.InfusionNumMaxCracks) RT::WriteJsonField(obj, STR("InfusionNumMaxCracks"), *p.InfusionNumMaxCracks);
                 RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["runecrafting"].Patched;
             } catch (const std::exception& e) {
+                ++counts["runecrafting"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[RUNECRAFTING][DIFFICULTY] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
         for (const auto& p : PS::RunecraftingDefinitions::ColorRegistry().Snapshot()) {
             try {
-                if (auto* obj = RT::ResolveAsset(p.Path)) RT::ApplyReflectedProperties(obj, p.Properties);
-                else throw std::runtime_error("RunecraftingColorData could not be loaded");
+                auto* obj = RT::ResolveAsset(p.Path);
+                if (!obj) throw std::runtime_error("RunecraftingColorData could not be loaded");
+                RT::ApplyReflectedProperties(obj, p.Properties);
+                RT::RootPatchedAsset(obj);
+                ++counts["runecrafting"].Patched;
             } catch (const std::exception& e) {
+                ++counts["runecrafting"].Errors;
                 PS::Log<RC::LogLevel::Warning>(STR("[RUNECRAFTING][COLORS] '{}': {}.\n"), PS::ToWideSafe(p.Path), PS::ToWideSafe(e.what()));
             }
         }
+    }
+
+    // Emit accurate post-execution summaries reflecting real created, patched, and failed counts.
+    for (const auto& [loader, c] : counts) {
+        const auto total = c.Created + c.Patched + c.Errors;
+        if (total > 0) PS::LoaderSummary(loader, total, c.Created, c.Patched, 0, c.Errors);
     }
 }
 

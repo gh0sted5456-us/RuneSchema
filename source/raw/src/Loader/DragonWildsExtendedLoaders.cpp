@@ -74,14 +74,8 @@ void DragonWildsFarmingLoader::OnLoad(const std::filesystem::path& path, const S
         return n;
     });
 }
-void DragonWildsFarmingLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::FarmingDefinitions::NewPlantRegistry().Size() + PS::FarmingDefinitions::NewStageRegistry().Size()
-        + PS::FarmingDefinitions::NewTreatmentRegistry().Size();
-    const auto patched = PS::FarmingDefinitions::PlantPatchRegistry().Size() + PS::FarmingDefinitions::StagePatchRegistry().Size()
-        + PS::FarmingDefinitions::TreatmentPatchRegistry().Size() + PS::FarmingDefinitions::SeedBindingRegistry().Size()
-        + PS::FarmingDefinitions::CompostChargeRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("farming", added + patched, added, patched, 0, 0);
+void DragonWildsFarmingLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {
+    // Summary is emitted by ExtendedLoadersRuntime after asset construction and patching complete.
 }
 
 // 2. trees
@@ -105,13 +99,7 @@ void DragonWildsTreeLoader::OnLoad(const std::filesystem::path& path, const Stri
         return n;
     });
 }
-void DragonWildsTreeLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::TreeDefinitions::NewTreeRegistry().Size() + PS::TreeDefinitions::NewTreeGrowthRegistry().Size();
-    const auto patched = PS::TreeDefinitions::TreePatchRegistry().Size() + PS::TreeDefinitions::TreeGrowthPatchRegistry().Size()
-        + PS::TreeDefinitions::TreeSeedRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("trees", added + patched, added, patched, 0, 0);
-}
+void DragonWildsTreeLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 3. loot
 DragonWildsLootLoader::DragonWildsLootLoader() : DragonWildsModLoaderBase("loot") { PS::LootDefinitions::ClearAll(); }
@@ -133,12 +121,7 @@ void DragonWildsLootLoader::OnLoad(const std::filesystem::path& path, const Stri
         return n;
     });
 }
-void DragonWildsLootLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto total = PS::LootDefinitions::LootTableRegistry().Size() + PS::LootDefinitions::EnemyLootRegistry().Size()
-        + PS::LootDefinitions::ItemSetRegistry().Size() + PS::LootDefinitions::ItemSetRollRegistry().Size();
-    if (total > 0) PS::LoaderSummary("loot", total, 0, total, 0, 0);
-}
+void DragonWildsLootLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 4. containers
 DragonWildsContainerLoader::DragonWildsContainerLoader() : DragonWildsModLoaderBase("containers") { PS::ContainerDefinitions::ClearAll(); }
@@ -157,12 +140,7 @@ void DragonWildsContainerLoader::OnLoad(const std::filesystem::path& path, const
         return n;
     });
 }
-void DragonWildsContainerLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::ContainerDefinitions::NewContainerRegistry().Size();
-    const auto patched = PS::ContainerDefinitions::ContainerPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("containers", added + patched, added, patched, 0, 0);
-}
+void DragonWildsContainerLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 5. perks
 DragonWildsPerkLoader::DragonWildsPerkLoader() : DragonWildsModLoaderBase("perks") { PS::PerkDefinitions::ClearAll(); }
@@ -181,12 +159,7 @@ void DragonWildsPerkLoader::OnLoad(const std::filesystem::path& path, const Stri
         return n;
     });
 }
-void DragonWildsPerkLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::PerkDefinitions::NewPerkRegistry().Size();
-    const auto patched = PS::PerkDefinitions::PerkPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("perks", added + patched, added, patched, 0, 0);
-}
+void DragonWildsPerkLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 6. weaponeffects
 DragonWildsWeaponEffectLoader::DragonWildsWeaponEffectLoader() : DragonWildsModLoaderBase("weaponeffects") { PS::WeaponEffectDefinitions::ClearAll(); }
@@ -205,12 +178,7 @@ void DragonWildsWeaponEffectLoader::OnLoad(const std::filesystem::path& path, co
         return n;
     });
 }
-void DragonWildsWeaponEffectLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::WeaponEffectDefinitions::NewEffectRegistry().Size();
-    const auto patched = PS::WeaponEffectDefinitions::EffectPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("weaponeffects", added + patched, added, patched, 0, 0);
-}
+void DragonWildsWeaponEffectLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 7. abilities
 DragonWildsAbilityLoader::DragonWildsAbilityLoader() : DragonWildsModLoaderBase("abilities") { PS::AbilityDefinitions::ClearAll(); }
@@ -229,12 +197,7 @@ void DragonWildsAbilityLoader::OnLoad(const std::filesystem::path& path, const S
         return n;
     });
 }
-void DragonWildsAbilityLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::AbilityDefinitions::NewAbilityRegistry().Size();
-    const auto patched = PS::AbilityDefinitions::AbilityPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("abilities", added + patched, added, patched, 0, 0);
-}
+void DragonWildsAbilityLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 8. followers
 DragonWildsFollowerLoader::DragonWildsFollowerLoader() : DragonWildsModLoaderBase("followers") { PS::FollowerDefinitions::ClearAll(); }
@@ -253,12 +216,7 @@ void DragonWildsFollowerLoader::OnLoad(const std::filesystem::path& path, const 
         return n;
     });
 }
-void DragonWildsFollowerLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::FollowerDefinitions::NewFollowerRegistry().Size();
-    const auto patched = PS::FollowerDefinitions::FollowerPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("followers", added + patched, added, patched, 0, 0);
-}
+void DragonWildsFollowerLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 9. ai
 DragonWildsAILoader::DragonWildsAILoader() : DragonWildsModLoaderBase("ai") { PS::AIDefinitions::ClearAll(); }
@@ -277,12 +235,7 @@ void DragonWildsAILoader::OnLoad(const std::filesystem::path& path, const String
         return n;
     });
 }
-void DragonWildsAILoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::AIDefinitions::NewAIRegistry().Size();
-    const auto patched = PS::AIDefinitions::AIPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("ai", added + patched, added, patched, 0, 0);
-}
+void DragonWildsAILoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 10. weather
 DragonWildsWeatherLoader::DragonWildsWeatherLoader() : DragonWildsModLoaderBase("weather") { PS::WeatherDefinitions::ClearAll(); }
@@ -302,12 +255,7 @@ void DragonWildsWeatherLoader::OnLoad(const std::filesystem::path& path, const S
         return n;
     });
 }
-void DragonWildsWeatherLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::WeatherDefinitions::NewProfileRegistry().Size();
-    const auto patched = PS::WeatherDefinitions::ProfilePatchRegistry().Size() + PS::WeatherDefinitions::RegionalWeatherRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("weather", added + patched, added, patched, 0, 0);
-}
+void DragonWildsWeatherLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 11. notifications
 DragonWildsNotificationLoader::DragonWildsNotificationLoader() : DragonWildsModLoaderBase("notifications") { PS::NotificationDefinitions::ClearAll(); }
@@ -328,12 +276,7 @@ void DragonWildsNotificationLoader::OnLoad(const std::filesystem::path& path, co
         return n;
     });
 }
-void DragonWildsNotificationLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::NotificationDefinitions::NewFTUERegistry().Size() + PS::NotificationDefinitions::NewFixedTextRegistry().Size();
-    const auto patched = PS::NotificationDefinitions::FTUEPatchRegistry().Size() + PS::NotificationDefinitions::FixedTextPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("notifications", added + patched, added, patched, 0, 0);
-}
+void DragonWildsNotificationLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 12. hooks
 DragonWildsHookLoader::DragonWildsHookLoader() : DragonWildsModLoaderBase("hooks") { PS::HookDefinitions::ClearAll(); }
@@ -355,12 +298,7 @@ void DragonWildsHookLoader::OnLoad(const std::filesystem::path& path, const Stri
         return n;
     });
 }
-void DragonWildsHookLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::HookDefinitions::NewPlayerHookRegistry().Size() + PS::HookDefinitions::NewWorldHookRegistry().Size();
-    const auto patched = PS::HookDefinitions::HookPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("hooks", added + patched, added, patched, 0, 0);
-}
+void DragonWildsHookLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 13. difficulty
 DragonWildsDifficultyLoader::DragonWildsDifficultyLoader() : DragonWildsModLoaderBase("difficulty") { PS::DifficultyDefinitions::ClearAll(); }
@@ -379,12 +317,7 @@ void DragonWildsDifficultyLoader::OnLoad(const std::filesystem::path& path, cons
         return n;
     });
 }
-void DragonWildsDifficultyLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::DifficultyDefinitions::NewSettingRegistry().Size();
-    const auto patched = PS::DifficultyDefinitions::SettingPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("difficulty", added + patched, added, patched, 0, 0);
-}
+void DragonWildsDifficultyLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 14. emotes
 DragonWildsEmoteLoader::DragonWildsEmoteLoader() : DragonWildsModLoaderBase("emotes") { PS::EmoteDefinitions::ClearAll(); }
@@ -403,12 +336,7 @@ void DragonWildsEmoteLoader::OnLoad(const std::filesystem::path& path, const Str
         return n;
     });
 }
-void DragonWildsEmoteLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::EmoteDefinitions::NewEmoteRegistry().Size();
-    const auto patched = PS::EmoteDefinitions::EmotePatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("emotes", added + patched, added, patched, 0, 0);
-}
+void DragonWildsEmoteLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 15. statuseffects
 DragonWildsStatusEffectLoader::DragonWildsStatusEffectLoader() : DragonWildsModLoaderBase("statuseffects") { PS::StatusEffectDefinitions::ClearAll(); }
@@ -427,12 +355,7 @@ void DragonWildsStatusEffectLoader::OnLoad(const std::filesystem::path& path, co
         return n;
     });
 }
-void DragonWildsStatusEffectLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto added = PS::StatusEffectDefinitions::NewStatusEffectRegistry().Size();
-    const auto patched = PS::StatusEffectDefinitions::StatusEffectPatchRegistry().Size();
-    if (added + patched > 0) PS::LoaderSummary("statuseffects", added + patched, added, patched, 0, 0);
-}
+void DragonWildsStatusEffectLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 // 16. runecrafting
 DragonWildsRunecraftingLoader::DragonWildsRunecraftingLoader() : DragonWildsModLoaderBase("runecrafting") { PS::RunecraftingDefinitions::ClearAll(); }
@@ -452,12 +375,6 @@ void DragonWildsRunecraftingLoader::OnLoad(const std::filesystem::path& path, co
         return n;
     });
 }
-void DragonWildsRunecraftingLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) {
-    if (phase != EEngineLifecyclePhase::GameInstanceInit) return;
-    const auto total = PS::RunecraftingDefinitions::RunecraftingRegistry().Size()
-        + PS::RunecraftingDefinitions::DifficultyRegistry().Size()
-        + PS::RunecraftingDefinitions::ColorRegistry().Size();
-    if (total > 0) PS::LoaderSummary("runecrafting", total, 0, total, 0, 0);
-}
+void DragonWildsRunecraftingLoader::OnFinalizeLoad(const EEngineLifecyclePhase&) {}
 
 } // namespace DragonWilds

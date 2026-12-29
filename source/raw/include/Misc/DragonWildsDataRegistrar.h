@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -172,8 +173,13 @@ namespace DragonWilds {
         std::vector<RC::Unreal::UObject*> m_extendedWaterAssets;
         std::vector<RC::Unreal::UObject*> m_extendedDifficultyAssets;
         std::vector<RC::Unreal::UObject*> m_extendedAIAssets;
+        std::map<std::string, std::array<std::size_t, 3>> m_extendedBuildCounts;
+        RC::Unreal::Hook::GlobalCallbackId m_farmingLoadMapPostId = RC::Unreal::Hook::ERROR_ID;
+        PS::ProcessEventDispatch::Route m_farmingWorldReadyHook;
         void CreateDeclaredExtendedAssets();
         void ApplyDeclaredExtendedPatches();
+        void InstallFarmingTreatmentWorldHooks();
+        void SyncExtendedFarmingTreatments();
         // Once, before AssignSkillTypes: builds each NewSkills skill as a copy of its template SkillData at
         // /Game/RuneSchema/<Mod>/Skills/SKILL_<Id> (rooted), so it enrolls like a cooked mod skill.
         void CreateDeclaredNewSkills();

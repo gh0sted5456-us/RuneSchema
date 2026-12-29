@@ -11,8 +11,12 @@
 #include "Core/CookedPakRegistryManifest.h"
 #include "Utility/ModFolderLayout.h"
 #include "Generator/LoaderCapabilities.h"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 
 namespace {
 void Require(bool cond, const char* msg) {
@@ -204,6 +208,38 @@ int main() {
         Require(parsed.has_value() && parsed->Dropped.empty() && parsed->AssetLanes.size() == 7, "CookedPakRegistryManifest 7 extended lanes");
     }
 
-    std::cout << "PASS: all 16 extended loaders, schemas, layout, and cooked lanes verified.\n";
+    // 13. Regression contracts for dedicated server safety, map fields, world-init farming sync, AI GC pinning, and summary accuracy
+    {
+        const auto rawRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+        const auto readSource = [&](const char* rel) {
+            std::ifstream in(rawRoot / rel);
+            Require(in.is_open(), ("Cannot open source contract file: " + std::string(rel)).c_str());
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            return ss.str();
+        };
+        const auto rb = readSource("plugins/RegionBridgeRuntime.cpp");
+        Require(rb.find("IsInGameThreadRaw()") != std::string::npos, "RegionBridgeRuntime uses noexcept IsInGameThreadRaw()");
+        Require(rb.find("IsInGameThread()") == std::string::npos, "RegionBridgeRuntime must not call throwing IsInGameThread()");
+
+        const auto rt = readSource("include/Loader/ExtendedLoadersRuntime.h");
+        Require(rt.find("RT::WriteMapField(obj, STR(\"VariantAINames\")") != std::string::npos, "VariantAINames uses WriteMapField");
+        Require(rt.find("RT::WriteMapField(obj, STR(\"PresetDefaults\")") != std::string::npos, "PresetDefaults uses WriteMapField");
+        Require(rt.find("RT::WriteMapField(obj, STR(\"TagToTextMap\")") != std::string::npos, "TagToTextMap uses WriteMapField");
+        Require(rt.find("RT::WriteMapField(obj, STR(\"RecipeDataToBonusXPMultiplier\")") != std::string::npos, "RecipeDataToBonusXPMultiplier uses WriteMapField");
+        Require(rt.find("RT::RootPatchedAsset(") != std::string::npos, "ExtendedLoadersRuntime roots patched assets against GC reload");
+        Require(rt.find("RT::ResolveAIDataAsset(") != std::string::npos, "ExtendedLoadersRuntime resolves AI Blueprint CDO paths");
+        Require(rt.find("CachedSettingTagToSettingData") != std::string::npos, "DifficultyDataSubsystem tag cache synced");
+        Require(rt.find("PS::LoaderSummary(loader, total, c.Created, c.Patched, 0, c.Errors)") != std::string::npos, "Accurate post-execution LoaderSummary emitted");
+
+        const auto loadersCpp = readSource("src/Loader/DragonWildsExtendedLoaders.cpp");
+        Require(loadersCpp.find("PS::LoaderSummary(") == std::string::npos, "DragonWildsExtendedLoaders must not emit premature zero-error LoaderSummary");
+
+        const auto reg = readSource("src/Misc/DragonWildsDataRegistrar.cpp");
+        Require(reg.find("InstallFarmingTreatmentWorldHooks()") != std::string::npos, "DataRegistrar installs FarmingSubsystem world-load hooks");
+        Require(reg.find("FarmingTreatmentsLoadMapPost") != std::string::npos, "DataRegistrar syncs NewCompost/NewWater on LoadMapPost");
+    }
+
+    std::cout << "PASS: all 16 extended loaders, schemas, layout, cooked lanes, and regression contracts verified.\n";
     return 0;
 }
