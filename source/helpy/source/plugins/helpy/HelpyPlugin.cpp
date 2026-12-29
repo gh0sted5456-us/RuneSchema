@@ -101,7 +101,7 @@ struct State {const RuneSchemaHostApi* Host{};std::unique_ptr<PS::HelpyStandalon
     std::mutex ToolsMutex;uint64_t ToolsRevision=0; SharedSnapshot ToolsResult;CatalogPieces ToolsCatalog;nlohmann::json Players=nlohmann::json::array();std::deque<nlohmann::json> IconResults;
     std::map<uint64_t,nlohmann::json> Completed;std::map<uint64_t,std::string> IconDictionary;std::deque<nlohmann::json> QueryResults;uint64_t HostRevision=0;std::chrono::steady_clock::time_point NextHostRead{};
     nlohmann::json MapGroundReply=nlohmann::json::object();std::chrono::steady_clock::time_point NextMetadataRead{};
-    bool LoggedQuery=false,LoggedRows=false,LoggedIcon=false;std::atomic<bool> InventoryReady=false;
+    bool LoggedQuery=false,LoggedRows=false,LoggedIcon=false;std::atomic<bool> InventoryReady=false,HeadlessServer=false;
     // Last members: destroyed (joined) first, while everything their tasks touch is alive.
     // Icons and catalog queries use separate workers so a slow icon call never
     // delays a search, and a slow search never delays icons.
@@ -147,7 +147,9 @@ int32_t RS_PLUGIN_CALL About(void*,const char*,char* response,uint32_t capacity,
 }
 int32_t RS_PLUGIN_CALL DesktopStatus(void* context,const char*,char* response,uint32_t capacity,uint32_t* size){
     auto* state=static_cast<State*>(context);if(!state||!size)return RS_PLUGIN_INVALID_ARGUMENT;
-    const auto value=nlohmann::json{{"Ready",state->Window&&state->Window->Ready()},{"TrayReady",state->Window&&state->Window->TrayReady()},{"WindowVisible",state->Window&&state->Window->WindowVisible()}}.dump();*size=static_cast<uint32_t>(value.size()+1);
+    const bool headless=state->HeadlessServer.load(std::memory_order_acquire);
+    const bool ready=headless||(state->Window&&state->Window->Ready());
+    const auto value=nlohmann::json{{"Ready",ready},{"Headless",headless},{"TrayReady",state->Window&&state->Window->TrayReady()},{"WindowVisible",state->Window&&state->Window->WindowVisible()}}.dump();*size=static_cast<uint32_t>(value.size()+1);
     if(!response||capacity<*size)return RS_PLUGIN_BUFFER_TOO_SMALL;std::memcpy(response,value.c_str(),*size);return RS_PLUGIN_OK;
 }
 int32_t RS_PLUGIN_CALL InventoryService(void* context,const char* requestJson,char* response,uint32_t capacity,uint32_t* size){
@@ -549,7 +551,8 @@ extern "C" __declspec(dllexport) int32_t RS_PLUGIN_CALL RuneSchemaPlugin_OnUnrea
         if(PS::HelpyEnvironment::Server()){
             USEROBJECTFLAGS flags{};DWORD bytes=0;
             if(!GetUserObjectInformationW(GetProcessWindowStation(),UOI_FLAGS,&flags,sizeof(flags),&bytes)||!(flags.dwFlags&WSF_VISIBLE)){
-                state->Host->Log(RS_LOG_INFO,Descriptor.Id,"server has no interactive desktop; RSMK window skipped, server runtime continues");return RS_PLUGIN_OK;
+                state->HeadlessServer.store(true,std::memory_order_release);
+                state->Host->Log(RS_LOG_INFO,Descriptor.Id,"server has no interactive desktop; RSMK window skipped, headless backend and plugins continue");return RS_PLUGIN_OK;
             }
         }
         state->Window=std::make_unique<PS::HelpyStandaloneWindow>(Module);

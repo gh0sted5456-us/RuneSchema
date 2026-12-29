@@ -141,6 +141,8 @@ DragonWildsMountLoader::DragonWildsMountLoader() : DragonWildsModLoaderBase("mou
 
 DragonWildsMountLoader::~DragonWildsMountLoader() {
     StopRuntimeHooks();
+    MountRuntime::Detail::ClearPrewarmedPlayerComponents();
+    m_attachedPlayerActors.clear();
     for (auto* obj : m_createdObjects) {
         if (MountRuntime::Detail::Usable(obj) && obj->IsRootSet()) obj->ClearRootSet();
     }
@@ -221,7 +223,7 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     const auto fold = [](const std::string& s) { return PS::CookedPakRegistryManifest::Detail::Fold(s); };
     const auto recordUnlockRule = [&](const std::string& mountPath, const PS::MountDefinitions::MountOverrides& cfg) {
         if (cfg.UnlockByDefault || !cfg.UnlockOnQuest.empty() || cfg.UnlockOnSkill.has_value()) {
-            m_unlockRules.push_back(UnlockRule{mountPath, cfg.UnlockByDefault, cfg.UnlockOnQuest, cfg.UnlockOnSkill, {}, {}});
+            m_unlockRules.push_back(UnlockRule{mountPath, cfg.UnlockByDefault, cfg.UnlockOnQuest, cfg.UnlockOnSkill, {}, {}, {}});
         }
     };
 
@@ -260,6 +262,12 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         for (const auto& mount : newMounts) { addPath(mount.Template); addCfg(mount.Config); }
         for (const auto& mount : cookedMounts) { addPath(mount.Path); addCfg(mount.Config); }
         for (const auto& cat : categories) { addPath(cat.DefaultMount); }
+        const bool isDedicated = PS::Storefront::IsDedicatedServer();
+        for (const auto& comp : playerComponents) {
+            if (isDedicated && !comp.Server) continue;
+            if (!isDedicated && !comp.Server && !comp.Client) continue;
+            addPath(comp.ClassPath);
+        }
         addPath(PS::MountDefinitions::DefaultUnlockerCategoryIcon);
         for (std::size_t i = 0; i < std::min<std::size_t>(mountPrefetchQueue.size(), 128); ++i)
             mountPrefetcher.Queue(mountPrefetchQueue[i]);
@@ -323,6 +331,18 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         PS::NetworkIdentityState::Publish("mounts:Declared", PS::NetworkIdentityPlan::Fingerprint(networkRows));
     }
 
+    if (!playerComponents.empty()) {
+        const auto prewarmStart = std::chrono::steady_clock::now();
+        const auto warmed = MountRuntime::PrewarmPlayerComponents(m_createdObjects);
+        const auto prewarmMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - prewarmStart).count();
+        if (MountDetail() || prewarmMs >= 50) {
+            PS::Log<LogLevel::Normal>(
+                STR("[MOUNTS][PLAYER-COMPONENT][PREWARM] warmed={}/{} elapsed={}ms.\n"),
+                warmed, playerComponents.size(), prewarmMs);
+        }
+    }
+
     const auto injectedCategories = MountRuntime::SyncSpellBookMountCategories();
     if (injectedCategories > 0 && MountDetail()) {
         PS::ConsolidatedLog<LogLevel::Normal>(
@@ -348,17 +368,27 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
 
 void DragonWildsMountLoader::InitializePlayerSubject(UObject* subject, bool hasPlayerComponents, bool hasUnlockRules) {
     if (!MountRuntime::Detail::Usable(subject)) return;
+    const auto start = std::chrono::steady_clock::now();
     UObject* characterObj = nullptr;
     UObject* ctrlObj = nullptr;
     MountRuntime::Detail::ResolvePlayerCharacterAndController(subject, characterObj, ctrlObj);
+    std::size_t attached = 0;
     if (hasPlayerComponents && MountRuntime::Detail::Usable(characterObj) && characterObj->IsA<AActor>()) {
         auto* playerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
         if (!playerClass || characterObj->IsA(playerClass)) {
-            (void)MountRuntime::AttachDeclaredComponentsToPlayer(static_cast<AActor*>(characterObj));
+            attached = MountRuntime::AttachDeclaredComponentsToPlayer(
+                static_cast<AActor*>(characterObj), &m_attachedPlayerActors);
         }
     }
     if (hasUnlockRules && (MountRuntime::Detail::Usable(characterObj) || MountRuntime::Detail::Usable(ctrlObj))) {
         EvaluateUnlockRulesForSubject(subject);
+    }
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    if (elapsedMs >= 50) {
+        PS::Log<LogLevel::Normal>(
+            STR("[MOUNTS][PLAYER-INIT][TIMING] subject='{}' attached={} rules={} elapsed={}ms.\n"),
+            subject->GetName(), attached, m_unlockRules.size(), elapsedMs);
     }
 }
 
@@ -381,7 +411,7 @@ void DragonWildsMountLoader::EvaluateUnlockRulesForSubject(UObject* subject) {
             }
         }
         if (shouldUnlock) {
-            (void)MountRuntime::UnlockMountForSubject(subject, rule.MountPath);
+            (void)MountRuntime::UnlockMountForSubject(subject, rule.MountPath, &rule.CachedMountObj);
         }
     }
 }
@@ -470,6 +500,7 @@ void DragonWildsMountLoader::StopRuntimeHooks() noexcept {
     }
     PS::ProcessEventDispatch::Remove(m_spellBookUiRoute);
     PS::ProcessEventDispatch::Remove(m_playerLifecycleRoute);
+    m_attachedPlayerActors.clear();
 }
 
 } // namespace DragonWilds

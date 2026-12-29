@@ -318,15 +318,21 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             }}if(stopped)CloseHandle(stopped);
 
         });
+        const bool headless=DesktopStatus().value("Headless",false);
         const auto requestQuit=[](){EnumWindows([](HWND window,LPARAM){DWORD pid=0;const auto thread=GetWindowThreadProcessId(window,&pid);wchar_t name[128]{};GetClassNameW(window,name,128);if(pid==GetCurrentProcessId()&&std::wstring_view(name)==L"RuneSchema.Helpy.Window")PostThreadMessageW(thread,WM_QUIT,0,0);return TRUE;},0);};
-        if(smoke){Sleep(1500);std::ofstream(root/"desktop-smoke.json")<<Json{{"Ready",Ready()},{"TrayReady",DesktopStatus().value("TrayReady",false)},{"WindowVisible",DesktopStatus().value("WindowVisible",false)},{"DesktopPid",GetCurrentProcessId()},{"GamePid",Bridge.Pid.load()},{"RuntimeRoot",root.string()},{"StartHidden",startHidden}}.dump(2);requestQuit();}
+        if(smoke){Sleep(1500);std::ofstream(root/"desktop-smoke.json")<<Json{{"Ready",Ready()},{"Headless",headless},{"TrayReady",DesktopStatus().value("TrayReady",false)},{"WindowVisible",DesktopStatus().value("WindowVisible",false)},{"DesktopPid",GetCurrentProcessId()},{"GamePid",Bridge.Pid.load()},{"RuntimeRoot",root.string()},{"StartHidden",startHidden}}.dump(2);requestQuit();}
         // This thread never waits on Helpy's window thread, so it can still close Helpy when that thread is stuck.
         PS::HelpyStallWatch stall;
         while(Ready()){
             game.Observe(Bridge.Pid.load());
-            if(game.Exited()&&PS::HelpySettings::ExitWhenGameCloses()){Log(RS_LOG_INFO,"RuneSchema.Helpy","Attached game process ended; exiting Helpy by preference.");requestQuit();}
+            if(game.Exited()&&PS::HelpySettings::ExitWhenGameCloses()){
+                Log(RS_LOG_INFO,"RuneSchema.Helpy","Attached game process ended; exiting Helpy by preference.");
+                if(headless)break;
+                requestQuit();
+            }
             const HANDLE wake[]{activate,game.WaitHandle()};
             const DWORD woke=WaitForMultipleObjects(wake[1]?2:1,wake,FALSE,250);
+            if(headless){if(smoke)break;continue;}
             const bool hung=!smoke&&WindowHung();
             if(woke==WAIT_OBJECT_0&&PS::HelpyStallWatch::ExitOnReopen(hung))LeaveStalled("Helpy was opened again while its window was not responding.");
             if(woke==WAIT_OBJECT_0)OpenQueued=true;
@@ -347,7 +353,9 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         worker.request_stop();if(worker.joinable())worker.join();
         if(instance&&shutdown)shutdown(instance);FrontendPlugins.Shutdown();Bridge.Disconnect();if(activate){ActivateEvent.store(nullptr);CloseHandle(activate);};if(singleton)CloseHandle(singleton);
         Log(RS_LOG_ERROR,"RuneSchema.Helpy",("[RS-UI-002] "+std::string(error.what())).c_str());
-        if(!smoke)MessageBoxA(nullptr,error.what(),"Helpy desktop",MB_OK|MB_ICONERROR);return 1;
+        USEROBJECTFLAGS flags{};DWORD bytes=0;
+        const bool visibleStation=GetUserObjectInformationW(GetProcessWindowStation(),UOI_FLAGS,&flags,sizeof(flags),&bytes)&&(flags.dwFlags&WSF_VISIBLE);
+        if(!smoke&&visibleStation)MessageBoxA(nullptr,error.what(),"Helpy desktop",MB_OK|MB_ICONERROR);return 1;
     }
 }
 

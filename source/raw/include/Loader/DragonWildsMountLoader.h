@@ -25,6 +25,7 @@ public:
         bool ByDefault = false;
         std::string QuestId;
         std::optional<PS::MountDefinitions::MountSkillUnlockSpec> SkillUnlock;
+        mutable PS::WeakObjectHandle CachedMountObj;
         mutable PS::WeakObjectHandle CachedQuestObj;
         mutable PS::WeakObjectHandle CachedSkillObj;
         // A quest or skill that is not found is searched again only after this, not on every XP or quest event
@@ -50,6 +51,7 @@ private:
 
     std::set<RC::Unreal::UObject*> m_createdObjects;
     std::vector<UnlockRule> m_unlockRules;
+    std::vector<PS::WeakObjectHandle> m_attachedPlayerActors;
     RC::Unreal::Hook::GlobalCallbackId m_beginPlayHook = RC::Unreal::Hook::ERROR_ID;
     PS::ProcessEventDispatch::Route m_spellBookUiRoute;
     PS::ProcessEventDispatch::Route m_playerLifecycleRoute;

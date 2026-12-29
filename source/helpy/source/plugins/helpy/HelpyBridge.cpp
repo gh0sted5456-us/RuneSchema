@@ -31,10 +31,13 @@ int32_t StartDesktop(State* state){
     if(!PS::HelpySettings::IsEnabled()||!PS::HelpySettings::StartAlongsideGame())return RS_PLUGIN_OK;
     nlohmann::json environment,bridge;if(ReadCore(state,{{"Action","Environment"}},environment))PS::HelpyEnvironment::Configure(environment);
     state->Ready=ReadCore(state,{{"Action","DesktopBridgeStatus"}},bridge)&&bridge.value("Ready",false);if(!state->Ready||bridge.value("BlockAutoLaunch",false))return RS_PLUGIN_OK;
-    USEROBJECTFLAGS flags{};DWORD bytes=0;if(!GetUserObjectInformationW(GetProcessWindowStation(),UOI_FLAGS,&flags,sizeof(flags),&bytes)||!(flags.dwFlags&WSF_VISIBLE))return RS_PLUGIN_OK;
+    const bool isServer=PS::HelpyEnvironment::Server();
+    USEROBJECTFLAGS flags{};DWORD bytes=0;
+    const bool visibleStation=GetUserObjectInformationW(GetProcessWindowStation(),UOI_FLAGS,&flags,sizeof(flags),&bytes)&&(flags.dwFlags&WSF_VISIBLE);
+    if(!visibleStation&&!isServer)return RS_PLUGIN_OK;
     if(!std::filesystem::is_regular_file(PS::RuntimePaths::HelpyBinary(PS::RuntimePaths::ModFromHelpy(plugin),"Helpy.exe")))throw std::runtime_error("Helpy.exe is missing. Install the matching application beside the bridge DLL.");
-    const std::string platform=PS::HelpyEnvironment::Server()?"server":PS::HelpyEnvironment::Current==PS::HelpyEnvironment::Kind::GamePass?"gamepass":PS::HelpyEnvironment::Current==PS::HelpyEnvironment::Kind::Epic?"epic":"steam";
-    const auto root=PS::RuntimePaths::ModFromHelpy(plugin);const bool hidden=!PS::HelpySettings::OpenOnGameStart();
+    const std::string platform=isServer?"server":PS::HelpyEnvironment::Current==PS::HelpyEnvironment::Kind::GamePass?"gamepass":PS::HelpyEnvironment::Current==PS::HelpyEnvironment::Kind::Epic?"epic":"steam";
+    const auto root=PS::RuntimePaths::ModFromHelpy(plugin);const bool hidden=!visibleStation||!PS::HelpySettings::OpenOnGameStart();
     state->Launcher=std::jthread([state,root,platform,hidden]{try{PS::HelpyDesktopLaunch::Start(root,platform,hidden,GetCurrentProcessId());}catch(const std::exception& error){const auto message="[RS-UI-002] Helpy desktop launch failed: "+std::string(error.what());state->Host->Log(RS_LOG_WARNING,Descriptor.Id,message.c_str());}});
     return RS_PLUGIN_OK;
 }

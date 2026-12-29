@@ -1283,6 +1283,7 @@ void RegionBridgeRuntime::ResetWorldState() noexcept {
     m_mountedRequests.clear();
     m_mountedQueued.clear();
     m_reportedVisible.clear();
+    m_sanitizedSpudLevels.clear();
     m_streamHandles.clear();
     m_hasPendingStreams.store(false, std::memory_order_release);
     m_syncTimerFireAt = {};
@@ -2168,20 +2169,98 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
     // Loaded/shown delegates already resync this world. Report the first
     // confirmed visibility separately from Unreal accepting the request.
     for (const auto& [pkg,ref] : m_streamHandles) {
-        if (m_reportedVisible.contains(pkg)) continue;
         auto* stream=ResolveWeak(ref);
         if (!IsLiveObject(stream)) continue;
+        const bool alreadyReported = m_reportedVisible.contains(pkg);
+        const bool alreadySanitized = m_sanitizedSpudLevels.contains(pkg);
+        if (alreadyReported && alreadySanitized) continue;
         try {
             FnCall visible(m_host,stream,TEXT("/Script/Engine.LevelStreaming:IsLevelVisible"));
             visible.Invoke();
-            if (visible.RetBool() && m_reportedVisible.insert(pkg).second)
-                LogInfo(std::format("Cooked level visible '{}' in '{}'.",pkg,worldPath));
+            if (visible.RetBool()) {
+                if (!alreadyReported && m_reportedVisible.insert(pkg).second)
+                    LogInfo(std::format("Cooked level visible '{}' in '{}'.",pkg,worldPath));
+                if (!alreadySanitized) {
+                    const auto sanitized = SanitizeStreamedLevelSpudActors(world, stream, pkg);
+                    m_sanitizedSpudLevels.insert(pkg);
+                    if (sanitized > 0) {
+                        LogInfo(std::format("Marked {} runtime-spawned child actor(s) transient in non-persistent streamed level '{}' for clean SPUD saves.", sanitized, pkg));
+                    }
+                }
+            }
         } catch (const std::exception&) {
             // Optional observation cannot fail the mount or schedule retries.
         }
     }
     m_hasPendingStreams.store(m_reportedVisible.size() < m_mountedQueued.size(), std::memory_order_release);
     return complete;
+}
+
+size_t RegionBridgeRuntime::SanitizeStreamedLevelSpudActors(UWorld* world, UObject* streamObj, const std::string& pkg) {
+    if (!m_host || !m_host->ForEachObjectOfClass || !IsLiveObject(world) || !IsLiveObject(streamObj)) return 0;
+    auto* loadedLevel = GetObjectProp(streamObj, TEXT("LoadedLevel"));
+    if (!IsLiveObject(loadedLevel)) return 0;
+    if (auto* persistentLevel = GetObjectProp(world, TEXT("PersistentLevel")); persistentLevel == loadedLevel) return 0;
+
+    auto* actorClass = AActor::StaticClass();
+    if (!actorClass) return 0;
+    auto* parentCompProp = CastField<FObjectPropertyBase>(FindProp(actorClass, TEXT("ParentComponent")));
+    auto* childActorCompClass = ResolveClassByPathOrName(
+        m_host, TEXT("/Script/Engine.ChildActorComponent"), TEXT("ChildActorComponent"));
+
+    // Runtime-spawned actors inside a non-persistent cooked sublevel (such as ChildActorComponent's
+    // TransferTemplate_* actors under BP_InteractablePlayerTeleporter) do not carry RF_WasLoaded,
+    // causing SPUD's StoreLevel to emit "Spawned actor found in non-persistent level" on every save.
+    // ChildActorComponent always recreates its child actor when the sublevel loads, so marking
+    // these runtime-spawned child actors RF_Transient + bSkipSpudStore keeps world saves clean.
+    struct Sanitizer {
+        UObject* Level = nullptr;
+        FObjectPropertyBase* ParentCompProp = nullptr;
+        UClass* ChildActorCompClass = nullptr;
+        size_t Count = 0;
+
+        static int32_t RS_PLUGIN_CALL Visit(void* ctx, void* raw) noexcept {
+            auto* self = static_cast<Sanitizer*>(ctx);
+            auto* actor = static_cast<AActor*>(raw);
+            if (!IsLiveObject(actor) || actor->GetOuterPrivate() != self->Level) return RS_PLUGIN_OK;
+
+            bool isRuntimeChild = false;
+            if (self->ParentCompProp) {
+                try {
+                    if (UObject* parentComp = self->ParentCompProp->GetObjectPropertyValue(
+                            self->ParentCompProp->ContainerPtrToValuePtr<void>(actor));
+                        IsLiveObject(parentComp)
+                        && (!self->ChildActorCompClass || parentComp->IsA(self->ChildActorCompClass))) {
+                        isRuntimeChild = true;
+                    }
+                } catch (...) {}
+            }
+            if (!isRuntimeChild) {
+                try {
+                    const auto name = actor->GetName();
+                    if (name.starts_with(TEXT("TransferTemplate"))) isRuntimeChild = true;
+                } catch (...) {}
+            }
+            if (!isRuntimeChild) return RS_PLUGIN_OK;
+
+            try {
+                actor->SetFlags(RF_Transient);
+                SetBoolProp(actor, TEXT("bSkipSpudStore"), true);
+                ++self->Count;
+            } catch (...) {}
+            return RS_PLUGIN_OK;
+        }
+    } sanitizer{loadedLevel, parentCompProp, childActorCompClass, 0};
+
+    constexpr uint64_t excludeFlags = static_cast<uint64_t>(
+        RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed
+        | RF_Transient | RF_WasLoaded);
+    try {
+        m_host->ForEachObjectOfClass(actorClass, 1, excludeFlags, 0, &Sanitizer::Visit, &sanitizer);
+    } catch (const std::exception& error) {
+        LogWarn(std::format("Could not sanitize streamed SPUD child actors for '{}': {}", pkg, error.what()));
+    } catch (...) {}
+    return sanitizer.Count;
 }
 
 void RegionBridgeRuntime::DestroySpawnedRegions(UWorld* expectedWorld) {

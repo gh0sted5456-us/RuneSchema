@@ -136,7 +136,9 @@ private:
     std::set<std::string> m_mountedRequests;
     std::set<std::string> m_mountedQueued;
     std::set<std::string> m_reportedVisible;
+    std::set<std::string> m_sanitizedSpudLevels;
     std::map<std::string, WeakRef> m_streamHandles;
+    size_t SanitizeStreamedLevelSpudActors(RC::Unreal::UWorld* world, RC::Unreal::UObject* streamObj, const std::string& pkg);
     struct Adopted {
         WeakRef Actor;
         int AuthoredId;

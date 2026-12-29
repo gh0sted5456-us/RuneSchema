@@ -1033,7 +1033,8 @@ inline void ResolvePlayerCharacterAndController(RC::Unreal::UObject* subject,
 }
 } // namespace Detail
 
-inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::string& mountPath) {
+inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::string& mountPath,
+                                  PS::WeakObjectHandle* cachedMountHandle = nullptr) {
     using namespace RC::Unreal;
     if (!subject || mountPath.empty()) return false;
     auto* charClass = Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
@@ -1052,8 +1053,12 @@ inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::strin
     hasAuth.Invoke();
     if (!hasAuth.Result<bool>()) return false;
 
-    auto* mountObj = Detail::ResolveAssetBlocking(mountPath);
-    if (!Detail::Usable(mountObj) || !mountObj->IsA(mountDataClass)) return false;
+    UObject* mountObj = cachedMountHandle ? cachedMountHandle->Get() : nullptr;
+    if (!Detail::Usable(mountObj) || !mountObj->IsA(mountDataClass)) {
+        mountObj = Detail::ResolveAssetBlocking(mountPath);
+        if (!Detail::Usable(mountObj) || !mountObj->IsA(mountDataClass)) return false;
+        if (cachedMountHandle) cachedMountHandle->Assign(mountObj);
+    }
 
     ActorHelper::FunctionCall getComp(character, TEXT("/Script/Dominion.DominionPlayerCharacter:GetMountComponent"));
     getComp.Invoke();
@@ -1088,14 +1093,112 @@ inline bool UnlockMountForSubject(RC::Unreal::UObject* subject, const std::strin
     });
 }
 
+namespace Detail {
+struct PrewarmedPlayerComponent {
+    PS::MountDefinitions::PlayerComponentSpec Spec;
+    PS::WeakObjectHandle ClassHandle;
+    bool CdoReplicates = false;
+    bool Valid = false;
+};
+
+inline std::vector<PrewarmedPlayerComponent>& PrewarmedPlayerComponentCache() {
+    static std::vector<PrewarmedPlayerComponent> cache;
+    return cache;
+}
+
+inline bool& PrewarmedPlayerComponentReady() {
+    static bool ready = false;
+    return ready;
+}
+
+inline void ClearPrewarmedPlayerComponents() {
+    PrewarmedPlayerComponentCache().clear();
+    PrewarmedPlayerComponentReady() = false;
+}
+} // namespace Detail
+
+// Pre-resolves and roots role-eligible PlayerComponents during GameInstanceInit so the first
+// player spawn never stalls the game thread loading component Blueprints synchronously from disk.
+inline std::size_t PrewarmPlayerComponents(std::set<RC::Unreal::UObject*>& ownedRoots) {
+    using namespace RC::Unreal;
+    Detail::ClearPrewarmedPlayerComponents();
+    const auto components = PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot();
+    if (components.empty()) {
+        Detail::PrewarmedPlayerComponentReady() = true;
+        return 0;
+    }
+
+    auto* compBaseClass = Detail::FindClass(TEXT("/Script/Engine.ActorComponent"));
+    if (!compBaseClass) return 0;
+
+    const bool isDedicated = PS::Storefront::IsDedicatedServer();
+    auto& cache = Detail::PrewarmedPlayerComponentCache();
+    cache.reserve(components.size());
+    std::size_t warmed = 0;
+
+    for (const auto& spec : components) {
+        if (isDedicated && !spec.Server) continue;
+        if (!isDedicated && !spec.Server && !spec.Client) continue;
+
+        Detail::PrewarmedPlayerComponent entry;
+        entry.Spec = spec;
+        try {
+            auto* compClass = Detail::ResolveClassBlocking(spec.ClassPath);
+            if (Detail::Usable(compClass) && compClass->IsChildOf(compBaseClass)
+                && !compClass->HasAnyClassFlags(CLASS_Abstract)) {
+                if (!compClass->IsRootSet()) {
+                    compClass->SetRootSet();
+                    ownedRoots.insert(compClass);
+                }
+                bool cdoReplicates = false;
+                if (auto* cdo = compClass->GetClassDefaultObject().Get()) {
+                    if (auto* repProp = CastField<FBoolProperty>(cdo->GetPropertyByNameInChain(TEXT("bReplicates")));
+                        repProp && repProp->GetArrayDim() == 1) {
+                        cdoReplicates = repProp->GetPropertyValueInContainer(cdo);
+                    }
+                }
+                entry.ClassHandle.Assign(compClass);
+                entry.CdoReplicates = cdoReplicates;
+                entry.Valid = true;
+                ++warmed;
+            }
+        } catch (const std::exception& error) {
+            PS::Log<RC::LogLevel::Warning>(
+                STR("[MOUNTS][PLAYER-COMPONENT] owner='{}' component '{}' failed prewarm: {}.\n"),
+                PS::ToWideSafe(spec.Owner), PS::ToWideSafe(spec.ClassPath), PS::ToWideSafe(error.what()));
+        }
+        cache.push_back(std::move(entry));
+    }
+
+    Detail::PrewarmedPlayerComponentReady() = true;
+    return warmed;
+}
+
 // Attaches declared PlayerComponents to a live gameplay ADominionPlayerCharacter (replacing
 // GameFeatureAction_AddComponents without requiring a GameFeatureData asset).
 // Respects Client/Server role flags and avoids duplicate construction of server-replicated components on remote clients.
-inline std::size_t AttachDeclaredComponentsToPlayer(RC::Unreal::AActor* actor) {
+inline std::size_t AttachDeclaredComponentsToPlayer(
+    RC::Unreal::AActor* actor,
+    std::vector<PS::WeakObjectHandle>* attachedActors = nullptr) {
     using namespace RC::Unreal;
     if (!Detail::Usable(actor)) return 0;
-    const auto components = PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot();
-    if (components.empty()) return 0;
+
+    if (attachedActors) {
+        std::erase_if(*attachedActors, [](const PS::WeakObjectHandle& h) { return !Detail::Usable(h.Get()); });
+        for (const auto& h : *attachedActors) {
+            if (h.Get() == actor) return 0;
+        }
+    }
+
+    const bool useCache = Detail::PrewarmedPlayerComponentReady();
+    const auto& cached = Detail::PrewarmedPlayerComponentCache();
+    std::vector<PS::MountDefinitions::PlayerComponentSpec> uncached;
+    if (useCache) {
+        if (cached.empty()) return 0;
+    } else {
+        uncached = PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot();
+        if (uncached.empty()) return 0;
+    }
 
     auto* playerClass = Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
     auto* compBaseClass = Detail::FindClass(TEXT("/Script/Engine.ActorComponent"));
@@ -1112,30 +1215,35 @@ inline std::size_t AttachDeclaredComponentsToPlayer(RC::Unreal::AActor* actor) {
     const bool hasAuthority = hasAuthCall.Result<bool>();
 
     std::size_t attached = 0;
-    for (const auto& spec : components) {
+    const auto attachOne = [&](const PS::MountDefinitions::PlayerComponentSpec& spec,
+                               UClass* prewarmedClass, bool prewarmedReplicates, bool hasPrewarmed) {
         try {
-            if (isDedicated && !spec.Server) continue;
-            if (!isDedicated && hasAuthority && !spec.Server && !spec.Client) continue;
-            if (!isDedicated && !hasAuthority && !spec.Client) continue;
+            if (isDedicated && !spec.Server) return;
+            if (!isDedicated && hasAuthority && !spec.Server && !spec.Client) return;
+            if (!isDedicated && !hasAuthority && !spec.Client) return;
 
-            auto* compClass = Detail::ResolveClassBlocking(spec.ClassPath);
-            if (!Detail::Usable(compClass) || !compClass->IsChildOf(compBaseClass) || compClass->HasAnyClassFlags(CLASS_Abstract))
-                continue;
-
-            bool cdoReplicates = false;
-            if (auto* cdo = compClass->GetClassDefaultObject().Get()) {
-                if (auto* repProp = CastField<FBoolProperty>(cdo->GetPropertyByNameInChain(TEXT("bReplicates")));
-                    repProp && repProp->GetArrayDim() == 1) {
-                    cdoReplicates = repProp->GetPropertyValueInContainer(cdo);
+            UClass* compClass = hasPrewarmed ? prewarmedClass : nullptr;
+            bool cdoReplicates = prewarmedReplicates;
+            if (!Detail::Usable(compClass)) {
+                compClass = Detail::ResolveClassBlocking(spec.ClassPath);
+                if (!Detail::Usable(compClass) || !compClass->IsChildOf(compBaseClass)
+                    || compClass->HasAnyClassFlags(CLASS_Abstract))
+                    return;
+                cdoReplicates = false;
+                if (auto* cdo = compClass->GetClassDefaultObject().Get()) {
+                    if (auto* repProp = CastField<FBoolProperty>(cdo->GetPropertyByNameInChain(TEXT("bReplicates")));
+                        repProp && repProp->GetArrayDim() == 1) {
+                        cdoReplicates = repProp->GetPropertyValueInContainer(cdo);
+                    }
                 }
             }
 
             // On a remote multiplayer client (!hasAuthority), replicated server components arrive
             // via ActorChannel replication from the server; constructing a second local instance would conflict.
-            if (!hasAuthority && cdoReplicates && spec.Server) continue;
+            if (!hasAuthority && cdoReplicates && spec.Server) return;
 
             const auto existing = actor->GetComponentsByClass(compClass);
-            if (existing.Num() > 0) continue;
+            if (existing.Num() > 0) return;
 
             const FTransform transform{};
             const bool manual = true, deferred = true;
@@ -1147,7 +1255,7 @@ inline std::size_t AttachDeclaredComponentsToPlayer(RC::Unreal::AActor* actor) {
                .Invoke();
             auto* created = add.Result<UObject*>();
             if (!Detail::Usable(created) || !created->IsA(compClass) || created->GetOuterPrivate() != actor)
-                continue;
+                return;
             created->SetFlags(RF_Transient);
 
             ActorHelper::FunctionCall finish(actor, TEXT("/Script/Engine.Actor:FinishAddComponent"));
@@ -1166,6 +1274,24 @@ inline std::size_t AttachDeclaredComponentsToPlayer(RC::Unreal::AActor* actor) {
                 STR("[MOUNTS][PLAYER-COMPONENT] owner='{}' component '{}' could not attach: {}.\n"),
                 PS::ToWideSafe(spec.Owner), PS::ToWideSafe(spec.ClassPath), PS::ToWideSafe(error.what()));
         }
+    };
+
+    if (useCache) {
+        for (const auto& entry : cached) {
+            if (!entry.Valid) continue;
+            auto* cls = static_cast<UClass*>(entry.ClassHandle.Get());
+            attachOne(entry.Spec, cls, entry.CdoReplicates, Detail::Usable(cls));
+        }
+    } else {
+        for (const auto& spec : uncached) {
+            attachOne(spec, nullptr, false, false);
+        }
+    }
+
+    if (attachedActors) {
+        PS::WeakObjectHandle handle;
+        handle.Assign(actor);
+        if (handle.Get() == actor) attachedActors->push_back(handle);
     }
     return attached;
 }
