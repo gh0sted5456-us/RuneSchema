@@ -13,11 +13,13 @@
 #include "AdapterState.h"
 #include "CraftingCosts.h"
 #include "MaterialMenus.h"
+#include "ProviderArrivals.h"
 #include "Runtime/ProcessEventDispatch.h"
 #include "Utility/Logging.h"
 #include <Unreal/Hooks.hpp>
 #include <Unreal/AActor.hpp>
 #include <Unreal/World.hpp>
+#include <Unreal/UObjectArray.hpp>
 #include <unordered_set>
 
 namespace PS::Buildings {
@@ -26,7 +28,12 @@ class Bridge {
  struct OverlayState { WeakObject provider;BuildingGlow overlay; };
  std::unordered_map<UWorld*,WorldState> worlds;
  std::unordered_map<UObject*,OverlayState> overlays;
- Hook::GlobalCallbackId begin=Hook::ERROR_ID,tick=Hook::ERROR_ID;
+ Hook::GlobalCallbackId begin=Hook::ERROR_ID,tick=Hook::ERROR_ID,created=Hook::ERROR_ID;
+ struct Arrival {UObject* object;int32 index;bool operator==(const Arrival&)const=default;};
+ ProviderArrivals<Arrival> arrivals;
+ // Set by the first engine tick, which Start always asks for; until then providers only queue.
+ std::atomic<DWORD> gameThread{0};
+ bool OnGameThread()const{return GetCurrentThreadId()==gameThread.load(std::memory_order_acquire);}
  ProcessEventDispatch::Route event,afterEvent;
  struct HarvestFrame {UObject* owner;UFunction* function;void* frame;float original;};
  std::vector<HarvestFrame> harvestFrames;
@@ -78,6 +85,33 @@ class Bridge {
   }catch(const std::exception& e){Note(std::string("WORLD_AUTHORITY_FAILED ")+e.what());}
   EnsureTick();Note("BLUEPRINT_PROVIDER "+RC::to_string(owner->GetPathName()));
  }
+ // BeginPlay cannot be the only notice: on game 1.1 with UE4SS 4.0.0 the hook fired for no actor in
+ // our tests, and ReceiveBeginPlay does not arrive for an actor without that graph.
+ // Runs for every constructed object on any thread; only provider actors pass the filter.
+ void Created(UObject* object){
+  static const FName version(L"RuneSchemaBuildingPolicyVersion",FNAME_Add);
+  if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))&&object->IsA<AActor>()&&object->GetFunctionByNameInChain(version))Expect(object);
+  // A provider loaded off the game thread wakes the update from the next game-thread construction.
+  if(arrivals.Pending()&&OnGameThread())EnsureTick();
+ }
+ void Expect(UObject* object){if(!arrivals.Push({object,object->GetInternalIndex()})&&OnGameThread())Note("REGISTER_FAILED too many building policy providers are waiting");}
+ // AActor::ProcessEvent silently skips calls until the world is initialized, which reads as version 0.
+ static bool Answers(UObject* owner){
+  if(Field(owner->GetFunctionByNameInChain(L"RuneSchemaBuildingPolicyVersion"),L"ReturnValue")->GetSize()!=4)return true;
+  Call call(owner,L"RuneSchemaBuildingPolicyVersion");call.Invoke();return *static_cast<int*>(call.Data(L"ReturnValue"))!=0;
+ }
+ bool Settle(const Arrival& arrival,unsigned& tries)noexcept{
+  try{
+   auto* item=FUObjectArray::IndexToObject(arrival.index);auto* owner=arrival.object;
+   if(!item||item->GetUObject()!=owner||!Live(owner))return true;
+   if(owner->HasAnyFlags(static_cast<EObjectFlags>(RF_NeedInitialization|RF_NeedLoad|RF_NeedPostLoad))||!owner->GetWorld())return false;
+   if(!owner->GetFunctionByNameInChain(L"RuneSchemaBuildingPolicyVersion"))return true;
+   Call destroyed(owner,L"IsActorBeingDestroyed");destroyed.Invoke();if(destroyed.Bool())return true;
+   if(!Answers(owner)&&++tries<600)return false; // About a minute, then Register reports it.
+   Add(owner);
+  }catch(const std::exception& e){Note(std::string("REGISTER_FAILED ")+e.what());}
+  return true;
+ }
 public:
  void EnsureTick(){if(tick!=Hook::ERROR_ID||begin==Hook::ERROR_ID)return;Hook::FCallbackOptions options{};options.OwnerModName=STR("RuneSchema");options.HookName=STR("BuildingPolicyBridge");tick=Hook::RegisterEngineTickPostCallback([this](Hook::TCallbackIterationData<void>& callback,UEngine*,float delta,bool){RunTick(callback,delta);},options);}
  ~Bridge(){Stop();}
@@ -90,6 +124,8 @@ public:
   enemies.SetLogger([this](const std::string& message){Note(message);});
   aiPassivity.SetLogger([this](const std::string& message){Note(message);});
   begin=Hook::RegisterBeginPlayPostCallback([this](Hook::TCallbackIterationData<void>&,AActor* owner){try{Add(owner);enemies.Begin(owner);aiPassivity.Begin(owner);if(!enemies.Empty()||aiPassivity.NeedsTick())EnsureTick();}catch(const std::exception& e){Note(std::string("REGISTER_FAILED ")+e.what());}},options);
+  Hook::FCallbackOptions observe{};observe.bReadonly=true;observe.OwnerModName=STR("RuneSchema");observe.HookName=STR("BuildingPolicyBridgeCreated");
+  created=Hook::RegisterStaticConstructObjectPostCallback([this](Hook::TCallbackIterationData<UObject*>& callback,const FStaticConstructObjectParameters&){try{Created(callback.GetCurrentResolvedReturnValue());}catch(const std::exception& e){if(OnGameThread())Note(std::string("REGISTER_FAILED ")+e.what());}},observe);
   event=ProcessEventDispatch::Add(ProcessEventDispatch::Phase::Pre,{
    L"CraftRecipe",L"Server_CraftRecipe",L"CanCraftRecipe",L"GetMaxAmountCraftableOfRecipe",L"HasRequiredConsumedItemsForRecipe",
    L"CanBeDestroyedByPlayer",L"TrySpawnPieceAtLocation",L"OnPieceHovered",L"OnPieceSelected",
@@ -149,7 +185,7 @@ public:
   EnsureTick();
  }
  void RunTick(Hook::TCallbackIterationData<void>& callback,float delta){
-   crafting.OnTick();aiPassivity.CaptureGameThread();
+   crafting.OnTick();aiPassivity.CaptureGameThread();gameThread.store(GetCurrentThreadId(),std::memory_order_release);
    menus.Frame();
    for(auto& [_,state]:phasing)try{state->Input();}catch(const std::exception& e){Note(std::string("PLAYER_PHASE_INPUT_FAILED ")+e.what());}
    elapsed+=delta;if(elapsed<.1f)return;float step=elapsed;elapsed=0;
@@ -157,8 +193,9 @@ public:
     farmElapsed+=step;
     if(!discovered){
      discovered=true;std::vector<UObject*> actors;UObjectGlobals::FindAllOf(L"Actor",actors);
-     for(auto* actor:actors)if(Live(actor)&&actor->GetFunctionByNameInChain(L"RuneSchemaBuildingPolicyVersion"))Add(actor);
+     for(auto* actor:actors)if(Live(actor)&&actor->GetFunctionByNameInChain(L"RuneSchemaBuildingPolicyVersion"))Expect(actor);
     }
+    arrivals.Drain([this](const Arrival& arrival,unsigned& tries){return Settle(arrival,tries);});
     std::unordered_set<UWorld*> activeWorlds;
     std::unordered_set<UWorld*> authorityWorlds;
     for(auto& p:providers)if(auto* owner=p.owner.Get();Live(owner)&&owner->GetWorld())activeWorlds.insert(owner->GetWorld());
@@ -223,16 +260,16 @@ public:
      }
     }
     enemies.Update();
-    try{aiPassivity.Update(authorityWorlds,step);}catch(const std::exception& e){Note(std::string("AI_PASSIVITY_UPDATE_FAILED ")+e.what());}if(discovered&&activeWorlds.empty()&&overlays.empty()&&phasing.empty()&&menus.Empty()&&enemies.Empty()&&!aiPassivity.NeedsTick()&&(!Farming::Installed()||authorityWorlds.empty())){tick=Hook::ERROR_ID;callback.RemoveSelf();}
+    try{aiPassivity.Update(authorityWorlds,step);}catch(const std::exception& e){Note(std::string("AI_PASSIVITY_UPDATE_FAILED ")+e.what());}if(discovered&&!arrivals.Pending()&&activeWorlds.empty()&&overlays.empty()&&phasing.empty()&&menus.Empty()&&enemies.Empty()&&!aiPassivity.NeedsTick()&&(!Farming::Installed()||authorityWorlds.empty())){tick=Hook::ERROR_ID;callback.RemoveSelf();}
    }catch(const std::exception& e){Note(std::string("TICK_FAILED ")+e.what());}
  }
  void Stop()noexcept{
-  for(auto id:{begin,tick})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);begin=tick=Hook::ERROR_ID;
+  for(auto id:{begin,created,tick})if(id!=Hook::ERROR_ID)Hook::UnregisterCallback(id);begin=created=tick=Hook::ERROR_ID;
   ProcessEventDispatch::Remove(event);ProcessEventDispatch::Remove(afterEvent);
   for(auto& [world,state]:worlds){RestoreDamage(state,world);try{if(state.effects)state.effects->Stop();}catch(...){}}
   aiPassivity.Stop();
   try{enemies.Stop();ResourceYield::Stop();Farming::Stop();DestructionGuard::Clear();Placement::Clear();SupportTick::Clear();for(auto& [_,state]:overlays)state.overlay.Clear();}catch(...){}
-   menus.Clear();crafting.Clear();materials.Clear();phasing.clear();providers.clear();overlays.clear();worlds.clear();harvestFrames.clear();bound=placementBound=discovered=false;elapsed=farmElapsed=0;
+   menus.Clear();crafting.Clear();materials.Clear();phasing.clear();providers.clear();overlays.clear();worlds.clear();harvestFrames.clear();arrivals.Clear();bound=placementBound=discovered=false;elapsed=farmElapsed=0;
  }
 };
 }

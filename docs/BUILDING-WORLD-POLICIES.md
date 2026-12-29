@@ -289,7 +289,7 @@ world even if several providers request it. `SUPPORT_UPDATE_FAILED` and
 override. Native stability and farming continue; these messages do not mean
 that the optional override has been made compatible with that executable.
 
-Provider discovery uses BeginPlay events and a one-time catch-up scan. Unrelated ProcessEvent calls pass a cached function-name filter before path checks. Player effects are sampled at most every half second, and farm maintenance at most once per second when its native adapter is installed. Resource enumeration is skipped when no matching policy or outstanding restoration exists. These are work limits, not measured FPS or latency guarantees.
+Provider discovery watches object construction, with BeginPlay events and a one-time catch-up scan beside it, so a provider spawned or streamed in at any time is found without repeated scans. Unrelated ProcessEvent calls pass a cached function-name filter before path checks. Player effects are sampled at most every half second, and farm maintenance at most once per second when its native adapter is installed. Resource enumeration is skipped when no matching policy or outstanding restoration exists. These are work limits, not measured FPS or latency guarantees.
 
 ## Multiplayer building identity
 
