@@ -254,6 +254,18 @@ int main() {
         Require(modLocal.find("bool Drop(const std::string& plugin) noexcept") != std::string::npos
             && modLocal.find("if(!IsInGameThreadRaw()){try{state.Compute.Pause(plugin);}") != std::string::npos,
             "ModLocalServices::Drop noexcept uses IsInGameThreadRaw()");
+
+        const auto dataRt = readSource("include/Loader/DataAssetRuntime.h");
+        Require(dataRt.find("else if (!templateObj && !allowFresh)") != std::string::npos,
+            "ConstructDataAsset must not leak random vanilla template fields when allowFresh is true");
+        Require(rt.find("RegisterFarmingSettingsTreatments(") != std::string::npos
+            && rt.find("CompostDataRef") != std::string::npos && rt.find("WaterDataRef") != std::string::npos,
+            "Farming treatments update FarmingSettings CompostDataRef and WaterDataRef");
+        Require(rt.find("EnrollDifficultySubsystemAssets(") != std::string::npos
+            && rt.find("NetIdToData") != std::string::npos && rt.find("DataToNetIdMap") != std::string::npos,
+            "DifficultyDataSubsystem enrollment includes deterministic NetIdToData and DataToNetIdMap");
+        Require(propHelper.find("VendorCategoryText::Write(ValContainer, ValTextProp") != std::string::npos,
+            "PropertyHelper map writer uses VendorCategoryText::Write for FText values");
     }
 
     std::cout << "PASS: all 16 extended loaders, schemas, layout, cooked lanes, and regression contracts verified.\n";

@@ -13,6 +13,7 @@
 #include "SDK/Structs/Custom/FScriptMapHelper.h"
 #include "SDK/Structs/Custom/FScriptArrayHelper.h"
 #include "SDK/Helper/PropertyHelper.h"
+#include "Loader/VendorCategoryText.h"
 #include "Runtime/GameplayTagAutoEnroll.h"
 #include "SDK/Helper/ArrayFieldPatch.h"
 #include "SDK/DragonWildsSignatures.h"
@@ -1233,7 +1234,14 @@ namespace DragonWilds {
             auto* KeyContainer = static_cast<uint8*>(ScriptMapHelper.GetKeyPtr(ScopedPair.GetData())) - KeyProperty->GetOffset_Internal();
             auto* ValContainer = static_cast<uint8*>(ScriptMapHelper.GetValuePtr(ScopedPair.GetData())) - ValueProperty->GetOffset_Internal();
             CopyJsonValueToContainer(KeyContainer, KeyProperty, EntryKey);
-            CopyJsonValueToContainer(ValContainer, ValueProperty, EntryValue);
+            if (auto* ValTextProp = CastProperty<FTextProperty>(ValueProperty); ValTextProp && EntryValue.is_string())
+            {
+                VendorCategoryText::Write(ValContainer, ValTextProp, EntryValue.get<std::string>());
+            }
+            else
+            {
+                CopyJsonValueToContainer(ValContainer, ValueProperty, EntryValue);
+            }
 
             if (!ScriptMapHelper.Update(ScopedPair.GetData()))
             {

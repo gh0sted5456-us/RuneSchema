@@ -178,9 +178,12 @@ inline RC::Unreal::UObject* ConstructDataAsset(const RC::Unreal::TCHAR* classPat
         }
         if (!templateObj || !templateObj->IsA(cls))
             throw std::runtime_error("Template '" + templatePath + "' could not be loaded or has wrong class");
-    } else if (!templateObj) {
+    } else if (!templateObj && !allowFresh) {
+        // Only fall back to cloning a live vanilla instance when fresh CDO construction is not allowed.
+        // When allowFresh is true and no Template was declared, construct a clean CDO-defaulted asset
+        // so unrelated fields from a random vanilla asset never leak into the new definition.
         templateObj = FindFirstLiveInstance(classPath, createdObjects);
-        if (!templateObj && !allowFresh)
+        if (!templateObj)
             throw std::runtime_error(std::string("No live vanilla ") + RC::to_string(classPath) + " template available");
     }
 

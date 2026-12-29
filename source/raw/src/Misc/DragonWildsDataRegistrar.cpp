@@ -2073,24 +2073,29 @@ namespace DragonWilds {
             if(enrolled&&family==&PS::NativeDataFamilies::Skills&&m_registryStatusReported.insert("cooked-family:"+manifest.Source+":Skills:skills").second&&PS::PSConfig::Get()->IsLoaderLoggingEnabled("skills"))PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][ENROLLED] owner='{}' skills={} from NativeRegistries.Skills.\n"),PS::ToWideSafe(manifest.Owner),enrolled);
         }
         if(!m_extendedFamilyBatches.empty()){
+            for(const auto& [owner,source,lane,paths]:m_extendedFamilyBatches){
+                const auto* family=PS::NativeDataFamilies::Gated(lane,true);
+                if(!family||family==&PS::NativeDataFamilies::SkillPerks||paths.empty())continue;
+                if(EnrollNativeFamily(owner,source,lane,*family,paths))mutated=true;
+            }
+        }
+        const auto enrollExtendedSkillPerks=[&](){
             bool enrolledPerks=false;
             for(const auto& [owner,source,lane,paths]:m_extendedFamilyBatches){
                 const auto* family=PS::NativeDataFamilies::Gated(lane,true);
-                if(!family||paths.empty())continue;
-                if(EnrollNativeFamily(owner,source,lane,*family,paths)){
-                    mutated=true;
-                    if(family==&PS::NativeDataFamilies::SkillPerks)enrolledPerks=true;
-                }
+                if(family!=&PS::NativeDataFamilies::SkillPerks||paths.empty())continue;
+                if(EnrollNativeFamily(owner,source,lane,*family,paths)){mutated=true;enrolledPerks=true;}
             }
-            if(enrolledPerks&&PS::SkillPerkIndex::Refresh().Added)mutated=true;
-        }
+            return enrolledPerks;
+        };
         if(!skills){
+            bool anyPerks=enrollExtendedSkillPerks();
             if((spells||prayers)&&!m_newPerkPaths.empty()){
                 for(const auto& [owner,entry]:m_newPerkPaths)
                     if (EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second))
-                        mutated = true;
-                if (PS::SkillPerkIndex::Refresh().Added) mutated = true;
+                        { mutated = true; anyPerks = true; }
             }
+            if (anyPerks && PS::SkillPerkIndex::Refresh().Added) mutated = true;
             return mutated;
         }
         // Skills declared by the `skills` loader. Each enrolls on its own, so one bad asset does not hold back the rest.
@@ -2123,7 +2128,8 @@ namespace DragonWilds {
                 PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SKILLS][PERKS-ENROLLED] owner='{}' perks={} of {} declared; they unlock by skill level through PerkUnlockInfo.\n"),
                     PS::ToWideSafe(manifest.Owner),enrolled,lane.Paths.size());
         }
-        // Perks of NewSkills skills, built by CreateDeclaredNewSkills.
+        // Perks of NewSkills skills, built by CreateDeclaredNewSkills, plus standalone `perks/` entries.
+        (void)enrollExtendedSkillPerks();
         for(const auto& [owner,entry]:m_newPerkPaths){
             const auto enrolled=EnrollNativeFamily(owner,entry.first,PS::NativeDataFamilies::SkillPerks.Lane,PS::NativeDataFamilies::SkillPerks,entry.second);
             if(enrolled) mutated = true;

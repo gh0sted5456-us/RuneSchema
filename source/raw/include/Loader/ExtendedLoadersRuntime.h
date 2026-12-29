@@ -827,6 +827,138 @@ inline StartupArtifacts BuildDeclaredDataAssets(std::set<RC::Unreal::UObject*>& 
     return out;
 }
 
+// Registers custom compost & water soft-object references on Default__FarmingSettings
+// (CompostDataRef / WaterDataRef) so native UFarmingSubsystem loads them automatically on
+// every world start and any UI/settings reader sees them immediately.
+inline void RegisterFarmingSettingsTreatments(const std::vector<RC::Unreal::UObject*>& compostAssets,
+                                              const std::vector<RC::Unreal::UObject*>& waterAssets) {
+    using namespace RC::Unreal;
+    if (compostAssets.empty() && waterAssets.empty()) return;
+    auto* settingsCls = RT::FindClass(TEXT("/Script/Dominion.FarmingSettings"));
+    auto* settingsCdo = settingsCls ? settingsCls->GetClassDefaultObject().Get() : nullptr;
+    if (!settingsCdo) return;
+
+    const auto appendSoftRefs = [&](const TCHAR* propName, const std::vector<UObject*>& assets) {
+        if (assets.empty()) return;
+        try {
+            auto* prop = CastField<FArrayProperty>(RT::CheckedField(settingsCdo->GetClassPrivate(), propName));
+            if (!prop) return;
+            nlohmann::json paths = nlohmann::json::array();
+            for (auto* obj : assets) {
+                if (obj) paths.push_back(RC::to_string(obj->GetPathName()));
+            }
+            if (!paths.empty()) {
+                PropertyHelper::CopyJsonValueToContainer(settingsCdo, prop, PropertyHelper::BuildAppendValue(prop, paths));
+            }
+        } catch (const std::exception& e) {
+            PS::Log<RC::LogLevel::Warning>(STR("[FARMING][SETTINGS] failed to append {} on FarmingSettings: {}.\n"),
+                propName, PS::ToWideSafe(e.what()));
+        }
+    };
+    appendSoftRefs(TEXT("CompostDataRef"), compostAssets);
+    appendSoftRefs(TEXT("WaterDataRef"), waterAssets);
+}
+
+// Enrolls DifficultySettingData assets into every live DifficultyDataSubsystem across all 6
+// containers: PersistenceIDToDataMap, InternalNameToDataMap, AssetNameToDataMap,
+// CachedSettingTagToSettingData, and deterministic NetIdToData / DataToNetIdMap.
+inline void EnrollDifficultySubsystemAssets(std::vector<RC::Unreal::UObject*> assets) {
+    using namespace RC::Unreal;
+    if (assets.empty()) return;
+    auto* subClass = RT::FindClass(TEXT("/Script/Dominion.DifficultyDataSubsystem"));
+    if (!subClass) return;
+
+    // Sort deterministically by (PersistenceID, PathName) for server/client NetId parity.
+    const auto sortKey = [](UObject* obj) -> std::pair<std::string, std::string> {
+        std::string pid;
+        if (obj && obj->GetClassPrivate()) {
+            if (auto* pField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("PersistenceID")))) {
+                const auto* fs = pField->ContainerPtrToValuePtr<FString>(obj);
+                if (fs && fs->GetCharArray().Num() > 1 && fs->GetCharArray().GetData())
+                    pid = RC::to_string(RC::StringType(fs->GetCharArray().GetData(), fs->GetCharArray().Num() - 1));
+            }
+        }
+        return {pid, obj ? PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(obj->GetPathName())) : std::string{}};
+    };
+    std::ranges::sort(assets, [&](UObject* a, UObject* b) { return sortKey(a) < sortKey(b); });
+
+    TArray<UObject*> subs;
+    UECustom::UObjectGlobals::GetObjectsOfClass(subClass, subs, true);
+    for (auto* sub : subs) {
+        if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
+        auto* subCls = sub->GetClassPrivate();
+        auto* pidProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(subCls, TEXT("PersistenceIDToDataMap")));
+        auto* inProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(subCls, TEXT("InternalNameToDataMap")));
+        auto* anProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(subCls, TEXT("AssetNameToDataMap")));
+        auto* tagMapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(subCls, TEXT("CachedSettingTagToSettingData")));
+        auto* netArrProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(subCls, TEXT("NetIdToData")));
+        auto* netMapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(subCls, TEXT("DataToNetIdMap")));
+
+        const auto insertStrMap = [](FMapProperty* prop, UObject* owner, const FString& key, UObject* val) {
+            if (!prop) return;
+            UECustom::FScriptMapHelper map(prop, prop->ContainerPtrToValuePtr<void>(owner));
+            if (!map.FindValue(&key)) {
+                UECustom::FManagedValue pair;
+                map.InitializePair(pair);
+                *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
+                *static_cast<UObject**>(map.GetValuePtr(pair.GetData())) = val;
+                map.Add(pair);
+                map.Rehash();
+            }
+        };
+
+        for (auto* obj : assets) {
+            if (!obj || !obj->GetClassPrivate()) continue;
+            if (auto* pField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("PersistenceID"))))
+                insertStrMap(pidProp, sub, *pField->ContainerPtrToValuePtr<FString>(obj), obj);
+            if (auto* iField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("InternalName"))))
+                insertStrMap(inProp, sub, *iField->ContainerPtrToValuePtr<FString>(obj), obj);
+            insertStrMap(anProp, sub, FString(obj->GetName().c_str()), obj);
+
+            if (tagMapProp) {
+                auto* settingTagField = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("SettingTag")));
+                auto* mapKeyProp = CastField<FStructProperty>(tagMapProp->GetKeyProp());
+                auto* mapValProp = CastField<FObjectProperty>(tagMapProp->GetValueProp());
+                if (settingTagField && mapKeyProp && mapValProp && settingTagField->GetSize() == mapKeyProp->GetSize()) {
+                    UECustom::FScriptMapHelper tagMap(tagMapProp, tagMapProp->ContainerPtrToValuePtr<void>(sub));
+                    void* srcTag = settingTagField->ContainerPtrToValuePtr<void>(obj);
+                    UECustom::FManagedValue pair;
+                    tagMap.InitializePair(pair);
+                    mapKeyProp->CopySingleValue(tagMap.GetKeyPtr(pair.GetData()), srcTag);
+                    std::memcpy(tagMap.GetValuePtr(pair.GetData()), &obj, sizeof(obj));
+                    if (!tagMap.Update(pair.GetData())) tagMap.Add(pair);
+                    tagMap.Rehash();
+                }
+            }
+
+            if (netArrProp && netMapProp
+                && netArrProp->GetInner()->GetSize() == sizeof(UObject*)
+                && netMapProp->GetKeyProp()->GetSize() == sizeof(UObject*)
+                && netMapProp->GetValueProp()->GetSize() == sizeof(std::uint16_t)) {
+                UECustom::FScriptMapHelper revMap(netMapProp, netMapProp->ContainerPtrToValuePtr<void>(sub));
+                if (!revMap.FindValue(&obj)) {
+                    auto* arr = netArrProp->ContainerPtrToValuePtr<FScriptArray>(sub);
+                    if (arr && arr->Num() >= 0 && arr->Num() < 65535) {
+                        const auto netId = static_cast<std::uint16_t>(arr->Num());
+                        UECustom::FScriptArrayHelper arrHelper(arr, netArrProp);
+                        UECustom::FManagedValue arrVal;
+                        arrHelper.InitializeValue(arrVal);
+                        std::memcpy(arrVal.GetData(), &obj, sizeof(obj));
+                        arrHelper.Add(arrVal);
+
+                        UECustom::FManagedValue revPair;
+                        revMap.InitializePair(revPair);
+                        std::memcpy(revMap.GetKeyPtr(revPair.GetData()), &obj, sizeof(obj));
+                        std::memcpy(revMap.GetValuePtr(revPair.GetData()), &netId, sizeof(netId));
+                        revMap.Add(revPair);
+                        revMap.Rehash();
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Appends custom compost & water DataAssets into every live UFarmingSubsystem's
 // CachedCompostData / CachedWaterData arrays (deduplicated by UObject*).
 // FarmingSubsystem is a UTickableWorldSubsystem created on gameplay world load,
@@ -963,7 +1095,8 @@ inline void ApplyDeclaredPatchesAndMerges(StartupArtifacts& artifacts) {
                 PS::Log<RC::LogLevel::Warning>(STR("[FARMING][COMPOST-CHARGE] '{}': {}.\n"), PS::ToWideSafe(cb.Path), PS::ToWideSafe(e.what()));
             }
         }
-        // Sync into any already-live FarmingSubsystem; world-load hooks handle gameplay worlds.
+        // Register soft refs on Default__FarmingSettings AND sync into any already-live FarmingSubsystem.
+        RegisterFarmingSettingsTreatments(artifacts.NewCompostAssets, artifacts.NewWaterAssets);
         (void)SyncFarmingTreatments(artifacts.NewCompostAssets, artifacts.NewWaterAssets);
     }
 
@@ -1297,53 +1430,7 @@ inline void ApplyDeclaredPatchesAndMerges(StartupArtifacts& artifacts) {
             }
         }
         if (!artifacts.NewDifficultyAssets.empty()) {
-            if (auto* subClass = RT::FindClass(TEXT("/Script/Dominion.DifficultyDataSubsystem"))) {
-                TArray<UObject*> subs;
-                UECustom::UObjectGlobals::GetObjectsOfClass(subClass, subs, true);
-                for (auto* sub : subs) {
-                    if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
-                    // Enroll into DifficultyDataSubsystem's PersistenceID / InternalName / AssetName maps
-                    // and sync CachedSettingTagToSettingData so World Settings discovers the new setting immediately.
-                    auto* pidProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
-                    auto* inProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("InternalNameToDataMap")));
-                    auto* anProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("AssetNameToDataMap")));
-                    auto* tagMapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("CachedSettingTagToSettingData")));
-                    const auto insertStrMap = [](FMapProperty* prop, UObject* owner, const FString& key, UObject* val) {
-                        if (!prop) return;
-                        UECustom::FScriptMapHelper map(prop, prop->ContainerPtrToValuePtr<void>(owner));
-                        if (!map.FindValue(&key)) {
-                            UECustom::FManagedValue pair;
-                            map.InitializePair(pair);
-                            *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
-                            *static_cast<UObject**>(map.GetValuePtr(pair.GetData())) = val;
-                            map.Add(pair);
-                            map.Rehash();
-                        }
-                    };
-                    for (auto* obj : artifacts.NewDifficultyAssets) {
-                        if (auto* pField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("PersistenceID"))))
-                            insertStrMap(pidProp, sub, *pField->ContainerPtrToValuePtr<FString>(obj), obj);
-                        if (auto* iField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("InternalName"))))
-                            insertStrMap(inProp, sub, *iField->ContainerPtrToValuePtr<FString>(obj), obj);
-                        insertStrMap(anProp, sub, FString(obj->GetName().c_str()), obj);
-                        if (tagMapProp) {
-                            auto* settingTagField = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("SettingTag")));
-                            auto* mapKeyProp = CastField<FStructProperty>(tagMapProp->GetKeyProp());
-                            auto* mapValProp = CastField<FObjectProperty>(tagMapProp->GetValueProp());
-                            if (settingTagField && mapKeyProp && mapValProp && settingTagField->GetSize() == mapKeyProp->GetSize()) {
-                                UECustom::FScriptMapHelper tagMap(tagMapProp, tagMapProp->ContainerPtrToValuePtr<void>(sub));
-                                void* srcTag = settingTagField->ContainerPtrToValuePtr<void>(obj);
-                                UECustom::FManagedValue pair;
-                                tagMap.InitializePair(pair);
-                                mapKeyProp->CopySingleValue(tagMap.GetKeyPtr(pair.GetData()), srcTag);
-                                std::memcpy(tagMap.GetValuePtr(pair.GetData()), &obj, sizeof(obj));
-                                if (!tagMap.Update(pair.GetData())) tagMap.Add(pair);
-                                tagMap.Rehash();
-                            }
-                        }
-                    }
-                }
-            }
+            EnrollDifficultySubsystemAssets(artifacts.NewDifficultyAssets);
         }
     }
 
@@ -1569,55 +1656,6 @@ inline bool EnrollCookedExtendedLanes(std::set<std::string>& reported) {
         }
     };
 
-    const auto enrollDifficulty = [](const std::vector<UObject*>& assets) {
-        if (assets.empty()) return;
-        if (auto* subClass = RT::FindClass(TEXT("/Script/Dominion.DifficultyDataSubsystem"))) {
-            TArray<UObject*> subs;
-            UECustom::UObjectGlobals::GetObjectsOfClass(subClass, subs, true);
-            for (auto* sub : subs) {
-                if (!sub || sub->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed))) continue;
-                auto* pidProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
-                auto* inProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("InternalNameToDataMap")));
-                auto* anProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("AssetNameToDataMap")));
-                auto* tagMapProp = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(sub->GetClassPrivate(), TEXT("CachedSettingTagToSettingData")));
-                const auto insertStrMap = [](FMapProperty* prop, UObject* owner, const FString& key, UObject* val) {
-                    if (!prop) return;
-                    UECustom::FScriptMapHelper map(prop, prop->ContainerPtrToValuePtr<void>(owner));
-                    if (!map.FindValue(&key)) {
-                        UECustom::FManagedValue pair;
-                        map.InitializePair(pair);
-                        *static_cast<FString*>(map.GetKeyPtr(pair.GetData())) = key;
-                        *static_cast<UObject**>(map.GetValuePtr(pair.GetData())) = val;
-                        map.Add(pair);
-                        map.Rehash();
-                    }
-                };
-                for (auto* obj : assets) {
-                    if (auto* pField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("PersistenceID"))))
-                        insertStrMap(pidProp, sub, *pField->ContainerPtrToValuePtr<FString>(obj), obj);
-                    if (auto* iField = CastField<FStrProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("InternalName"))))
-                        insertStrMap(inProp, sub, *iField->ContainerPtrToValuePtr<FString>(obj), obj);
-                    insertStrMap(anProp, sub, FString(obj->GetName().c_str()), obj);
-                    if (tagMapProp) {
-                        auto* settingTagField = CastField<FStructProperty>(PropertyHelper::GetPropertyByName(obj->GetClassPrivate(), TEXT("SettingTag")));
-                        auto* mapKeyProp = CastField<FStructProperty>(tagMapProp->GetKeyProp());
-                        auto* mapValProp = CastField<FObjectProperty>(tagMapProp->GetValueProp());
-                        if (settingTagField && mapKeyProp && mapValProp && settingTagField->GetSize() == mapKeyProp->GetSize()) {
-                            UECustom::FScriptMapHelper tagMap(tagMapProp, tagMapProp->ContainerPtrToValuePtr<void>(sub));
-                            void* srcTag = settingTagField->ContainerPtrToValuePtr<void>(obj);
-                            UECustom::FManagedValue pair;
-                            tagMap.InitializePair(pair);
-                            mapKeyProp->CopySingleValue(tagMap.GetKeyPtr(pair.GetData()), srcTag);
-                            std::memcpy(tagMap.GetValuePtr(pair.GetData()), &obj, sizeof(obj));
-                            if (!tagMap.Update(pair.GetData())) tagMap.Add(pair);
-                            tagMap.Rehash();
-                        }
-                    }
-                }
-            }
-        }
-    };
-
     for (const auto& manifest : PS::CookedPakRegistryManifest::ReadPublished()) {
         for (const auto& lane : manifest.AssetLanes) {
             const auto& name = lane.Name;
@@ -1653,7 +1691,7 @@ inline bool EnrollCookedExtendedLanes(std::set<std::string>& reported) {
             }
             if (!resolved.empty()) {
                 if (name == "AIDataAssets") enrollAI(resolved);
-                else if (name == "DifficultySettings") enrollDifficulty(resolved);
+                else if (name == "DifficultySettings") EnrollDifficultySubsystemAssets(resolved);
                 mutated = true;
                 if (reported.insert(reportKey + ":ready").second) {
                     PS::Log<RC::LogLevel::Normal>(
