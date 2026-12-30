@@ -384,6 +384,13 @@ public:
         return *this;
     }
 
+    FnCall& TimerHandle(const TCHAR* name, uint64_t handle) {
+        auto* p = CastField<FStructProperty>(Param(name));
+        if (!p || p->GetElementSize() != sizeof(uint64_t)) throw std::runtime_error("Parameter is not FTimerHandle");
+        std::memcpy(p->ContainerPtrToValuePtr<void>(m_buf.data()), &handle, sizeof(uint64_t));
+        return *this;
+    }
+
     // UMapViewComponent exposes a vector, a shape flag and two real out parameters.
     // Use reflected types because the real parameters can be floats or doubles.
     MapCanvas::Point Coordinates(const FVector& point,bool circular) {
@@ -483,6 +490,14 @@ public:
         if (!r || r->GetElementSize() != sizeof(FRotator)) throw std::runtime_error("Return value is not FRotator");
         FRotator out{};
         std::memcpy(&out, r->ContainerPtrToValuePtr<void>(m_buf.data()), sizeof(FRotator));
+        return out;
+    }
+
+    uint64_t RetTimerHandle() {
+        auto* r = CastField<FStructProperty>(m_fn->GetReturnProperty());
+        if (!r || r->GetElementSize() != sizeof(uint64_t)) throw std::runtime_error("Return value is not FTimerHandle");
+        uint64_t out = 0;
+        std::memcpy(&out, r->ContainerPtrToValuePtr<void>(m_buf.data()), sizeof(uint64_t));
         return out;
     }
 
@@ -1135,6 +1150,14 @@ int RequestedDiscoveryId(const PS::MapAreas::Area& area) {
     return 0;
 }
 
+bool HasZeroParams(UFunction* fn) noexcept {
+    if (!fn) return false;
+    for (FProperty* prop : fn->ForEachProperty()) {
+        if (prop && prop->HasAnyPropertyFlags(CPF_Parm)) return false;
+    }
+    return true;
+}
+
 bool IsFarBounds(const PS::MapAreas::Area& area) noexcept {
     const double cx = (area.Min.X + area.Max.X) * 0.5;
     const double cy = (area.Min.Y + area.Max.Y) * 0.5;
@@ -1359,8 +1382,147 @@ void RegionBridgeRuntime::DestroyCoordinator(UWorld* expectedWorld) noexcept {
     }
     m_coordinatorWorld.Reset();
     m_coordinatorActor.Reset();
+    m_timerPrewarmWorld.Reset();
+    m_timerPrewarmObjects.clear();
+    m_timerPrewarmFunctions.clear();
+    m_timerPoolPrewarmedForWorld = false;
     m_syncTimerArmed = false;
     m_syncTimerExpiresAt = {};
+}
+
+size_t RegionBridgeRuntime::PrewarmTimerPoolHeadroom(UWorld* world, size_t minFreeSlots) {
+    if (!IsInGameThreadRaw() || !IsLiveObject(world) || !IsGameplayWorld(world) || minFreeSlots == 0) return 0;
+    BoolFlagScope dispatchGuard(m_inInternalDispatch);
+    AActor* coord = EnsureCoordinator(world);
+    if (!IsLiveObject(coord)) return 0;
+    auto* ksl = HostFindObject(m_host, TEXT("/Script/Engine.Default__KismetSystemLibrary"));
+    auto* setTimerFn = CachedNativeFunction(m_host, TEXT("/Script/Engine.KismetSystemLibrary:K2_SetTimer"));
+    auto* clearTimerFn = CachedNativeFunction(m_host, TEXT("/Script/Engine.KismetSystemLibrary:K2_ClearAndInvalidateTimerHandle"));
+    auto* compClass = ResolveClassByPathOrName(m_host, TEXT("/Script/Engine.ActorComponent"), TEXT("ActorComponent"));
+    if (!ksl || !setTimerFn || !clearTimerFn || !compClass) return 0;
+
+    if (ResolveWeak(m_timerPrewarmWorld) != world) {
+        m_timerPrewarmWorld = MakeWeak(world);
+        m_timerPrewarmObjects.clear();
+        m_timerPrewarmFunctions.clear();
+        m_timerPoolPrewarmedForWorld = false;
+    }
+
+    std::vector<UObject*> liveObjects;
+    std::vector<WeakRef> keptRefs;
+    keptRefs.reserve(m_timerPrewarmObjects.size());
+    liveObjects.reserve(m_timerPrewarmObjects.size());
+    for (const auto& ref : m_timerPrewarmObjects) {
+        if (auto* obj = ResolveWeak(ref); IsLiveObject(obj) && InWorld(obj, world)) {
+            keptRefs.push_back(ref);
+            liveObjects.push_back(obj);
+        }
+    }
+    m_timerPrewarmObjects = std::move(keptRefs);
+
+    auto spawnPrewarmObject = [&]() -> UObject* {
+        BoolFlagScope spawnScope(m_spawningInternalActor);
+        try {
+            FStaticConstructObjectParameters params(compClass, coord);
+            params.SetFlags = RF_Transient;
+            auto* obj = UObjectGlobals::StaticConstructObject<UObject*>(params);
+            if (!IsLiveObject(obj)) return nullptr;
+            if (const auto weak = MakeWeak(obj); !weak.Empty()) {
+                m_timerPrewarmObjects.push_back(weak);
+                liveObjects.push_back(obj);
+                return obj;
+            }
+        } catch (...) {}
+        return nullptr;
+    };
+
+    auto armOne = [&](UObject* obj, const wchar_t* fnName) -> uint64_t {
+        try {
+            FnCall setTimer(ksl, setTimerFn);
+            setTimer.Obj(TEXT("Object"), obj)
+                    .Str(TEXT("FunctionName"), fnName)
+                    .Float(TEXT("Time"), Streaming::TimerPoolPrewarmDelaySeconds)
+                    .Bool(TEXT("bLooping"), false);
+            if (setTimer.TryParam(TEXT("bMaxOncePerFrame"))) {
+                setTimer.Bool(TEXT("bMaxOncePerFrame"), false);
+            }
+            setTimer.Invoke();
+            return setTimer.RetTimerHandle();
+        } catch (...) {
+            return 0;
+        }
+    };
+
+    auto clearOne = [&](uint64_t handle) {
+        if (handle == 0) return;
+        try {
+            FnCall clear(ksl, clearTimerFn);
+            clear.Obj(TEXT("WorldContextObject"), world)
+                 .TimerHandle(TEXT("Handle"), handle)
+                 .Invoke();
+        } catch (...) {}
+    };
+
+    if (liveObjects.empty() && !spawnPrewarmObject()) return 0;
+
+    if (m_timerPrewarmFunctions.empty()) {
+        // Probe safe zero-parameter UActorComponent UFunctions on a single transient
+        // unregistered component so we only use functions accepted by K2_SetTimer in this build.
+        static constexpr const wchar_t* Candidates[] = {
+            TEXT("Deactivate"),
+            TEXT("ToggleActive"),
+            TEXT("OnRep_IsActive"),
+            TEXT("ReceiveBeginPlay"),
+        };
+        UObject* probeObj = liveObjects.front();
+        for (const wchar_t* candidate : Candidates) {
+            auto* fn = probeObj->GetFunctionByNameInChain(candidate);
+            if (!HasZeroParams(fn)) continue;
+            if (const uint64_t probeHandle = armOne(probeObj, candidate); probeHandle != 0) {
+                clearOne(probeHandle);
+                m_timerPrewarmFunctions.emplace_back(candidate);
+            }
+        }
+    }
+    if (m_timerPrewarmFunctions.empty()) return 0;
+
+    const size_t neededObjects = Streaming::TimerPoolObjectCount(minFreeSlots, m_timerPrewarmFunctions.size());
+    liveObjects.reserve(neededObjects);
+    m_timerPrewarmObjects.reserve(neededObjects);
+    while (liveObjects.size() < neededObjects) {
+        if (!spawnPrewarmObject()) break;
+    }
+    if (liveObjects.empty()) return 0;
+
+    // Hold all dummy timers simultaneously so FTimerManager::Timers (TSparseArray) grows to
+    // >= live + minFreeSlots outside TFunction execution, then clear every handle unconditionally.
+    std::vector<uint64_t> handles;
+    handles.reserve(minFreeSlots);
+    struct HandleCleaner {
+        decltype(clearOne)& Clear;
+        std::vector<uint64_t>& Handles;
+        ~HandleCleaner() {
+            for (uint64_t h : Handles) Clear(h);
+        }
+    } cleaner{clearOne, handles};
+
+    for (UObject* obj : liveObjects) {
+        for (const auto& fnName : m_timerPrewarmFunctions) {
+            if (handles.size() >= minFreeSlots) break;
+            if (const uint64_t h = armOne(obj, fnName.c_str()); h != 0) {
+                handles.push_back(h);
+            }
+        }
+        if (handles.size() >= minFreeSlots) break;
+    }
+
+    const size_t warmed = handles.size();
+    if (warmed > 0) {
+        m_timerPoolPrewarmedForWorld = true;
+        LogVerbose(std::format("Pre-warmed {} FTimerManager headroom slot(s) using {} transient component(s) x {} function(s).",
+            warmed, liveObjects.size(), m_timerPrewarmFunctions.size()));
+    }
+    return warmed;
 }
 
 bool RegionBridgeRuntime::ArmCoordinatorTimer(UWorld* world, const wchar_t* fnName, float delaySeconds) {
@@ -1552,6 +1714,7 @@ bool RegionBridgeRuntime::HandleCoordinatorCallback(const FName& fnName) {
 
     if (fnName == levelLoadedName || fnName == levelShownName) {
         if (IsLiveObject(world)) {
+            if (fnName == levelShownName) PrewarmTimerPoolHeadroom(world);
             // Loaded and shown may arrive before the registry is ready. Coalesce
             // them into the ordinary, bounded sync with a fresh area snapshot.
             RequestResync();
@@ -2129,6 +2292,9 @@ bool RegionBridgeRuntime::MountPakLevels(UWorld* world, const std::vector<PS::Ma
         }
 
         try {
+            if (!m_timerPoolPrewarmedForWorld) {
+                PrewarmTimerPoolHeadroom(world);
+            }
             auto* library = HostFindObject(m_host, TEXT("/Script/Engine.Default__LevelStreamingDynamic"));
             FnCall load(m_host, library, TEXT("/Script/Engine.LevelStreamingDynamic:LoadLevelInstanceBySoftObjectPtr"));
             const auto levelName = pkg.substr(pkg.rfind('/') + 1);

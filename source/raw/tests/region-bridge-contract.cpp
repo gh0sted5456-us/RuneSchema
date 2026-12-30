@@ -305,7 +305,17 @@ int main(int argc, char** argv) {
         assert(retry.Next(false)==1 && retry.Next(false)==2 && retry.Next(false)==4);
         assert(retry.Next(false)==0 && retry.Next(false)==0);
         assert(retry.Next(true)==0 && retry.failures==0);
+        // Timer-pool prewarm headroom policy (guards SPUD PostLoadStreamLevel TFunction UAF)
+        assert(TimerPoolHeadroom >= 1024);
+        assert(TimerPoolPrewarmDelaySeconds > 0.0f && TimerPoolPrewarmDelaySeconds <= 0.01f);
+        assert(TimerPoolObjectCount(0, 4) == 0 && TimerPoolObjectCount(2048, 0) == 0);
+        assert(TimerPoolObjectCount(1, 4) == 1 && TimerPoolObjectCount(4, 4) == 1);
+        assert(TimerPoolObjectCount(5, 4) == 2 && TimerPoolObjectCount(2048, 4) == 512);
+        assert(TimerPoolObjectCount(2048, 3) == 683);
     }
+    assert(runtimeSrc.contains("PrewarmTimerPoolHeadroom(world)") &&
+           runtimeSrc.contains("K2_ClearAndInvalidateTimerHandle") &&
+           runtimeSrc.contains("m_timerPoolPrewarmedForWorld"));
     assert(!runtimeSrc.contains("m_syncRetryRemaining"));
     assert(runtimeSrc.contains("solo=standalone.RetBool();") &&
            runtimeSrc.contains("WaitForVisit(*window,solo,requested,"));

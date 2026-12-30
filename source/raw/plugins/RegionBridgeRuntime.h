@@ -93,6 +93,10 @@ private:
 
     WeakRef m_coordinatorWorld;
     WeakRef m_coordinatorActor;
+    WeakRef m_timerPrewarmWorld;
+    std::vector<WeakRef> m_timerPrewarmObjects;
+    std::vector<std::wstring> m_timerPrewarmFunctions;
+    bool m_timerPoolPrewarmedForWorld = false;
     bool m_loggedMissingCoordinatorOnce = false;
     bool m_inInternalDispatch = false;
     bool m_inCoordinatorCallback = false;
@@ -198,6 +202,7 @@ private:
     void ResetWorldState() noexcept;
     RC::Unreal::AActor* EnsureCoordinator(RC::Unreal::UWorld* world);
     void DestroyCoordinator(RC::Unreal::UWorld* expectedWorld) noexcept;
+    size_t PrewarmTimerPoolHeadroom(RC::Unreal::UWorld* world, size_t minFreeSlots = Streaming::TimerPoolHeadroom);
     bool ArmCoordinatorTimer(RC::Unreal::UWorld* world, const wchar_t* fnName, float delaySeconds);
     void ArmSyncTimer(RC::Unreal::UWorld* world, float delaySeconds);
     bool HandleCoordinatorCallback(const RC::Unreal::FName& fnName);

@@ -11,6 +11,20 @@ namespace RuneSchema::RegionBridge::Streaming {
 // Unreal centimetres. A broad apron starts a normal-priority load on approach.
 // Bounds are intentionally 2D so aircraft and high travel anchors also count.
 inline constexpr double Approach = 30000.0;
+
+// UE 5.6 FTimerManager::Tick passes an inline storage pointer into Timers[idx] when executing
+// TFunction timers (such as USpudSubsystem::PostLoadStreamLevel's 0.01s restore lambda). If
+// restored actors register enough timers in a single tick to reallocate Timers (TSparseArray),
+// the lambda's saved inline capture pointer becomes dangling (0xC0000005 at 0x3F8). Because
+// FTimerManager::Timers never shrinks until world teardown, allocating and immediately clearing
+// simultaneous timers outside TFunction execution reserves >= TimerPoolHeadroom free-list slots.
+inline constexpr size_t TimerPoolHeadroom = 2048;
+inline constexpr float TimerPoolPrewarmDelaySeconds = 0.0001f;
+
+inline size_t TimerPoolObjectCount(size_t targetSlots, size_t functionsPerObject) noexcept {
+    if (targetSlots == 0 || functionsPerObject == 0) return 0;
+    return 1 + (targetSlots - 1) / functionsPerObject;
+}
 struct Window {
     double x, y, halfX, halfY;
     bool Near(double px, double py) const noexcept {
