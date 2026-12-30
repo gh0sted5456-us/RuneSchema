@@ -12,14 +12,15 @@ namespace PS::Buildings::FarmActions {
 // A normal "no" with a reason for the calling mod. Any other exception means the game no longer matches.
 struct Refused:std::runtime_error {using std::runtime_error::runtime_error;};
 
-enum class Op {Read,Water,Till,Plant,Compost};
+enum class Op {Read,Water,Till,Plant,Compost,Harvest,Cure};
+inline constexpr unsigned OpCount=7;
 struct Request {Op op;uint64_t plot;std::optional<unsigned char> water;std::optional<uint16_t> plant;std::optional<unsigned char> compost;};
 
 template<class T>std::optional<T> Whole(std::string_view text){
  T value{};auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value);
  return error==std::errc{}&&end==text.data()+text.size()?std::optional{value}:std::nullopt;
 }
-// "Read <plot>", "Till <plot>", "Water <plot> [water type]", "Compost <plot> [compost level]" or "Plant <plot> <plant number>".
+// "Read <plot>", "Till <plot>", "Harvest <plot>", "Cure <plot>", "Water <plot> [water type]", "Compost <plot> [compost level]" or "Plant <plot> <plant number>".
 inline Request Parse(std::string_view text){
  std::string_view part[3];unsigned count=0;
  while(true){
@@ -28,11 +29,11 @@ inline Request Parse(std::string_view text){
   if(space==text.npos)break;
   text.remove_prefix(space+1);
  }
- constexpr std::string_view names[]={"Read","Water","Till","Plant","Compost"};
- unsigned op=0;while(op<5&&part[0]!=names[op])++op;
- if(op==5||count<2)throw Refused("unknown farm request");
+ constexpr std::string_view names[]={"Read","Water","Till","Plant","Compost","Harvest","Cure"};
+ unsigned op=0;while(op<OpCount&&part[0]!=names[op])++op;
+ if(op==OpCount||count<2)throw Refused("unknown farm request");
  Request request{static_cast<Op>(op),0,{},{},{}};
- if((count==3&&(request.op==Op::Read||request.op==Op::Till))||(count==2&&request.op==Op::Plant))throw Refused("unknown farm request");
+ if((count==3&&request.op!=Op::Water&&request.op!=Op::Plant&&request.op!=Op::Compost)||(count==2&&request.op==Op::Plant))throw Refused("unknown farm request");
  const auto plot=Whole<uint64_t>(part[1]);
  if(!plot||!*plot)throw Refused("the plot id must be a whole number above 0");
  request.plot=*plot;
@@ -74,6 +75,8 @@ inline unsigned char ChooseTill(unsigned char stage,unsigned char progress,unsig
  return charges;
 }
 inline void CheckPlant(unsigned char stage){if(stage!=0)throw Refused(std::string("this plot cannot be planted now: ")+StageName(stage));}
+inline void CheckHarvest(unsigned char stage){if(stage!=2)throw Refused(std::string("this plot cannot be harvested now: ")+StageName(stage));}
+inline void CheckCure(unsigned char stage){if(stage!=4)throw Refused(std::string("this plot is not diseased: ")+StageName(stage));}
 struct CompostState {unsigned char stage,level,progress;};
 struct CompostRules {unsigned char needed;int levels;};
 struct CompostWork {unsigned char level,charges;};

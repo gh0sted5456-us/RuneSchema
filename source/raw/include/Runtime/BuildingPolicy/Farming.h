@@ -18,13 +18,17 @@ class Farming {
  using TillPlot=void(*)(UObject*,uint64_t,unsigned char,UObject*);
  using PlantSeed=void(*)(UObject*,uint64_t,uint16_t,bool,UObject*);
  using FertilizePlot=void(*)(UObject*,uint64_t,unsigned char,unsigned char,UObject*);
+ // Yield multiplier, instigator, is manual, tool in hand, one stack.
+ using HarvestPlot=void(*)(UObject*,uint64_t,float,UObject*,bool,UObject*,bool);
+ // The flag takes a cure potion from the instigator's bag. Without it nobody pays and no instigator is needed.
+ using HealDisease=void(*)(UObject*,uint64_t,bool,UObject*);
  static inline std::unique_ptr<PLH::x64Detour> updateHook;
  static inline uint64_t updateOriginal=0;
  static inline uintptr_t updateTarget=0;
  static inline WaterBroadcast broadcast=nullptr;
  static inline WaterLocal localWater=nullptr;
  static inline ptrdiff_t mapOffset=0;
- struct NativeCalls {bool searched=false;FarmCalls::Image image;std::array<FarmCalls::Anchor,3> anchors{};uintptr_t targets[3]{};};
+ struct NativeCalls {bool searched=false;FarmCalls::Image image;std::array<FarmCalls::Anchor,FarmCalls::Names.size()> anchors{};uintptr_t targets[FarmCalls::Names.size()]{};};
  static inline NativeCalls native;
  static inline std::function<void(const std::string&)> report;
  struct Clone {WeakObject source;UObject* plant=nullptr;std::vector<UObject*> stages;};
@@ -219,6 +223,14 @@ class Farming {
   at.plants=Offset(Find<UClass>(L"/Script/Dominion.FarmPlantDataSubsystem"),L"NetIdToData",16);
   return at;
  }
+ // The same plus what only harvest and cure touch, so a change there leaves the other calls on.
+ static FarmCalls::Layout CropLayout(){
+  auto at=CallLayout();auto* part=CastField<FStructProperty>(Field(State(),L"ServerState"));
+  at.harvested=8+part->GetOffset_Internal()+Offset(part->GetStruct(),L"bWasHarvestedAtLeastOnce",1);
+  auto* plant=Find<UClass>(L"/Script/Dominion.FarmPlantDataAsset");
+  at.stages=Offset(plant,L"Stages",16);at.yields=Offset(plant,L"BaseYield",4);at.crop=Offset(plant,L"HarvestableItem",8);at.bush=Offset(plant,L"bIsBerryBush",1);
+  return at;
+ }
  static FarmCalls::Step Decode(uintptr_t address){
   using FarmCalls::Place;
   ZydisDisassembledInstruction ins;if(!ZYAN_SUCCESS(ZydisDisassembleIntel(ZYDIS_MACHINE_MODE_LONG_64,address,reinterpret_cast<void*>(address),16,&ins)))throw std::runtime_error("Farming native path cannot be decoded");
@@ -234,12 +246,22 @@ class Farming {
   if(op==ZYDIS_MNEMONIC_MOVZX&&reg(from)==ZYDIS_REGISTER_R9)step.narrow9=from.size/8;
   if(op==ZYDIS_MNEMONIC_TEST&&reg(to)==ZYDIS_REGISTER_RCX&&reg(from)==ZYDIS_REGISTER_RCX&&to.size==64)step.nullCheckRcx=true;
   step.fromR9=op==ZYDIS_MNEMONIC_MOV&&reg(from)==ZYDIS_REGISTER_R9;
+  const auto number=[](ZydisRegister r)->unsigned char{r=ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64,r);return r>=ZYDIS_REGISTER_RAX&&r<=ZYDIS_REGISTER_R15?static_cast<unsigned char>(r-ZYDIS_REGISTER_RAX+1):0;};
+  if(op==ZYDIS_MNEMONIC_MOV&&from.type==ZYDIS_OPERAND_TYPE_REGISTER&&from.size==64)step.from=number(from.reg.value);
+  if(op==ZYDIS_MNEMONIC_TEST&&to.type==ZYDIS_OPERAND_TYPE_REGISTER&&to.size==64&&reg(to)==reg(from))step.tested=number(to.reg.value);
+  if(to.type==ZYDIS_OPERAND_TYPE_REGISTER&&(to.actions&ZYDIS_OPERAND_ACTION_MASK_WRITE))step.to=number(to.reg.value);
+  if(step.to==FarmCalls::Rbp&&(step.from==FarmCalls::Rsp||(op==ZYDIS_MNEMONIC_LEA&&from.mem.base==ZYDIS_REGISTER_RSP))){step.framed=true;step.frame=step.from?0:from.mem.disp.value;}
+  step.fromR8b=op==ZYDIS_MNEMONIC_MOV&&from.type==ZYDIS_OPERAND_TYPE_REGISTER&&from.reg.value==ZYDIS_REGISTER_R8B;
+  step.fromXmm2=(op==ZYDIS_MNEMONIC_MOVAPS||op==ZYDIS_MNEMONIC_MOVUPS||op==ZYDIS_MNEMONIC_MOVSS)&&from.type==ZYDIS_OPERAND_TYPE_REGISTER&&from.reg.value==ZYDIS_REGISTER_XMM2;
+  const bool branch=ins.info.meta.category==ZYDIS_CATEGORY_COND_BR||op==ZYDIS_MNEMONIC_JMP;
+  if(branch&&to.type==ZYDIS_OPERAND_TYPE_IMMEDIATE){ZyanU64 target=0;ZydisCalcAbsoluteAddress(&ins.info,&to,address,&target);step.jump=target;}
+  step.leaves=op==ZYDIS_MNEMONIC_JMP||op==ZYDIS_MNEMONIC_RET||op==ZYDIS_MNEMONIC_INT3;
   for(unsigned i=0;i<count;++i){
    const auto& operand=ins.operands[i];
    if(reg(operand)==ZYDIS_REGISTER_RCX&&(operand.actions&ZYDIS_OPERAND_ACTION_MASK_WRITE))step.toRcx=true;
    if(operand.type!=ZYDIS_OPERAND_TYPE_MEMORY||op==ZYDIS_MNEMONIC_LEA)continue;
    const auto base=operand.mem.base;
-   const FarmCalls::Memory memory{base==ZYDIS_REGISTER_RSP?Place::Stack:base==ZYDIS_REGISTER_RCX?Place::Rcx:Place::Other,operand.mem.disp.value,static_cast<unsigned>(operand.size/8)};
+   const FarmCalls::Memory memory{base==ZYDIS_REGISTER_RSP?Place::Stack:base==ZYDIS_REGISTER_RCX?Place::Rcx:Place::Other,operand.mem.disp.value,static_cast<unsigned>(operand.size/8),number(base)};
    if(operand.actions&ZYDIS_OPERAND_ACTION_MASK_WRITE)step.store=memory;
    if(operand.actions&ZYDIS_OPERAND_ACTION_MASK_READ)step.load=memory;
   }
@@ -249,13 +271,20 @@ class Farming {
   if(!Code(reinterpret_cast<void*>(begin),end-begin+15))throw std::runtime_error("Farming native entry is not executable");
   std::vector<FarmCalls::Step> steps;for(auto at=begin;at<end;at+=steps.back().length)steps.push_back(Decode(at));return steps;
  }
- // One search serves all three calls. A problem with one function turns off only that call.
+ // One search serves all these calls. A problem with one function turns off only that call.
  static uintptr_t Native(FarmCalls::Kind kind){
   auto& target=native.targets[size_t(kind)];if(target)return target;
   if(!native.searched){native.image=FarmCalls::Read(GetModuleHandleW(nullptr));native.anchors=FarmCalls::FindAnchors(native.image);native.searched=true;}
   const auto& anchor=native.anchors[size_t(kind)];
   const auto body=FarmCalls::FunctionAt(kind,native.image,FarmCalls::Use(kind,anchor));
-  const auto helper=FarmCalls::Verify(kind,Decode(body.begin,body.end),reinterpret_cast<uintptr_t>(native.image.base)+anchor.text,CallLayout());
+  const auto steps=Decode(body.begin,body.end);const auto name=reinterpret_cast<uintptr_t>(native.image.base)+anchor.text;
+  uintptr_t helper=0;
+  if(kind==FarmCalls::Kind::Harvest||kind==FarmCalls::Kind::Cure){
+   const auto helpers=FarmCalls::VerifyGuarded(kind,steps,name,CropLayout());helper=helpers.xp;
+   // Harvest also asks a helper about bonus seeds, once per crop, and gives it the instigator.
+   const auto read=[&](uintptr_t function){const auto whole=FarmCalls::FunctionAt(kind,native.image,static_cast<uint32_t>(function-reinterpret_cast<uintptr_t>(native.image.base)));return Decode(whole.begin,whole.end);};
+   if(helpers.seeds&&!FarmCalls::AcceptsNull(read,helpers.seeds))FarmCalls::Differs(kind,"needs an instigator");
+  }else helper=FarmCalls::Verify(kind,steps,name,CallLayout());
   if(!FarmCalls::SkipsNull(Decode(helper,helper+64)))FarmCalls::Differs(kind,"needs an instigator");
   return target=body.begin;
  }
@@ -287,12 +316,15 @@ class Farming {
   const auto after=Now(FindPlot(id).state);
   if(after.stage!=0&&!(after.stage==before.stage&&after.growth<before.growth))throw std::runtime_error("The game did not till the plot");
  }
- static void Plant(uint64_t id,uint16_t number){
-  const auto plot=FindPlot(id);FarmActions::CheckPlant(Now(plot.state).stage);
+ static FScriptArray* Plants(){
   std::vector<UObject*> found,lists;UObjectGlobals::FindAllOf(L"FarmPlantDataSubsystem",found);for(auto* list:found)if(Live(list))lists.push_back(list);
   if(lists.size()!=1)throw FarmActions::Refused("the plant list is not loaded");
+  return Objects(lists.front(),L"NetIdToData");
+ }
+ static void Plant(uint64_t id,uint16_t number){
+  const auto plot=FindPlot(id);FarmActions::CheckPlant(Now(plot.state).stage);
   // The game writes the plot before it checks the number, so a bad number must never reach it.
-  auto* plant=Entry(Objects(lists.front(),L"NetIdToData"),number);
+  auto* plant=Entry(Plants(),number);
   if(number==0xffff||!Live(plant)||plant==Object(plot.subsystem,L"WeedsPlantData")||!plant->GetClassPrivate()->IsChildOf(Find<UClass>(L"/Script/Dominion.FarmPlantDataAsset"))||!Live(Entry(Objects(plant,L"Stages"),0)))throw FarmActions::Refused("that plant does not exist");
   // The seed bag passes this answer too: does the plot's tier stand in the plant's PlantableIn list?
   auto* slot=Slot(plot.subsystem,id);
@@ -309,6 +341,28 @@ class Farming {
   reinterpret_cast<FertilizePlot>(Native(FarmCalls::Kind::Compost))(plot.subsystem,id,work.level,work.charges,nullptr);
   const auto after=Now(FindPlot(id).state);if(after.compost!=work.level||after.composting!=needed)throw std::runtime_error("The game did not keep the compost");
  }
+ // The plant data of a growing plot. The game's harvest and cure use it without checking it.
+ static UObject* Growing(const Visible& plot){
+  auto* plant=Entry(Plants(),plot.plant);
+  if(plot.plant==0xffff||!Live(plant)||!plant->GetClassPrivate()->IsChildOf(Find<UClass>(L"/Script/Dominion.FarmPlantDataAsset"))||!Live(Entry(Objects(plant,L"Stages"),plot.growth)))throw FarmActions::Refused("the plant on this plot is not loaded");
+  return plant;
+ }
+ // The crop and any seeds drop on the plot, as after a harvest by spell: not by hand, no tool, one stack.
+ static void Harvest(uint64_t id){
+  const auto plot=FindPlot(id);const auto before=Now(plot.state);FarmActions::CheckHarvest(before.stage);
+  auto* plant=Growing(before);
+  // A bush goes back one growth step, which must exist.
+  if(Boolean(plant->GetClassPrivate(),plant,L"bIsBerryBush")&&!before.growth)throw FarmActions::Refused("the plant on this plot is not loaded");
+  auto* slot=Slot(plot.subsystem,id);auto* levels=Objects(plot.subsystem,L"CachedCompostData");
+  if(!Live(Object(slot,L"PlantMeshComponent"))||!Live(Object(plant,L"HarvestableItem"))||!Live(Entry(levels,0))||!Live(Entry(levels,before.compost)))throw FarmActions::Refused("this plot is not fully loaded");
+  reinterpret_cast<HarvestPlot>(Native(FarmCalls::Kind::Harvest))(plot.subsystem,id,1.f,nullptr,false,nullptr,true);
+  const auto after=Now(FindPlot(id).state);if(after.stage!=0&&after.stage!=1)throw std::runtime_error("The game did not harvest the plot");
+ }
+ static void Cure(uint64_t id){
+  const auto plot=FindPlot(id);const auto before=Now(plot.state);FarmActions::CheckCure(before.stage);Growing(before);
+  reinterpret_cast<HealDisease>(Native(FarmCalls::Kind::Cure))(plot.subsystem,id,false,nullptr);
+  const auto after=Now(FindPlot(id).state);if(after.stage!=1&&after.stage!=2)throw std::runtime_error("The game did not cure the plot");
+ }
 public:
  static bool Installed(){return updateHook!=nullptr;}
  // One request from Lua. Game thread only. Never installs a hook.
@@ -319,6 +373,8 @@ public:
   case FarmActions::Op::Till:Till(request.plot);break;
   case FarmActions::Op::Plant:if(!request.plant)throw FarmActions::Refused("that plant does not exist");Plant(request.plot,*request.plant);break;
   case FarmActions::Op::Compost:Compost(request.plot,request.compost);break;
+  case FarmActions::Op::Harvest:Harvest(request.plot);break;
+  case FarmActions::Op::Cure:Cure(request.plot);break;
   }
   return {};
  }

@@ -15,7 +15,7 @@ See the [1.0.7 notes](../RELEASE-1.0.7.md) for startup/registry speedups (async 
 - [Native loaders & schemas (17 new loaders)](reference/loaders/extended-loaders.md) documents `prayers` and all 16 newly exposed native Dragonwilds loaders (`farming`, `trees`, `loot`, `containers`, `perks`, `weaponeffects`, `abilities`, `followers`, `ai`, `weather`, `notifications`, `hooks`, `difficulty`, `emotes`, `statuseffects`, `runecrafting`), plus the 7 new `NativeRegistries` cooked PAK lanes and downloadable JSON schemas.
 - [Startup HUD version](helpy-hud-version.md) explains automatic version updates and the optional display override.
 
-- [Farm plot calls](FARM-ACTIONS.md) let Lua mods on the host read, water, till, plant, and compost real farm plots (tested in single player and dedicated server on Steam; joined clients not yet tested).
+- [Farm plot calls](FARM-ACTIONS.md) let Lua mods on the host read, water, till, plant, compost, harvest, and cure real farm plots (tested in single player and dedicated server on Steam; what joined clients see is not yet checked).
 
 ## Promoted in 1.0.6
 
