@@ -11,7 +11,9 @@ int main(){
  const auto till=Parse("Till 4968");assert(till.op==Op::Till&&till.plot==4968&&!till.water&&!till.plant&&!till.compost);
  const auto seed=Parse("Plant 4968 300");assert(seed.op==Op::Plant&&seed.plant==300);
  const auto feed=Parse("Compost 4968");assert(feed.op==Op::Compost&&!feed.compost);assert(Parse("Compost 4968 2").compost==2);
- for(auto* text:{"Till 4968 5","Plant 4968","Plant 4968 2 1","Compost 4968 1 50","Harvest 4968"})assert(Reason([&]{Parse(text);})=="unknown farm request");
+ for(auto* text:{"Till 4968 5","Plant 4968","Plant 4968 2 1","Compost 4968 1 50","Harvest 4968 1","Cure 4968 true","Heal 4968","Harvest"})assert(Reason([&]{Parse(text);})=="unknown farm request");
+ const auto pick=Parse("Harvest 4968");assert(pick.op==Op::Harvest&&pick.plot==4968);
+ const auto cure=Parse("Cure 4968");assert(cure.op==Op::Cure&&cure.plot==4968);
  for(auto* text:{"Plant 1 65536","Plant 1 -1","Plant 1 a"})assert(Reason([&]{Parse(text);})=="that plant does not exist");
  for(auto* text:{"Compost 1 256","Compost 1 x"})assert(Reason([&]{Parse(text);})=="that compost level does not exist");
  for(auto* text:{"","Read","water 4968","Read 4968 1","Water 4968 1 1","Water  4968"," Read 4968"})assert(!Reason([&]{Parse(text);}).empty());
@@ -43,6 +45,10 @@ int main(){
  for(const int needed:{0,5}){bool fault=false;try{ChooseTill(3,5,static_cast<unsigned char>(needed));}catch(const Refused&){assert(false);}catch(const std::runtime_error&){fault=true;}assert(fault);}
  CheckPlant(0);
  for(const int stage:{1,2,3,4,5})assert(Reason([&]{CheckPlant(static_cast<unsigned char>(stage));}).starts_with("this plot cannot be planted now: "));
+ // Harvest takes ripe plots only, cure takes sick ones only.
+ CheckHarvest(2);CheckCure(4);
+ for(const int stage:{0,1,3,4,5})assert(Reason([&]{CheckHarvest(static_cast<unsigned char>(stage));}).starts_with("this plot cannot be harvested now: "));
+ for(const int stage:{0,1,2,3,5})assert(Reason([&]{CheckCure(static_cast<unsigned char>(stage));}).starts_with("this plot is not diseased: "));
  constexpr CompostRules soil{50,4};
  for(const int number:{0,1,4}){const auto stage=static_cast<unsigned char>(number);
   const auto plain=ChooseCompost({stage,0,0},soil,{});assert(plain.level==1&&plain.charges==50);

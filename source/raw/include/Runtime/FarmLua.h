@@ -10,6 +10,8 @@
 //   local ok, err = RuneSchemaFarm.Till(plotId)           -- one finished dig on weeds or a dead plant
 //   local ok, err = RuneSchemaFarm.Plant(plotId, plantNetId)
 //   local ok, err = RuneSchemaFarm.Compost(plotId)        -- optional second value: the compost level
+//   local ok, err = RuneSchemaFarm.Harvest(plotId)        -- the crop drops on the plot
+//   local ok, err = RuneSchemaFarm.Cure(plotId)           -- takes no Plant Cure: charge one yourself
 // These calls take nothing from anyone and give no XP: the calling mod charges for them.
 namespace PS::FarmLua {
 inline constexpr const char* Prelude=R"lua(
@@ -35,6 +37,8 @@ end
 RuneSchemaFarm = {
   Water = function(plot, water) return act("Water", plot, water, "that water type does not exist") end,
   Till = function(plot) return act("Till", plot) end,
+  Harvest = function(plot) return act("Harvest", plot) end,
+  Cure = function(plot) return act("Cure", plot) end,
   Plant = function(plot, plant)
     if plant == nil then return false, "that plant does not exist" end
     return act("Plant", plot, plant, "that plant does not exist")
@@ -54,7 +58,7 @@ RuneSchemaFarm = {
 )lua";
 
 inline int Exchange(const RC::LuaMadeSimple::Lua& lua){
-    static Buildings::AdapterState states[5]; // One per call, so a mismatch turns off that call only.
+    static Buildings::AdapterState states[Buildings::FarmActions::OpCount]; // One per call, so a mismatch turns off that call only.
     std::string reply;
     try{
         // The game thread owns the plots and the states above.

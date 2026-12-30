@@ -7,7 +7,7 @@ local sent, reply = {}, "ok"
 function RuneSchemaFarmExchange(text) sent[#sent + 1] = text; return reply end
 assert(load(prelude))()
 
-local known = { Read = true, Water = true, Till = true, Plant = true, Compost = true }
+local known = { Read = true, Water = true, Till = true, Plant = true, Compost = true, Harvest = true, Cure = true }
 for name in pairs(RuneSchemaFarm) do assert(known[name], "unexpected farm call: " .. name) end
 
 local ok, err = RuneSchemaFarm.Water(4968)
@@ -43,6 +43,10 @@ ok, err = RuneSchemaFarm.Compost(4968, "super")
 assert(ok == false and err == "that compost level does not exist")
 ok, err = RuneSchemaFarm.Till(0)
 assert(ok == false and err:find("plot id", 1, true))
+for _, name in ipairs({ "Harvest", "Cure" }) do
+  ok, err = RuneSchemaFarm[name](1.5)
+  assert(ok == false and err:find("plot id", 1, true))
+end
 assert(#sent == before, "bad arguments never reach the game")
 
 reply = "ok"
@@ -50,6 +54,11 @@ assert(RuneSchemaFarm.Till(4968) == true and sent[#sent] == "Till 4968")
 assert(RuneSchemaFarm.Plant(4968, 2) == true and sent[#sent] == "Plant 4968 2")
 assert(RuneSchemaFarm.Compost(4968) == true and sent[#sent] == "Compost 4968")
 assert(RuneSchemaFarm.Compost(4968, 2) == true and sent[#sent] == "Compost 4968 2")
+assert(RuneSchemaFarm.Harvest(4968) == true and sent[#sent] == "Harvest 4968")
+assert(RuneSchemaFarm.Cure(4968) == true and sent[#sent] == "Cure 4968")
+reply = "no this plot is not diseased: Planted"
+ok, err = RuneSchemaFarm.Cure(4968)
+assert(ok == false and err == "this plot is not diseased: Planted")
 reply = "no this plot is already tilled"
 ok, err = RuneSchemaFarm.Till(4968)
 assert(ok == false and err == "this plot is already tilled")
