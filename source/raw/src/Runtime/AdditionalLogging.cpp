@@ -12,6 +12,7 @@
 #include "SDK/WeakObjectHandle.h"
 #include "Utility/DiagnosticLog.h"
 #include <Unreal/Hooks/Hooks.hpp>
+#include "Runtime/DeferredHookCleanup.h"
 #include <Helpers/String.hpp>
 #include <atomic>
 #include <chrono>
@@ -108,13 +109,19 @@ std::mutex tickGate;
 bool EnsureTickLocked(){
     if(tickHook!=Hook::ERROR_ID)return true;
     Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("AdditionalLoggingOptIn");
-    tickHook=Hook::RegisterEngineTickPostCallback([](auto& iteration,auto*,float,bool){
+    tickHook=Hook::RegisterEngineTickPostCallback([](auto&,auto*,float,bool){
+        PS::DeferredHookCleanup::Scope cleanupScope;
+        if(tickHook==Hook::ERROR_ID)return;
         if(!(Flags.load(std::memory_order_acquire)&I::Enabled)){
             rateWindow.Reset();playerStates.clear();next={};observedRevision=~0u;
-            std::lock_guard lock(tickGate);
-            if(!(Flags.load(std::memory_order_acquire)&I::Enabled)){
-                tickHook=Hook::ERROR_ID;
-                iteration.RemoveSelf();
+            Hook::GlobalCallbackId retired=Hook::ERROR_ID;
+            {
+                std::lock_guard lock(tickGate);
+                if(!(Flags.load(std::memory_order_acquire)&I::Enabled))
+                    retired=std::exchange(tickHook,Hook::ERROR_ID);
+            }
+            if(retired!=Hook::ERROR_ID){
+                PS::DeferredHookCleanup::Retire(retired);
                 return;
             }
         }

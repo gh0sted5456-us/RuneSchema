@@ -1,5 +1,6 @@
 #include "Core/PlayerStateRetry.h"
 #include "Runtime/ProcessEventDispatch.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/WeakObjectHandle.h"
@@ -150,19 +151,23 @@ bool Arm() noexcept {
         State().prepared = {};
         if (tick == Hook::ERROR_ID) {
             Hook::FCallbackOptions options{};
-            options.bOnce = true;
             options.OwnerModName = STR("RuneSchema");
             options.HookName = STR("PlayerStateRetry");
-            tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
-                iteration.RemoveSelf();
+            tick = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+                PS::DeferredHookCleanup::Scope cleanupScope;
                 PreparedRetry pendingCall;
+                Hook::GlobalCallbackId retired = Hook::ERROR_ID;
                 {
                     std::scoped_lock lock{gate};
-                    tick = Hook::ERROR_ID;
-                    if (!State().armed.Call) return;
-                    pendingCall = std::move(State().armed);
-                    State().armed = {};
+                    if (tick == Hook::ERROR_ID) return;
+                    retired = std::exchange(tick, Hook::ERROR_ID);
+                    if (State().armed.Call) {
+                        pendingCall = std::move(State().armed);
+                        State().armed = {};
+                    }
                 }
+                PS::DeferredHookCleanup::Retire(retired);
+                if (!pendingCall.Call) return;
                 if (!pendingCall.Subsystem.Get()) {
                     PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][PLAYER-STATE][RETRY] Skipped automatic retry because PersistenceSubsystem was unloaded before the next tick.\n"));
                     return;

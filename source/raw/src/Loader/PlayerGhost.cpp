@@ -10,6 +10,7 @@
 #include "Unreal/CoreUObject/UObject/Class.hpp"
 #include "Unreal/CoreUObject/UObject/UnrealType.hpp"
 #include "Unreal/Hooks.hpp"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Helpers/Casting.hpp"
 #include "Utility/Logging.h"
 #include "Utility/EngineCleanupLifetime.h"
@@ -175,7 +176,9 @@ void EnsurePreviewLifecycle() {
     if(previewTickCallback==Hook::ERROR_ID) {
         options.HookName=TEXT("EquipmentVisualPreviewTick");
         previewTickCallback=Hook::RegisterEngineTickPostCallback(
-            [](Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
+            [](Hook::TCallbackIterationData<void>&,UEngine*,float,bool) {
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if(previewTickCallback==Hook::ERROR_ID)return;
                 static unsigned cadence{};
                 static unsigned absentPasses{};
                 // WinGDK currently exposes the verified wearable return but
@@ -194,8 +197,7 @@ void EnsurePreviewLifecycle() {
                     TrackPreview(preview);
                 } else if(++absentPasses>=4) {
                     absentPasses=0;
-                    previewTickCallback=Hook::ERROR_ID;
-                    iteration.RemoveSelf();
+                    PS::DeferredHookCleanup::Retire(std::exchange(previewTickCallback,Hook::ERROR_ID));
                 }
                 } catch(const std::exception& error) {
                         if(AppearanceEvents::Unavailable() && previewHookWarning)return;

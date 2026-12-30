@@ -1419,6 +1419,7 @@ bool RegionBridgeRuntime::NeedsProcessEventHook() const noexcept {
 }
 
 void RegionBridgeRuntime::UnregisterProcessEventHook() noexcept {
+    m_processEventActive.store(false, std::memory_order_release);
     if (m_processEventId != Hook::ERROR_ID && !m_inCoordinatorCallback) {
         try { Hook::UnregisterCallback(m_processEventId); } catch (...) {}
         m_processEventId = Hook::ERROR_ID;
@@ -1426,12 +1427,18 @@ void RegionBridgeRuntime::UnregisterProcessEventHook() noexcept {
 }
 
 void RegionBridgeRuntime::EnsureProcessEventHook() {
-    if (m_processEventId != Hook::ERROR_ID || !m_hooksInstalled) return;
+    if (!m_hooksInstalled) return;
+    if (m_processEventId != Hook::ERROR_ID) {
+        m_processEventActive.store(true, std::memory_order_release);
+        return;
+    }
+    m_processEventActive.store(true, std::memory_order_release);
     Hook::FCallbackOptions eventOpts{};
     eventOpts.OwnerModName = TEXT("RuneSchema.RegionBridge");
     eventOpts.HookName = TEXT("RegionBridgeEvents");
     m_processEventId = Hook::RegisterProcessEventPostCallback(
-        [this](Hook::TCallbackIterationData<void>& iteration, UObject* object, UFunction* function, void* args) {
+        [this](Hook::TCallbackIterationData<void>&, UObject* object, UFunction* function, void* args) {
+            if (!m_processEventActive.load(std::memory_order_relaxed)) return;
             if (!object || !function) return;
             if (m_inInternalDispatch || m_spawningInternalActor || m_inCoordinatorCallback) return;
 
@@ -1453,8 +1460,7 @@ void RegionBridgeRuntime::EnsureProcessEventHook() {
             if (auto* coord = ResolveWeak(m_coordinatorActor); coord && object == coord) {
                 HandleCoordinatorCallback(function->GetFName());
                 if (!NeedsProcessEventHook()) {
-                    m_processEventId = Hook::ERROR_ID;
-                    iteration.RemoveSelf();
+                    m_processEventActive.store(false, std::memory_order_release);
                 }
                 return;
             }
@@ -1470,11 +1476,13 @@ void RegionBridgeRuntime::EnsureProcessEventHook() {
                 }
             }
             if (!NeedsProcessEventHook()) {
-                m_processEventId = Hook::ERROR_ID;
-                iteration.RemoveSelf();
+                m_processEventActive.store(false, std::memory_order_release);
             }
         },
         eventOpts);
+    if (m_processEventId == Hook::ERROR_ID) {
+        m_processEventActive.store(false, std::memory_order_release);
+    }
 }
 
 void RegionBridgeRuntime::InstallLifecycleHooks() {
@@ -1496,11 +1504,15 @@ void RegionBridgeRuntime::InstallLifecycleHooks() {
         m_loadMapPostId = Hook::RegisterLoadMapPostCallback(
             [this](Hook::TCallbackIterationData<bool>&, UEngine*, FWorldContext&, FURL, UPendingNetGame*, FString&) {
                 BoolFlagScope dispatchGuard(m_inInternalDispatch);
-                m_loadMapCompleted = true;
-                m_oneShotResyncPending.store(true, std::memory_order_release);
-                EnsureProcessEventHook();
                 if (auto* w = FindActiveGameplayWorld(m_host); IsLiveObject(w)) {
+                    m_loadMapCompleted = true;
+                    m_oneShotResyncPending.store(true, std::memory_order_release);
+                    EnsureProcessEventHook();
                     ArmSyncTimer(w, 0.05f);
+                } else {
+                    m_loadMapCompleted = false;
+                    m_oneShotResyncPending.store(false, std::memory_order_release);
+                    UnregisterProcessEventHook();
                 }
             },
             loadMapOpts);

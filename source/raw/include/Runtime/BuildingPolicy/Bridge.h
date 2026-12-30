@@ -15,6 +15,7 @@
 #include "MaterialMenus.h"
 #include "ProviderArrivals.h"
 #include "Runtime/ProcessEventDispatch.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Utility/Logging.h"
 #include <Unreal/Hooks.hpp>
 #include <Unreal/AActor.hpp>
@@ -185,7 +186,9 @@ public:
   });
   EnsureTick();
  }
- void RunTick(Hook::TCallbackIterationData<void>& callback,float delta){
+ void RunTick(Hook::TCallbackIterationData<void>&,float delta){
+   PS::DeferredHookCleanup::Scope cleanupScope;
+   if(tick==Hook::ERROR_ID)return;
    crafting.OnTick();aiPassivity.CaptureGameThread();gameThread.store(GetCurrentThreadId(),std::memory_order_release);
    menus.Frame();
    for(auto& [_,state]:phasing)try{state->Input();}catch(const std::exception& e){Note(std::string("PLAYER_PHASE_INPUT_FAILED ")+e.what());}
@@ -261,7 +264,7 @@ public:
      }
     }
     enemies.Update();
-    try{aiPassivity.Update(authorityWorlds,step);}catch(const std::exception& e){Note(std::string("AI_PASSIVITY_UPDATE_FAILED ")+e.what());}if(discovered&&!arrivals.Pending()&&activeWorlds.empty()&&overlays.empty()&&phasing.empty()&&menus.Empty()&&enemies.Empty()&&!aiPassivity.NeedsTick()&&(!Farming::Installed()||authorityWorlds.empty())){tick=Hook::ERROR_ID;callback.RemoveSelf();}
+    try{aiPassivity.Update(authorityWorlds,step);}catch(const std::exception& e){Note(std::string("AI_PASSIVITY_UPDATE_FAILED ")+e.what());}if(discovered&&!arrivals.Pending()&&activeWorlds.empty()&&overlays.empty()&&phasing.empty()&&menus.Empty()&&enemies.Empty()&&!aiPassivity.NeedsTick()&&(!Farming::Installed()||authorityWorlds.empty())){PS::DeferredHookCleanup::Retire(std::exchange(tick,Hook::ERROR_ID));}
    }catch(const std::exception& e){Note(std::string("TICK_FAILED ")+e.what());}
  }
  void Stop()noexcept{

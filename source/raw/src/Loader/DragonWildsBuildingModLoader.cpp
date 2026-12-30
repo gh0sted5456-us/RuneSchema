@@ -257,6 +257,17 @@ namespace DragonWilds {
                 FNameProperty* Row = nullptr;
             };
             std::unordered_map<UClass*, StabilityProps> StabilityPropsByClass;
+            struct RequirementProps {
+                FArrayProperty* Array = nullptr;
+                FStructProperty* Struct = nullptr;
+                FNumericProperty* Amount = nullptr;
+                FObjectPropertyBase* Item = nullptr;
+            };
+            std::unordered_map<UClass*, RequirementProps> RequirementPropsByClass;
+            std::unordered_map<UClass*, std::unordered_map<RC::StringType, FProperty*>> PropertyLookupByClass;
+            std::unordered_map<RC::StringType, UObject*> ResolvedItems;
+            bool ItemsByFNameLoaded = false;
+            std::unordered_map<FName, UObject*> ItemsByFName;
             std::string DiskCacheFingerprint;
             std::filesystem::path DiskCachePath;
             std::unordered_set<RC::StringType> DiskCachedActors;
@@ -373,39 +384,84 @@ namespace DragonWilds {
 
         UObject* ResolveItem(const RC::StringType& reference)
         {
+            if (ActiveCatalogueBatch)
+            {
+                if (const auto cached = ActiveCatalogueBatch->ResolvedItems.find(reference);
+                    cached != ActiveCatalogueBatch->ResolvedItems.end())
+                {
+                    return cached->second;
+                }
+            }
+            UObject* found = nullptr;
             if (reference.starts_with(TEXT("/")))
             {
-                if (auto* loaded = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
-                        nullptr, nullptr, reference.c_str(), false))
+                found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(
+                    nullptr, nullptr, reference.c_str(), false);
+                if (!found)
                 {
-                    return loaded;
-                }
-                UECustom::TSoftObjectPtr<UObject> soft{
-                    UECustom::FSoftObjectPath(reference) };
-                return UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
-            }
-
-            auto* itemClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
-                nullptr, nullptr, ItemDataClassPath);
-            if (!itemClass)
-            {
-                return nullptr;
-            }
-
-            TArray<UObject*> items;
-            UECustom::UObjectGlobals::GetObjectsOfClass(itemClass, items, true);
-            const FName referenceName(reference,FNAME_Add);
-            for (auto* item : items)
-            {
-                if (item && item->GetFName() == referenceName
-                    && !item->HasAnyFlags(static_cast<EObjectFlags>(
-                        RF_ClassDefaultObject | RF_ArchetypeObject)))
-                {
-                    return item;
+                    UECustom::TSoftObjectPtr<UObject> soft{
+                        UECustom::FSoftObjectPath(reference) };
+                    found = UECustom::UKismetSystemLibrary::LoadAsset_Blocking(soft);
                 }
             }
+            else if (ActiveCatalogueBatch)
+            {
+                if (!ActiveCatalogueBatch->ItemsByFNameLoaded)
+                {
+                    ActiveCatalogueBatch->ItemsByFNameLoaded = true;
+                    if (auto* itemClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                            nullptr, nullptr, ItemDataClassPath))
+                    {
+                        TArray<UObject*> items;
+                        UECustom::UObjectGlobals::GetObjectsOfClass(itemClass, items, true);
+                        ActiveCatalogueBatch->ItemsByFName.reserve(static_cast<std::size_t>(std::max(0, items.Num())));
+                        for (auto* item : items)
+                        {
+                            if (item && !item->HasAnyFlags(static_cast<EObjectFlags>(
+                                    RF_ClassDefaultObject | RF_ArchetypeObject)))
+                            {
+                                ActiveCatalogueBatch->ItemsByFName.try_emplace(item->GetFName(), item);
+                            }
+                        }
+                    }
+                }
+                const FName referenceName(reference, FNAME_Find);
+                if (referenceName != NAME_None)
+                {
+                    if (const auto it = ActiveCatalogueBatch->ItemsByFName.find(referenceName);
+                        it != ActiveCatalogueBatch->ItemsByFName.end())
+                    {
+                        found = it->second;
+                    }
+                }
+            }
+            else
+            {
+                auto* itemClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                    nullptr, nullptr, ItemDataClassPath);
+                if (itemClass)
+                {
+                    TArray<UObject*> items;
+                    UECustom::UObjectGlobals::GetObjectsOfClass(itemClass, items, true);
+                    const FName referenceName(reference, FNAME_Add);
+                    for (auto* item : items)
+                    {
+                        if (item && item->GetFName() == referenceName
+                            && !item->HasAnyFlags(static_cast<EObjectFlags>(
+                                RF_ClassDefaultObject | RF_ArchetypeObject)))
+                        {
+                            found = item;
+                            break;
+                        }
+                    }
+                }
+            }
 
-            return nullptr;
+            if (ActiveCatalogueBatch)
+            {
+                ActiveCatalogueBatch->ResolvedItems.emplace(reference, found);
+            }
+            return found;
         }
 
     }
@@ -1293,6 +1349,7 @@ namespace DragonWilds {
         std::size_t uniqueActors = 0;
         std::size_t cachedActors = 0;
         {
+        PropertyHelper::ReferenceCacheScope propertyCache;
         ScopedCatalogueBatch catalogueBatch(m_catalogue);
         ScopedAsyncPrefetcher buildingPrefetcher;
         constexpr std::size_t BuildingPrefetchWindow = 128;
@@ -1980,12 +2037,25 @@ namespace DragonWilds {
     bool DragonWildsBuildingModLoader::ApplyProperties(
         UObject* building, const BuildingDefinition& definition, LoadResult& result)
     {
+        if (definition.Properties.is_null() || definition.Properties.empty()) return true;
         bool valid = true;
+        auto* cls = building->GetClassPrivate();
+        auto* propMap = (ActiveCatalogueBatch && cls)
+            ? &ActiveCatalogueBatch->PropertyLookupByClass[cls] : nullptr;
         for (const auto& [name, value] : definition.Properties.items())
         {
             auto propertyName = RC::to_generic_string(name);
-            auto* property =
-                PropertyHelper::GetPropertyByName(building->GetClassPrivate(), propertyName);
+            FProperty* property = nullptr;
+            if (propMap)
+            {
+                auto [it, inserted] = propMap->try_emplace(propertyName, nullptr);
+                if (inserted) it->second = PropertyHelper::GetPropertyByName(cls, propertyName);
+                property = it->second;
+            }
+            else
+            {
+                property = PropertyHelper::GetPropertyByName(cls, propertyName);
+            }
             if (!property)
             {
                 PS::Log<LogLevel::Error>(
@@ -2346,16 +2416,43 @@ namespace DragonWilds {
             return true;
         }
 
-        auto* arrayProperty = CastField<FArrayProperty>(
-            PropertyHelper::GetPropertyByName(
-                building->GetClassPrivate(), TEXT("Requirements")));
-        auto* structProperty = arrayProperty
-            ? CastField<FStructProperty>(arrayProperty->GetInner()) : nullptr;
-        auto* requirementStruct = structProperty ? structProperty->GetStruct().Get() : nullptr;
-        auto* amountProperty = requirementStruct ? CastField<FNumericProperty>(
-            PropertyHelper::GetPropertyByName(requirementStruct, TEXT("Amount"))) : nullptr;
-        auto* itemProperty = requirementStruct ? CastField<FObjectPropertyBase>(
-            PropertyHelper::GetPropertyByName(requirementStruct, TEXT("ItemData"))) : nullptr;
+        auto* cls = building->GetClassPrivate();
+        FArrayProperty* arrayProperty = nullptr;
+        FStructProperty* structProperty = nullptr;
+        FNumericProperty* amountProperty = nullptr;
+        FObjectPropertyBase* itemProperty = nullptr;
+        if (ActiveCatalogueBatch && cls)
+        {
+            auto [it, inserted] = ActiveCatalogueBatch->RequirementPropsByClass.try_emplace(cls);
+            if (inserted)
+            {
+                it->second.Array = CastField<FArrayProperty>(
+                    PropertyHelper::GetPropertyByName(cls, TEXT("Requirements")));
+                it->second.Struct = it->second.Array
+                    ? CastField<FStructProperty>(it->second.Array->GetInner()) : nullptr;
+                auto* requirementStruct = it->second.Struct ? it->second.Struct->GetStruct().Get() : nullptr;
+                it->second.Amount = requirementStruct ? CastField<FNumericProperty>(
+                    PropertyHelper::GetPropertyByName(requirementStruct, TEXT("Amount"))) : nullptr;
+                it->second.Item = requirementStruct ? CastField<FObjectPropertyBase>(
+                    PropertyHelper::GetPropertyByName(requirementStruct, TEXT("ItemData"))) : nullptr;
+            }
+            arrayProperty = it->second.Array;
+            structProperty = it->second.Struct;
+            amountProperty = it->second.Amount;
+            itemProperty = it->second.Item;
+        }
+        else
+        {
+            arrayProperty = CastField<FArrayProperty>(
+                PropertyHelper::GetPropertyByName(cls, TEXT("Requirements")));
+            structProperty = arrayProperty
+                ? CastField<FStructProperty>(arrayProperty->GetInner()) : nullptr;
+            auto* requirementStruct = structProperty ? structProperty->GetStruct().Get() : nullptr;
+            amountProperty = requirementStruct ? CastField<FNumericProperty>(
+                PropertyHelper::GetPropertyByName(requirementStruct, TEXT("Amount"))) : nullptr;
+            itemProperty = requirementStruct ? CastField<FObjectPropertyBase>(
+                PropertyHelper::GetPropertyByName(requirementStruct, TEXT("ItemData"))) : nullptr;
+        }
         if (!arrayProperty || !structProperty || !amountProperty || !itemProperty)
         {
             PS::Log<LogLevel::Error>(

@@ -181,8 +181,9 @@ void ClearMenu() {
     if (IsInGameThreadRaw() && R::Usable(text)) UI::Remove(text);
 }
 
-void OnTick(Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
-    if (!IsInGameThreadRaw()) return;
+void OnTick(Hook::TCallbackIterationData<void>&,UEngine*,float,bool) {
+    PS::DeferredHookCleanup::Scope cleanupScope;
+    if (tick==Hook::ERROR_ID || !IsInGameThreadRaw()) return;
     try {
         auto* screen=menu.Get();
         if (R::Usable(screen) && R::ReadBool(screen,TEXT("bIsActive"))) {
@@ -206,8 +207,7 @@ void OnTick(Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
         }
     } catch (...) {}
     ClearMenu();
-    tick=Hook::ERROR_ID;
-    iteration.RemoveSelf();
+    PS::DeferredHookCleanup::Retire(std::exchange(tick,Hook::ERROR_ID));
 }
 }
 

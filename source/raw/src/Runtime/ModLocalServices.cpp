@@ -11,6 +11,7 @@
 #include "Utility/Logging.h"
 #include "Utility/StructuredDiagnosticB3D.h"
 #include "Unreal/Hooks.hpp"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Unreal/World.hpp"
 #include "Unreal/ULocalPlayer.hpp"
 #include "Unreal/UnrealInitializer.hpp"
@@ -151,9 +152,11 @@ struct State {
     void EnsureTick(){
         if(Tick!=Hook::ERROR_ID||Script==Hook::ERROR_ID)return;
         Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("ModLocalServices");
-        Tick=Hook::RegisterEngineTickPostCallback([this](auto& iteration,auto*,float,bool){
+        Tick=Hook::RegisterEngineTickPostCallback([this](auto&,auto*,float,bool){
+            PS::DeferredHookCleanup::Scope cleanupScope;
+            if(Tick==Hook::ERROR_ID)return;
             try{Complete();}catch(const std::exception& error){Warning(error.what());}
-            if(!Compute.HasActiveWork()){Tick=Hook::ERROR_ID;iteration.RemoveSelf();}
+            if(!Compute.HasActiveWork()){PS::DeferredHookCleanup::Retire(std::exchange(Tick,Hook::ERROR_ID));}
         },options);
         if(Tick==Hook::ERROR_ID)Warning("Local service completion hook is unavailable");
     }

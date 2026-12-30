@@ -5,6 +5,7 @@
 #include "Utility/Logging.h"
 #include "Core/ConfigFiles.h"
 #include "Unreal/Hooks.hpp"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Unreal/UObjectGlobals.hpp"
 #include "Unreal/UObjectArray.hpp"
 #include "Unreal/CoreUObject/UObject/Class.hpp"
@@ -125,13 +126,17 @@ namespace PS::RuntimeJobs {
         void EnsureTickLocked() {
             if (tickHook != Hook::ERROR_ID) return;
             Hook::FCallbackOptions options{}; options.OwnerModName = TEXT("RuneSchema"); options.HookName = TEXT("RuntimeSearchJobs");
-            tickHook = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+            tickHook = Hook::RegisterEngineTickPostCallback([](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if (tickHook == Hook::ERROR_ID) return;
                 if (!Tick()) {
-                    std::lock_guard lock(mutex);
-                    if (!active && pending.empty() && !writer.valid()) {
-                        tickHook = Hook::ERROR_ID;
-                        iteration.RemoveSelf();
+                    Hook::GlobalCallbackId retired = Hook::ERROR_ID;
+                    {
+                        std::lock_guard lock(mutex);
+                        if (!active && pending.empty() && !writer.valid())
+                            retired = std::exchange(tickHook, Hook::ERROR_ID);
                     }
+                    if (retired != Hook::ERROR_ID) PS::DeferredHookCleanup::Retire(retired);
                 }
             }, options);
         }

@@ -12,6 +12,7 @@
 #include "Utility/JsonHelpers.h"
 #include "Utility/Logging.h"
 #include "Utility/StructuredDiagnosticB3C.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Loader/DragonWildsCourseLoader.h"
 
 using namespace RC;
@@ -579,7 +580,9 @@ namespace DragonWilds {
         options.HookName = TEXT("CourseLoaderProps");
 
         m_propTickCallbackId = Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float deltaSeconds, bool) {
+            [this](Hook::TCallbackIterationData<void>&, UEngine*, float deltaSeconds, bool) {
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if (m_propTickCallbackId == Hook::ERROR_ID) return;
                 m_propCheckAccumulator += deltaSeconds;
                 if (m_propCheckAccumulator < CheckIntervalSeconds)
                 {
@@ -590,8 +593,7 @@ namespace DragonWilds {
                 UpdateRuntimeProps();
                 if (m_runtimeCourses.empty())
                 {
-                    m_propTickCallbackId = Hook::ERROR_ID;
-                    iteration.RemoveSelf();
+                    PS::DeferredHookCleanup::Retire(std::exchange(m_propTickCallbackId, Hook::ERROR_ID));
                 }
             },
             options);
@@ -665,11 +667,12 @@ namespace DragonWilds {
         options.HookName = TEXT("CourseLoaderBuild");
 
         m_buildTickCallbackId = Hook::RegisterEngineTickPostCallback(
-            [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float deltaSeconds, bool) {
+            [this](Hook::TCallbackIterationData<void>&, UEngine*, float deltaSeconds, bool) {
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if (m_buildTickCallbackId == Hook::ERROR_ID) return;
                 auto stop = [&] {
                     m_pendingWorld = nullptr;
-                    m_buildTickCallbackId = Hook::ERROR_ID;
-                    iteration.RemoveSelf();
+                    PS::DeferredHookCleanup::Retire(std::exchange(m_buildTickCallbackId, Hook::ERROR_ID));
                 };
 
                 if (!m_pendingWorld)

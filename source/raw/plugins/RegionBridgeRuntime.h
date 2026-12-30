@@ -194,6 +194,7 @@ private:
     bool NeedsProcessEventHook() const noexcept;
     void EnsureProcessEventHook();
     void UnregisterProcessEventHook() noexcept;
+    std::atomic<bool> m_processEventActive{false};
     void ResetWorldState() noexcept;
     RC::Unreal::AActor* EnsureCoordinator(RC::Unreal::UWorld* world);
     void DestroyCoordinator(RC::Unreal::UWorld* expectedWorld) noexcept;

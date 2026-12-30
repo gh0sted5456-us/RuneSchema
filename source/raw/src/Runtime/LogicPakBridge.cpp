@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "Runtime/Storefront.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Runtime/BPModLoaderIntegration.h"
 #include "SDK/Classes/Custom/UObjectGlobals.h"
 #include "SDK/Helper/ActorHelper.h"
@@ -99,12 +100,12 @@ void LogicPakBridge::Start(const std::vector<std::pair<std::filesystem::path, st
         }, options);
 
     Hook::FCallbackOptions onceOpts = options;
-    onceOpts.bOnce = true;
     onceOpts.HookName = TEXT("RuneSchemaLogicPakStartupFallback");
     m_tick = Hook::RegisterEngineTickPostCallback(
-        [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
-            iteration.RemoveSelf();
-            m_tick = Hook::ERROR_ID;
+        [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+            PS::DeferredHookCleanup::Scope cleanupScope;
+            if (m_tick == Hook::ERROR_ID) return;
+            PS::DeferredHookCleanup::Retire(std::exchange(m_tick, Hook::ERROR_ID));
             Tick();
         }, onceOpts);
     m_started = m_beginPlay != Hook::ERROR_ID && m_loadMap != Hook::ERROR_ID && m_initWorld != Hook::ERROR_ID;

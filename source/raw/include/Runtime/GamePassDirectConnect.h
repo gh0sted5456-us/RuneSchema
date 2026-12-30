@@ -2,6 +2,7 @@
 #include "Core/GamePassDirectConnect.h"
 #include "Runtime/NativeExecutableDiscovery.h"
 #include "Runtime/ProcessEventDispatch.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Runtime/Storefront.h"
 #include "SDK/Helper/ActorHelper.h"
 #include "SDK/Helper/ReflectedContract.h"
@@ -67,8 +68,11 @@ inline void Initialize(){
             Pending.Assign(source);
             if(Tick!=Hook::ERROR_ID)return;
             Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("GamePassDirectConnectMenu");
-            Tick=Hook::RegisterEngineTickPostCallback([](auto& iteration,auto*,float,bool){
-                Tick=Hook::ERROR_ID;iteration.RemoveSelf();auto* screen=Pending.Get();Pending.Reset();
+            Tick=Hook::RegisterEngineTickPostCallback([](auto&,auto*,float,bool){
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if(Tick==Hook::ERROR_ID)return;
+                PS::DeferredHookCleanup::Retire(std::exchange(Tick,Hook::ERROR_ID));
+                auto* screen=Pending.Get();Pending.Reset();
                 try{Restore(screen);}catch(const std::exception& e){PS::Log<LogLevel::Warning>(STR("[DIRECT-CONNECT][INACTIVE] {}\n"),PS::ToWideSafe(e.what()));}
             },options);
         });

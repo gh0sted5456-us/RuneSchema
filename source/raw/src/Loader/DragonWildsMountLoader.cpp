@@ -216,6 +216,10 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     const auto totalDeclared = newMounts.size() + cookedMounts.size() + categories.size() + playerComponents.size();
     if (totalDeclared == 0) return;
 
+    const auto totalStart = std::chrono::steady_clock::now();
+    PropertyHelper::ReferenceCacheScope propertyCache;
+    MountRuntime::ScopedRegistrationBatch regBatch;
+
     m_unlockRules.clear();
     std::vector<std::string> networkRows;
     std::size_t builtNew = 0, enrolledCooked = 0, failed = 0;
@@ -227,12 +231,12 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         }
     };
 
-    // Prefetch all declared mount assets (meshes, anims, materials, icons, cameras, unlockers)
-    // asynchronously in a sliding window so UE5 streams them concurrently instead of blocking 1-by-1.
+    // Prefetch all declared mount assets (meshes, anims, materials, icons, cameras, unlockers,
+    // spellbook categories, and player components) asynchronously so UE5 streams them concurrently.
     ScopedAsyncPrefetcher mountPrefetcher;
     std::vector<RC::StringType> mountPrefetchQueue;
+    std::unordered_set<std::string> seenMountPaths;
     if (mountPrefetcher.Ready()) {
-        std::unordered_set<std::string> seenMountPaths;
         const auto addPath = [&](const std::string& p) {
             if (!p.empty() && p.front() == '/' && seenMountPaths.insert(p).second)
                 mountPrefetchQueue.push_back(PS::ToWideSafe(p));
@@ -261,24 +265,32 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         };
         for (const auto& mount : newMounts) { addPath(mount.Template); addCfg(mount.Config); }
         for (const auto& mount : cookedMounts) { addPath(mount.Path); addCfg(mount.Config); }
-        for (const auto& cat : categories) { addPath(cat.DefaultMount); }
         const bool isDedicated = PS::Storefront::IsDedicatedServer();
+        for (const auto& cat : categories) {
+            addPath(cat.DefaultMount);
+            if (!isDedicated) addPath(cat.LockedIcon);
+        }
+        if (!isDedicated && !categories.empty()) {
+            addPath("/Game/UI/InGameMenus/TopNavScreens/WBP_SpellBookScreen.WBP_SpellBookScreen_C");
+            addPath(PS::MountDefinitions::DefaultLockedIcon);
+        }
         for (const auto& comp : playerComponents) {
             if (isDedicated && !comp.Server) continue;
             if (!isDedicated && !comp.Server && !comp.Client) continue;
             addPath(comp.ClassPath);
         }
         addPath(PS::MountDefinitions::DefaultUnlockerCategoryIcon);
-        for (std::size_t i = 0; i < std::min<std::size_t>(mountPrefetchQueue.size(), 128); ++i)
+        for (std::size_t i = 0; i < std::min<std::size_t>(mountPrefetchQueue.size(), 192); ++i)
             mountPrefetcher.Queue(mountPrefetchQueue[i]);
     }
-    std::size_t mountPrefetchCursor = std::min<std::size_t>(mountPrefetchQueue.size(), 128);
+    std::size_t mountPrefetchCursor = std::min<std::size_t>(mountPrefetchQueue.size(), 192);
     const auto pumpMountPrefetch = [&]() {
         if (!mountPrefetcher.Ready()) return;
-        const std::size_t target = std::min(mountPrefetchQueue.size(), mountPrefetchCursor + 16);
+        const std::size_t target = std::min(mountPrefetchQueue.size(), mountPrefetchCursor + 32);
         while (mountPrefetchCursor < target) mountPrefetcher.Queue(mountPrefetchQueue[mountPrefetchCursor++]);
     };
 
+    const auto newStart = std::chrono::steady_clock::now();
     for (const auto& mount : newMounts) {
         pumpMountPrefetch();
         try {
@@ -301,6 +313,20 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         }
     }
 
+    const auto cookedStart = std::chrono::steady_clock::now();
+    // Phase 1 for cooked mounts: resolve MountDataAssets and queue all baked MaterialOverrides
+    // into UE5's async prefetcher so materials/textures stream concurrently before PreloadMountMaterials.
+    if (mountPrefetcher.Ready() && cookedMounts.size() > 1) {
+        std::vector<RC::StringType> bakedMaterials;
+        for (const auto& mount : cookedMounts) {
+            pumpMountPrefetch();
+            if (auto* obj = MountRuntime::Detail::ResolveAssetBlocking(mount.Path)) {
+                MountRuntime::Detail::CollectMountMaterialPaths(obj, bakedMaterials, seenMountPaths);
+            }
+        }
+        for (const auto& mat : bakedMaterials) mountPrefetchQueue.push_back(mat);
+        pumpMountPrefetch();
+    }
     for (const auto& mount : cookedMounts) {
         pumpMountPrefetch();
         try {
@@ -331,8 +357,8 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         PS::NetworkIdentityState::Publish("mounts:Declared", PS::NetworkIdentityPlan::Fingerprint(networkRows));
     }
 
+    const auto prewarmStart = std::chrono::steady_clock::now();
     if (!playerComponents.empty()) {
-        const auto prewarmStart = std::chrono::steady_clock::now();
         const auto warmed = MountRuntime::PrewarmPlayerComponents(m_createdObjects);
         const auto prewarmMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - prewarmStart).count();
@@ -343,6 +369,7 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         }
     }
 
+    const auto catStart = std::chrono::steady_clock::now();
     const auto injectedCategories = MountRuntime::SyncSpellBookMountCategories();
     if (injectedCategories > 0 && MountDetail()) {
         PS::ConsolidatedLog<LogLevel::Normal>(
@@ -351,6 +378,15 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     }
 
     InstallRuntimeHooks();
+    const auto doneTime = std::chrono::steady_clock::now();
+    const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(doneTime - totalStart).count();
+    if (totalMs >= 100) {
+        const auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+        PS::ConsolidatedLog<LogLevel::Normal>(STR(
+            "[RuneSchema] [summary] Timing (Mounts): new={}ms, cooked={}ms, prewarm={}ms, categories={}ms, total={}ms (new={}, cooked={}, categories={}, components={}).\n"),
+            ms(newStart, cookedStart), ms(cookedStart, prewarmStart), ms(prewarmStart, catStart),
+            ms(catStart, doneTime), totalMs, builtNew, enrolledCooked, categories.size(), playerComponents.size());
+    }
     PS::LoaderSummary(
         "mounts",
         totalDeclared,
@@ -455,20 +491,29 @@ void DragonWildsMountLoader::InstallRuntimeHooks() {
         m_beginPlayHook = Hook::RegisterBeginPlayPostCallback(
             [this, hasPlayerComponents, hasUnlockRules](Hook::TCallbackIterationData<void>&, AActor* actor) {
                 if (!MountRuntime::Detail::Usable(actor)) return;
-                auto* playerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
+                static UClass* playerClass = nullptr;
+                if (!playerClass) playerClass = MountRuntime::Detail::FindClass(TEXT("/Script/Dominion.DominionPlayerCharacter"));
                 if (!playerClass || !actor->IsA(playerClass)) return;
                 InitializePlayerSubject(actor, hasPlayerComponents, hasUnlockRules);
             },
             options);
 
         // WinGDK + Steam + Co-op + Respawn + Async Save Hydration coverage:
-        m_playerLifecycleRoute = PS::ProcessEventDispatch::Add(
-            PS::ProcessEventDispatch::Phase::Post,
-            {TEXT("ReceiveBeginPlay"), TEXT("ClientRestart"), TEXT("ReceivePossessed"),
+        std::vector<FName> lifecycleNames;
+        lifecycleNames.reserve(12);
+        for (const auto* n : {TEXT("ReceiveBeginPlay"), TEXT("ClientRestart"), TEXT("ReceivePossessed"),
              TEXT("HandlePossessedPawnChanged"), TEXT("Multicast_Respawn"),
              TEXT("OnInventoryLoadedFromSave"), TEXT("OnPersistentStoreLoadPlayerResult"),
-             TEXT("ProcessPlayerStateLoad"), TEXT("LoadStateFromJson"), TEXT("Server_ReceiveLoadFromDisk"),
-             TEXT("BP_OnSkillXPChanged"), TEXT("OnQuestStateChanged")},
+             TEXT("ProcessPlayerStateLoad"), TEXT("LoadStateFromJson"), TEXT("Server_ReceiveLoadFromDisk")}) {
+            lifecycleNames.emplace_back(n, FNAME_Add);
+        }
+        if (hasUnlockRules) {
+            lifecycleNames.emplace_back(TEXT("BP_OnSkillXPChanged"), FNAME_Add);
+            lifecycleNames.emplace_back(TEXT("OnQuestStateChanged"), FNAME_Add);
+        }
+        m_playerLifecycleRoute = PS::ProcessEventDispatch::Add(
+            PS::ProcessEventDispatch::Phase::Post,
+            std::move(lifecycleNames),
             "MountLoaderPlayerLifecycle",
             [this, hasPlayerComponents, hasUnlockRules](
                 Hook::TCallbackIterationData<void>&, UObject* source, UFunction* fn, void*) {

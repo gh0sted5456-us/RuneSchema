@@ -646,9 +646,11 @@ namespace {
         options.HookName = TEXT("WorldBuildingPreflightMenuRetry");
         auto slot = std::make_shared<Hook::GlobalCallbackId>(Hook::ERROR_ID);
         const auto callback = Hook::RegisterEngineTickPostCallback(
-            [pending, logSuccess, slot](Hook::TCallbackIterationData<void>& iteration,
+            [pending, logSuccess, slot](Hook::TCallbackIterationData<void>&,
                 UEngine*, float, bool) {
-                const auto finish = [&] { *slot = Hook::ERROR_ID; iteration.RemoveSelf(); };
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if (*slot == Hook::ERROR_ID) return;
+                const auto finish = [&] { PS::DeferredHookCleanup::Retire(std::exchange(*slot, Hook::ERROR_ID)); };
                 const auto now = std::chrono::steady_clock::now();
                 if(pending->Window&&!pending->Window->MayWrite(now)) {
                     PS::Log<LogLevel::Warning>(STR(
@@ -1557,8 +1559,9 @@ namespace DragonWilds {
             serverOptions.OwnerModName=TEXT("RuneSchema");
             serverOptions.HookName=TEXT("DedicatedServerRegistryReady");
             m_dedicatedServerReadyCallbackId=Hook::RegisterInitGameStatePostCallback(
-                [this](Hook::TCallbackIterationData<void>& iteration,AGameModeBase* gameMode) {
-                    if (!gameMode || !gameMode->GetWorld()) return;
+                [this](Hook::TCallbackIterationData<void>&,AGameModeBase* gameMode) {
+                    PS::DeferredHookCleanup::Scope cleanupScope;
+                    if (m_dedicatedServerReadyCallbackId == Hook::ERROR_ID || !gameMode || !gameMode->GetWorld()) return;
                     m_dedicatedServerWorldReady.store(true,std::memory_order_release);
                     // A failure below runs StopAll inside this callback; unregistering
                     // a running callback waits on itself, so hide the id meanwhile.
@@ -1566,9 +1569,9 @@ namespace DragonWilds {
                     if (InitCore()) {
                         m_coreStartupComplete.store(true,std::memory_order_release);
                         SetupGameInstanceInitLoadersOnce();
-                        iteration.RemoveSelf();
+                        PS::DeferredHookCleanup::Retire(running);
                     } else if (m_coreStartupFailed.load(std::memory_order_acquire)) {
-                        iteration.RemoveSelf();
+                        PS::DeferredHookCleanup::Retire(running);
                     } else {
                         m_dedicatedServerReadyCallbackId=running;
                     }
@@ -1599,7 +1602,9 @@ namespace DragonWilds {
             startupOptions.OwnerModName=TEXT("RuneSchema");
             startupOptions.HookName=TEXT("CoreStartupFallback");
             m_coreStartupCallbackId=Hook::RegisterEngineTickPostCallback(
-                [this](Hook::TCallbackIterationData<void>& iteration,UEngine*,float,bool) {
+                [this](Hook::TCallbackIterationData<void>&,UEngine*,float,bool) {
+                    PS::DeferredHookCleanup::Scope cleanupScope;
+                    if (m_coreStartupCallbackId == Hook::ERROR_ID) return;
                     // A failure below runs StopAll inside this callback; unregistering
                     // a running callback waits on itself, so hide the id meanwhile.
                     const auto running=std::exchange(m_coreStartupCallbackId,Hook::ERROR_ID);
@@ -1615,9 +1620,9 @@ namespace DragonWilds {
                         if (!PS::Storefront::IsDedicatedServer()
                             || m_dedicatedServerWorldReady.load(std::memory_order_acquire))
                             SetupGameInstanceInitLoadersOnce();
-                        iteration.RemoveSelf();
+                        PS::DeferredHookCleanup::Retire(running);
                     } else if(m_coreStartupFailed.load(std::memory_order_acquire)) {
-                        iteration.RemoveSelf();
+                        PS::DeferredHookCleanup::Retire(running);
                     } else {
                         m_coreStartupCallbackId=running;
                     }
@@ -2303,25 +2308,28 @@ namespace DragonWilds {
             EnsureAutoReloadTickLocked = [this, options]() {
                 if (AutoReloadCallbackId != Hook::ERROR_ID) return;
                 AutoReloadCallbackId = Hook::RegisterEngineTickPostCallback(
-                    [this](Hook::TCallbackIterationData<void>& iteration, UEngine*, float, bool) {
+                    [this](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) {
+                        PS::DeferredHookCleanup::Scope cleanupScope;
+                        if (AutoReloadCallbackId == Hook::ERROR_ID) return;
                         std::vector<PendingAutoReload> pendingAutoReloads;
+                        Hook::GlobalCallbackId retired = Hook::ERROR_ID;
                         {
                             // Only entries quiet for the debounce period are taken; the rest wait for a later tick.
                             std::scoped_lock lock{AutoReloadMutex};
                             if (PendingAutoReloads.empty()) {
                                 AutoReloadWorkPending.store(false, std::memory_order_release);
-                                AutoReloadCallbackId = Hook::ERROR_ID;
-                                iteration.RemoveSelf();
-                                return;
-                            }
-                            pendingAutoReloads = PS::AutoReloadScope::TakeReady(PendingAutoReloads, std::chrono::steady_clock::now());
-                            const bool morePending = !PendingAutoReloads.empty();
-                            AutoReloadWorkPending.store(morePending, std::memory_order_release);
-                            if (!morePending) {
-                                AutoReloadCallbackId = Hook::ERROR_ID;
-                                iteration.RemoveSelf();
+                                retired = std::exchange(AutoReloadCallbackId, Hook::ERROR_ID);
+                            } else {
+                                pendingAutoReloads = PS::AutoReloadScope::TakeReady(PendingAutoReloads, std::chrono::steady_clock::now());
+                                const bool morePending = !PendingAutoReloads.empty();
+                                AutoReloadWorkPending.store(morePending, std::memory_order_release);
+                                if (!morePending) {
+                                    retired = std::exchange(AutoReloadCallbackId, Hook::ERROR_ID);
+                                }
                             }
                         }
+                        if (retired != Hook::ERROR_ID) PS::DeferredHookCleanup::Retire(retired);
+                        if (pendingAutoReloads.empty()) return;
                         // A live edit may sit beside ID.txt/mod.json; the next read sees current files.
                         if (!pendingAutoReloads.empty()) ForgetModMetadata();
 

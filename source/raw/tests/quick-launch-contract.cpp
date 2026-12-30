@@ -380,7 +380,7 @@ int main(int argc,char** argv){
     for(const char* check:{"WBP_PauseMenuScreen_C","bIsActive","Widget:IsVisible","key.Press(eligible,Down('Z'))",
             "Actor:HasAuthority","IsMounted","IsTeleporting","FatalDamagePending","UsableSurface",
             "original!=surface","CapsuleBlocked","target(before.X(),before.Y(),before.Z()+rise)",
-            "after.Z()-target.Z()","iteration.RemoveSelf()","Request(screen)",
+            "after.Z()-target.Z()","DeferredHookCleanup::Retire","Request(screen)",
             "SeatCustomEntryPawn","EntryRise(","[CUSTOM-ENTRY][SEATED]"})
         Need(reset.contains(check),"pause and custom-entry seating must retain ownership, collision and readback checks");
     Need(reset.contains(R"key(transport("ResetGround",R"({"Action":"ResetGround"}))key") &&

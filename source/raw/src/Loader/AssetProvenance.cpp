@@ -24,6 +24,7 @@ std::mutex mutex;
 std::unordered_map<RC::Unreal::UObject*,Entry> entries;
 bool warned{};
 bool dirty=true;
+std::atomic<bool> hasEntries{false};
 std::atomic<uint64_t> revision=1;
 nlohmann::json Describe(const Entry& entry) {
     return {{"Kind","RuneSchemaAssetClone"},{"Confirmed",true},{"SourceAsset",entry.source},
@@ -70,6 +71,7 @@ void Record(RC::Unreal::UObject* object,const std::string& source,const std::str
         if(std::string_view(key)=="InternalName")entry.internalName=text;else entry.persistenceId=text;
     }
     dirty=true;
+    hasEntries.store(!entries.empty(),std::memory_order_release);
     ++revision;
 }
 nlohmann::json Lookup(RC::Unreal::UObject* object) {
@@ -94,5 +96,16 @@ void Flush() {
     dirty=false;
 }
 uint64_t Revision() noexcept{return revision.load();}
-void Clear() {std::lock_guard lock(mutex);entries.clear();warned=false;++revision;}
+void Clear() {std::lock_guard lock(mutex);entries.clear();hasEntries.store(false,std::memory_order_release);warned=false;++revision;}
+bool HasFailedCloneRegistration(RC::Unreal::UObject* object) noexcept {
+    if(!object||!hasEntries.load(std::memory_order_acquire))return false;
+    try{
+        std::lock_guard lock(mutex);
+        auto found=entries.find(object);
+        if(found==entries.end())return false;
+        const auto& entry=found->second;
+        if(!Matches(entry,object)){entries.erase(found);hasEntries.store(!entries.empty(),std::memory_order_release);++revision;return false;}
+        return !entry.registered||entry.errors!=0;
+    }catch(...){return false;}
+}
 }

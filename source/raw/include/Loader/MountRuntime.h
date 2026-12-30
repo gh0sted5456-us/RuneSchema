@@ -55,6 +55,25 @@ namespace DragonWilds::MountRuntime {
 
 namespace Detail {
 
+struct RegistrationBatchState {
+    bool RegisteredIdsLoaded = false;
+    std::unordered_set<std::string> RegisteredIds;
+    bool LoadedMountsIndexed = false;
+    std::unordered_map<std::string, std::string> LoadedMountPathsByFoldedName;
+    bool AssetManagerResolved = false;
+    RC::Unreal::UObject* AssetManager = nullptr;
+    void* AddDynamicAssetFnPtr = nullptr;
+    void* TypeInfoPtr = nullptr;
+    RC::Unreal::FBoolProperty* DynamicProp = nullptr;
+    bool DynamicPrevValue = false;
+    bool DynamicUnlocked = false;
+    std::unordered_map<std::string, RC::Unreal::UObject*> ResolvedAssets;
+    std::unordered_map<std::string, RC::Unreal::UClass*> ResolvedClasses;
+    std::unordered_set<std::string> PreloadedMaterials;
+};
+
+inline thread_local RegistrationBatchState* ActiveRegistrationBatch = nullptr;
+
 inline bool DetailLog() {
     const auto* config = PS::PSConfig::Get();
     return config && config->IsLoaderLoggingEnabled("mounts");
@@ -117,21 +136,73 @@ inline RC::Unreal::UObject* EnsureRootedPackage(const RC::StringType& packagePat
 inline RC::Unreal::UObject* ResolveAssetBlocking(const std::string& path) {
     using namespace RC::Unreal;
     if (path.empty()) return nullptr;
+    if (ActiveRegistrationBatch) {
+        if (const auto it = ActiveRegistrationBatch->ResolvedAssets.find(path);
+            it != ActiveRegistrationBatch->ResolvedAssets.end()) {
+            return it->second;
+        }
+    }
     const auto wide = PS::ToWideSafe(path);
-    if (auto* found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, wide.c_str(), false))
-        return found;
-    // ActorHelper::ResolveObject already attempts LoadAsset_Blocking when not resident;
-    // avoid a duplicate blocking ProcessEvent round-trip on missing paths.
-    return ActorHelper::ResolveObject(wide);
+    UObject* found = UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, wide.c_str(), false);
+    if (!found) {
+        // ActorHelper::ResolveObject already attempts LoadAsset_Blocking when not resident;
+        // avoid a duplicate blocking ProcessEvent round-trip on missing paths.
+        found = ActorHelper::ResolveObject(wide);
+    }
+    if (ActiveRegistrationBatch) {
+        ActiveRegistrationBatch->ResolvedAssets.emplace(path, found);
+    }
+    return found;
 }
 
 inline RC::Unreal::UClass* ResolveClassBlocking(const std::string& path) {
     using namespace RC::Unreal;
     if (path.empty()) return nullptr;
+    if (ActiveRegistrationBatch) {
+        if (const auto it = ActiveRegistrationBatch->ResolvedClasses.find(path);
+            it != ActiveRegistrationBatch->ResolvedClasses.end()) {
+            return it->second;
+        }
+    }
     const auto wide = PS::ToWideSafe(path);
-    if (auto* found = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, wide.c_str(), false))
-        return found;
-    return ActorHelper::ResolveClass(wide);
+    UClass* found = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, wide.c_str(), false);
+    if (!found) {
+        found = ActorHelper::ResolveClass(wide);
+    }
+    if (ActiveRegistrationBatch) {
+        ActiveRegistrationBatch->ResolvedClasses.emplace(path, found);
+    }
+    return found;
+}
+
+// Collects non-empty soft material paths from MountDataAsset.MaterialOverrides for async prefetching.
+inline void CollectMountMaterialPaths(RC::Unreal::UObject* mountObj, std::vector<RC::StringType>& outPaths,
+                                      std::unordered_set<std::string>& seenPaths) {
+    using namespace RC::Unreal;
+    if (!mountObj) return;
+    auto* arrayProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(
+        mountObj->GetClassPrivate(), TEXT("MaterialOverrides")));
+    auto* softInner = arrayProp ? CastField<FSoftObjectProperty>(arrayProp->GetInner()) : nullptr;
+    if (!arrayProp || !softInner || softInner->GetElementSize() != sizeof(UECustom::TSoftObjectPtr<UObject>))
+        return;
+    auto* arr = arrayProp->ContainerPtrToValuePtr<FScriptArray>(mountObj);
+    auto* base = arr ? static_cast<std::uint8_t*>(arr->GetData()) : nullptr;
+    if (!base) return;
+    const auto elemSize = softInner->GetElementSize();
+    for (int32 i = 0; i < arr->Num(); ++i) {
+        auto* softPtr = reinterpret_cast<UECustom::TSoftObjectPtr<UObject>*>(base + static_cast<std::size_t>(i) * elemSize);
+        if (!softPtr) continue;
+        const auto pkg = softPtr->Get().ObjectID.GetLongPackageFName().ToString();
+        if (pkg.empty() || pkg == STR("None")) continue;
+        const auto assetName = softPtr->Get().ObjectID.AssetPath.GetAssetName().ToString();
+        const auto full = (!assetName.empty() && assetName != STR("None")) ? (pkg + STR(".") + assetName) : pkg;
+        const auto utf8 = RC::to_string(full);
+        if (!utf8.empty() && utf8.front() == '/' && seenPaths.insert(utf8).second) {
+            if (!UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, full.c_str(), false)) {
+                outPaths.push_back(full);
+            }
+        }
+    }
 }
 
 // Preloads every non-empty soft material reference in MountDataAsset.MaterialOverrides so
@@ -155,14 +226,25 @@ inline std::size_t PreloadMountMaterials(RC::Unreal::UObject* mountObj) {
         const auto pkg = softPtr->Get().ObjectID.GetLongPackageFName().ToString();
         if (pkg.empty() || pkg == STR("None")) continue;
         const auto assetName = softPtr->Get().ObjectID.AssetPath.GetAssetName().ToString();
+        std::string keyUtf8;
         if (!assetName.empty() && assetName != STR("None")) {
             const auto full = pkg + STR(".") + assetName;
+            keyUtf8 = RC::to_string(full);
+            if (ActiveRegistrationBatch && ActiveRegistrationBatch->PreloadedMaterials.contains(keyUtf8)) {
+                ++loadedCount;
+                continue;
+            }
             if (UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, full.c_str(), false)) {
+                if (ActiveRegistrationBatch) ActiveRegistrationBatch->PreloadedMaterials.insert(keyUtf8);
                 ++loadedCount;
                 continue;
             }
         }
-        if (UECustom::UKismetSystemLibrary::LoadAsset_Blocking(*softPtr)) ++loadedCount;
+        if (UECustom::UKismetSystemLibrary::LoadAsset_Blocking(*softPtr)) {
+            if (ActiveRegistrationBatch && !keyUtf8.empty())
+                ActiveRegistrationBatch->PreloadedMaterials.insert(std::move(keyUtf8));
+            ++loadedCount;
+        }
     }
     return loadedCount;
 }
@@ -691,6 +773,23 @@ inline std::unordered_set<std::string> QueryRegisteredMountPrimaryAssetIds() {
     return ids;
 }
 
+struct ScopedRegistrationBatch {
+    Detail::RegistrationBatchState State;
+    Detail::RegistrationBatchState* Previous = nullptr;
+
+    ScopedRegistrationBatch() noexcept : Previous(Detail::ActiveRegistrationBatch) {
+        Detail::ActiveRegistrationBatch = &State;
+    }
+    ~ScopedRegistrationBatch() noexcept {
+        if (State.DynamicUnlocked && State.TypeInfoPtr && State.DynamicProp && !State.DynamicPrevValue) {
+            State.DynamicProp->SetPropertyValueInContainer(State.TypeInfoPtr, State.DynamicPrevValue);
+        }
+        Detail::ActiveRegistrationBatch = Previous;
+    }
+    ScopedRegistrationBatch(const ScopedRegistrationBatch&) = delete;
+    ScopedRegistrationBatch& operator=(const ScopedRegistrationBatch&) = delete;
+};
+
 // Dynamically registers a live UMountDataAsset into UAssetManager via inherited UObject vtable slot 92
 // (UAssetManager::AddDynamicAsset, verified identical on UAssetManager and UDominionAssetManager on UE 5.6)
 // and verifies readback via KismetSystemLibrary::GetPrimaryAssetIdList("MountDataAsset").
@@ -703,13 +802,50 @@ inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const s
     }
     const std::string assetNameStr = RC::to_string(mountObj->GetName());
     const std::string primaryIdStr = "MountDataAsset:" + assetNameStr;
-    const auto existingIds = QueryRegisteredMountPrimaryAssetIds();
+    auto* batch = Detail::ActiveRegistrationBatch;
+
+    std::unordered_set<std::string> localIds;
+    if (batch) {
+        if (!batch->RegisteredIdsLoaded) {
+            batch->RegisteredIds = QueryRegisteredMountPrimaryAssetIds();
+            batch->RegisteredIdsLoaded = true;
+        }
+    } else {
+        localIds = QueryRegisteredMountPrimaryAssetIds();
+    }
+    auto& existingIds = batch ? batch->RegisteredIds : localIds;
     if (existingIds.contains(primaryIdStr)) {
+        const auto wantedPathFolded = PS::CookedPakRegistryManifest::Detail::Fold(fullObjectPath);
+        const auto wantedNameFolded = PS::CookedPakRegistryManifest::Detail::Fold(assetNameStr);
+        if (batch) {
+            if (!batch->LoadedMountsIndexed) {
+                batch->LoadedMountsIndexed = true;
+                if (auto* mountBaseClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"))) {
+                    TArray<UObject*> loadedMounts;
+                    UECustom::UObjectGlobals::GetObjectsOfClass(mountBaseClass, loadedMounts, true);
+                    for (auto* other : loadedMounts) {
+                        if (!Detail::Usable(other)) continue;
+                        if (other->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+                        batch->LoadedMountPathsByFoldedName.try_emplace(
+                            PS::CookedPakRegistryManifest::Detail::Fold(RC::to_string(other->GetName())),
+                            RC::to_string(other->GetPathName()));
+                    }
+                }
+            }
+            if (const auto it = batch->LoadedMountPathsByFoldedName.find(wantedNameFolded);
+                it != batch->LoadedMountPathsByFoldedName.end()
+                && PS::CookedPakRegistryManifest::Detail::Fold(it->second) != wantedPathFolded) {
+                if (outProblem) {
+                    *outProblem = "PrimaryAssetId '" + primaryIdStr + "' is already registered by '" + it->second + "'";
+                }
+                return false;
+            }
+            batch->LoadedMountPathsByFoldedName.try_emplace(wantedNameFolded, fullObjectPath);
+            return true;
+        }
         if (auto* mountBaseClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"))) {
             TArray<UObject*> loadedMounts;
             UECustom::UObjectGlobals::GetObjectsOfClass(mountBaseClass, loadedMounts, true);
-            const auto wantedPathFolded = PS::CookedPakRegistryManifest::Detail::Fold(fullObjectPath);
-            const auto wantedNameFolded = PS::CookedPakRegistryManifest::Detail::Fold(assetNameStr);
             for (auto* other : loadedMounts) {
                 if (!Detail::Usable(other) || other == mountObj) continue;
                 if (other->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
@@ -727,58 +863,89 @@ inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const s
         return true;
     }
 
-    auto* engineClass = Detail::FindClass(TEXT("/Script/Engine.Engine"));
-    auto* assetMgrClass = Detail::FindClass(TEXT("/Script/Engine.AssetManager"));
-    if (!engineClass || !assetMgrClass) {
-        if (outProblem) *outProblem = "Engine or AssetManager class unavailable";
-        return false;
-    }
-
-    UObject* liveEngine = nullptr;
-    for (auto* eng : DragonWilds::BootClassSnapshot::Objects(engineClass)) {
-        if (Detail::Usable(eng)) { liveEngine = eng; break; }
-    }
-    if (!liveEngine) {
-        if (outProblem) *outProblem = "live GEngine instance unavailable";
-        return false;
-    }
-
-    auto* mgrProp = CastField<FObjectPropertyBase>(
-        PropertyHelper::GetPropertyByName(liveEngine->GetClassPrivate(), TEXT("AssetManager")));
-    UObject* assetManager = mgrProp
-        ? mgrProp->GetObjectPropertyValue(mgrProp->ContainerPtrToValuePtr<void>(liveEngine))
-        : nullptr;
-    if (!Detail::Usable(assetManager) || !assetManager->IsA(assetMgrClass)) {
-        if (outProblem) *outProblem = "GEngine.AssetManager is unavailable";
-        return false;
-    }
-
-    auto* baseCdo = assetMgrClass->GetClassDefaultObject().Get();
-    auto* derivedCdo = assetManager->GetClassPrivate()->GetClassDefaultObject().Get();
-    if (!baseCdo || !derivedCdo) {
-        if (outProblem) *outProblem = "AssetManager CDO unavailable";
-        return false;
-    }
-
-    // UAssetManager::AddDynamicAsset is virtual slot 92 on UE 5.6 (verified in Shipping PE for both
-    // UAssetManager and UDominionAssetManager). Require exact vtable slot inheritance before calling.
-    constexpr std::size_t kAddDynamicAssetVTableIndex = 92;
-    void** baseVTable = *reinterpret_cast<void***>(baseCdo);
-    void** derivedVTable = *reinterpret_cast<void***>(derivedCdo);
-    void** liveVTable = *reinterpret_cast<void***>(assetManager);
-    if (!baseVTable || !derivedVTable || !liveVTable
-        || !baseVTable[kAddDynamicAssetVTableIndex]
-        || baseVTable[kAddDynamicAssetVTableIndex] != derivedVTable[kAddDynamicAssetVTableIndex]
-        || liveVTable[kAddDynamicAssetVTableIndex] != derivedVTable[kAddDynamicAssetVTableIndex]) {
-        if (outProblem) *outProblem = "AssetManager::AddDynamicAsset vtable contract changed";
-        return false;
-    }
-
     using AddDynamicAssetFn = bool (*)(
         UObject* This,
         const Detail::NativePrimaryAssetId* Id,
         const UECustom::FSoftObjectPath* AssetPath,
         const Detail::NativeAssetBundleData* Bundles);
+
+    UObject* assetManager = nullptr;
+    void* addDynamicFnPtr = nullptr;
+    void* typeInfoPtr = nullptr;
+    FBoolProperty* dynamicProp = nullptr;
+
+    if (batch && batch->AssetManagerResolved) {
+        assetManager = batch->AssetManager;
+        addDynamicFnPtr = batch->AddDynamicAssetFnPtr;
+        typeInfoPtr = batch->TypeInfoPtr;
+        dynamicProp = batch->DynamicProp;
+    } else {
+        auto* engineClass = Detail::FindClass(TEXT("/Script/Engine.Engine"));
+        auto* assetMgrClass = Detail::FindClass(TEXT("/Script/Engine.AssetManager"));
+        if (!engineClass || !assetMgrClass) {
+            if (outProblem) *outProblem = "Engine or AssetManager class unavailable";
+            return false;
+        }
+
+        UObject* liveEngine = nullptr;
+        for (auto* eng : DragonWilds::BootClassSnapshot::Objects(engineClass)) {
+            if (Detail::Usable(eng)) { liveEngine = eng; break; }
+        }
+        if (!liveEngine) {
+            if (outProblem) *outProblem = "live GEngine instance unavailable";
+            return false;
+        }
+
+        auto* mgrProp = CastField<FObjectPropertyBase>(
+            PropertyHelper::GetPropertyByName(liveEngine->GetClassPrivate(), TEXT("AssetManager")));
+        assetManager = mgrProp
+            ? mgrProp->GetObjectPropertyValue(mgrProp->ContainerPtrToValuePtr<void>(liveEngine))
+            : nullptr;
+        if (!Detail::Usable(assetManager) || !assetManager->IsA(assetMgrClass)) {
+            if (outProblem) *outProblem = "GEngine.AssetManager is unavailable";
+            return false;
+        }
+
+        auto* baseCdo = assetMgrClass->GetClassDefaultObject().Get();
+        auto* derivedCdo = assetManager->GetClassPrivate()->GetClassDefaultObject().Get();
+        if (!baseCdo || !derivedCdo) {
+            if (outProblem) *outProblem = "AssetManager CDO unavailable";
+            return false;
+        }
+
+        // UAssetManager::AddDynamicAsset is virtual slot 92 on UE 5.6 (verified in Shipping PE for both
+        // UAssetManager and UDominionAssetManager). Require exact vtable slot inheritance before calling.
+        constexpr std::size_t kAddDynamicAssetVTableIndex = 92;
+        void** baseVTable = *reinterpret_cast<void***>(baseCdo);
+        void** derivedVTable = *reinterpret_cast<void***>(derivedCdo);
+        void** liveVTable = *reinterpret_cast<void***>(assetManager);
+        if (!baseVTable || !derivedVTable || !liveVTable
+            || !baseVTable[kAddDynamicAssetVTableIndex]
+            || baseVTable[kAddDynamicAssetVTableIndex] != derivedVTable[kAddDynamicAssetVTableIndex]
+            || liveVTable[kAddDynamicAssetVTableIndex] != derivedVTable[kAddDynamicAssetVTableIndex]) {
+            if (outProblem) *outProblem = "AssetManager::AddDynamicAsset vtable contract changed";
+            return false;
+        }
+
+        addDynamicFnPtr = liveVTable[kAddDynamicAssetVTableIndex];
+        typeInfoPtr = Detail::FindMountPrimaryAssetTypeInfo(
+            assetManager, addDynamicFnPtr, existingIds.size(), dynamicProp);
+
+        if (batch) {
+            batch->AssetManager = assetManager;
+            batch->AddDynamicAssetFnPtr = addDynamicFnPtr;
+            batch->TypeInfoPtr = typeInfoPtr;
+            batch->DynamicProp = dynamicProp;
+            batch->AssetManagerResolved = true;
+            if (typeInfoPtr && dynamicProp) {
+                batch->DynamicPrevValue = dynamicProp->GetPropertyValueInContainer(typeInfoPtr);
+                if (!batch->DynamicPrevValue) {
+                    dynamicProp->SetPropertyValueInContainer(typeInfoPtr, true);
+                    batch->DynamicUnlocked = true;
+                }
+            }
+        }
+    }
 
     Detail::NativePrimaryAssetId nativeId{
         FName(TEXT("MountDataAsset"), FNAME_Add),
@@ -787,24 +954,38 @@ inline bool RegisterMountWithAssetManager(RC::Unreal::UObject* mountObj, const s
     UECustom::FSoftObjectPath softPath(PS::ToWideSafe(fullObjectPath));
     Detail::NativeAssetBundleData emptyBundles{};
 
-    FBoolProperty* dynamicProp = nullptr;
-    void* typeInfoPtr = Detail::FindMountPrimaryAssetTypeInfo(
-        assetManager, liveVTable[kAddDynamicAssetVTableIndex], existingIds.size(), dynamicProp);
-
-    auto fn = reinterpret_cast<AddDynamicAssetFn>(liveVTable[kAddDynamicAssetVTableIndex]);
+    auto fn = reinterpret_cast<AddDynamicAssetFn>(addDynamicFnPtr);
     bool added = false;
-    {
+    if (batch) {
+        added = fn(assetManager, &nativeId, &softPath, &emptyBundles);
+    } else {
         Detail::ScopedDynamicAssetTypeUnlock unlockDynamic(typeInfoPtr, dynamicProp);
         added = fn(assetManager, &nativeId, &softPath, &emptyBundles);
     }
 
-    if (!QueryRegisteredMountPrimaryAssetIds().contains(primaryIdStr)) {
+    // In batch mode, when AddDynamicAsset returned true with unlocked TypeInfoPtr, avoid
+    // an O(N) GetPrimaryAssetIdList ProcessEvent round-trip per mount; verify only on
+    // fallback or at the end of the batch.
+    if (batch && added && typeInfoPtr) {
+        batch->RegisteredIds.insert(primaryIdStr);
+        batch->LoadedMountPathsByFoldedName.try_emplace(
+            PS::CookedPakRegistryManifest::Detail::Fold(assetNameStr), fullObjectPath);
+        return true;
+    }
+
+    const auto confirmed = QueryRegisteredMountPrimaryAssetIds();
+    if (batch) batch->RegisteredIds = confirmed;
+    if (!confirmed.contains(primaryIdStr)) {
         if (outProblem) {
             *outProblem = std::string("GetPrimaryAssetIdList('MountDataAsset') did not confirm registration of ")
                 + primaryIdStr + " (AddDynamicAsset=" + (added ? "true" : "false")
                 + ", TypeDataResolved=" + (typeInfoPtr ? "true" : "false") + ")";
         }
         return false;
+    }
+    if (batch) {
+        batch->LoadedMountPathsByFoldedName.try_emplace(
+            PS::CookedPakRegistryManifest::Detail::Fold(assetNameStr), fullObjectPath);
     }
     return true;
 }

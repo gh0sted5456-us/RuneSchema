@@ -91,12 +91,18 @@ int main(int argc,char** argv){
         &&registrar.find("IncludeVerifiedGods(LiveGodIds())",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles),
         "prayers and gods registered after the startup snapshot must be read before character cleanup");
     const auto buildingSetup=mainLoader.find("SetBuildingRegistryPreparation(");
-    need(registrar.find("m_prepareBuildingRegistry();",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles)
+    need(registrar.find("RefreshLiveBuildingsForCleanup();",cleanFiles)<registrar.find("m_prepareBuildingRegistry();",cleanFiles)
+        &&registrar.find("m_prepareBuildingRegistry();",cleanFiles)<registrar.find("ReadRegistry()",cleanFiles)
+        &&registrar.find("RefreshLiveBuildingsForCleanup();",beforeLoad)<registrar.find("m_prepareBuildingRegistry();",beforeLoad)
         &&registrar.find("m_prepareBuildingRegistry();",beforeLoad)<registrar.find("m_pruner.PruneBeforeCharacterLoad",beforeLoad)
+        &&registrar.find("MinimumNativeBuildingsForCleanup = 700")!=registrar.npos
+        &&registrar.find("AllPiecesInCatalogue")!=registrar.npos
+        &&registrar.find("live.SubsystemCount < MinimumNativeBuildingsForCleanup")!=registrar.npos
+        &&registrar.find("PS::SaveCleanup::WithdrawBuildingCleanup();")!=registrar.npos
         &&buildingSetup!=mainLoader.npos
         &&mainLoader.find("CleanupExpectations()",buildingSetup)<mainLoader.find("IncludeVerifiedBuildings(ids)",buildingSetup)
         &&mainLoader.find("WithdrawBuildingCleanup()",buildingSetup)!=mainLoader.npos,
-        "declared buildings must be added, or building cleanup withdrawn, before both character cleanup passes");
+        "live native/catalogue buildings (>= 700 baseline) and declared buildings must be verified, or building cleanup withdrawn, before both character cleanup passes");
     need(registrar.find("OwnedContent::CompareSnapshot")==registrar.npos
         && registrar.find("OwnedContent::CommitSnapshot")==registrar.npos,
         "automatic pruning still depends on an ownership ledger");
@@ -105,7 +111,7 @@ int main(int argc,char** argv){
     const auto fallbackHook=mainLoader.find("HookName=TEXT(\"CoreStartupFallback\")");
     const auto fallbackPhase=mainLoader.find(
         "SetupGameInstanceInitLoadersOnce();",fallbackHook);
-    const auto fallbackRemoval=mainLoader.find("iteration.RemoveSelf();",fallbackHook);
+    const auto fallbackRemoval=mainLoader.find("PS::DeferredHookCleanup::Retire(running);",fallbackHook);
     need(fallbackHook!=mainLoader.npos && fallbackPhase!=mainLoader.npos
         && fallbackRemoval!=mainLoader.npos && fallbackPhase<fallbackRemoval,
         "game-thread core fallback can retire before item registration and save pruning start");

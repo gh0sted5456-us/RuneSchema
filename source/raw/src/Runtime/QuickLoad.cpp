@@ -164,15 +164,19 @@ void InitializeEarly(){
         std::lock_guard lock(tickGate);
         if(tickHook!=Hook::ERROR_ID)return true;
         Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("QuickLoadStatus");
-        tickHook=Hook::RegisterEngineTickPostCallback([](auto& iteration,auto*,float,bool){
+        tickHook=Hook::RegisterEngineTickPostCallback([](auto&,auto*,float,bool){
+            PS::DeferredHookCleanup::Scope cleanupScope;
+            if(tickHook==Hook::ERROR_ID)return;
             const bool read=refresh.exchange(false);const bool armed=loadingHook&&!finished&&config.Enabled;
             const bool startup=GameFrameRate::StartupProbe.exchange(false);
             if(!armed&&!read&&!startup){
-                std::lock_guard lock(tickGate);
-                if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load()){
-                    tickHook=Hook::ERROR_ID;
-                    iteration.RemoveSelf();
+                Hook::GlobalCallbackId retired=Hook::ERROR_ID;
+                {
+                    std::lock_guard lock(tickGate);
+                    if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load())
+                        retired=std::exchange(tickHook,Hook::ERROR_ID);
                 }
+                if(retired!=Hook::ERROR_ID)PS::DeferredHookCleanup::Retire(retired);
                 return;
             }
             if(armed)shift=shift||ShiftInGame();
@@ -189,11 +193,13 @@ void InitializeEarly(){
                 }}}catch(const std::exception& e){if(start)Finish(std::string("Quick Start stopped: ")+e.what());else SetStatus(std::string("Native save choices unavailable: ")+e.what());}
             }
             if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load()){
-                std::lock_guard lock(tickGate);
-                if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load()){
-                    tickHook=Hook::ERROR_ID;
-                    iteration.RemoveSelf();
+                Hook::GlobalCallbackId retired=Hook::ERROR_ID;
+                {
+                    std::lock_guard lock(tickGate);
+                    if(!(loadingHook&&!finished&&config.Enabled)&&!refresh.load()&&!GameFrameRate::StartupProbe.load())
+                        retired=std::exchange(tickHook,Hook::ERROR_ID);
                 }
+                if(retired!=Hook::ERROR_ID)PS::DeferredHookCleanup::Retire(retired);
             }
         },options);
         return tickHook!=Hook::ERROR_ID;

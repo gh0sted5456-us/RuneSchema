@@ -3,6 +3,7 @@
 #include "Runtime/PluginHost.h"
 #include "Runtime/ModLocalServices.h"
 #include "Unreal/Hooks.hpp"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Unreal/UnrealInitializer.hpp"
 #include "Runtime/HelpyModMenu.h"
 #include "Core/HelpyActivity.h"
@@ -574,9 +575,10 @@ void PluginHost::LoadOwned(const std::filesystem::path& root,const std::vector<s
     auto manifests=PluginCatalog::DiscoverOwned(root,enabled,&m_state->Messages);
     // GameInstance init may precede UE4SS game-thread identification; wait for an actual tick.
     RC::Unreal::Hook::FCallbackOptions options{};options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("ModOwnedPluginInit");
-    m_state->OwnedInit=RC::Unreal::Hook::RegisterEngineTickPostCallback([this,manifests=std::move(manifests)](auto& iteration,auto*,float,bool){
-        if(!m_state->UnrealReady.load(std::memory_order_acquire))return;
-        iteration.RemoveSelf();m_state->OwnedInit=RC::Unreal::Hook::ERROR_ID;
+    m_state->OwnedInit=RC::Unreal::Hook::RegisterEngineTickPostCallback([this,manifests=std::move(manifests)](auto&,auto*,float,bool){
+        PS::DeferredHookCleanup::Scope cleanupScope;
+        if(m_state->OwnedInit==RC::Unreal::Hook::ERROR_ID||!m_state->UnrealReady.load(std::memory_order_acquire))return;
+        PS::DeferredHookCleanup::Retire(std::exchange(m_state->OwnedInit,RC::Unreal::Hook::ERROR_ID));
         try{LoadCatalog(manifests);OnUnrealInit();}
         catch(const std::exception& error){HostLog(RS_LOG_ERROR,"RuneSchema.Core",error.what());}
         catch(...){HostLog(RS_LOG_ERROR,"RuneSchema.Core","Mod-owned plugin initialization failed");}
@@ -762,9 +764,10 @@ void PluginHost::OnUnrealInit(){
     if(DesktopBridgeReady&&AwaitingSettingsMenu&&m_state->LaunchInit==RC::Unreal::Hook::ERROR_ID){
         RC::Unreal::Hook::FCallbackOptions options{};
         options.OwnerModName=TEXT("RuneSchema");options.HookName=TEXT("HelpyStartupPolicy");
-        m_state->LaunchInit=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto& iteration,auto*,float,bool){
-            iteration.RemoveSelf();
-            m_state->LaunchInit=RC::Unreal::Hook::ERROR_ID;
+        m_state->LaunchInit=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto&,auto*,float,bool){
+            PS::DeferredHookCleanup::Scope cleanupScope;
+            if(m_state->LaunchInit==RC::Unreal::Hook::ERROR_ID)return;
+            PS::DeferredHookCleanup::Retire(std::exchange(m_state->LaunchInit,RC::Unreal::Hook::ERROR_ID));
             AwaitingSettingsMenu=false;
             const auto mask=HonestPlay::LocalMask();
             RuneSchema_SetHelpyRestrictionsV1(mask);

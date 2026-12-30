@@ -194,7 +194,8 @@ namespace DragonWilds {
 
         NetworkRegistryAudit AuditNetworkRegistry(UObject* subsystem,
             std::unordered_map<UObject*, std::string>* pathCache = nullptr,
-            bool includeOrdered = true)
+            bool includeOrdered = true,
+            bool computeFingerprint = true)
         {
             NetworkRegistryAudit result;
             if (!subsystem || !subsystem->GetClassPrivate())
@@ -249,18 +250,21 @@ namespace DragonWilds {
                     return result;
                 }
                 entryObjects.push_back(object);
-                const auto& cachedPath = CachedObjectPath(object, pathCache, pathScratch);
                 if (includeOrdered) {
+                    const auto& cachedPath = CachedObjectPath(object, pathCache, pathScratch);
                     orderedPaths.push_back(cachedPath);
                     if (isItemSubsystem) PS::NetworkIdentityPlan::NormalizeItemPath(orderedPaths.back(), subsystemPath);
-                    hasher.Add(orderedPaths.back());
+                    if (computeFingerprint) hasher.Add(orderedPaths.back());
                     result.OrderedObjects.push_back(object);
-                } else if (isItemSubsystem) {
-                    normScratch = cachedPath;
-                    PS::NetworkIdentityPlan::NormalizeItemPath(normScratch, subsystemPath);
-                    hasher.Add(normScratch);
-                } else {
-                    hasher.Add(cachedPath);
+                } else if (computeFingerprint) {
+                    const auto& cachedPath = CachedObjectPath(object, pathCache, pathScratch);
+                    if (isItemSubsystem) {
+                        normScratch = cachedPath;
+                        PS::NetworkIdentityPlan::NormalizeItemPath(normScratch, subsystemPath);
+                        hasher.Add(normScratch);
+                    } else {
+                        hasher.Add(cachedPath);
+                    }
                 }
             }
 
@@ -306,7 +310,7 @@ namespace DragonWilds {
             result.ArrayProperty = arrayProperty;
             result.Count = count;
             result.Objects = std::move(seen);
-            result.Fingerprint = hasher.Finalize();
+            if (computeFingerprint) result.Fingerprint = hasher.Finalize();
             if (includeOrdered) result.OrderedPaths = std::move(orderedPaths);
             return result;
         }
@@ -691,6 +695,99 @@ namespace DragonWilds {
         return LiveSubsystemPersistenceIds(TEXT("/Script/Dominion.HeldEquipmentEffectDataSubsystem"));
     }
 
+    // Match DragonWildsBuildingModLoader's native building registry baseline (>= 700 pieces;
+    // base game registers 1,100+). Never certify or prune character building unlocks from a
+    // partial BuildingPieceSubsystem view.
+    static constexpr std::size_t MinimumNativeBuildingsForCleanup = 700;
+    static constexpr const TCHAR* BuildCatalogueAssetPath =
+        TEXT("/Game/Gameplay/BaseBuilding_New/BuildingPieces/DA_BuildPieceCatalogue_Default.DA_BuildPieceCatalogue_Default");
+
+    static void CollectBuildCataloguePersistenceIds(std::unordered_set<std::string>& out)
+    {
+        auto* catalogue = UECustom::UObjectGlobals::StaticFindObject(
+            nullptr, nullptr, BuildCatalogueAssetPath, false);
+        if (!catalogue || catalogue->HasAnyFlags(static_cast<EObjectFlags>(
+                RF_BeginDestroyed | RF_FinishDestroyed)))
+            return;
+        auto* setProperty = CastField<FSetProperty>(PropertyHelper::GetPropertyByName(
+            catalogue->GetClassPrivate(), TEXT("AllPiecesInCatalogue")));
+        if (!setProperty) return;
+        auto* elemProp = setProperty->GetElementProp();
+        if (!elemProp || !CastField<FStrProperty>(elemProp)) return;
+        auto* rawSet = static_cast<FScriptSet*>(setProperty->ContainerPtrToValuePtr<void>(catalogue));
+        if (!rawSet || rawSet->Num() <= 0) return;
+        const auto layout = FScriptSet::GetScriptLayout(elemProp->GetSize(), elemProp->GetMinAlignment());
+        out.reserve(out.size() + static_cast<std::size_t>(rawSet->Num()));
+        for (int32 i = 0; i < rawSet->GetMaxIndex(); ++i)
+        {
+            if (!rawSet->IsValidIndex(i)) continue;
+            const auto* existing = static_cast<const FString*>(rawSet->GetData(i, layout));
+            if (existing && existing->GetCharArray().Num() > 1 && existing->GetCharArray().GetData())
+                out.insert(FStringToUtf8(existing));
+        }
+    }
+
+    struct LiveBuildingSnapshot
+    {
+        std::size_t SubsystemCount = 0;
+        std::vector<std::string> Ids;
+    };
+
+    // Read-only: live PersistenceIDs from BuildingPieceSubsystem and DA_BuildPieceCatalogue_Default
+    // so vanilla, DLC, or late-registered building pieces are never mistaken for orphans.
+    static LiveBuildingSnapshot LiveBuildingIds()
+    {
+        LiveBuildingSnapshot result;
+        std::unordered_set<std::string> unique;
+        if (auto* buildingClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
+                nullptr, nullptr, TEXT("/Script/Dominion.BuildingPieceSubsystem"), false))
+        {
+            TArray<UObject*> subsystems;
+            UECustom::UObjectGlobals::GetObjectsOfClass(buildingClass, subsystems, true);
+            for (auto* subsystem : subsystems)
+            {
+                if (!subsystem || subsystem->HasAnyFlags(static_cast<EObjectFlags>(
+                        RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed | RF_FinishDestroyed)))
+                    continue;
+                auto* buildingMap = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
+                    subsystem->GetClassPrivate(), TEXT("PersistenceIDToDataMap")));
+                if (!buildingMap) continue;
+                auto* keyProp = buildingMap->GetKeyProp();
+                UECustom::FScriptMapHelper view(buildingMap, buildingMap->ContainerPtrToValuePtr<void>(subsystem));
+                if (CastField<FStrProperty>(keyProp))
+                {
+                    view.ForEachPair([&](void* keyPtr, void*) {
+                        auto* key = static_cast<FString*>(keyPtr);
+                        if (key && key->GetCharArray().Num() > 1)
+                            unique.insert(FStringToUtf8(key));
+                    });
+                }
+                else if (auto* nameProp = CastField<FNameProperty>(keyProp))
+                {
+                    view.ForEachPair([&](void* keyPtr, void*) {
+                        const auto val = nameProp->GetPropertyValue(keyPtr);
+                        if (val != FName(NAME_None))
+                            unique.insert(RC::to_string(val.ToString()));
+                    });
+                }
+            }
+        }
+        result.SubsystemCount = unique.size();
+        CollectBuildCataloguePersistenceIds(unique);
+        result.Ids.assign(unique.begin(), unique.end());
+        return result;
+    }
+
+    static void RefreshLiveBuildingsForCleanup()
+    {
+        const auto live = LiveBuildingIds();
+        if (live.SubsystemCount < MinimumNativeBuildingsForCleanup
+            || !PS::SaveCleanup::IncludeVerifiedBuildings(live.Ids))
+        {
+            PS::SaveCleanup::WithdrawBuildingCleanup();
+        }
+    }
+
     static std::string RegistryFingerprint(
         const PS::SaveCleanup::RegistrySnapshot& snapshot)
     {
@@ -951,8 +1048,9 @@ namespace DragonWilds {
         PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
         PS::SaveCleanup::IncludeVerifiedSkills(LiveSkillIds());
         PS::SaveCleanup::IncludeVerifiedEquipmentEffects(LiveEquipmentEffectIds());
-        // Added buildings reach the native map only after the startup snapshot; without them this file pass removes their
-        // unlocks and favorites while the mod is still installed.
+        // Added or late-loaded buildings (vanilla, DLC, Lua, or RuneSchema) may reach the native
+        // map/catalogue after the startup snapshot; refresh live IDs and fail closed if incomplete.
+        RefreshLiveBuildingsForCleanup();
         if(m_prepareBuildingRegistry)m_prepareBuildingRegistry();
         const auto registry = PS::SaveCleanup::ReadRegistry();
         if (!registry || !registry->AnyCleanable())
@@ -1356,6 +1454,7 @@ namespace DragonWilds {
                 resolvedObjects.reserve(lane.Paths.size());
                 bool valid = true;
                 std::string failedPath;
+                std::string livePathScratch;
                 for (std::size_t pathIndex = 0; pathIndex < lane.Paths.size(); ++pathIndex)
                 {
                     pumpGlobalPrefetch(1);
@@ -1366,7 +1465,9 @@ namespace DragonWilds {
                         [&]{return ActorHelper::ResolveObject(widePath);},
                         [&](UObject* value){
                             if(!value||value->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed|RF_NeedLoad|RF_NeedPostLoad|RF_NeedInitialization)))return false;
-                            const auto live=value->GetPathName();
+                            const auto& liveUtf8 = CachedObjectPath(value, ActiveStartupObjectPathCache, livePathScratch);
+                            if (liveUtf8.size() == path.size() && _stricmp(liveUtf8.c_str(), path.c_str()) == 0) return true;
+                            const auto live = PS::ToWideSafe(liveUtf8);
                             const auto matches=[&](const RC::StringType& expected){return CompareStringOrdinal(live.c_str(),-1,expected.c_str(),-1,TRUE)==CSTR_EQUAL;};
                             return matches(widePath)||matches(PS::AssetAliases::Resolve(ActorHelper::NormalizeObjectPath(widePath)));
                         },
@@ -1379,9 +1480,8 @@ namespace DragonWilds {
                         failedPath = path;
                         break;
                     }
-                    const auto origin=PS::AssetProvenance::Lookup(object);
-                    if(origin.is_object()&&(!origin.value("Registered",false)||origin.value("LastCloneDefinitionErrors",0)!=0)){
-                        valid=false;failedPath=path;break;
+                    if (PS::AssetProvenance::HasFailedCloneRegistration(object)) {
+                        valid = false; failedPath = path; break;
                     }
                     resolvedObjects.push_back(object);
                 }
@@ -1906,6 +2006,7 @@ namespace DragonWilds {
                     // Close the lane before touching live component state so a
                     // nested or later lifecycle callback cannot re-enter it.
                     m_initialCombatFallbackAttempted = true;
+                    PS::ProcessEventDispatch::Remove(m_combatLifecycleHook);
                     BootstrapCombatRegistries(world);
                 });
             if (m_combatLifecycleHook)
@@ -1962,6 +2063,7 @@ namespace DragonWilds {
         PS::SaveCleanup::IncludeVerifiedGods(LiveGodIds());
         PS::SaveCleanup::IncludeVerifiedSkills(LiveSkillIds());
         PS::SaveCleanup::IncludeVerifiedEquipmentEffects(LiveEquipmentEffectIds());
+        RefreshLiveBuildingsForCleanup();
         if(m_prepareBuildingRegistry)m_prepareBuildingRegistry();
         if(m_nativePolicyContext)PS::CharacterLoadAudit::Ambiguous();
         const auto auditToken=m_characterJsonPostHook!=Hook::ERROR_ID&&!m_nativePolicyContext&&GetCurrentThreadId()==m_registrationThread?PS::CharacterLoadAudit::Begin():0;
@@ -3265,7 +3367,10 @@ namespace DragonWilds {
                 snapshot.SkillsComplete=!snapshot.Skills.empty();
             }
         }
-        // Building piece PersistenceIDs for kept building-unlock preservation/restoration (never pruning authority).
+        // Building piece PersistenceIDs for character unlock cleanup and kept-progress preservation.
+        // Require the full native baseline (>= MinimumNativeBuildingsForCleanup) from
+        // BuildingPieceSubsystem before certifying, and union in DA_BuildPieceCatalogue_Default.
+        std::size_t subsystemBuildings = 0;
         if (auto* buildingClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(
                 nullptr, nullptr, TEXT("/Script/Dominion.BuildingPieceSubsystem"), false)) {
             const auto buildingSubsystems = BootClassSnapshot::Objects(buildingClass);
@@ -3280,7 +3385,7 @@ namespace DragonWilds {
                 auto* valObjProp = CastField<FObjectPropertyBase>(buildingMap->GetValueProp());
                 UECustom::FScriptMapHelper view(buildingMap, buildingMap->ContainerPtrToValuePtr<void>(buildingSubsystem));
                 const auto recordBuildingObj = [&](const std::string& pid, void* valPtr) {
-                    snapshot.Buildings.insert(pid);
+                    if (snapshot.Buildings.insert(pid).second) ++subsystemBuildings;
                     if (collectModdedAttribution && valObjProp && valPtr && valObjProp->GetElementSize() == sizeof(UObject*)) {
                         if (auto* obj = *static_cast<UObject**>(valPtr); obj && !obj->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed | RF_FinishDestroyed))) {
                             const auto& assetPath = CachedObjectPath(obj, &objectPathCache, pathScratch);
@@ -3302,9 +3407,11 @@ namespace DragonWilds {
                             recordBuildingObj(RC::to_string(val.ToString()), valPtr);
                     });
                 }
-                snapshot.BuildingsComplete = snapshot.Buildings.size() >= 10;
             }
         }
+        CollectBuildCataloguePersistenceIds(snapshot.Buildings);
+        snapshot.BuildingsComplete = subsystemBuildings >= MinimumNativeBuildingsForCleanup
+            && snapshot.Buildings.size() >= MinimumNativeBuildingsForCleanup;
         // Registered MountDataAsset primary asset IDs ("MountDataAsset:<AssetName>") for character mount cleanup & RSSaves kept-progress restoration.
         try {
             // Fail closed: without settings, or before the mounts loader finished, mod mounts and their generated
@@ -3823,10 +3930,12 @@ namespace DragonWilds {
             return entry->second;
         };
         const bool readOnlyFastPath = !m_registryCandidateFingerprint.empty();
+        const std::size_t initialReserve = (statusTag && std::wstring_view(statusTag) == TEXT("ITEM"))
+            ? 49152 : ((statusTag && std::wstring_view(statusTag) == TEXT("RECIPE")) ? 32768 : 512);
         std::unordered_map<std::wstring_view, UObject*> knownViews;
         std::unordered_map<RC::StringType, UObject*, TransparentWideHash, TransparentWideEqual> known;
-        if (readOnlyFastPath) knownViews.reserve(65536);
-        else known.reserve(65536);
+        if (readOnlyFastPath) knownViews.reserve(initialReserve);
+        else known.reserve(initialReserve);
         UECustom::FScriptMapHelper idMap(idMapProperty, idMapProperty->ContainerPtrToValuePtr<void>(subsystem));
         idMap.ForEachPair([&](void* keyPtr, void* valuePtr) {
             auto* key = static_cast<FString*>(keyPtr);
@@ -3873,7 +3982,13 @@ namespace DragonWilds {
             }
         }
 
-        const auto baselineAudit = AuditNetworkRegistry(subsystem, objectPathCache, /*includeOrdered=*/false);
+        const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
+        const auto syncKey = std::string("network:") + RC::to_string(statusTag ? statusTag : TEXT("UNKNOWN"))
+            + ":" + subsystemPath;
+        auto& syncLane = m_networkSyncLanes[syncKey];
+        const bool needBaselineFingerprint = !readOnlyFastPath || syncLane.Subsystem.Get() != subsystem;
+        const auto baselineAudit = AuditNetworkRegistry(subsystem, objectPathCache, /*includeOrdered=*/false,
+            /*computeFingerprint=*/needBaselineFingerprint);
         if (!baselineAudit.Valid)
         {
             PS::Log<LogLevel::Error>(STR(
@@ -3882,11 +3997,6 @@ namespace DragonWilds {
                 PS::ToWideSafe(baselineAudit.Detail.c_str()));
             return false;
         }
-
-        const auto subsystemPath = RC::to_string(subsystem->GetClassPrivate()->GetPathName());
-        const auto syncKey = std::string("network:") + RC::to_string(statusTag ? statusTag : TEXT("UNKNOWN"))
-            + ":" + subsystemPath;
-        auto& syncLane = m_networkSyncLanes[syncKey];
         if (syncLane.Subsystem.Get() != subsystem) {
             syncLane = {}; syncLane.Subsystem.Assign(subsystem);
             syncLane.PrefixCount = baselineAudit.Count;
@@ -4080,7 +4190,7 @@ namespace DragonWilds {
             }
         }
         std::optional<NetworkRegistryAudit> mutatedAudit;
-        if (networkMutated)
+        if (networkMutated || baselineAudit.Fingerprint.empty())
             mutatedAudit.emplace(AuditNetworkRegistry(subsystem, objectPathCache, /*includeOrdered=*/false));
         const auto& finalAudit = mutatedAudit ? *mutatedAudit : baselineAudit;
         if (!finalAudit.Valid)

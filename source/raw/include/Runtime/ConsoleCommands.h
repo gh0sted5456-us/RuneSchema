@@ -6,6 +6,7 @@
 #include "Utility/StructuredDiagnosticB3D.h"
 #include "Unreal/FOutputDevice.hpp"
 #include "Unreal/Hooks.hpp"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Utility/Logging.h"
 #include "SDK/WeakObjectHandle.h"
 #include <windows.h>
@@ -50,10 +51,13 @@ public:
     void EnsureMenuTick(){
         if(MenuTick!=RC::Unreal::Hook::ERROR_ID)return;
         RC::Unreal::Hook::FCallbackOptions tickOpts{};
-        tickOpts.bOnce=true;tickOpts.OwnerModName=TEXT("RuneSchema");tickOpts.HookName=TEXT("RuneSchemaConsole");
-        MenuTick=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto& iteration,auto*,float,bool){
-            iteration.RemoveSelf();
-            std::optional<MenuRequest> pending;{std::lock_guard lock(PendingGate);MenuTick=RC::Unreal::Hook::ERROR_ID;if(!MenuQueued.load(std::memory_order_acquire))return;pending=std::move(PendingMenu);PendingMenu.reset();MenuQueued=false;}
+        tickOpts.OwnerModName=TEXT("RuneSchema");tickOpts.HookName=TEXT("RuneSchemaConsole");
+        MenuTick=RC::Unreal::Hook::RegisterEngineTickPostCallback([this](auto&,auto*,float,bool){
+            PS::DeferredHookCleanup::Scope cleanupScope;
+            std::optional<MenuRequest> pending;
+            RC::Unreal::Hook::GlobalCallbackId retired=RC::Unreal::Hook::ERROR_ID;
+            {std::lock_guard lock(PendingGate);if(MenuTick==RC::Unreal::Hook::ERROR_ID)return;retired=std::exchange(MenuTick,RC::Unreal::Hook::ERROR_ID);if(MenuQueued.load(std::memory_order_acquire)){pending=std::move(PendingMenu);PendingMenu.reset();MenuQueued=false;}}
+            PS::DeferredHookCleanup::Retire(retired);
             if(!pending)return;
             try{
                 auto* player=pending->Player.Get();if(!player||!player->IsA<RC::Unreal::ULocalPlayer>())throw std::runtime_error("Menu player is no longer available");
