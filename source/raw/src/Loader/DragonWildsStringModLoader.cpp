@@ -5,6 +5,7 @@
 #include "Unreal/FString.hpp"
 #include "Unreal/UObject.hpp"
 #include "Unreal/Hooks.hpp"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Loader/DragonWildsStringModLoader.h"
 #include "Loader/StringReplacementRules.h"
 #include "SDK/Helper/StringTableHelper.h"
@@ -49,7 +50,14 @@ namespace DragonWilds {
         SetDisplayName(TEXT("Strings Loader"));
     }
 
-    DragonWildsStringModLoader::~DragonWildsStringModLoader() {}
+    DragonWildsStringModLoader::~DragonWildsStringModLoader()
+    {
+        if (m_initGameStateCallbackId != Hook::ERROR_ID)
+        {
+            Hook::UnregisterCallback(m_initGameStateCallbackId);
+            m_initGameStateCallbackId = Hook::ERROR_ID;
+        }
+    }
 
     bool DragonWildsStringModLoader::CanInitialize(const EEngineLifecyclePhase& engineLifecyclePhase)
     {
@@ -130,19 +138,6 @@ namespace DragonWilds {
             return;
         }
 
-        if (!m_hooked)
-        {
-            m_hooked = true;
-
-            Hook::FCallbackOptions options{};
-            options.OwnerModName = TEXT("RuneSchema");
-            options.HookName = TEXT("StringModLoaderInitGameState");
-            Hook::RegisterInitGameStatePostCallback(
-                [this](Hook::TCallbackIterationData<void>&, AGameModeBase*) {
-                    ApplyPending();
-                }, options);
-        }
-
         std::unordered_map<UObject*, size_t> edits;
 
         UObject* lastTable = nullptr;
@@ -154,6 +149,10 @@ namespace DragonWilds {
                 lastTable = table;
                 auto Found = m_scoped.find(table->GetName());
                 scope = Found == m_scoped.end() ? nullptr : &Found->second;
+            }
+            if (!scope && m_global.empty())
+            {
+                return;
             }
 
             const int32 Length = sourceString.Len();
@@ -213,6 +212,35 @@ namespace DragonWilds {
 
         ++m_passCount;
         ReportMissing();
+
+        bool needsFuturePasses = !m_global.empty();
+        if (!needsFuturePasses)
+        {
+            for (const auto& [Table, Entries] : m_scoped)
+            {
+                for (const auto& [Source, Entry] : Entries)
+                {
+                    if (!Entry.Matched) { needsFuturePasses = true; break; }
+                }
+                if (needsFuturePasses) break;
+            }
+        }
+        if (needsFuturePasses && m_initGameStateCallbackId == Hook::ERROR_ID)
+        {
+            Hook::FCallbackOptions options{};
+            options.OwnerModName = TEXT("RuneSchema");
+            options.HookName = TEXT("StringModLoaderInitGameState");
+            m_initGameStateCallbackId = Hook::RegisterInitGameStatePostCallback(
+                [this](Hook::TCallbackIterationData<void>&, AGameModeBase*) {
+                    PS::DeferredHookCleanup::Scope cleanupScope;
+                    if (m_initGameStateCallbackId == Hook::ERROR_ID) return;
+                    ApplyPending();
+                }, options);
+        }
+        else if (!needsFuturePasses && m_initGameStateCallbackId != Hook::ERROR_ID)
+        {
+            PS::DeferredHookCleanup::Retire(std::exchange(m_initGameStateCallbackId, Hook::ERROR_ID));
+        }
     }
 
     void DragonWildsStringModLoader::ReportMissing()

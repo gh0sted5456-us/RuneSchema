@@ -83,9 +83,10 @@ public:
         try{if(!m_dialog.Get())Discover();Update();}catch(const std::exception&){PS::Log<RC::LogLevel::Verbose>(STR("[NETWORK][MOD-NOTICE] Native warning unavailable; full server list remains in Helpy.\n"));}
     }
     void Observe(RC::Unreal::UObject* source,RC::Unreal::UFunction* function,void* parameters){
+        if(m_generation==0||!parameters)return;
         using namespace RC::Unreal;using Call=DragonWilds::ActorHelper::FunctionCall;
         static const FName open(L"OpenDialog",FNAME_Add);
-        if(function->GetFName()!=open||function->GetPathName()!=L"/Script/Dominion.GenericDialogUIAPI:OpenDialog"||!parameters)return;
+        if(function->GetFName()!=open||function->GetPathName()!=L"/Script/Dominion.GenericDialogUIAPI:OpenDialog")return;
         if(m_generation!=SpawnToolRequests::Generation.load()||m_world.Get()!=source->GetWorld())return;
         auto* field=CastField<FEnumProperty>(function->FindProperty(FName(L"Type",FNAME_Find)));
         if(!field||!field->GetUnderlyingProperty()||!DragonWilds::ReflectedContract::Input(field,function))return;

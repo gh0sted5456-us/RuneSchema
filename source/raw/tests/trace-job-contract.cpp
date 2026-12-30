@@ -32,7 +32,7 @@ int main(int argc,char** argv)
     assert(config.find("characterEditorPreset")==std::string::npos);
     const auto callback=loader.substr(loader.find("void DragonWildsRawTableLoader::TraceJobEvent"),loader.find("void DragonWildsRawTableLoader::OnDatatableSerialized")-loader.find("void DragonWildsRawTableLoader::TraceJobEvent"));
     assert(callback.find("ConfigFiles::Write")==callback.npos&&callback.find("dump(")==callback.npos);
-    assert(loader.contains("iteration.RemoveSelf();return;")&&loader.contains("m_traceExports->Submit(job.Id,result)"));
+    assert(loader.contains("PS::DeferredHookCleanup::Retire(std::exchange(m_traceJobCallbackId,Hook::ERROR_ID))")&&loader.contains("m_traceExports->Submit(job.Id,result)"));
     {
         std::mutex mutex;std::condition_variable ready;bool entered=false,release=false,submitted=false;
         std::vector<int> writes;std::thread::id writer;

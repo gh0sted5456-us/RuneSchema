@@ -783,12 +783,12 @@ namespace DragonWilds {
                 PumpDialoguePoseRestores();
                 PumpLoreRequests(deltaSeconds);
                 PumpLoreVisuals(deltaSeconds);
-                PS::SlowWork::Measure("quests.refresh",[&]{PumpQuestRefreshes();});
+                if (!m_pendingQuestRefreshes.empty()) PS::SlowWork::Measure("quests.refresh",[&]{PumpQuestRefreshes();});
                 PS::SlowWork::Measure("quests.status",[&]{PumpQuestStatus();});
                 PumpQuestLocationRefreshes(deltaSeconds);
-                PS::SlowWork::Measure("npcs.client",[&]{PumpClientReplicas(deltaSeconds);});
+                if (!m_pendingClientReplicas.empty()) PS::SlowWork::Measure("npcs.client",[&]{PumpClientReplicas(deltaSeconds);});
                 PumpHelpyNpcs();
-                PS::SlowWork::Measure("npcs.cleanup",[&]{PumpNpcCleanup(deltaSeconds);});
+                if (!m_pendingNpcCleanup.empty()) PS::SlowWork::Measure("npcs.cleanup",[&]{PumpNpcCleanup(deltaSeconds);});
                 ReconcileShownVendorCells(deltaSeconds);
                 ReconcileNpcScales(deltaSeconds);
                 ReconcileNpcEquipment(deltaSeconds);
@@ -3332,7 +3332,10 @@ namespace DragonWilds {
             if (!actor || !IsNpcObjectUsable(actor)) continue;
             const auto definition = std::find_if(m_definitions.begin(), m_definitions.end(),
                 [&](const auto& value) {
-                    return value.ModName + ":" + value.Id == binding.Key;
+                    return binding.Key.size() == value.ModName.size() + 1 + value.Id.size()
+                        && binding.Key[value.ModName.size()] == ':'
+                        && binding.Key.starts_with(value.ModName)
+                        && binding.Key.ends_with(value.Id);
                 });
             if (definition == m_definitions.end()) continue;
             const FVector desired(definition->SpawnScale[0], definition->SpawnScale[1],

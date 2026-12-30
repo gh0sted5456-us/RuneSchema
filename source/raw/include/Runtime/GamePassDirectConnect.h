@@ -17,6 +17,7 @@ inline SafetyHookMid Gate;
 inline ProcessEventDispatch::Route Widgets;
 inline Hook::GlobalCallbackId Tick=Hook::ERROR_ID;
 inline WeakObjectHandle Pending;
+inline WeakObjectHandle CachedScreenType;
 inline bool Reported=false;
 inline bool Alive(UObject* object){return object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject|RF_BeginDestroyed|RF_FinishDestroyed));}
 inline UObject* Object(UObject* source,const TCHAR* name){
@@ -47,7 +48,7 @@ inline void Restore(UObject* screen){
 inline void Shutdown(){
     ProcessEventDispatch::Remove(Widgets);
     if(Tick!=Hook::ERROR_ID)Hook::UnregisterCallback(Tick);
-    Tick=Hook::ERROR_ID;Pending.Reset();Gate={};Reported=false;
+    Tick=Hook::ERROR_ID;Pending.Reset();CachedScreenType.Reset();Gate={};Reported=false;
 }
 inline void Initialize(){
     // Gate the source lane before resolving signatures or registering either hook.
@@ -62,7 +63,11 @@ inline void Initialize(){
         if(!Gate)throw std::runtime_error("Native Direct-tab hook unavailable");
         Widgets=ProcessEventDispatch::Add(ProcessEventDispatch::Phase::Post,{TEXT("Construct"),TEXT("BP_OnActivated")},"GamePassDirectConnect",[](auto&,UObject* source,UFunction*,void*){
             if(!Alive(source))return;
-            auto* type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.MainMenuWorldsScreen"),false);
+            auto* type=static_cast<UClass*>(CachedScreenType.Get());
+            if(!type){
+                type=UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr,nullptr,TEXT("/Script/Dominion.MainMenuWorldsScreen"),false);
+                if(type)CachedScreenType.Assign(type);
+            }
             if(!type||!source->IsA(type))return;
             if(!IsInGameThreadRaw())return;
             Pending.Assign(source);

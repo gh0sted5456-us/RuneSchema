@@ -18,6 +18,7 @@
 #include "Utility/StructuredDiagnosticB3.h"
 #include "Utility/Config.h"
 #include "Core/ConfigFiles.h"
+#include "Runtime/DeferredHookCleanup.h"
 #include "Runtime/HostServices.h"
 #include "Utility/JsonHelpers.h"
 #include "Loader/DragonWildsRawTableLoader.h"
@@ -527,8 +528,13 @@ namespace DragonWilds {
         options.OwnerModName=TEXT("RuneSchema");
         options.HookName=TEXT("JsonTraceJobRunner");
         m_traceJobCallbackId=Hook::RegisterProcessEventPostCallback(
-            [this](Hook::TCallbackIterationData<void>& iteration,UObject* source,UFunction* function,void*) {
-                if(!m_traceJobsRemaining.load(std::memory_order_relaxed)){iteration.RemoveSelf();return;}
+            [this](Hook::TCallbackIterationData<void>&,UObject* source,UFunction* function,void*) {
+                PS::DeferredHookCleanup::Scope cleanupScope;
+                if(m_traceJobCallbackId==Hook::ERROR_ID)return;
+                if(!m_traceJobsRemaining.load(std::memory_order_relaxed)){
+                    PS::DeferredHookCleanup::Retire(std::exchange(m_traceJobCallbackId,Hook::ERROR_ID));
+                    return;
+                }
                 try { TraceJobEvent(source,function); }
                 catch(const std::exception& error) {
                     std::lock_guard lock(m_traceJobMutex);

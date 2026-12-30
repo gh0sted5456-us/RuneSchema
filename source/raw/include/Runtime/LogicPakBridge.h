@@ -34,6 +34,7 @@ private:
     std::vector<Candidate> m_candidates;
     LogicPaks::WorldActivationGate m_gate;
     WeakObjectHandle m_world;
+    WeakObjectHandle m_completedWorld;
     RC::Unreal::Hook::GlobalCallbackId m_beginPlay = RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId m_loadMap = RC::Unreal::Hook::ERROR_ID;
     RC::Unreal::Hook::GlobalCallbackId m_initWorld = RC::Unreal::Hook::ERROR_ID;

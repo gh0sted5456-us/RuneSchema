@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include "nlohmann/json.hpp"
+#include "Unreal/Hooks.hpp"
 #include "Loader/DragonWildsModLoaderBase.h"
 #include "Utility/StructuredDiagnosticOutcomeEvidence.h"
 
@@ -47,7 +48,7 @@ namespace DragonWilds {
         std::unordered_map<std::wstring, ReplacementMap> m_scoped;
 
         size_t m_passCount = 0;
-        bool m_hooked = false;
+        RC::Unreal::Hook::GlobalCallbackId m_initGameStateCallbackId = RC::Unreal::Hook::ERROR_ID;
         bool m_reportedMissing = false;
     };
 }

@@ -4328,7 +4328,7 @@ namespace DragonWilds {
 
     void DragonWildsSpawnLoader::ReconcileGroundingRetries(float deltaSeconds)
     {
-        if(!std::isfinite(deltaSeconds)||deltaSeconds<=0)return;
+        if(m_spawns.empty()||!std::isfinite(deltaSeconds)||deltaSeconds<=0)return;
         m_groundingRetryElapsed+=std::min(1.0,static_cast<double>(deltaSeconds));
         if(m_groundingRetryElapsed<1.0)return;
         m_groundingRetryElapsed=0;
@@ -4357,13 +4357,17 @@ namespace DragonWilds {
     void DragonWildsSpawnLoader::ReconcileTimedBuildingProps(float deltaSeconds)
     {
         if(!m_readyWorld || m_spawns.empty() || !std::isfinite(deltaSeconds) || deltaSeconds<0)return;
+        if(m_conditionalSpawnsMetaCount!=m_spawns.size()) {
+            m_conditionalSpawnsMetaCount=m_spawns.size();
+            m_hasConditionalSpawns=std::any_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){
+                return !spawn.bNativeBuilding&&spawn.Type!=ESpawnEntryType::RemoveActor && (spawn.Time!=TimeOfDay::Requirement::Any || !spawn.QuestCompleted.empty() || spawn.bTemporaryResource);
+            });
+        }
+        if(!m_hasConditionalSpawns)return;
         m_buildingTimeElapsed+=deltaSeconds;
         if(m_buildingTimeElapsed<1.0)return;
         m_buildingTimeElapsed=0;
         if(!GetGameMode(m_readyWorld))return;
-        if(std::none_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){
-            return !spawn.bNativeBuilding&&spawn.Type!=ESpawnEntryType::RemoveActor && (spawn.Time!=TimeOfDay::Requirement::Any || !spawn.QuestCompleted.empty() || spawn.bTemporaryResource);
-        }))return;
         TimeOfDay::Requirement current=TimeOfDay::Requirement::Any;
         const bool needsTime=std::any_of(m_spawns.begin(),m_spawns.end(),[](const auto& spawn){return spawn.Time!=TimeOfDay::Requirement::Any;});
         if(needsTime)try {current=TimeOfDay::Current(m_readyWorld);} catch(...) {return;}

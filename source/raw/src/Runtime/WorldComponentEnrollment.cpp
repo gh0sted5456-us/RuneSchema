@@ -31,7 +31,7 @@ void Warn(const std::string& owner,const std::string& path,const std::string& er
 void WorldComponentEnrollment::Stop() noexcept {
     if(m_beginPlay!=Hook::ERROR_ID)Hook::UnregisterCallback(m_beginPlay);
     if(m_loadMap!=Hook::ERROR_ID)Hook::UnregisterCallback(m_loadMap);
-    m_beginPlay=m_loadMap=Hook::ERROR_ID;m_entries.clear();m_enteredStates.clear();m_gameStateType.Reset();m_componentType.Reset();m_attaching.clear();
+    m_beginPlay=m_loadMap=Hook::ERROR_ID;m_entries.clear();m_enteredStates.clear();m_lastCheckedWorld.Reset();m_gameStateType.Reset();m_componentType.Reset();m_attaching.clear();
 }
 void WorldComponentEnrollment::Start(){
     if(m_beginPlay!=Hook::ERROR_ID)return;
@@ -68,11 +68,11 @@ void WorldComponentEnrollment::Start(){
     }catch(const std::exception& error){Warn({},{},error.what());Stop();}
 }
 void WorldComponentEnrollment::Enter(UWorld* world){
-    if(!Usable(world))return;
+    if(!Usable(world)||m_lastCheckedWorld.Get()==world)return;
     std::erase_if(m_enteredStates,[](const auto& state){return !Usable(state.Get());});
-    for(const auto& state:m_enteredStates)if(state.Get()->GetWorld()==world)return;
+    for(const auto& state:m_enteredStates)if(state.Get()->GetWorld()==world){m_lastCheckedWorld.Assign(world);return;}
     const auto path=RC::to_string(world->GetPathName());
-    if(!path.starts_with("/Game/Maps/")||!Network::IsGameplayRoleWorld(path))return;
+    if(!path.starts_with("/Game/Maps/")||!Network::IsGameplayRoleWorld(path)){m_lastCheckedWorld.Assign(world);return;}
     auto* library=UECustom::UObjectGlobals::StaticFindObject<UObject*>(nullptr,nullptr,TEXT("/Script/Engine.Default__GameplayStatics"));
     if(!library)throw std::runtime_error("Native GameplayStatics is unavailable");
     DragonWilds::ActorHelper::FunctionCall current(library,TEXT("/Script/Engine.GameplayStatics:GetGameState"));
@@ -81,7 +81,7 @@ void WorldComponentEnrollment::Enter(UWorld* world){
     if(!stateType||!Usable(state)||!state->IsA(stateType)||state->GetWorld()!=world)return;
     const WeakObjectHandle identity(state);if(identity.Get()!=state)return;
     // Cache before attachment: component startup can synchronously begin other actors.
-    m_enteredStates.push_back(identity);Attach(static_cast<AActor*>(state));
+    m_enteredStates.push_back(identity);m_lastCheckedWorld.Assign(world);Attach(static_cast<AActor*>(state));
 }
 void WorldComponentEnrollment::Attach(AActor* actor){
     auto* stateType=static_cast<UClass*>(m_gameStateType.Get());

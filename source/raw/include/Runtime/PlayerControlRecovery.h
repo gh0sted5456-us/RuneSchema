@@ -2466,16 +2466,31 @@ inline void Start() noexcept {
             if (!fn || !RC::Unreal::IsInGameThreadRaw() || Detail::g_processingArrival ||
                 !Detail::Usable(source) || !Detail::IsGameplayWorld(source->GetWorld())) return;
             try {
-                if (fn->GetName() == TEXT("RS_RequestLocalReadiness")) {
+                using namespace RC::Unreal;
+                static const FName fnLocalReadiness(TEXT("RS_RequestLocalReadiness"), FNAME_Add);
+                static const FName fnFreezeChar(TEXT("FreezeCharacter"), FNAME_Add);
+                static const FName fnPossessedChanged(TEXT("HandlePossessedPawnChanged"), FNAME_Add);
+                const FName fnName = fn->GetFName();
+                if (fnName == fnLocalReadiness) {
                     Detail::OnRegionReadiness(source,fn);
                     return;
                 }
-                const bool isFreeze = (fn->GetName() == TEXT("FreezeCharacter"));
+                const bool isFreeze = (fnName == fnFreezeChar);
                 RC::Unreal::UObject* ctrl = nullptr;
                 RC::Unreal::UObject* pawn = nullptr;
-                auto* pcClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Engine.PlayerController")));
-                auto* pawnClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Dominion.DominionPlayerCharacter")));
-                if (params && fn->GetName() == TEXT("HandlePossessedPawnChanged") &&
+                static PS::WeakObjectHandle cachedPcClass;
+                static PS::WeakObjectHandle cachedPawnClass;
+                auto* pcClass = static_cast<RC::Unreal::UClass*>(cachedPcClass.Get());
+                if (!pcClass) {
+                    pcClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Engine.PlayerController")));
+                    if (pcClass) cachedPcClass.Assign(pcClass);
+                }
+                auto* pawnClass = static_cast<RC::Unreal::UClass*>(cachedPawnClass.Get());
+                if (!pawnClass) {
+                    pawnClass = static_cast<RC::Unreal::UClass*>(Detail::FindObj(TEXT("/Script/Dominion.DominionPlayerCharacter")));
+                    if (pawnClass) cachedPawnClass.Assign(pawnClass);
+                }
+                if (params && fnName == fnPossessedChanged &&
                     fn->GetPathName() == TEXT("/Script/Dominion.SkillPerkComponent:HandlePossessedPawnChanged")) {
                     using namespace RC::Unreal;
                     auto* next = CastField<FObjectPropertyBase>(fn->FindProperty(FName(TEXT("NewPawn"),FNAME_Find)));

@@ -132,6 +132,7 @@ void LogicPakBridge::Stop() noexcept {
     }
     m_candidates.clear();
     m_world.Reset();
+    m_completedWorld.Reset();
     m_gate.Reset();
     m_started = m_activating = false;
 }
@@ -168,13 +169,19 @@ AActor* LogicPakBridge::FindExisting(UWorld* world, UClass* type) const {
 }
 
 void LogicPakBridge::Activate(UWorld* world) {
-    if (m_activating || !IsSupportedWorld(world)) return;
+    if (m_activating || !world || m_completedWorld.Get() == world) return;
+    if (!IsSupportedWorld(world)) return;
     m_activating = true;
     struct Reset { bool& Value; ~Reset() { Value = false; } } reset{m_activating};
-    const auto* worldLabel = WorldLabel(world);
+    const TCHAR* worldLabel = nullptr;
+    auto label = [&]() -> const TCHAR* {
+        if (!worldLabel) worldLabel = WorldLabel(world);
+        return worldLabel;
+    };
 
     if (m_world.Get() != world) {
         m_world.Assign(world);
+        m_completedWorld.Reset();
         for (auto& candidate : m_candidates) {
             candidate.Actor.Reset();
             candidate.Owned = false;
@@ -184,6 +191,7 @@ void LogicPakBridge::Activate(UWorld* world) {
         }
     }
 
+    bool allSettled = true;
     for (auto& candidate : m_candidates) {
         if (!candidate.ResolutionAttempted) {
             candidate.ResolutionAttempted = true;
@@ -209,7 +217,7 @@ void LogicPakBridge::Activate(UWorld* world) {
                 candidate.Actor.Assign(existing);
                 PS::Log<LogLevel::Normal>(STR(
                     "[LOGIC-PAK][EXISTING][{}][MOD:{}][PACKAGE:{}] ModActor already exists; duplicate startup suppressed.\n"),
-                    worldLabel, PS::ToWideSafe(candidate.Package.Owner), PS::ToWideSafe(candidate.Package.Name));
+                    label(), PS::ToWideSafe(candidate.Package.Owner), PS::ToWideSafe(candidate.Package.Name));
                 continue;
             }
             auto* actor = DragonWilds::ActorHelper::SpawnActor(world, candidate.Class, FVector{}, FRotator{},
@@ -219,15 +227,17 @@ void LogicPakBridge::Activate(UWorld* world) {
             candidate.Owned = true;
             PS::Log<LogLevel::Normal>(STR(
                 "[LOGIC-PAK][STARTED][{}][MOD:{}][PACKAGE:{}] ModActor executed once for this world.\n"),
-                worldLabel, PS::ToWideSafe(candidate.Package.Owner), PS::ToWideSafe(candidate.Package.Name));
+                label(), PS::ToWideSafe(candidate.Package.Owner), PS::ToWideSafe(candidate.Package.Name));
         } catch (const std::exception& error) {
+            allSettled = false;
             m_gate.Release(worldKey, candidate.Package.Name);
             PS::Log<LogLevel::Warning>(STR(
                 "[LOGIC-PAK][FAILED][{}][MOD:{}][PACKAGE:{}] ModActor startup failed: {}. Other packages continue.\n"),
-                worldLabel, PS::ToWideSafe(candidate.Package.Owner), PS::ToWideSafe(candidate.Package.Name),
+                label(), PS::ToWideSafe(candidate.Package.Owner), PS::ToWideSafe(candidate.Package.Name),
                 PS::ToWideSafe(error.what()));
         }
     }
+    if (allSettled) m_completedWorld.Assign(world);
 }
 
 void LogicPakBridge::Tick() {

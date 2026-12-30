@@ -503,6 +503,8 @@ namespace DragonWilds {
         double m_nameplateRefreshElapsed = 0.0;
         double m_visualTimerElapsed = 0.0;
         double m_buildingTimeElapsed = 0.0;
+        size_t m_conditionalSpawnsMetaCount = static_cast<size_t>(-1);
+        bool m_hasConditionalSpawns = false;
         double m_buildingOwnershipElapsed = 5.0;
         bool m_buildingOwnershipScanHealthy = true;
         bool m_buildingOwnershipReady = false;
