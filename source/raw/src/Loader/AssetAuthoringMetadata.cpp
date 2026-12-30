@@ -1,4 +1,5 @@
 #include "Loader/AssetMetadataRegistry.h"
+#include <atomic>
 #include <stdexcept>
 #include "SDK/WeakObjectHandle.h"
 #include <mutex>
@@ -7,6 +8,7 @@ namespace PS::AssetMetadata {
 namespace {
 struct RecordValue {WeakObjectHandle handle;Declaration declared;std::string owner;bool installed=false,incomplete=false;};
 std::mutex mutex;
+std::atomic<bool> hasIncomplete{false};
 std::unordered_map<RC::Unreal::UObject*,RecordValue> records;
 auto Find(RC::Unreal::UObject* object) {
     auto it=records.find(object);
@@ -33,9 +35,9 @@ bool HasInstalledDefinition(RC::Unreal::UObject* object){std::lock_guard lock(mu
 bool IsManaged(RC::Unreal::UObject* object){std::lock_guard lock(mutex);return Find(object)!=records.end();}
 void MarkIncomplete(RC::Unreal::UObject* object) noexcept {
     // Record() has already allocated this entry before a live clone can publish files.
-    try {std::lock_guard lock(mutex);auto it=Find(object);if(it!=records.end())it->second.incomplete=true;}catch(...){}
+    try {std::lock_guard lock(mutex);auto it=Find(object);if(it!=records.end()){it->second.incomplete=true;hasIncomplete.store(true,std::memory_order_release);}}catch(...){}
 }
-bool IsIncomplete(RC::Unreal::UObject* object){std::lock_guard lock(mutex);const auto it=Find(object);return it!=records.end()&&it->second.incomplete;}
+bool IsIncomplete(RC::Unreal::UObject* object){if(!hasIncomplete.load(std::memory_order_acquire))return false;std::lock_guard lock(mutex);const auto it=Find(object);return it!=records.end()&&it->second.incomplete;}
 void Forget(RC::Unreal::UObject* object){std::lock_guard lock(mutex);records.erase(object);}
-void Clear(){std::lock_guard lock(mutex);records.clear();}
+void Clear(){std::lock_guard lock(mutex);records.clear();hasIncomplete.store(false,std::memory_order_release);}
 }

@@ -265,6 +265,7 @@ namespace DragonWilds {
             };
             std::unordered_map<UClass*, RequirementProps> RequirementPropsByClass;
             std::unordered_map<UClass*, std::unordered_map<RC::StringType, FProperty*>> PropertyLookupByClass;
+            std::unordered_map<RC::StringType, std::vector<UObject*>> ComponentsByClassPath;
             std::unordered_map<RC::StringType, UObject*> ResolvedItems;
             bool ItemsByFNameLoaded = false;
             std::unordered_map<FName, UObject*> ItemsByFName;
@@ -2098,17 +2099,47 @@ namespace DragonWilds {
             PropertyHelper::CopyJsonValueToContainer(object,property,nlohmann::json(value));
             return true;
         };
-        const auto resolveActorClass=[&]() -> UClass* {
-            auto* property=building?CastField<FSoftObjectProperty>(
-                PropertyHelper::GetPropertyByName(building->GetClassPrivate(),TEXT("BuildableActor"))):nullptr;
+        const auto getActorSoftPath=[&]() -> RC::StringType {
+            auto* cls=building?building->GetClassPrivate():nullptr;
+            FSoftObjectProperty* property=nullptr;
+            if(ActiveCatalogueBatch&&cls) {
+                auto [it,ins]=ActiveCatalogueBatch->BuildableActorProps.try_emplace(cls,nullptr);
+                if(ins)it->second=CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(cls,TEXT("BuildableActor")));
+                property=it->second;
+            } else if(cls) {
+                property=CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(cls,TEXT("BuildableActor")));
+            }
             auto* soft=property?property->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(building):nullptr;
-            if(!soft||soft->ObjectID.AssetPath.GetPackageName()==NAME_None)return nullptr;
-            return ActorHelper::ResolveClass(soft->ObjectID.AssetPath.GetPackageName().ToString()
-                +TEXT(".")+soft->ObjectID.AssetPath.GetAssetName().ToString());
+            if(!soft||soft->ObjectID.AssetPath.GetPackageName()==NAME_None)return {};
+            return soft->ObjectID.AssetPath.GetPackageName().ToString()
+                +TEXT(".")+soft->ObjectID.AssetPath.GetAssetName().ToString();
         };
-        auto* actorClass=resolveActorClass();
-        auto* actorDefaults=actorClass?actorClass->GetClassDefaultObject().Get():nullptr;
-        if(!actorClass||!actorDefaults)return fail("BuildableActor class/default object is unavailable");
+        const auto actorSoftPath=getActorSoftPath();
+        if(actorSoftPath.empty())return fail("BuildableActor class/default object is unavailable");
+
+        const auto& names=definition.Overrides.contains("Names")
+            ?definition.Overrides.at("Names"):nlohmann::json::object();
+        const auto& placement=definition.Overrides.contains("Placement")
+            ?definition.Overrides.at("Placement"):nlohmann::json::object();
+        const bool roof=placement.contains("RequiresRoof"),shelter=placement.contains("RequiresShelter");
+        auto shelterFields=definition.Overrides.contains("Shelter")
+            ?definition.Overrides.at("Shelter"):nlohmann::json::object();
+        const bool actorComponentRequested=!shelterFields.empty()||roof||shelter
+            ||definition.Overrides.contains("Health")||definition.Overrides.contains("Snapping");
+        const bool needsActor=names.contains("Interact")||names.contains("World")||actorComponentRequested;
+
+        UClass* actorClass=nullptr;
+        UObject* actorDefaults=nullptr;
+        if(needsActor) {
+            if(ActiveCatalogueBatch) {
+                if(const auto it=ActiveCatalogueBatch->ValidatedActorClasses.find(actorSoftPath);
+                    it!=ActiveCatalogueBatch->ValidatedActorClasses.end())
+                    actorClass=it->second;
+            }
+            if(!actorClass)actorClass=ActorHelper::ResolveClass(actorSoftPath);
+            actorDefaults=actorClass?actorClass->GetClassDefaultObject().Get():nullptr;
+            if(!actorClass||!actorDefaults)return fail("BuildableActor class/default object is unavailable");
+        }
         const auto resolveDerived=[&]() -> UObject* {
             for(const auto* field:{TEXT("BuildingPieceDerivedData"),TEXT("DerivedData")}) {
                 auto* property=PropertyHelper::GetPropertyByName(building->GetClassPrivate(),field);
@@ -2124,13 +2155,29 @@ namespace DragonWilds {
             return nullptr;
         };
         const auto findComponent=[&](const TCHAR* path) -> UObject* {
+            if(!actorClass&&!actorDefaults)return nullptr;
+            const auto matchOuter=[&](UObject* candidate) -> bool {
+                if(!candidate)return false;
+                for(auto* outer=candidate->GetOuterPrivate();outer;outer=outer->GetOuterPrivate())
+                    if(outer==actorClass||outer==actorDefaults)return true;
+                return false;
+            };
+            if(ActiveCatalogueBatch) {
+                auto [it,ins]=ActiveCatalogueBatch->ComponentsByClassPath.try_emplace(RC::StringType(path));
+                if(ins) {
+                    auto* componentClass=ActorHelper::ResolveClass(path);
+                    TArray<UObject*> components;
+                    if(componentClass)UECustom::UObjectGlobals::GetObjectsOfClass(componentClass,components,true);
+                    it->second.reserve(static_cast<std::size_t>(std::max(0,components.Num())));
+                    for(auto* c:components)if(c)it->second.push_back(c);
+                }
+                for(auto* candidate:it->second)if(matchOuter(candidate))return candidate;
+                return nullptr;
+            }
             auto* componentClass=ActorHelper::ResolveClass(path);
             TArray<UObject*> components;
             if(componentClass)UECustom::UObjectGlobals::GetObjectsOfClass(componentClass,components,true);
-            for(auto* candidate:components)if(candidate) {
-                for(auto* outer=candidate->GetOuterPrivate();outer;outer=outer->GetOuterPrivate())
-                    if(outer==actorClass||outer==actorDefaults)return candidate;
-            }
+            for(auto* candidate:components)if(matchOuter(candidate))return candidate;
             return nullptr;
         };
         const auto applyFields=[&](void* container,auto* type,const nlohmann::json& values,
@@ -2145,8 +2192,6 @@ namespace DragonWilds {
         };
 
         std::string catalogue,world,interact,menu,stationRow;
-        const auto& names=definition.Overrides.contains("Names")
-            ?definition.Overrides.at("Names"):nlohmann::json::object();
         if(definition.Clone&&!definition.Properties.contains("BuildableActor")
             &&(names.contains("World")||names.contains("Interact")))
             return fail("World/Interact name overrides on a $Clone require a private cooked BuildableActor; sharing the vanilla actor would rename the source piece");
@@ -2169,8 +2214,6 @@ namespace DragonWilds {
             }
         }
 
-        const auto& placement=definition.Overrides.contains("Placement")
-            ?definition.Overrides.at("Placement"):nlohmann::json::object();
         std::string profile=placement.value("Profile",std::string{});
         if(placement.contains("RequiresFoundation")&&!placement.at("RequiresFoundation").get<bool>()&&profile.empty())profile="PropProfile";
         UObject* profileOwner=building;
@@ -2231,7 +2274,6 @@ namespace DragonWilds {
 
         if(placement.contains("RequiresFoundation")&&placement.at("RequiresFoundation").get<bool>()&&profile.empty())
             return fail("RequiresFoundation=true needs an explicit verified placement profile");
-        const bool roof=placement.contains("RequiresRoof"),shelter=placement.contains("RequiresShelter");
         const auto& derivedFields=definition.Overrides.contains("DerivedData")
             ?definition.Overrides.at("DerivedData"):nlohmann::json::object();
         if(!derivedFields.empty()) {
@@ -2242,8 +2284,6 @@ namespace DragonWilds {
             catch(const std::exception& error){return fail("derived placement data could not be written: "+std::string(error.what()));}
         }
 
-        auto shelterFields=definition.Overrides.contains("Shelter")
-            ?definition.Overrides.at("Shelter"):nlohmann::json::object();
         if(roof||shelter) {
             const bool requiresShelter=(roof&&placement.at("RequiresRoof").get<bool>())
                 ||(shelter&&placement.at("RequiresShelter").get<bool>());
@@ -2251,8 +2291,6 @@ namespace DragonWilds {
                 ?"EBuildingRequirements::InteractInShelterOnly"
                 :"EBuildingRequirements::InteractAnywhere";
         }
-        const auto actorComponentRequested=!shelterFields.empty()
-            ||definition.Overrides.contains("Health")||definition.Overrides.contains("Snapping");
         if(actorComponentRequested&&definition.Clone&&!definition.Properties.contains("BuildableActor"))
             return fail("actor-component overrides on a $Clone require a private cooked BuildableActor; sharing the vanilla actor would alter the source piece");
         if(!shelterFields.empty()) {
@@ -2389,8 +2427,8 @@ namespace DragonWilds {
                 }
             if(matches!=1)return fail(matches?"building is linked by multiple station rows":"no station row references this building");
         }
-        PS::Log<LogLevel::Normal>(STR("[BUILDING-OVERRIDE][OK] asset='{}' actor='{}' profile='{}' station='{}' names[catalogue='{}',world='{}',interact='{}',menu='{}'].\n"),
-            building->GetPathName(),actorClass->GetPathName(),PS::ToWideSafe(profile.c_str()),PS::ToWideSafe(stationRow.c_str()),
+        PS::Log<LogLevel::Verbose>(STR("[BUILDING-OVERRIDE][OK] asset='{}' actor='{}' profile='{}' station='{}' names[catalogue='{}',world='{}',interact='{}',menu='{}'].\n"),
+            building->GetPathName(),actorClass?actorClass->GetPathName():actorSoftPath,PS::ToWideSafe(profile.c_str()),PS::ToWideSafe(stationRow.c_str()),
             PS::ToWideSafe(catalogue.c_str()),PS::ToWideSafe(world.c_str()),PS::ToWideSafe(interact.c_str()),PS::ToWideSafe(menu.c_str()));
         return true;
     }

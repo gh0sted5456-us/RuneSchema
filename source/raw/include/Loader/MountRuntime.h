@@ -1280,6 +1280,7 @@ struct PrewarmedPlayerComponent {
     PS::WeakObjectHandle ClassHandle;
     bool CdoReplicates = false;
     bool Valid = false;
+    bool Resolved = false;
 };
 
 inline std::vector<PrewarmedPlayerComponent>& PrewarmedPlayerComponentCache() {
@@ -1296,10 +1297,89 @@ inline void ClearPrewarmedPlayerComponents() {
     PrewarmedPlayerComponentCache().clear();
     PrewarmedPlayerComponentReady() = false;
 }
+
+inline bool PopulatePrewarmedEntry(PrewarmedPlayerComponent& entry,
+                                   RC::Unreal::UClass* compBaseClass,
+                                   bool allowBlockingLoad,
+                                   std::set<RC::Unreal::UObject*>* ownedRoots) {
+    using namespace RC::Unreal;
+    if (!compBaseClass) return false;
+    UClass* compClass = nullptr;
+    if (allowBlockingLoad) {
+        compClass = ResolveClassBlocking(entry.Spec.ClassPath);
+        entry.Resolved = true;
+    } else {
+        const auto wide = PS::ToWideSafe(entry.Spec.ClassPath);
+        compClass = UECustom::UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, wide.c_str(), false);
+        if (!compClass) return false;
+        entry.Resolved = true;
+    }
+    if (Usable(compClass) && compClass->IsChildOf(compBaseClass)
+        && !compClass->HasAnyClassFlags(CLASS_Abstract)) {
+        if (!compClass->IsRootSet()) {
+            compClass->SetRootSet();
+            if (ownedRoots) ownedRoots->insert(compClass);
+        }
+        bool cdoReplicates = false;
+        if (auto* cdo = compClass->GetClassDefaultObject().Get()) {
+            if (auto* repProp = CastField<FBoolProperty>(cdo->GetPropertyByNameInChain(TEXT("bReplicates")));
+                repProp && repProp->GetArrayDim() == 1) {
+                cdoReplicates = repProp->GetPropertyValueInContainer(cdo);
+            }
+        }
+        entry.ClassHandle.Assign(compClass);
+        entry.CdoReplicates = cdoReplicates;
+        entry.Valid = true;
+        return true;
+    }
+    entry.Valid = false;
+    return false;
+}
 } // namespace Detail
 
-// Pre-resolves and roots role-eligible PlayerComponents during GameInstanceInit so the first
-// player spawn never stalls the game thread loading component Blueprints synchronously from disk.
+// Captures role-eligible PlayerComponents without blocking GameInstanceInit on cold Blueprint loads.
+// Already-resident component classes are cached and rooted immediately; unloaded ones stream via
+// ScopedAsyncPrefetcher in the background and resolve lazily on first gameplay player attach.
+inline std::size_t PrepareDeferredPlayerComponents(std::set<RC::Unreal::UObject*>& ownedRoots) {
+    using namespace RC::Unreal;
+    Detail::ClearPrewarmedPlayerComponents();
+    const auto components = PS::MountDefinitions::MountPlayerComponentRegistry::Get().Snapshot();
+    if (components.empty()) {
+        Detail::PrewarmedPlayerComponentReady() = true;
+        return 0;
+    }
+
+    auto* compBaseClass = Detail::FindClass(TEXT("/Script/Engine.ActorComponent"));
+    if (!compBaseClass) return 0;
+
+    const bool isDedicated = PS::Storefront::IsDedicatedServer();
+    auto& cache = Detail::PrewarmedPlayerComponentCache();
+    cache.reserve(components.size());
+    std::size_t resident = 0;
+
+    for (const auto& spec : components) {
+        if (isDedicated && !spec.Server) continue;
+        if (!isDedicated && !spec.Server && !spec.Client) continue;
+
+        Detail::PrewarmedPlayerComponent entry;
+        entry.Spec = spec;
+        try {
+            if (Detail::PopulatePrewarmedEntry(entry, compBaseClass, /*allowBlockingLoad=*/false, &ownedRoots)) {
+                ++resident;
+            }
+        } catch (const std::exception& error) {
+            PS::Log<RC::LogLevel::Warning>(
+                STR("[MOUNTS][PLAYER-COMPONENT] owner='{}' component '{}' failed resident check: {}.\n"),
+                PS::ToWideSafe(spec.Owner), PS::ToWideSafe(spec.ClassPath), PS::ToWideSafe(error.what()));
+        }
+        cache.push_back(std::move(entry));
+    }
+
+    Detail::PrewarmedPlayerComponentReady() = true;
+    return resident;
+}
+
+// Pre-resolves and roots role-eligible PlayerComponents synchronously.
 inline std::size_t PrewarmPlayerComponents(std::set<RC::Unreal::UObject*>& ownedRoots) {
     using namespace RC::Unreal;
     Detail::ClearPrewarmedPlayerComponents();
@@ -1324,23 +1404,7 @@ inline std::size_t PrewarmPlayerComponents(std::set<RC::Unreal::UObject*>& owned
         Detail::PrewarmedPlayerComponent entry;
         entry.Spec = spec;
         try {
-            auto* compClass = Detail::ResolveClassBlocking(spec.ClassPath);
-            if (Detail::Usable(compClass) && compClass->IsChildOf(compBaseClass)
-                && !compClass->HasAnyClassFlags(CLASS_Abstract)) {
-                if (!compClass->IsRootSet()) {
-                    compClass->SetRootSet();
-                    ownedRoots.insert(compClass);
-                }
-                bool cdoReplicates = false;
-                if (auto* cdo = compClass->GetClassDefaultObject().Get()) {
-                    if (auto* repProp = CastField<FBoolProperty>(cdo->GetPropertyByNameInChain(TEXT("bReplicates")));
-                        repProp && repProp->GetArrayDim() == 1) {
-                        cdoReplicates = repProp->GetPropertyValueInContainer(cdo);
-                    }
-                }
-                entry.ClassHandle.Assign(compClass);
-                entry.CdoReplicates = cdoReplicates;
-                entry.Valid = true;
+            if (Detail::PopulatePrewarmedEntry(entry, compBaseClass, /*allowBlockingLoad=*/true, &ownedRoots)) {
                 ++warmed;
             }
         } catch (const std::exception& error) {
@@ -1372,7 +1436,7 @@ inline std::size_t AttachDeclaredComponentsToPlayer(
     }
 
     const bool useCache = Detail::PrewarmedPlayerComponentReady();
-    const auto& cached = Detail::PrewarmedPlayerComponentCache();
+    auto& cached = Detail::PrewarmedPlayerComponentCache();
     std::vector<PS::MountDefinitions::PlayerComponentSpec> uncached;
     if (useCache) {
         if (cached.empty()) return 0;
@@ -1458,7 +1522,18 @@ inline std::size_t AttachDeclaredComponentsToPlayer(
     };
 
     if (useCache) {
-        for (const auto& entry : cached) {
+        for (auto& entry : cached) {
+            if (!entry.Resolved) {
+                try {
+                    (void)Detail::PopulatePrewarmedEntry(entry, compBaseClass, /*allowBlockingLoad=*/true, nullptr);
+                } catch (const std::exception& error) {
+                    entry.Resolved = true;
+                    entry.Valid = false;
+                    PS::Log<RC::LogLevel::Warning>(
+                        STR("[MOUNTS][PLAYER-COMPONENT] owner='{}' component '{}' could not resolve: {}.\n"),
+                        PS::ToWideSafe(entry.Spec.Owner), PS::ToWideSafe(entry.Spec.ClassPath), PS::ToWideSafe(error.what()));
+                }
+            }
             if (!entry.Valid) continue;
             auto* cls = static_cast<UClass*>(entry.ClassHandle.Get());
             attachOne(entry.Spec, cls, entry.CdoReplicates, Detail::Usable(cls));

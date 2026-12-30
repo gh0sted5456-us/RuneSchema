@@ -263,9 +263,16 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
                 addPath(cfg.UnlockerItem->StaticMesh);
             }
         };
+        const bool isDedicated = PS::Storefront::IsDedicatedServer();
+        // Queue PlayerComponents first so UE5's async loader streams Blueprint components in the
+        // background across the rest of GameInstanceInit/DataRegistrar instead of blocking startup.
+        for (const auto& comp : playerComponents) {
+            if (isDedicated && !comp.Server) continue;
+            if (!isDedicated && !comp.Server && !comp.Client) continue;
+            addPath(comp.ClassPath);
+        }
         for (const auto& mount : newMounts) { addPath(mount.Template); addCfg(mount.Config); }
         for (const auto& mount : cookedMounts) { addPath(mount.Path); addCfg(mount.Config); }
-        const bool isDedicated = PS::Storefront::IsDedicatedServer();
         for (const auto& cat : categories) {
             addPath(cat.DefaultMount);
             if (!isDedicated) addPath(cat.LockedIcon);
@@ -273,11 +280,6 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         if (!isDedicated && !categories.empty()) {
             addPath("/Game/UI/InGameMenus/TopNavScreens/WBP_SpellBookScreen.WBP_SpellBookScreen_C");
             addPath(PS::MountDefinitions::DefaultLockedIcon);
-        }
-        for (const auto& comp : playerComponents) {
-            if (isDedicated && !comp.Server) continue;
-            if (!isDedicated && !comp.Server && !comp.Client) continue;
-            addPath(comp.ClassPath);
         }
         addPath(PS::MountDefinitions::DefaultUnlockerCategoryIcon);
         for (std::size_t i = 0; i < std::min<std::size_t>(mountPrefetchQueue.size(), 192); ++i)
@@ -359,13 +361,13 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
 
     const auto prewarmStart = std::chrono::steady_clock::now();
     if (!playerComponents.empty()) {
-        const auto warmed = MountRuntime::PrewarmPlayerComponents(m_createdObjects);
+        const auto resident = MountRuntime::PrepareDeferredPlayerComponents(m_createdObjects);
         const auto prewarmMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - prewarmStart).count();
         if (MountDetail() || prewarmMs >= 50) {
             PS::Log<LogLevel::Normal>(
-                STR("[MOUNTS][PLAYER-COMPONENT][PREWARM] warmed={}/{} elapsed={}ms.\n"),
-                warmed, playerComponents.size(), prewarmMs);
+                STR("[MOUNTS][PLAYER-COMPONENT][PREWARM] resident={}/{} async_deferred={} elapsed={}ms.\n"),
+                resident, playerComponents.size(), playerComponents.size() - resident, prewarmMs);
         }
     }
 
