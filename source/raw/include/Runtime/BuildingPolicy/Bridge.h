@@ -35,6 +35,22 @@ class Bridge {
  // Set by the first engine tick, which Start always asks for; until then providers only queue.
  std::atomic<DWORD> gameThread{0};
  FName providerVersionName{NAME_None};
+ struct ProviderClassCacheEntry {FName name;bool isProvider=false;};
+ std::mutex providerClassGate;
+ std::unordered_map<UClass*,ProviderClassCacheEntry> providerClassCache;
+ bool IsBlueprintProviderClass(UClass* cls){
+  if(!cls||cls->HasAnyClassFlags(CLASS_Native))return false;
+  const FName className=cls->GetFName();
+  {
+   std::lock_guard lock(providerClassGate);
+   if(const auto it=providerClassCache.find(cls);it!=providerClassCache.end()&&it->second.name==className)return it->second.isProvider;
+  }
+  const bool found=cls->GetFunctionByNameInChain(providerVersionName)!=nullptr;
+  std::lock_guard lock(providerClassGate);
+  if(providerClassCache.size()>=2048)providerClassCache.clear();
+  providerClassCache[cls]={className,found};
+  return found;
+ }
  bool OnGameThread()const{return GetCurrentThreadId()==gameThread.load(std::memory_order_acquire);}
  ProcessEventDispatch::Route event,afterEvent;
  struct HarvestFrame {UObject* owner;UFunction* function;void* frame;float original;};
@@ -74,6 +90,7 @@ class Bridge {
   Note("NATIVE_CALLBACKS_BOUND version=1");
  }
  void Add(UObject* owner){
+  if(!owner||!IsBlueprintProviderClass(owner->GetClassPrivate()))return;
   if(!Register(owner))return;
   try{Bind();}catch(...){providers.pop_back();throw;}
   try{
@@ -89,9 +106,11 @@ class Bridge {
  }
  // BeginPlay cannot be the only notice: on game 1.1 with UE4SS 4.0.0 the hook fired for no actor in
  // our tests, and ReceiveBeginPlay does not arrive for an actor without that graph.
- // Runs for every constructed object on any thread; only provider actors pass the filter.
+ // Runs for every constructed object on any thread; fast-skips native classes and caches per-Blueprint class.
  void Created(UObject* object){
-  if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))&&object->IsA<AActor>()&&object->GetFunctionByNameInChain(providerVersionName))Expect(object);
+  if(object&&!object->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject|RF_ArchetypeObject))){
+   if(auto* cls=object->GetClassPrivate();cls&&!cls->HasAnyClassFlags(CLASS_Native)&&object->IsA<AActor>()&&IsBlueprintProviderClass(cls))Expect(object);
+  }
   // A provider loaded off the game thread wakes the update from the next game-thread construction.
   if(arrivals.Pending()&&OnGameThread())EnsureTick();
  }
@@ -273,7 +292,7 @@ public:
   for(auto& [world,state]:worlds){RestoreDamage(state,world);try{if(state.effects)state.effects->Stop();}catch(...){}}
   aiPassivity.Stop();
   try{enemies.Stop();ResourceYield::Stop();Farming::Stop();DestructionGuard::Clear();Placement::Clear();SupportTick::Clear();for(auto& [_,state]:overlays)state.overlay.Clear();}catch(...){}
-   menus.Clear();crafting.Clear();materials.Clear();phasing.clear();providers.clear();overlays.clear();worlds.clear();harvestFrames.clear();arrivals.Clear();bound=placementBound=discovered=false;elapsed=farmElapsed=0;
+   menus.Clear();crafting.Clear();materials.Clear();phasing.clear();providers.clear();overlays.clear();worlds.clear();harvestFrames.clear();arrivals.Clear();{std::lock_guard lock(providerClassGate);providerClassCache.clear();}bound=placementBound=discovered=false;elapsed=farmElapsed=0;
  }
 };
 }

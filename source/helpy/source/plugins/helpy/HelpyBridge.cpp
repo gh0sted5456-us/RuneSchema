@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 #include <atomic>
+#include <unordered_set>
 #include "Runtime/RuneSchemaPluginApi.h"
 #include "Runtime/HelpySettings.h"
 #include "Runtime/HelpyPaths.h"
@@ -16,7 +17,7 @@
 namespace {
 HMODULE Module{};
 constexpr RuneSchemaPluginDescriptor Descriptor{sizeof(RuneSchemaPluginDescriptor),RUNESCHEMA_PLUGIN_API_VERSION,"RuneSchema.Helpy","RSMK (RuneSchema Modding Kit)",PS::HelpyBranding::Version};
-struct State{const RuneSchemaHostApi* Host{};std::atomic<bool> Ready=false,InventoryReady=false;std::filesystem::file_time_type MarksStamp{};std::mutex InventoryMutex,LaunchMutex;std::jthread Launcher;std::string NativeReport;};
+struct State{const RuneSchemaHostApi* Host{};std::atomic<bool> Ready=false,InventoryReady=false;std::filesystem::file_time_type MarksStamp{};std::mutex InventoryMutex,LaunchMutex;std::jthread Launcher;std::string NativeReport;std::unordered_set<std::string> ReportedStates;};
 bool ReadCore(State* state,const nlohmann::json& request,nlohmann::json& result){
     const auto input=request.dump();std::vector<char> output(8192);uint32_t size=0;
     auto code=state->Host->CallService(Descriptor.Id,"runeschema.tools",input.c_str(),output.data(),static_cast<uint32_t>(output.size()),&size);
@@ -60,8 +61,17 @@ int32_t RS_PLUGIN_CALL NativeOverlay(void* context,const char* request,char* out
         if(code!=RS_PLUGIN_OK)result={{"Ready",false},{"Failed",true},{"Retryable",true},{"Error","RuneSchema.HUD plugin is unavailable; install and enable the matching HUD plugin"}};
         else result=nlohmann::json::parse(reply);
         if(auto* state=static_cast<State*>(context);state&&payload.value("Action",std::string{})!="DesktopInput"&&(result.value("Ready",false)||result.value("Failed",false))){
-            const bool failed=result.value("Failed",false);const auto key=failed?result.value("Error",std::string{}):result.value("Api",std::string{})+(result.value("Presented",false)&&result.value("Visible",false)?" visible":result.value("Attached",false)?" attached":" ready");
-            std::lock_guard lock(state->InventoryMutex);if(key!=state->NativeReport){state->NativeReport=key;const auto message=std::string(failed?"[RS-OVL-002] ":result.value("Presented",false)&&result.value("Visible",false)?"[RS-OVL-001] ":"[RS-OVL-003] ")+result.dump();state->Host->Log(failed?RS_LOG_WARNING:RS_LOG_INFO,Descriptor.Id,message.c_str());}
+            const bool failed=result.value("Failed",false);
+            const auto key=failed?result.value("Error",std::string{}):result.value("Api",std::string{})+(result.value("Presented",false)&&result.value("Visible",false)?" visible":result.value("Attached",false)?" attached":" ready");
+            std::lock_guard lock(state->InventoryMutex);
+            // Log overlay failures whenever the error changes, but log routine non-failure states
+            // (ready/attached/visible) at most once per distinct state per session to prevent Alt-Tab log spam.
+            const bool shouldLog=failed?(key!=state->NativeReport):(state->ReportedStates.size()<32&&state->ReportedStates.insert(key).second);
+            if(shouldLog){
+                if(failed)state->NativeReport=key;
+                const auto message=std::string(failed?"[RS-OVL-002] ":result.value("Presented",false)&&result.value("Visible",false)?"[RS-OVL-001] ":"[RS-OVL-003] ")+result.dump();
+                state->Host->Log(failed?RS_LOG_WARNING:RS_LOG_INFO,Descriptor.Id,message.c_str());
+            }
         }
         return Reply(result,out,capacity,size);
     }catch(const std::exception& error){return Reply({{"Ready",false},{"Failed",true},{"Error",error.what()}},out,capacity,size);}

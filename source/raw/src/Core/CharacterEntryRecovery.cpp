@@ -21,7 +21,7 @@
 
 using namespace RC;
 namespace {
-std::atomic_bool Reported=false,PlayerStateReported=false,PlayerStateKept=false,RetryWarned=false,PlayerStateEnumReturn=false;
+std::atomic_bool Reported=false,RosterReported=false,PlayerStateReported=false,PlayerStateKept=false,RetryWarned=false,PlayerStateEnumReturn=false;
 bool MayBypass()noexcept{try{
     const auto& settings=PS::PSConfig::Get()->GetSettings();
     return PS::NativePersistencePolicy::BypassRequested(PS::Storefront::IsDedicatedServer(),
@@ -225,13 +225,21 @@ void CharacterEntryRecovery::Initialize() {
     State="Ready: unhindered character entry active";
     PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [SAVE-ENTRY][READY] Unhindered character entry active (bypass_setting={}). Native work runs first; any rejection is accepted on the first attempt with RSSaves progress protection.\n"),forced?STR("on"):STR("auto"));
 }
-void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;PlayerStateReported=false;PlayerStateKept=false;RetryWarned=false;PlayerStateEnumReturn=false;State="Disabled for this session";}
+void CharacterEntryRecovery::Shutdown(){PS::PlayerStateRetry::Stop();PlayerStateHook={};AcceptanceHook={};Reported=false;RosterReported=false;PlayerStateReported=false;PlayerStateKept=false;RetryWarned=false;PlayerStateEnumReturn=false;GameplayWorldActive=false;State="Disabled for this session";}
 bool CharacterEntryRecovery::IsActive() const noexcept{return static_cast<bool>(AcceptanceHook)&&static_cast<bool>(PlayerStateHook);}
 void CharacterEntryRecovery::AcceptCharacter(SafetyHookContext& context) {
     if(context.rax&0xffu)return;
     if(!MayBypass())return;
     context.rax=PS::CharacterEntryBypassPlan::AcceptRejected(context.rax);
     const auto token=PS::CharacterLoadAudit::Token();
+    // Main-menu character roster enumeration calls CharacterSave::Validate before any world load starts.
+    // Still accept the card so modded characters remain selectable, but do not raise a false-alarm
+    // world-entry bypass counter or warning notice before the player enters a world.
+    if(!token&&!GameplayWorldActive.load(std::memory_order_acquire)){
+        if(!RosterReported.exchange(true))
+            PS::DiagnosticLog::Write(STR("[RuneSchema] [diagnostic] [SAVE-ENTRY][ROSTER-VALIDATED] Main-menu character roster validation rejected a modded save; accepted so the character stays selectable.\n"));
+        return;
+    }
     const auto who=CurrentCharacterLabel();
     if(token)PS::LoadProtectionNotice::Record(PS::CharacterLoadAudit::Current.Character,0,0,true,{},false,
         "Player Protection: Save Bypass entered '"+who+"' after native character validation rejected the save. Check RuneSchema.log [SAVE-ENTRY] and HELPY > Saves > Cleanup Log.");

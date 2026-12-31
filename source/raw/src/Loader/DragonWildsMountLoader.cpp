@@ -236,6 +236,7 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     ScopedAsyncPrefetcher mountPrefetcher;
     std::vector<RC::StringType> mountPrefetchQueue;
     std::unordered_set<std::string> seenMountPaths;
+    const bool isDedicated = PS::Storefront::IsDedicatedServer();
     if (mountPrefetcher.Ready()) {
         const auto addPath = [&](const std::string& p) {
             if (!p.empty() && p.front() == '/' && seenMountPaths.insert(p).second)
@@ -243,27 +244,28 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
         };
         const auto addOpt = [&](const std::optional<std::string>& p) { if (p) addPath(*p); };
         const auto addCfg = [&](const PS::MountDefinitions::MountOverrides& cfg) {
-            addOpt(cfg.Icon);
+            if (!isDedicated) addOpt(cfg.Icon);
             addOpt(cfg.SkeletalMesh);
             addOpt(cfg.AnimBP);
-            if (cfg.MaterialOverrides) for (const auto& m : *cfg.MaterialOverrides) addPath(m);
+            if (!isDedicated && cfg.MaterialOverrides) for (const auto& m : *cfg.MaterialOverrides) addPath(m);
             addOpt(cfg.MountedBlendSpace);
             addOpt(cfg.MountingSequence);
             addOpt(cfg.MountingMontage);
             addOpt(cfg.UnmountingSequence);
             addOpt(cfg.DismountMontage);
-            addOpt(cfg.IdleCameraProfile);
-            addOpt(cfg.WalkingCameraProfile);
-            addOpt(cfg.SprintingCameraProfile);
-            addOpt(cfg.FXData);
+            if (!isDedicated) {
+                addOpt(cfg.IdleCameraProfile);
+                addOpt(cfg.WalkingCameraProfile);
+                addOpt(cfg.SprintingCameraProfile);
+                addOpt(cfg.FXData);
+            }
             if (cfg.UnlockerItem) {
                 addPath(cfg.UnlockerItem->CookedItemPath);
                 addPath(cfg.UnlockerItem->Template);
-                addPath(cfg.UnlockerItem->Icon);
+                if (!isDedicated) addPath(cfg.UnlockerItem->Icon);
                 addPath(cfg.UnlockerItem->StaticMesh);
             }
         };
-        const bool isDedicated = PS::Storefront::IsDedicatedServer();
         // Queue PlayerComponents first so UE5's async loader streams Blueprint components in the
         // background across the rest of GameInstanceInit/DataRegistrar instead of blocking startup.
         for (const auto& comp : playerComponents) {
@@ -316,9 +318,10 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
     }
 
     const auto cookedStart = std::chrono::steady_clock::now();
-    // Phase 1 for cooked mounts: resolve MountDataAssets and queue all baked MaterialOverrides
-    // into UE5's async prefetcher so materials/textures stream concurrently before PreloadMountMaterials.
-    if (mountPrefetcher.Ready() && cookedMounts.size() > 1) {
+    // Phase 1 for cooked mounts (client only): resolve MountDataAssets and immediately queue all
+    // baked MaterialOverrides into UE5's async prefetcher so materials/textures stream concurrently
+    // across all AssetManager registrations and unlocker bindings before the final PreloadMountMaterials catch-up.
+    if (!isDedicated && mountPrefetcher.Ready() && cookedMounts.size() > 1) {
         std::vector<RC::StringType> bakedMaterials;
         for (const auto& mount : cookedMounts) {
             pumpMountPrefetch();
@@ -326,13 +329,15 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
                 MountRuntime::Detail::CollectMountMaterialPaths(obj, bakedMaterials, seenMountPaths);
             }
         }
-        for (const auto& mat : bakedMaterials) mountPrefetchQueue.push_back(mat);
-        pumpMountPrefetch();
+        for (const auto& mat : bakedMaterials) mountPrefetcher.Queue(mat);
     }
+    std::vector<RC::Unreal::UObject*> enrolledCookedObjects;
+    if (!isDedicated) enrolledCookedObjects.reserve(cookedMounts.size());
     for (const auto& mount : cookedMounts) {
         pumpMountPrefetch();
         try {
-            (void)MountRuntime::EnrollCookedMount(mount, m_createdObjects);
+            auto* enrolled = MountRuntime::EnrollCookedMount(mount, m_createdObjects, /*preloadMaterials=*/false);
+            if (!isDedicated && enrolled) enrolledCookedObjects.push_back(enrolled);
             recordUnlockRule(mount.Path, mount.Config);
             networkRows.push_back("cooked|" + fold(mount.Path) + "|" + fold(mount.PrimaryAssetId));
             ++enrolledCooked;
@@ -348,6 +353,11 @@ void DragonWildsMountLoader::OnFinalizeLoad(const EEngineLifecyclePhase& phase) 
             PS::Log<LogLevel::Warning>(
                 STR("[MOUNTS][COOKED][SKIPPED] owner='{}' mount='{}': {}.\n"),
                 PS::ToWideSafe(mount.Owner), PS::ToWideSafe(mount.Path), PS::ToWideSafe(error.what()));
+        }
+    }
+    if (!isDedicated) {
+        for (auto* enrolled : enrolledCookedObjects) {
+            (void)MountRuntime::Detail::PreloadMountMaterials(enrolled);
         }
     }
 

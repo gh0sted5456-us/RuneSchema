@@ -9,6 +9,7 @@
 #include "Helpers/String.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -185,6 +186,52 @@ namespace PS::CookedRegistryCache {
             for (int i = 31; i >= 16; --i) { out[static_cast<std::size_t>(i)] = Hex[h2 & 0xf]; h2 >>= 4; }
             return out;
         }
+
+        inline void PruneStaleCacheFiles(const std::filesystem::path& currentPath,
+                                         std::wstring_view prefix,
+                                         std::wstring_view suffix,
+                                         std::size_t keepCount = 3) noexcept {
+            try {
+                const auto dir = currentPath.parent_path();
+                if (dir.empty()) return;
+                std::error_code ec;
+                const auto currentName = currentPath.filename().wstring();
+                struct Candidate {
+                    std::filesystem::path Path;
+                    std::filesystem::file_time_type Stamp{};
+                };
+                std::vector<Candidate> stale;
+                const auto now = std::filesystem::file_time_type::clock::now();
+                for (std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+                     !ec && it != end; it.increment(ec)) {
+                    if (!it->is_regular_file(ec)) { ec.clear(); continue; }
+                    const auto name = it->path().filename().wstring();
+                    if (!name.starts_with(prefix)) continue;
+                    if (name == currentName) continue;
+                    if (name.find(L".tmp.") != std::wstring::npos) {
+                        const auto mtime = it->last_write_time(ec);
+                        if (!ec && (now - mtime) > std::chrono::hours(1)) {
+                            std::filesystem::remove(it->path(), ec);
+                        }
+                        ec.clear();
+                        continue;
+                    }
+                    if (!name.ends_with(suffix)) continue;
+                    const auto mtime = it->last_write_time(ec);
+                    if (ec) { ec.clear(); continue; }
+                    stale.push_back({it->path(), mtime});
+                }
+                const std::size_t keepOthers = keepCount > 0 ? keepCount - 1 : 0;
+                if (stale.size() <= keepOthers) return;
+                std::sort(stale.begin(), stale.end(), [](const Candidate& a, const Candidate& b) {
+                    return a.Stamp > b.Stamp;
+                });
+                for (std::size_t i = keepOthers; i < stale.size(); ++i) {
+                    std::filesystem::remove(stale[i].Path, ec);
+                    ec.clear();
+                }
+            } catch (...) {}
+        }
     }
 
     inline bool Write(const std::filesystem::path& path,
@@ -247,6 +294,10 @@ namespace PS::CookedRegistryCache {
                 std::filesystem::remove(tmp, ec);
                 return false;
             }
+            const std::wstring_view prefix = PS::Storefront::IsDedicatedServer()
+                ? std::wstring_view(L"server_cooked-registry-v1-")
+                : std::wstring_view(L"cooked-registry-v1-");
+            Detail::PruneStaleCacheFiles(path, prefix, L".bin", 3);
             return true;
         } catch (...) {
             return false;

@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/CharacterEntryRecovery.h"
 #include "Runtime/NetworkContext.h"
 #include "Runtime/NetworkRoleNotice.h"
 #include "Utility/Logging.h"
@@ -14,7 +15,9 @@ class RoleMonitor {
             context=Detect();
             if(!context.World || context.Mode==Role::Unknown)return;
             world=context.World->GetPathName();
-            if(!IsGameplayRoleWorld(RC::to_string(world)))return;
+            const bool gameplay=IsGameplayRoleWorld(RC::to_string(world));
+            DragonWilds::CharacterEntryRecovery::SetGameplayWorldActive(gameplay);
+            if(!gameplay)return;
         } catch(...) {return;}
         if(!notices.Observe(context.Mode,RC::to_string(world),true))return;
         PS::ConsolidatedLog<RC::LogLevel::Normal>(STR("[RuneSchema] Network mode: {} | authority={} | local presentation={} | world={}\n"),

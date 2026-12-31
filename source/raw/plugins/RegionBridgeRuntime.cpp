@@ -1119,6 +1119,32 @@ bool IsLocalPlayerStillLoading(const RuneSchemaHostApi* host, UWorld* world, std
     return false;
 }
 
+// Returns false only when the local player's pawn explicitly exposes bWorldLoadedAroundCharacter == false,
+// indicating initial mainland World Partition / building-cell streaming is still finishing.
+bool IsMainlandWorldLoadedAroundLocalPawn(const RuneSchemaHostApi* host, UWorld* world) {
+    if (!IsLiveObject(world)) return true;
+    auto* pcClass = ResolveClassByPathOrName(host, TEXT("/Script/Dominion.DominionPlayerController"), TEXT("DominionPlayerController"));
+    if (!pcClass) return true;
+    for (auto* pc : HostGetObjectsOfClass(host, pcClass)) {
+        if (!IsLiveObject(pc) || !InWorld(pc, world)) continue;
+        try {
+            FnCall localCall(host, pc, TEXT("/Script/Engine.Controller:IsLocalController"));
+            localCall.Invoke();
+            if (!localCall.RetBool()) continue;
+            auto* pawn = GetObjectProp(pc, TEXT("Pawn"));
+            if (!IsLiveObject(pawn) || !InWorld(pawn, world)) return false;
+            auto* cls = pawn->GetClassPrivate();
+            if (!cls) return true;
+            auto* prop = CastField<FBoolProperty>(cls->GetPropertyByNameInChain(TEXT("bWorldLoadedAroundCharacter")));
+            if (!prop) return true;
+            return prop->GetPropertyValueInContainer(pawn);
+        } catch (...) {
+            return true;
+        }
+    }
+    return true;
+}
+
 std::vector<FVector> CollectLivePlayerPositions(const RuneSchemaHostApi* host, UWorld* world, const std::optional<FVector>& localSpawn) {
     std::vector<FVector> positions;
     if (localSpawn) positions.push_back(*localSpawn);
@@ -2144,11 +2170,18 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     }
     // On solo worlds, initial world entry defers distant regions so mainland loading stays fast,
     // then gently pre-mounts them ONE AT A TIME at background priority (0) once the player has
-    // settled (~8s) so Astral Gates/teleports connect immediately without saturating Unreal's
-    // level-streaming queue or causing mainland World Partition border freezes.
+    // settled (~8s) and mainland world streaming around the pawn has completed, so Astral Gates
+    // and teleports connect immediately without competing with initial mainland entry.
+    const auto readyElapsed = (m_localPlayerReadyAt != std::chrono::steady_clock::time_point{})
+        ? (std::chrono::steady_clock::now() - m_localPlayerReadyAt)
+        : std::chrono::steady_clock::duration::zero();
+    const bool mainlandWorldLoaded = !local
+        || readyElapsed >= std::chrono::seconds(30)
+        || IsMainlandWorldLoadedAroundLocalPawn(m_host, world);
     const bool settledForBackgroundWarmup = local
         && m_localPlayerReadyAt != std::chrono::steady_clock::time_point{}
-        && (std::chrono::steady_clock::now() - m_localPlayerReadyAt) >= std::chrono::seconds(8);
+        && readyElapsed >= std::chrono::seconds(8)
+        && mainlandWorldLoaded;
     bool backgroundStreamInFlight = sameMountWorld && (m_reportedVisible.size() < m_mountedQueued.size());
     bool moreBackgroundAreasDeferred = false;
     std::set<std::string> waiting;
@@ -2189,9 +2222,11 @@ void RegionBridgeRuntime::SyncMountedRegions() {
     if (!waiting.empty() && local && m_localPlayerReadyAt != std::chrono::steady_clock::time_point{}) {
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - m_localPlayerReadyAt).count();
-        const float waitSec = moreBackgroundAreasDeferred
-            ? 8.0f
-            : std::max(0.25f, static_cast<float>(8000 - elapsedMs) / 1000.0f);
+        const float waitSec = !mainlandWorldLoaded
+            ? 1.0f
+            : (moreBackgroundAreasDeferred
+                ? 8.0f
+                : std::max(0.25f, static_cast<float>(8000 - elapsedMs) / 1000.0f));
         RequestResync();
         ArmSyncTimer(world, waitSec);
     }

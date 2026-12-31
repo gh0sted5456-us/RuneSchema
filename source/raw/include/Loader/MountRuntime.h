@@ -209,7 +209,7 @@ inline void CollectMountMaterialPaths(RC::Unreal::UObject* mountObj, std::vector
 // UDominionMountComponent never logs "Attempt to apply mount material overrides but they are not loaded".
 inline std::size_t PreloadMountMaterials(RC::Unreal::UObject* mountObj) {
     using namespace RC::Unreal;
-    if (!mountObj) return 0;
+    if (!mountObj || PS::Storefront::IsDedicatedServer()) return 0;
     auto* arrayProp = CastField<FArrayProperty>(PropertyHelper::GetPropertyByName(
         mountObj->GetClassPrivate(), TEXT("MaterialOverrides")));
     auto* softInner = arrayProp ? CastField<FSoftObjectProperty>(arrayProp->GetInner()) : nullptr;
@@ -335,7 +335,8 @@ inline RC::Unreal::UObject* BuildSilentMountFXData(const std::string& owner, con
 inline void ApplyMountOverrides(RC::Unreal::UObject* mountObj, const std::string& owner,
                                 const std::string& idForGenerated,
                                 const PS::MountDefinitions::MountOverrides& cfg,
-                                std::set<RC::Unreal::UObject*>& createdObjects) {
+                                std::set<RC::Unreal::UObject*>& createdObjects,
+                                bool preloadMaterials = true) {
     using namespace RC::Unreal;
     if (!mountObj) throw std::runtime_error("null MountDataAsset");
     auto* type = mountObj->GetClassPrivate();
@@ -459,7 +460,9 @@ inline void ApplyMountOverrides(RC::Unreal::UObject* mountObj, const std::string
         }
     }
 
-    (void)PreloadMountMaterials(mountObj);
+    if (preloadMaterials) {
+        (void)PreloadMountMaterials(mountObj);
+    }
 }
 
 inline RC::Unreal::UObject* BindOrBuildUnlockerItem(RC::Unreal::UObject* mountObj,
@@ -1055,7 +1058,8 @@ inline RC::Unreal::UObject* BuildNewMount(const PS::MountDefinitions::NewMount& 
 // Loads a cooked MountDataAsset, applies any optional overrides, preloads MaterialOverrides,
 // ensures UAssetManager registration, and binds/builds any declared UnlockerItem.
 inline RC::Unreal::UObject* EnrollCookedMount(const PS::MountDefinitions::CookedMount& mount,
-                                              std::set<RC::Unreal::UObject*>& createdObjects) {
+                                              std::set<RC::Unreal::UObject*>& createdObjects,
+                                              bool preloadMaterials = true) {
     using namespace RC::Unreal;
     auto* mountBaseClass = Detail::FindClass(TEXT("/Script/Dominion.MountDataAsset"));
     if (!mountBaseClass) throw std::runtime_error("/Script/Dominion.MountDataAsset class not found");
@@ -1072,7 +1076,7 @@ inline RC::Unreal::UObject* EnrollCookedMount(const PS::MountDefinitions::Cooked
 
     std::set<UObject*> stagedObjects;
     try {
-        Detail::ApplyMountOverrides(object, mount.Owner, idToken, mount.Config, stagedObjects);
+        Detail::ApplyMountOverrides(object, mount.Owner, idToken, mount.Config, stagedObjects, preloadMaterials);
         std::string regProblem;
         if (!RegisterMountWithAssetManager(object, mount.Path, &regProblem))
             throw std::runtime_error("AssetManager registration failed: " + regProblem);

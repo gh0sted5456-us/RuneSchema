@@ -55,37 +55,46 @@ inline Json Parse(const std::string& text){
 // A game hitch (loading, saving, a long frame) must not read as a disconnect: that drops queued replies
 // and leaves Helpy requests waiting for their 15-second timeout.
 inline constexpr DWORD PipeWaitMs=5000;
-// A whole request and reply, however many chunks it takes. Each chunk alone may wait PipeWaitMs, so without an
-// overall limit a reply that trickles in could hold Helpy's caller (often its window thread) indefinitely.
-inline constexpr DWORD ExchangeDeadlineMs=20000;
+// A whole request and reply, however many chunks it takes. World loads (SPUD restore + World Partition)
+// can stall the game thread for 15-20s; honoring the full deadline while monitoring the game process handle
+// avoids false "Game disconnected" flaps during loading screens while still detecting crashes immediately.
+inline constexpr DWORD ExchangeDeadlineMs=25000;
 // How long Server::Stop waits for its pipe thread before leaving it behind (game shutdown must not hang on Helpy).
 inline constexpr DWORD StopWaitMs=2000;
 inline constexpr size_t MaxQueuedEvents=1024;
-// deadline: GetTickCount64() value after which an overlapped transfer gives up (0 = only the per-chunk wait).
-inline bool Transfer(HANDLE pipe,void* bytes,uint32_t count,bool write,bool overlapped,ULONGLONG deadline=0){
+// deadline: GetTickCount64() value after which an overlapped transfer gives up (0 = only PipeWaitMs).
+// peerProcess: optional SYNCHRONIZE handle to the peer process; if it exits, the wait aborts immediately.
+inline bool Transfer(HANDLE pipe,void* bytes,uint32_t count,bool write,bool overlapped,ULONGLONG deadline=0,HANDLE peerProcess=nullptr){
     auto* cursor=static_cast<char*>(bytes);
     while(count){DWORD done=0;OVERLAPPED operation{};operation.hEvent=overlapped?CreateEventW(nullptr,TRUE,FALSE,nullptr):nullptr;
         if(overlapped&&!operation.hEvent)return false;
         bool ok=(write?WriteFile(pipe,cursor,count,&done,overlapped?&operation:nullptr):ReadFile(pipe,cursor,count,&done,overlapped?&operation:nullptr))!=FALSE;
         if(!ok&&overlapped&&GetLastError()==ERROR_IO_PENDING){
             DWORD wait=PipeWaitMs;
-            if(deadline){const auto now=GetTickCount64();wait=now>=deadline?0:static_cast<DWORD>(std::min<ULONGLONG>(wait,deadline-now));}
+            if(deadline){const auto now=GetTickCount64();wait=now>=deadline?0:static_cast<DWORD>(std::min<ULONGLONG>(deadline-now,0x7fffffffULL));}
             // The buffer belongs to the pending operation until it completes or is cancelled, so the wait after
             // CancelIoEx must finish; cancellation of pipe IO completes promptly.
-            if(WaitForSingleObject(operation.hEvent,wait)!=WAIT_OBJECT_0){CancelIoEx(pipe,&operation);WaitForSingleObject(operation.hEvent,INFINITE);}
+            DWORD waitResult=WAIT_TIMEOUT;
+            if(peerProcess){
+                const HANDLE handles[]{operation.hEvent,peerProcess};
+                waitResult=WaitForMultipleObjects(2,handles,FALSE,wait);
+            }else{
+                waitResult=WaitForSingleObject(operation.hEvent,wait);
+            }
+            if(waitResult!=WAIT_OBJECT_0){CancelIoEx(pipe,&operation);WaitForSingleObject(operation.hEvent,INFINITE);}
             ok=GetOverlappedResult(pipe,&operation,&done,FALSE)!=FALSE;
         }
         if(operation.hEvent)CloseHandle(operation.hEvent);
         if(!ok||!done)return false;cursor+=done;count-=done;
     }return true;
 }
-inline bool Send(HANDLE pipe,const Json& value,bool overlapped=false,ULONGLONG deadline=0){
+inline bool Send(HANDLE pipe,const Json& value,bool overlapped=false,ULONGLONG deadline=0,HANDLE peerProcess=nullptr){
     auto text=value.dump();if(text.empty()||text.size()>MaxFrame)return false;uint32_t size=static_cast<uint32_t>(text.size());
-    return Transfer(pipe,&size,sizeof(size),true,overlapped,deadline)&&Transfer(pipe,text.data(),size,true,overlapped,deadline);
+    return Transfer(pipe,&size,sizeof(size),true,overlapped,deadline,peerProcess)&&Transfer(pipe,text.data(),size,true,overlapped,deadline,peerProcess);
 }
-inline bool Receive(HANDLE pipe,Json& value,bool overlapped=false,ULONGLONG deadline=0){
-    uint32_t size=0;if(!Transfer(pipe,&size,sizeof(size),false,overlapped,deadline)||!size||size>MaxFrame)return false;
-    std::string text(size,'\0');if(!Transfer(pipe,text.data(),size,false,overlapped,deadline))return false;
+inline bool Receive(HANDLE pipe,Json& value,bool overlapped=false,ULONGLONG deadline=0,HANDLE peerProcess=nullptr){
+    uint32_t size=0;if(!Transfer(pipe,&size,sizeof(size),false,overlapped,deadline,peerProcess)||!size||size>MaxFrame)return false;
+    std::string text(size,'\0');if(!Transfer(pipe,text.data(),size,false,overlapped,deadline,peerProcess))return false;
     try{value=Parse(text);return value.is_object();}catch(...){return false;}
 }
 inline bool SameUserPipeSecurity(PSECURITY_DESCRIPTOR& descriptor){return UserSecurity::SameUserPipeSecurity(descriptor);}
@@ -167,19 +176,22 @@ public:
         std::lock_guard lock(Mutex);if(Pipe!=INVALID_HANDLE_VALUE)return true;
         const auto pipe=CreateFileW(PipeName(root).c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr);
         if(pipe==INVALID_HANDLE_VALUE)return false;ULONG pid=0;bool valid=GetNamedPipeServerProcessId(pipe,&pid)!=FALSE;
-        if(valid&&verifyImage){HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);wchar_t image[32768]{};DWORD length=32768;
+        HANDLE process=nullptr;
+        if(valid&&verifyImage){process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);wchar_t image[32768]{};DWORD length=32768;
             try{valid=process&&QueryFullProcessImageNameW(process,0,image,&length)&&Identity(std::filesystem::path(image).parent_path())==Identity(root.parent_path().parent_path().parent_path());}catch(...){valid=false;}
-            if(process)CloseHandle(process);
+        }else if(valid){
+            process=OpenProcess(SYNCHRONIZE,FALSE,pid);
         }
-        if(!valid){CloseHandle(pipe);return false;}Pipe=pipe;Pid=pid;Updates=OpenEventW(SYNCHRONIZE,FALSE,WakeName(root).c_str());LastExchangeMs=GetTickCount64();return true;
+        if(!valid){if(process)CloseHandle(process);CloseHandle(pipe);return false;}
+        Pipe=pipe;ServerProcess=process;Pid=pid;Updates=OpenEventW(SYNCHRONIZE,FALSE,WakeName(root).c_str());LastExchangeMs=GetTickCount64();return true;
     }
     bool Exchange(const Json& request,Json& reply){
         std::lock_guard lock(Mutex);if(Pipe==INVALID_HANDLE_VALUE)return false;
         const auto deadline=GetTickCount64()+DeadlineMs.load();
-        if(Send(Pipe,request,true,deadline)&&Receive(Pipe,reply,true,deadline)&&reply.value("Pid",uint32_t{})==Pid.load()){LastExchangeMs=GetTickCount64();return true;}
-        CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;if(Updates){CloseHandle(Updates);Updates=nullptr;}Pid=0;return false;
+        if(Send(Pipe,request,true,deadline,ServerProcess)&&Receive(Pipe,reply,true,deadline,ServerProcess)&&reply.value("Pid",uint32_t{})==Pid.load()){LastExchangeMs=GetTickCount64();return true;}
+        CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;if(Updates){CloseHandle(Updates);Updates=nullptr;}if(ServerProcess){CloseHandle(ServerProcess);ServerProcess=nullptr;}Pid=0;return false;
     }
-    void Disconnect(){std::lock_guard lock(Mutex);if(Pipe!=INVALID_HANDLE_VALUE)CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;if(Updates){CloseHandle(Updates);Updates=nullptr;}Pid=0;}
+    void Disconnect(){std::lock_guard lock(Mutex);if(Pipe!=INVALID_HANDLE_VALUE)CloseHandle(Pipe);Pipe=INVALID_HANDLE_VALUE;if(Updates){CloseHandle(Updates);Updates=nullptr;}if(ServerProcess){CloseHandle(ServerProcess);ServerProcess=nullptr;}Pid=0;}
     bool Notifications(){std::lock_guard lock(Mutex);return Updates!=nullptr;}
     bool WaitForUpdates(DWORD timeout,HANDLE stopped=nullptr){
         HANDLE update=nullptr;{std::lock_guard lock(Mutex);if(Updates)DuplicateHandle(GetCurrentProcess(),Updates,GetCurrentProcess(),&update,SYNCHRONIZE,FALSE,0);}
@@ -190,6 +202,6 @@ public:
     // Whole-exchange limit; a failed or timed-out exchange closes the connection and the next poll reconnects.
     std::atomic<DWORD> DeadlineMs=ExchangeDeadlineMs;
 private:
-    HANDLE Pipe=INVALID_HANDLE_VALUE,Updates=nullptr;std::mutex Mutex;
+    HANDLE Pipe=INVALID_HANDLE_VALUE,Updates=nullptr,ServerProcess=nullptr;std::mutex Mutex;
 };
 }

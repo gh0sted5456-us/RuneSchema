@@ -107,9 +107,21 @@ void ResolvePendingBypassClear(void* update, bool succeeded) noexcept {
 }
 
 
+std::mutex logMutex;
+constexpr std::uintmax_t MaxPreviewLogBytes = 1024 * 1024;
+
 void Log(std::string_view message) noexcept {
     try {
-        if (!logPath.empty()) std::ofstream(logPath, std::ios::app) << message << '\n';
+        if (logPath.empty()) return;
+        std::lock_guard lock(logMutex);
+        std::error_code ec;
+        const auto size = fs::file_size(logPath, ec);
+        if (!ec && size >= MaxPreviewLogBytes) {
+            auto prevPath = logPath;
+            prevPath.replace_extension(L".prev.log");
+            MoveFileExW(logPath.c_str(), prevPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+        std::ofstream(logPath, std::ios::app) << message << '\n';
     } catch (...) {}
 }
 

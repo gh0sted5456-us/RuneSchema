@@ -153,26 +153,118 @@ namespace DragonWilds {
                 return a ^ (b * 0x9e3779b97f4a7c15ULL + 0x9e3779b9ULL + (a << 6) + (a >> 2));
             }
         };
-        std::filesystem::path BuildingActorCachePath(const std::string& fingerprint)
+        std::string LowerAsciiCopy(std::string_view value)
         {
-            if (fingerprint.empty()) return {};
-            const auto tag = RC::to_generic_string(fingerprint.substr(0, std::min<std::size_t>(16, fingerprint.size())));
+            std::string out(value);
+            for (auto& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return out;
+        }
+
+        std::string ExtractModOwnerFromPakPath(const std::filesystem::path& pakPath)
+        {
+            // Paths inside .../RuneSchema/mods/<Owner>/... map to <owner> (lowercased).
+            // Anything outside a RuneSchema/mods/<Owner> subtree returns empty so it feeds
+            // the global base stamp (full invalidation when vanilla/Content/Paks change).
+            std::vector<std::string> parts;
+            for (const auto& part : pakPath) {
+                parts.push_back(LowerAsciiCopy(part.generic_string()));
+            }
+            for (std::size_t i = 0; i + 2 < parts.size(); ++i) {
+                if (parts[i] == "runeschema" && parts[i + 1] == "mods" && !parts[i + 2].empty()) {
+                    return parts[i + 2];
+                }
+            }
+            return {};
+        }
+
+        std::string ExtractUnrealMountRootLower(const RC::StringType& actorPath)
+        {
+            const auto utf8 = RC::to_string(actorPath);
+            if (utf8.size() < 2 || utf8.front() != '/') return {};
+            const auto slash = utf8.find('/', 1);
+            if (slash == std::string::npos || slash <= 1) return {};
+            return LowerAsciiCopy(std::string_view(utf8).substr(1, slash - 1));
+        }
+
+        void PruneStaleBuildingCacheFiles(const std::filesystem::path& currentPath,
+                                          std::wstring_view v2Prefix,
+                                          std::wstring_view legacyV1Prefix,
+                                          std::size_t keepCount = 3) noexcept
+        {
+            try {
+                const auto dir = currentPath.parent_path();
+                if (dir.empty()) return;
+                std::error_code ec;
+                const auto currentName = currentPath.filename().wstring();
+                struct Candidate {
+                    std::filesystem::path Path;
+                    std::filesystem::file_time_type Stamp{};
+                };
+                std::vector<Candidate> stale;
+                const auto now = std::filesystem::file_time_type::clock::now();
+                for (std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+                     !ec && it != end; it.increment(ec)) {
+                    if (!it->is_regular_file(ec)) { ec.clear(); continue; }
+                    const auto name = it->path().filename().wstring();
+                    if (name == currentName) continue;
+                    // Remove superseded legacy v1 cache files immediately.
+                    if (name.starts_with(legacyV1Prefix) && name.ends_with(L".txt")) {
+                        std::filesystem::remove(it->path(), ec);
+                        ec.clear();
+                        continue;
+                    }
+                    if (!name.starts_with(v2Prefix)) continue;
+                    if (name.find(L".tmp.") != std::wstring::npos) {
+                        const auto mtime = it->last_write_time(ec);
+                        if (!ec && (now - mtime) > std::chrono::hours(1)) {
+                            std::filesystem::remove(it->path(), ec);
+                        }
+                        ec.clear();
+                        continue;
+                    }
+                    if (!name.ends_with(L".txt")) continue;
+                    const auto mtime = it->last_write_time(ec);
+                    if (ec) { ec.clear(); continue; }
+                    stale.push_back({it->path(), mtime});
+                }
+                const std::size_t keepOthers = keepCount > 0 ? keepCount - 1 : 0;
+                if (stale.size() <= keepOthers) return;
+                std::sort(stale.begin(), stale.end(), [](const Candidate& a, const Candidate& b) {
+                    return a.Stamp > b.Stamp;
+                });
+                for (std::size_t i = keepOthers; i < stale.size(); ++i) {
+                    std::filesystem::remove(stale[i].Path, ec);
+                    ec.clear();
+                }
+            } catch (...) {}
+        }
+
+        std::filesystem::path BuildingActorCachePath(const std::string& baseFingerprint)
+        {
+            if (baseFingerprint.empty()) return {};
+            const auto tag = RC::to_generic_string(baseFingerprint.substr(0, std::min<std::size_t>(16, baseFingerprint.size())));
             if (PS::Storefront::IsDedicatedServer()) {
                 wchar_t exeBuf[MAX_PATH * 2]{};
                 const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, static_cast<DWORD>(std::size(exeBuf)));
                 if (exeLen == 0 || exeLen >= std::size(exeBuf)) return {};
                 const auto cacheDir = std::filesystem::path(std::wstring(exeBuf, exeLen)).parent_path().parent_path().parent_path()
                     / L"Saved" / L"RuneSchema" / L"cache";
-                return cacheDir / (L"server_building-actors-v1-" + tag + L".txt");
+                return cacheDir / (L"server_building-actors-v2-" + tag + L".txt");
             }
             wchar_t buf[MAX_PATH * 2]{};
             const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, static_cast<DWORD>(std::size(buf)));
             if (n == 0 || n >= std::size(buf)) return {};
-            return std::filesystem::path(buf) / L"RSDragonwilds" / L"RuneSchema" / L"cache" / (L"building-actors-v1-" + tag + L".txt");
+            return std::filesystem::path(buf) / L"RSDragonwilds" / L"RuneSchema" / L"cache" / (L"building-actors-v2-" + tag + L".txt");
         }
 
-        std::string ComputeBuildingActorCacheFingerprint()
+        struct BuildingCacheFingerprint {
+            std::string BaseFingerprint;
+            std::unordered_map<std::string, std::string> OwnerPakHashes;
+        };
+
+        BuildingCacheFingerprint ComputeBuildingActorCacheFingerprint()
         {
+            BuildingCacheFingerprint result;
             try {
                 const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
                 std::uint32_t stamp = 0, imageSize = 0;
@@ -189,33 +281,50 @@ namespace DragonWilds {
                     const auto contentPaks = std::filesystem::path(exeBuf).parent_path().parent_path().parent_path() / L"Content" / L"Paks";
                     scanDirs.push_back(contentPaks);
                 }
-                std::vector<std::string> entries;
+                std::vector<std::string> baseEntries;
+                std::unordered_map<std::string, std::vector<std::string>> ownerEntries;
                 std::error_code ec;
                 for (const auto& dir : scanDirs) {
                     if (!std::filesystem::is_directory(dir, ec)) { ec.clear(); continue; }
                     for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
                         !ec && it != end; it.increment(ec)) {
                         if (!it->is_regular_file(ec)) continue;
-                        auto ext = it->path().extension().string();
-                        for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                        auto ext = LowerAsciiCopy(it->path().extension().string());
                         if (ext != ".pak" && ext != ".utoc") continue;
                         const auto canonical = std::filesystem::weakly_canonical(it->path(), ec);
                         const auto size = std::filesystem::file_size(it->path(), ec);
                         const auto mtime = std::filesystem::last_write_time(it->path(), ec).time_since_epoch().count();
                         if (ec) { ec.clear(); continue; }
-                        entries.push_back(canonical.generic_string() + "|" + std::to_string(size) + "|" + std::to_string(mtime));
+                        const auto entry = canonical.generic_string() + "|" + std::to_string(size) + "|" + std::to_string(mtime);
+                        const auto owner = ExtractModOwnerFromPakPath(canonical);
+                        if (owner.empty()) {
+                            baseEntries.push_back(entry);
+                        } else {
+                            ownerEntries[owner].push_back(entry);
+                        }
                     }
                     ec.clear();
                 }
-                if (entries.empty()) return {};
-                std::sort(entries.begin(), entries.end());
-                entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
-                std::string payload = "v1|" + std::to_string(stamp) + "|" + std::to_string(imageSize);
-                for (const auto& e : entries) {
+                if (baseEntries.empty() && ownerEntries.empty()) return {};
+                std::sort(baseEntries.begin(), baseEntries.end());
+                baseEntries.erase(std::unique(baseEntries.begin(), baseEntries.end()), baseEntries.end());
+                std::string payload = "v2|" + std::to_string(stamp) + "|" + std::to_string(imageSize);
+                for (const auto& e : baseEntries) {
                     payload.push_back('\n');
                     payload.append(e);
                 }
-                return PS::CacheBundleIO::Hash(payload);
+                result.BaseFingerprint = PS::CacheBundleIO::Hash(payload);
+                for (auto& [owner, list] : ownerEntries) {
+                    std::sort(list.begin(), list.end());
+                    list.erase(std::unique(list.begin(), list.end()), list.end());
+                    std::string ownerPayload = "o|" + owner;
+                    for (const auto& e : list) {
+                        ownerPayload.push_back('\n');
+                        ownerPayload.append(e);
+                    }
+                    result.OwnerPakHashes.emplace(owner, PS::CacheBundleIO::Hash(ownerPayload));
+                }
+                return result;
             } catch (...) {
                 return {};
             }
@@ -270,8 +379,10 @@ namespace DragonWilds {
             bool ItemsByFNameLoaded = false;
             std::unordered_map<FName, UObject*> ItemsByFName;
             std::string DiskCacheFingerprint;
+            std::unordered_map<std::string, std::string> DiskCacheOwnerHashes;
             std::filesystem::path DiskCachePath;
             std::unordered_set<RC::StringType> DiskCachedActors;
+            std::unordered_map<RC::StringType, std::string> DiskCachedActorOwners;
             bool DiskCacheReady = false;
             bool DiskCacheDirty = false;
             std::size_t DiskCachedActorHits = 0;
@@ -284,28 +395,86 @@ namespace DragonWilds {
             explicit ScopedCatalogueBatch(UObject* catalogue) : Previous(ActiveCatalogueBatch) {
                 State.Catalogue = catalogue;
                 State.SoftPathCache.reserve(4096);
-                State.DiskCacheFingerprint = ComputeBuildingActorCacheFingerprint();
+                auto fp = ComputeBuildingActorCacheFingerprint();
+                State.DiskCacheFingerprint = std::move(fp.BaseFingerprint);
+                State.DiskCacheOwnerHashes = std::move(fp.OwnerPakHashes);
                 State.DiskCachePath = BuildingActorCachePath(State.DiskCacheFingerprint);
                 if (!State.DiskCacheFingerprint.empty() && !State.DiskCachePath.empty()) {
                     try {
                         std::ifstream in(State.DiskCachePath);
                         std::string header;
-                        if (in && std::getline(in, header) && header == ("FP:" + State.DiskCacheFingerprint)) {
-                            std::string line;
-                            while (std::getline(in, line)) {
-                                if (!line.empty() && line.back() == '\r') line.pop_back();
-                                if (!line.empty()) State.DiskCachedActors.insert(RC::to_generic_string(line));
-                            }
-                            if (!State.DiskCachedActors.empty()) {
-                                // Verify at least one vanilla building base actor class is live before
-                                // trusting the EXE+PAK-fingerprinted verified actor roster.
-                                State.BaseActorClass = ActorHelper::ResolveClass(LegacyBaseBuildingActorClassPath);
-                                State.BasePieceClass = ActorHelper::ResolveClass(BasePieceActorClassPath);
-                                State.NativeBaseActorClass = ActorHelper::ResolveClass(NativeBaseBuildingActorClassPath);
-                                State.BaseActorClassesResolved = true;
-                                State.DiskCacheReady = (State.BaseActorClass != nullptr
-                                    || State.BasePieceClass != nullptr
-                                    || State.NativeBaseActorClass != nullptr);
+                        if (in && std::getline(in, header)) {
+                            if (!header.empty() && header.back() == '\r') header.pop_back();
+                            if (header == ("FP2:" + State.DiskCacheFingerprint)) {
+                                std::unordered_map<std::string, std::string> storedOwnerHashes;
+                                std::vector<std::pair<std::string, RC::StringType>> storedActors;
+                                std::string line;
+                                while (std::getline(in, line)) {
+                                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                                    if (line.size() < 3) continue;
+                                    const auto sep = line.find('|', 2);
+                                    if (sep == std::string::npos) continue;
+                                    if (line[0] == 'M' && line[1] == ':') {
+                                        storedOwnerHashes.emplace(line.substr(2, sep - 2), line.substr(sep + 1));
+                                    } else if (line[0] == 'A' && line[1] == ':') {
+                                        auto owner = line.substr(2, sep - 2);
+                                        auto actor = RC::to_generic_string(line.substr(sep + 1));
+                                        if (!actor.empty()) storedActors.emplace_back(std::move(owner), std::move(actor));
+                                    }
+                                }
+                                // Identify any mod owner whose paks changed, were added, or were removed.
+                                std::unordered_set<std::string> unchangedOwners;
+                                std::unordered_set<std::string> changedOwners;
+                                for (const auto& [owner, hash] : State.DiskCacheOwnerHashes) {
+                                    const auto it = storedOwnerHashes.find(owner);
+                                    if (it != storedOwnerHashes.end() && it->second == hash) {
+                                        unchangedOwners.insert(owner);
+                                    } else {
+                                        changedOwners.insert(owner);
+                                    }
+                                }
+                                for (const auto& [owner, hash] : storedOwnerHashes) {
+                                    (void)hash;
+                                    if (!State.DiskCacheOwnerHashes.contains(owner)) {
+                                        changedOwners.insert(owner);
+                                    }
+                                }
+                                if (!changedOwners.empty()) {
+                                    State.DiskCacheDirty = true;
+                                }
+                                for (auto& [owner, actor] : storedActors) {
+                                    // Keep cached actor if its owning mod's paks are unchanged (or it had no mod-local pak)
+                                    // AND its Unreal package mount root does not match any changed mod folder.
+                                    const bool ownerValid = owner.empty()
+                                        ? changedOwners.empty()
+                                        : (!State.DiskCacheOwnerHashes.contains(owner)
+                                            ? (!changedOwners.contains(owner))
+                                            : unchangedOwners.contains(owner));
+                                    if (!ownerValid) {
+                                        State.DiskCacheDirty = true;
+                                        continue;
+                                    }
+                                    if (!changedOwners.empty()) {
+                                        const auto mountRoot = ExtractUnrealMountRootLower(actor);
+                                        if (!mountRoot.empty() && changedOwners.contains(mountRoot)) {
+                                            State.DiskCacheDirty = true;
+                                            continue;
+                                        }
+                                    }
+                                    State.DiskCachedActorOwners.emplace(actor, std::move(owner));
+                                    State.DiskCachedActors.insert(std::move(actor));
+                                }
+                                if (!State.DiskCachedActors.empty()) {
+                                    // Verify at least one vanilla building base actor class is live before
+                                    // trusting the EXE+PAK-fingerprinted verified actor roster.
+                                    State.BaseActorClass = ActorHelper::ResolveClass(LegacyBaseBuildingActorClassPath);
+                                    State.BasePieceClass = ActorHelper::ResolveClass(BasePieceActorClassPath);
+                                    State.NativeBaseActorClass = ActorHelper::ResolveClass(NativeBaseBuildingActorClassPath);
+                                    State.BaseActorClassesResolved = true;
+                                    State.DiskCacheReady = (State.BaseActorClass != nullptr
+                                        || State.BasePieceClass != nullptr
+                                        || State.NativeBaseActorClass != nullptr);
+                                }
                             }
                         }
                     } catch (...) {
@@ -327,24 +496,45 @@ namespace DragonWilds {
                     try {
                         std::error_code ec;
                         std::filesystem::create_directories(State.DiskCachePath.parent_path(), ec);
-                        std::vector<std::string> sorted;
-                        sorted.reserve(State.DiskCachedActors.size());
-                        for (const auto& p : State.DiskCachedActors) sorted.push_back(RC::to_string(p));
-                        std::sort(sorted.begin(), sorted.end());
+                        std::vector<std::pair<std::string, std::string>> sortedOwners(
+                            State.DiskCacheOwnerHashes.begin(), State.DiskCacheOwnerHashes.end());
+                        std::sort(sortedOwners.begin(), sortedOwners.end());
+                        std::vector<std::pair<std::string, std::string>> sortedActors;
+                        sortedActors.reserve(State.DiskCachedActors.size());
+                        for (const auto& p : State.DiskCachedActors) {
+                            std::string owner;
+                            if (const auto it = State.DiskCachedActorOwners.find(p); it != State.DiskCachedActorOwners.end()) {
+                                owner = it->second;
+                            }
+                            sortedActors.emplace_back(std::move(owner), RC::to_string(p));
+                        }
+                        std::sort(sortedActors.begin(), sortedActors.end());
                         auto tmpPath = State.DiskCachePath;
                         tmpPath += L".tmp." + std::to_wstring(GetCurrentProcessId());
                         bool wrote = false;
                         {
                             std::ofstream out(tmpPath, std::ios::trunc);
                             if (out) {
-                                out << "FP:" << State.DiskCacheFingerprint << '\n';
-                                for (const auto& p : sorted) out << p << '\n';
+                                out << "FP2:" << State.DiskCacheFingerprint << '\n';
+                                for (const auto& [owner, hash] : sortedOwners) {
+                                    out << "M:" << owner << '|' << hash << '\n';
+                                }
+                                for (const auto& [owner, actor] : sortedActors) {
+                                    out << "A:" << owner << '|' << actor << '\n';
+                                }
                                 out.flush();
                                 wrote = out.good();
                             }
                         }
                         if (!wrote || !MoveFileExW(tmpPath.c_str(), State.DiskCachePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                             std::filesystem::remove(tmpPath, ec);
+                        } else {
+                            const bool isServer = PS::Storefront::IsDedicatedServer();
+                            PruneStaleBuildingCacheFiles(
+                                State.DiskCachePath,
+                                isServer ? L"server_building-actors-v2-" : L"building-actors-v2-",
+                                isServer ? L"server_building-actors-v1-" : L"building-actors-v1-",
+                                3);
                         }
                     } catch (...) {}
                 }
@@ -2025,7 +2215,11 @@ namespace DragonWilds {
         }
         if (ActiveCatalogueBatch) {
             ActiveCatalogueBatch->ValidatedActorClasses.emplace(path, actorClass);
-            if (ActiveCatalogueBatch->DiskCachedActors.insert(path).second) {
+            const auto ownerLower = LowerAsciiCopy(RC::to_string(definition.Owner));
+            const bool inserted = ActiveCatalogueBatch->DiskCachedActors.insert(path).second;
+            auto& storedOwner = ActiveCatalogueBatch->DiskCachedActorOwners[path];
+            if (inserted || storedOwner != ownerLower) {
+                storedOwner = ownerLower;
                 ActiveCatalogueBatch->DiskCacheDirty = true;
             }
         }
