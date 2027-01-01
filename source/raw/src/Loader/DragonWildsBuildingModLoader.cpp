@@ -360,6 +360,7 @@ namespace DragonWilds {
             std::unordered_map<UClass*, FStrProperty*> InternalNameProps;
             std::unordered_map<UClass*, FSoftObjectProperty*> BuildableActorProps;
             std::unordered_map<UClass*, FSoftObjectProperty*> DerivedDataProps;
+            std::unordered_map<UClass*, FProperty*> RepresentationCategoryProps;
             struct StabilityProps {
                 FStructProperty* Handle = nullptr;
                 FObjectPropertyBase* Table = nullptr;
@@ -1735,6 +1736,7 @@ namespace DragonWilds {
 
         const auto tUnlocks0 = std::chrono::steady_clock::now();
         RegisterHooks();
+        TryEagerSubsystemEnrollment();
         ApplyUnlocksToWorld(nullptr, !PS::Storefront::IsDedicatedServer());
         const auto tDone = std::chrono::steady_clock::now();
         const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(tDone - applyStarted).count();
@@ -2045,6 +2047,20 @@ namespace DragonWilds {
                     if (privateDerived)
                     {
                         copyClassProperties(sourceDerived->GetClassPrivate(), privateDerived, sourceDerived);
+                        for (const auto* derivedField : {
+                                 TEXT("PlugVisualizationComponentTemplate"),
+                                 TEXT("NativeComponents"),
+                                 TEXT("EntityRepresentation") })
+                        {
+                            if (auto* prop = PropertyHelper::GetPropertyByName(
+                                    sourceDerived->GetClassPrivate(), derivedField))
+                            {
+                                if (prop->HasAnyPropertyFlags(unsafeFlags))
+                                {
+                                    prop->CopyCompleteValue_InContainer(privateDerived, sourceDerived);
+                                }
+                            }
+                        }
                         InitializeSoftObject(derivedPropertyField->ContainerPtrToValuePtr<void>(created), privateDerived);
                     }
                 }
@@ -2090,6 +2106,139 @@ namespace DragonWilds {
         return created;
     }
 
+    namespace {
+        int EffectiveRepresentationCategory(
+            UObject* source,
+            const nlohmann::json& properties,
+            bool& hasExplicitRepresentation)
+        {
+            hasExplicitRepresentation = false;
+            if (properties.is_object() && properties.contains("RepresentationCategory"))
+            {
+                hasExplicitRepresentation = true;
+                const auto& value = properties.at("RepresentationCategory");
+                if (value.is_number_integer()) return value.get<int>();
+                if (value.is_string())
+                {
+                    auto text = value.get<std::string>();
+                    if (const auto sep = text.rfind("::"); sep != std::string::npos)
+                        text = text.substr(sep + 2);
+                    if (text == "IndividuallyReplicatedAndPersistedActor") return 0;
+                    if (text == "Lightweight") return 1;
+                    if (text == "ManagedActor") return 2;
+                    if (text == "InstancedMesh") return 3;
+                }
+                return -1;
+            }
+            if (properties.is_object() && properties.contains("BuildableActor"))
+            {
+                // Replacing BuildableActor without an explicit RepresentationCategory
+                // switches the piece onto the actor-backed ManagedActor path.
+                return 2;
+            }
+            if (!source || !source->GetClassPrivate()) return -1;
+            auto* cls = source->GetClassPrivate();
+            FProperty* prop = nullptr;
+            if (ActiveCatalogueBatch)
+            {
+                auto [it, inserted] = ActiveCatalogueBatch->RepresentationCategoryProps.try_emplace(cls, nullptr);
+                if (inserted) it->second = PropertyHelper::GetPropertyByName(cls, TEXT("RepresentationCategory"));
+                prop = it->second;
+            }
+            else
+            {
+                prop = PropertyHelper::GetPropertyByName(cls, TEXT("RepresentationCategory"));
+            }
+            if (!prop) return -1;
+            if (auto* enumProp = CastField<FEnumProperty>(prop))
+            {
+                if (auto* underlying = enumProp->GetUnderlyingProperty())
+                    return static_cast<int>(underlying->GetSignedIntPropertyValue(
+                        prop->ContainerPtrToValuePtr<void>(source)));
+            }
+            if (auto* numericProp = CastField<FNumericProperty>(prop))
+            {
+                return static_cast<int>(numericProp->GetSignedIntPropertyValue(
+                    prop->ContainerPtrToValuePtr<void>(source)));
+            }
+            return -1;
+        }
+    }
+
+    bool DragonWildsBuildingModLoader::ValidateLightweightPiece(
+        UObject* source, const BuildingDefinition& definition)
+    {
+        if (!source || !source->GetClassPrivate()) return false;
+        RC::StringType derivedPath;
+        if (definition.Properties.is_object() && definition.Properties.contains("DerivedData")
+            && definition.Properties.at("DerivedData").is_string())
+        {
+            derivedPath = RC::to_generic_string(definition.Properties.at("DerivedData").get<std::string>());
+        }
+        else
+        {
+            auto* srcClass = source->GetClassPrivate();
+            FSoftObjectProperty* derivedProp = nullptr;
+            if (ActiveCatalogueBatch)
+            {
+                auto [it, inserted] = ActiveCatalogueBatch->DerivedDataProps.try_emplace(srcClass, nullptr);
+                if (inserted)
+                {
+                    for (const auto* field : { TEXT("DerivedData"), TEXT("BuildingPieceDerivedData") })
+                    {
+                        if (auto* prop = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(srcClass, field)))
+                        {
+                            it->second = prop;
+                            break;
+                        }
+                    }
+                }
+                derivedProp = it->second;
+            }
+            else
+            {
+                for (const auto* field : { TEXT("DerivedData"), TEXT("BuildingPieceDerivedData") })
+                {
+                    if (auto* prop = CastField<FSoftObjectProperty>(PropertyHelper::GetPropertyByName(srcClass, field)))
+                    {
+                        derivedProp = prop;
+                        break;
+                    }
+                }
+            }
+            if (derivedProp)
+            {
+                auto* soft = derivedProp->ContainerPtrToValuePtr<UECustom::FSoftObjectPtr>(source);
+                if (soft && soft->ObjectID.AssetPath.GetPackageName() != NAME_None
+                    && soft->ObjectID.AssetPath.GetAssetName() != NAME_None)
+                {
+                    derivedPath = soft->ObjectID.AssetPath.GetPackageName().ToString()
+                        + TEXT(".") + soft->ObjectID.AssetPath.GetAssetName().ToString();
+                }
+            }
+        }
+        if (derivedPath.empty())
+        {
+            PS::Log<LogLevel::Error>(
+                STR("Building '{}': Lightweight/Instanced building piece has no DerivedData asset.\n"),
+                definition.Key);
+            return false;
+        }
+        auto* derived = LoadObject(derivedPath);
+        if (!derived || derived->HasAnyFlags(static_cast<EObjectFlags>(
+                RF_BeginDestroyed | RF_FinishDestroyed | RF_NeedLoad | RF_NeedPostLoad)))
+        {
+            PS::Log<LogLevel::Error>(
+                STR("Building '{}': Lightweight/Instanced DerivedData '{}' could not be resolved.\n"),
+                definition.Key, derivedPath);
+            return false;
+        }
+        PS::Log<LogLevel::Verbose>(
+            STR("[BUILDING-LIGHTWEIGHT][VERIFIED] owner='{}' key='{}' derived='{}'.\n"),
+            definition.Owner, definition.Key, derived->GetPathName());
+        return true;
+    }
+
     bool DragonWildsBuildingModLoader::ValidateBuildableActor(
         UObject* source, const BuildingDefinition& definition)
     {
@@ -2113,6 +2262,15 @@ namespace DragonWilds {
         }
         else
         {
+            bool explicitRep = false;
+            const int repCategory = EffectiveRepresentationCategory(source, definition.Properties, explicitRep);
+            if (repCategory == 1 || repCategory == 3)
+            {
+                // Lightweight (1) and InstancedMesh (3) pieces render and simulate
+                // through DerivedData + GlobalBuildingManager/CellBuildingManager
+                // without spawning a Blueprint actor; skip synchronous actor class loads.
+                return ValidateLightweightPiece(source, definition);
+            }
             FSoftObjectProperty* property = nullptr;
             if (source) {
                 auto* srcClass = source->GetClassPrivate();
@@ -2309,7 +2467,6 @@ namespace DragonWilds {
                 +TEXT(".")+soft->ObjectID.AssetPath.GetAssetName().ToString();
         };
         const auto actorSoftPath=getActorSoftPath();
-        if(actorSoftPath.empty())return fail("BuildableActor class/default object is unavailable");
 
         const auto& names=definition.Overrides.contains("Names")
             ?definition.Overrides.at("Names"):nlohmann::json::object();
@@ -2325,6 +2482,7 @@ namespace DragonWilds {
         UClass* actorClass=nullptr;
         UObject* actorDefaults=nullptr;
         if(needsActor) {
+            if(actorSoftPath.empty())return fail("BuildableActor class/default object is unavailable");
             if(ActiveCatalogueBatch) {
                 if(const auto it=ActiveCatalogueBatch->ValidatedActorClasses.find(actorSoftPath);
                     it!=ActiveCatalogueBatch->ValidatedActorClasses.end())
@@ -2899,6 +3057,8 @@ namespace DragonWilds {
             subsystemClass, TEXT("PersistenceIDToDataMap")));
         auto* internalMapProperty = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
             subsystemClass, TEXT("InternalNameToDataMap")));
+        auto* assetMapProperty = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
+            subsystemClass, TEXT("AssetNameToDataMap")));
         auto* arrayInner = arrayProperty
             ? CastField<FObjectPropertyBase>(arrayProperty->GetInner()) : nullptr;
         if (!arrayProperty || !arrayInner || arrayInner->GetElementSize() != sizeof(UObject*)
@@ -3062,6 +3222,24 @@ namespace DragonWilds {
             }
             persistenceMap.Rehash();
             internalMap.Rehash();
+            if (assetMapProperty)
+            {
+                UECustom::FScriptMapHelper assetMap(
+                    assetMapProperty, assetMapProperty->ContainerPtrToValuePtr<void>(subsystem));
+                for (const auto& definition : active)
+                {
+                    const auto assetName = definition.Object ? definition.Object->GetName() : RC::StringType{};
+                    if (!assetName.empty())
+                    {
+                        FString key(assetName.c_str());
+                        if (auto* existing = assetMap.FindValue(&key))
+                            std::memcpy(existing, &definition.Object, sizeof(definition.Object));
+                        else
+                            insertString(assetMap, key, definition.Object);
+                    }
+                }
+                assetMap.Rehash();
+            }
         }
 
         std::size_t reverseCount = 0;
@@ -3525,6 +3703,31 @@ namespace DragonWilds {
         }
 
         m_hooksRegistered = true;
+    }
+
+    void DragonWildsBuildingModLoader::TryEagerSubsystemEnrollment()
+    {
+        if (m_applied.empty()) return;
+        auto* subsystem = FindBuildingSubsystem(nullptr);
+        auto* arrayProperty = subsystem ? CastField<FArrayProperty>(
+            PropertyHelper::GetPropertyByName(subsystem->GetClassPrivate(), TEXT("NetIdToData"))) : nullptr;
+        auto* setProperty = m_catalogue ? CastField<FSetProperty>(
+            PropertyHelper::GetPropertyByName(m_catalogue->GetClassPrivate(), TEXT("AllPiecesInCatalogue"))) : nullptr;
+        if (!subsystem || !arrayProperty || !setProperty) return;
+
+        auto* array = arrayProperty->ContainerPtrToValuePtr<FScriptArray>(subsystem);
+        auto* catalogueIds = setProperty->ContainerPtrToValuePtr<FScriptSet>(m_catalogue);
+        if (!array || !catalogueIds || array->Num() < 700 || catalogueIds->Num() < 700) return;
+
+        // UBuildingPieceSubsystem is a UGameInstanceSubsystem populated at boot.
+        // Enroll immediately so cooked/cloned pieces receive positive placement
+        // indices and map entries before the first world initializes.
+        if (PrepareWorldState(nullptr))
+        {
+            PS::Log<LogLevel::Normal>(STR(
+                "[BUILDING-REGISTRY][EAGER] Enrolled {} building(s) into UBuildingPieceSubsystem during GameInstanceInit.\n"),
+                m_applied.size());
+        }
     }
 
     bool DragonWildsBuildingModLoader::PrepareWorldState(UObject* worldContext)
@@ -4137,6 +4340,8 @@ namespace DragonWilds {
             PropertyHelper::GetPropertyByName(cls, TEXT("PersistenceIDToDataMap"))) : nullptr;
         auto* internalProperty = cls ? CastField<FMapProperty>(
             PropertyHelper::GetPropertyByName(cls, TEXT("InternalNameToDataMap"))) : nullptr;
+        auto* assetProperty = cls ? CastField<FMapProperty>(
+            PropertyHelper::GetPropertyByName(cls, TEXT("AssetNameToDataMap"))) : nullptr;
         if (!arrayProperty || !reverseProperty || !persistenceProperty || !internalProperty)
         {
             return false;
@@ -4182,6 +4387,7 @@ namespace DragonWilds {
         };
         captureStringMap(persistenceProperty, snapshot.PersistenceIDToDataMap);
         captureStringMap(internalProperty, snapshot.InternalNameToDataMap);
+        if (assetProperty) captureStringMap(assetProperty, snapshot.AssetNameToDataMap);
         m_nativeRegistrySnapshot = std::move(snapshot);
         return true;
     }
@@ -4199,6 +4405,8 @@ namespace DragonWilds {
             cls, TEXT("PersistenceIDToDataMap")));
         auto* internalProperty = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
             cls, TEXT("InternalNameToDataMap")));
+        auto* assetProperty = CastField<FMapProperty>(PropertyHelper::GetPropertyByName(
+            cls, TEXT("AssetNameToDataMap")));
         if (!arrayProperty || !reverseProperty || !persistenceProperty || !internalProperty)
             return false;
 
@@ -4221,6 +4429,7 @@ namespace DragonWilds {
         clearMap(reverseProperty);
         clearMap(persistenceProperty);
         clearMap(internalProperty);
+        if (assetProperty) clearMap(assetProperty);
 
         UECustom::FScriptMapHelper reverse(
             reverseProperty, reverseProperty->ContainerPtrToValuePtr<void>(subsystem));
@@ -4247,6 +4456,7 @@ namespace DragonWilds {
         };
         restoreStringMap(persistenceProperty, m_nativeRegistrySnapshot.PersistenceIDToDataMap);
         restoreStringMap(internalProperty, m_nativeRegistrySnapshot.InternalNameToDataMap);
+        if (assetProperty) restoreStringMap(assetProperty, m_nativeRegistrySnapshot.AssetNameToDataMap);
         std::unordered_map<UClass*, FNumericProperty*> indexPropCache;
         for (const auto& [object, index] : m_nativeRegistrySnapshot.BuildingPieceDataIndices)
         {
@@ -4270,10 +4480,18 @@ namespace DragonWilds {
         UECustom::FScriptMapHelper restoredInternal(
             internalProperty, internalProperty->ContainerPtrToValuePtr<void>(subsystem));
         restoredInternal.ForEachPair([&](void*, void*) { ++internalCount; });
+        size_t assetCount = 0;
+        if (assetProperty)
+        {
+            UECustom::FScriptMapHelper restoredAsset(
+                assetProperty, assetProperty->ContainerPtrToValuePtr<void>(subsystem));
+            restoredAsset.ForEachPair([&](void*, void*) { ++assetCount; });
+        }
         bool valid = array->Num() == static_cast<int32>(m_nativeRegistrySnapshot.NetIdToData.size())
             && reverseCount == m_nativeRegistrySnapshot.DataToNetIdMap.size()
             && persistenceCount == m_nativeRegistrySnapshot.PersistenceIDToDataMap.size()
-            && internalCount == m_nativeRegistrySnapshot.InternalNameToDataMap.size();
+            && internalCount == m_nativeRegistrySnapshot.InternalNameToDataMap.size()
+            && (!assetProperty || assetCount == m_nativeRegistrySnapshot.AssetNameToDataMap.size());
         for (int32 index = 0; valid && index < array->Num(); ++index)
         {
             UObject* object = nullptr;

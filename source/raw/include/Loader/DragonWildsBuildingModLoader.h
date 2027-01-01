@@ -87,6 +87,7 @@ namespace DragonWilds {
             std::vector<std::pair<RC::Unreal::UObject*, RC::Unreal::uint16>> DataToNetIdMap;
             std::vector<RegistryStringMapEntry> PersistenceIDToDataMap;
             std::vector<RegistryStringMapEntry> InternalNameToDataMap;
+            std::vector<RegistryStringMapEntry> AssetNameToDataMap;
             std::unordered_map<RC::Unreal::UObject*, RC::Unreal::int32> BuildingPieceDataIndices;
         };
 
@@ -101,6 +102,9 @@ namespace DragonWilds {
             const BuildingDefinition& definition, LoadResult& result);
         bool ValidateBuildableActor(RC::Unreal::UObject* source,
             const BuildingDefinition& definition);
+        bool ValidateLightweightPiece(RC::Unreal::UObject* source,
+            const BuildingDefinition& definition);
+        void TryEagerSubsystemEnrollment();
         bool ApplyRequirements(RC::Unreal::UObject* building,
             const BuildingDefinition& definition);
         bool ApplyOverrides(RC::Unreal::UObject* building,

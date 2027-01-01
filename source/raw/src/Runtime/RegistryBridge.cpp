@@ -207,6 +207,26 @@ bool LocalController(UObject* controller) {
     local.Invoke();return local.Result<bool>();
 }
 
+bool ControllerHasRemoteConnection(UObject* controller) {
+    if(!controller)return false;
+    auto* cls=controller->GetClassPrivate();
+    if(!cls)return true;
+    auto* netConnProp=CastField<FObjectPropertyBase>(DragonWilds::PropertyHelper::GetPropertyByName(cls,TEXT("NetConnection")));
+    auto* playerProp=CastField<FObjectPropertyBase>(DragonWilds::PropertyHelper::GetPropertyByName(cls,TEXT("Player")));
+    if(!netConnProp&&!playerProp)return true;
+    if(netConnProp) {
+        if(auto* conn=netConnProp->GetObjectPropertyValue(netConnProp->ContainerPtrToValuePtr<void>(controller)))
+            if(!conn->HasAnyFlags(static_cast<EObjectFlags>(RF_BeginDestroyed|RF_FinishDestroyed)))return true;
+    }
+    if(playerProp) {
+        if(auto* player=playerProp->GetObjectPropertyValue(playerProp->ContainerPtrToValuePtr<void>(controller))) {
+            auto* netConnClass=DragonWilds::ActorHelper::ResolveClass(TEXT("/Script/Engine.NetConnection"));
+            if(!netConnClass||player->IsA(netConnClass))return true;
+        }
+    }
+    return false;
+}
+
 template<class T> T* Field(UClass* type,const TCHAR* name,EPropertyFlags required) {
     auto* field=type?CastField<T>(DragonWilds::PropertyHelper::GetPropertyByName(type,name)):nullptr;
     if(!field || field->GetArrayDim()!=1 || !field->HasAllPropertyFlags(required))
@@ -2319,6 +2339,7 @@ bool RegistryBridge::BlockBuildingRequest(UObject* component,UFunction* function
     const bool authority=ActorAuthority(controller);
     // Local authority uses one registry; only remote placements need a peer contract.
     if(authority&&LocalController(controller))return false;
+    if(authority&&!ControllerHasRemoteConnection(controller))return false;
     if(!parameters||!BuildingRegistry)throw std::runtime_error("Building placement identity service is unavailable");
     FProperty* first=nullptr;
     for(auto* property:TFieldRange<FProperty>(function,EFieldIterationFlags::Default))
@@ -2354,9 +2375,9 @@ bool RegistryBridge::BlockBuildingRequest(UObject* component,UFunction* function
     const auto key=DiagnosticOwner(player)+"|"+reason+"|"+local.Fingerprint+"|"+peer.Fingerprint;
     if(m_buildingRejections.size()<2048&&m_buildingRejections.insert(key).second){
         if(std::string_view(reason)=="building_ids_unverified")
-            PS::Log<LogLevel::Normal>(STR("[NETWORK][BUILDINGS-PENDING] Waiting for the building ID exchange: index={} localCount={} peerCount={}. Placement was not sent; try again shortly.\n"),index,local.Count,peer.Count);
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][BUILDINGS-PENDING] Waiting for the building ID exchange: index={} localCount={} peerCount={}. Placement was not sent; try again shortly.\n"),index,local.Count,peer.Count);
         else if(std::string_view(reason)=="building_id_unavailable")
-            PS::Log<LogLevel::Normal>(STR("[NETWORK][BUILDINGS-LOCAL-ONLY] Building piece index={} belongs to a client-only mod not installed on this server (localCount={}, serverCount={}); shared and native buildings remain usable.\n"),index,local.Count,peer.Count);
+            PS::ConsolidatedLog<LogLevel::Normal>(STR("[RuneSchema] [NETWORK][BUILDINGS-LOCAL-ONLY] Building piece index={} belongs to a client-only mod not installed on this server (localCount={}, serverCount={}); shared and native buildings remain usable.\n"),index,local.Count,peer.Count);
         else PS::Log<LogLevel::Warning>(STR("[RS-NET-003] Building placement blocked: {} index={} localCount={} peerCount={}. No building was spawned. Match the required building definitions and enable RuneSchema networking on both sides; joining remains allowed.\n"),
             PS::ToWideSafe(reason),index,local.Count,peer.Count);
     }
