@@ -133,6 +133,13 @@ namespace PS {
         int dedicatedNetSpeed = 1000000; // bytes/s per connection, zero retains native negotiation
     };
 
+    struct GarbageCollectionSettings {
+        // Ensure universally safe UE5 GC efficiency flags in Engine.ini
+        // (parallel GC, clustering, incremental begin destroy) without
+        // overwriting existing user values or altering the purge interval.
+        bool enabled = true;
+    };
+
     struct PlayerControlSettings {
         double buildingPieceGraceSeconds = 2.5;
     };
@@ -313,6 +320,7 @@ namespace PS {
         HelpyAuthoritySettings helpyAuthority{};
         PlayerControlSettings playerControl{};
         NetworkSettings network{};
+        GarbageCollectionSettings garbageCollection{};
     };
 
     class PSConfig {
@@ -338,6 +346,7 @@ namespace PS {
 
         const PSConfigSettings& GetSettings() const;
         std::string_view ItemDeliveryMode() const;
+        std::string ServerSavedDirectory() const;
 
         // Live authority is read and applied only on the game thread.
         const HelpyAuthoritySettings& LiveHelpyAuthority() const { return m_liveHelpyAuthority; }

@@ -46,6 +46,7 @@
 #include "Loader/ModLoadOrder.h"
 #include "Loader/ModOrderPolicy.h"
 #include "Utility/Config.h"
+#include "Core/GarbageCollectionTuning.h"
 #include "Utility/BuildInfo.h"
 #include "Runtime/Storefront.h"
 #include "Runtime/BPModLoaderIntegration.h"
@@ -262,6 +263,7 @@ public:
         auto config = PS::PSConfig::Get();
         PS::StartupTrace::Mark("config load begin");
         config->Load();
+        ApplySafeGarbageCollectionTuning("startup");
         PS::QuickLoad::InitializeEarly();
         PS::AutoMapping::Prepare();
         if(!PS::Storefront::IsDedicatedServer()){
@@ -420,8 +422,28 @@ public:
         PS::PlayerTrace::Cancel();
         PS::AppearanceTrace::Cancel();
         PS::NiagaraTest::Unbind();
+        ApplySafeGarbageCollectionTuning("shutdown");
         PS::StructuredDiagnostics::Shutdown();
         PS::DiagnosticLog::Shutdown();
+    }
+
+    static void ApplySafeGarbageCollectionTuning(const char* phase) noexcept
+    {
+        try {
+            const auto* config = PS::PSConfig::Get();
+            if (!config || !config->GetSettings().garbageCollection.enabled) return;
+            const auto result = PS::GarbageCollectionTuning::ApplyForCurrentStorefront(
+                config->ServerSavedDirectory());
+            using Status = PS::GarbageCollectionTuning::ApplyResult::Status;
+            if (result.Outcome == Status::Updated) {
+                PS::Log<LogLevel::Normal>(STR("[GC-TUNING][{}] Added {} safe UE5 GC flag(s) to {}: {}.\n"),
+                    PS::ToWideSafe(phase), result.AddedCount, result.Path.wstring(),
+                    PS::ToWideSafe(result.Detail));
+            } else if (result.Outcome == Status::Failed) {
+                PS::Log<LogLevel::Warning>(STR("[GC-TUNING][{}] Skipped Engine.ini update ({}): {}.\n"),
+                    PS::ToWideSafe(phase), result.Path.wstring(), PS::ToWideSafe(result.Detail));
+            }
+        } catch (...) {}
     }
 
     // Shared by the startup-failure handler, the on_unreal_init catch and the destructor; runs once.

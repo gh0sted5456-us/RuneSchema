@@ -1,5 +1,6 @@
 #include "Utility/ConfigStore.h"
 #include "Core/ConfigFiles.h"
+#include "Core/GarbageCollectionTuning.h"
 #include "Generator/HelpyGrantBatch.h"
 #include <cassert>
 #include <chrono>
@@ -159,6 +160,67 @@ int RunConfigSettings() {
     assert(!DecodeSettings(R"({"advancedLogging":true})").diagnostics.performance);
     assert(DecodeSettings("{}").network.dedicatedNetSpeed==1000000);
     assert(DecodeSettings("{}").network.clientNetSpeed==1000000);
+    assert(DecodeSettings("{}").garbageCollection.enabled);
+    {
+        const auto gcOff = DecodeSettings(DecodeIniDocument("[garbageCollection]\nenabled = false\n").dump());
+        assert(!gcOff.garbageCollection.enabled);
+        assert(!DecodeSettings(DecodeIniDocument(EncodeIniDocument(SettingsDocument(gcOff))).dump()).garbageCollection.enabled);
+    }
+    {
+        using namespace PS::GarbageCollectionTuning;
+        // 1. Fresh/unrelated Engine.ini gets the 4 universally safe GC flags and NEVER sets purge timer.
+        const auto appended = MergeEngineIni("[Core.Log]\r\nLogStreaming=Warning\r\n");
+        assert(appended.Changed && appended.AddedCount == 4);
+        assert(appended.Contents.find("[/Script/Engine.GarbageCollectionSettings]\r\n") != std::string::npos);
+        assert(appended.Contents.find("gc.AllowParallelGC=1\r\n") != std::string::npos);
+        assert(appended.Contents.find("gc.CreateGCClusters=1\r\n") != std::string::npos);
+        assert(appended.Contents.find("gc.ActorClusteringEnabled=1\r\n") != std::string::npos);
+        assert(appended.Contents.find("gc.IncrementalBeginDestroyEnabled=1\r\n") != std::string::npos);
+        assert(appended.Contents.find("TimeBetweenPurgingPendingKillObjects") == std::string::npos);
+        // 2. Idempotent on second pass.
+        assert(!MergeEngineIni(appended.Contents).Changed);
+        // 3. Respects existing user values (including =0 overrides and custom purge interval) and inserts only missing keys.
+        const std::string custom =
+            "[Core.Log]\nLogStreaming=Warning\n\n"
+            "[/Script/Engine.GarbageCollectionSettings]\n"
+            "gc.TimeBetweenPurgingPendingKillObjects=300\n"
+            "gc.ActorClusteringEnabled=0\n"
+            ";gc.AllowParallelGC=0\n"
+            "\n[/Script/Engine.Player]\nConfiguredInternetSpeed=1048576\n";
+        const auto partial = MergeEngineIni(custom);
+        assert(partial.Changed && partial.AddedCount == 3);
+        assert(partial.Contents.find("gc.TimeBetweenPurgingPendingKillObjects=300\n") != std::string::npos);
+        assert(partial.Contents.find("gc.ActorClusteringEnabled=0\n") != std::string::npos);
+        assert(partial.Contents.find("gc.ActorClusteringEnabled=1") == std::string::npos);
+        assert(partial.Contents.find("gc.AllowParallelGC=1\n") != std::string::npos);
+        assert(partial.Contents.find("gc.CreateGCClusters=1\n") != std::string::npos);
+        assert(partial.Contents.find("gc.IncrementalBeginDestroyEnabled=1\n") != std::string::npos);
+        assert(partial.Contents.find("[/Script/Engine.Player]\nConfiguredInternetSpeed=1048576\n") != std::string::npos);
+        assert(!MergeEngineIni(partial.Contents).Changed);
+        // 4. Platform path resolution (Steam/Epic, Game Pass, Dedicated Server default & override, Unknown).
+        const fs::path localApp(L"C:\\Users\\Test\\AppData\\Local");
+        const auto steamDet = Storefront::DetectFrom(L"D:\\Steam\\steamapps\\common\\RSDragonwilds\\RSDragonwilds\\Binaries\\Win64\\RSDragonwilds-Win64-Shipping.exe", false);
+        assert(ResolveEngineIniPath(steamDet, localApp) == localApp / L"RSDragonwilds" / L"Saved" / L"Config" / L"Windows" / L"Engine.ini");
+        const auto gpDet = Storefront::DetectFrom(L"D:\\XboxGames\\RSDragonwilds\\Content\\RSDragonwilds\\Binaries\\WinGDK\\RSDragonwilds-WinGDK-Shipping.exe", true);
+        assert(ResolveEngineIniPath(gpDet, localApp) == localApp / L"RSDragonwilds" / L"Saved" / L"Config" / L"WinGDK" / L"Engine.ini");
+        const auto srvDet = Storefront::DetectFrom(L"Z:\\Server\\RSDragonwilds\\Binaries\\Win64\\RSDragonwildsServer-Win64-Shipping.exe", false);
+        assert(ResolveEngineIniPath(srvDet, localApp) == fs::path(L"Z:\\Server\\RSDragonwilds\\Saved\\Config\\WindowsServer\\Engine.ini"));
+        assert(ResolveEngineIniPath(srvDet, localApp, "CustomSaved") == fs::path(L"Z:\\Server\\RSDragonwilds\\CustomSaved\\Config\\WindowsServer\\Engine.ini"));
+        assert(ResolveEngineIniPath(Storefront::Detection{}, localApp).empty());
+        // 5. EnsureApplied skips missing directories, writes atomically when present, and is no-op on repeat.
+        const auto missingRes = EnsureApplied(root / "no-such-dir" / "Engine.ini");
+        assert(missingRes.Outcome == ApplyResult::Status::Skipped);
+        const auto cfgDir = root / "gc-config";
+        assert(fs::create_directory(cfgDir));
+        const auto iniFile = cfgDir / "Engine.ini";
+        ConfigFiles::Write(iniFile, "[Core.Log]\r\nLogStreaming=Warning\r\n");
+        const auto firstApply = EnsureApplied(iniFile);
+        assert(firstApply.Outcome == ApplyResult::Status::Updated && firstApply.AddedCount == 4);
+        const auto secondApply = EnsureApplied(iniFile);
+        assert(secondApply.Outcome == ApplyResult::Status::AlreadyConfigured);
+        fs::remove(iniFile);
+        fs::remove(cfgDir);
+    }
     assert(DecodeSettings(R"({"network":{"dedicatedNetSpeed":0}})").network.clientNetSpeed==1000000);
     for(int rate:{0,300000,1000000}){
         const auto cfg=DecodeSettings(DecodeIniDocument("[network]\nclientNetSpeed = "+std::to_string(rate)+"\n").dump());

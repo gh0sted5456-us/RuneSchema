@@ -159,6 +159,14 @@ namespace PS {
         return m_preserveOriginal?"off":DecodeItemDeliveryMode(m_configDocument);
     }
 
+    std::string PSConfig::ServerSavedDirectory() const {
+        const auto paths = m_configDocument.find("serverPaths");
+        if (paths == m_configDocument.end() || !paths->is_object()) return {};
+        const auto saved = paths->find("savedDirectory");
+        if (saved == paths->end() || !saved->is_string()) return {};
+        return saved->get<std::string>();
+    }
+
     void PSConfig::Load()
     {
         JsonHelpers::SetDiagnosticReporter(+[](const char* code,const fs::path& file,
